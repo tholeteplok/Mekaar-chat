@@ -365,4 +365,73 @@ void main() {
       },
     );
   });
+
+  group('CallScreen Fullscreen Stack Layout Regression', () {
+    for (final callType in const ['voice', 'video']) {
+      testWidgets(
+        'CallScreen($callType, isMinimized: false) merender Stack penuh layar & tombol kontrol terlihat',
+        (tester) async {
+          await tester.binding.setSurfaceSize(const Size(390, 844));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+
+          await tester.pumpWidget(
+            ProviderScope(
+              child: MaterialApp(
+                home: CallScreen(
+                  callId: 'call-full-$callType',
+                  roomId: 'room-full-$callType',
+                  chatName: 'Siti Aisyah',
+                  callerId: 'u1',
+                  receiverId: 'u2',
+                  isCaller: true,
+                  callType: callType,
+                  isMinimized: false,
+                  onMinimize: () {},
+                  onMaximize: () {},
+                  onCallClosed: () {},
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final stackFinder = find.descendant(
+            of: find.descendant(
+              of: find.byType(CallScreen),
+              matching: find.byType(Scaffold),
+            ),
+            matching: find.byType(Stack),
+          ).first;
+          final stackRect = tester.getRect(stackFinder);
+          expect(stackRect.width, greaterThanOrEqualTo(300));
+          expect(stackRect.height, greaterThanOrEqualTo(500));
+
+          expect(find.text('Siti Aisyah'), findsOneWidget);
+          expect(find.text('Akhiri'), findsOneWidget);
+          expect(find.text('Mikrofon'), findsOneWidget);
+          expect(find.text('Kamera'), findsOneWidget);
+          expect(
+            find.text(callType == 'video' ? 'Speaker' : 'Earpiece'),
+            findsOneWidget,
+          );
+
+          for (final label in [
+            'Siti Aisyah',
+            'Akhiri',
+            'Mikrofon',
+            'Kamera',
+          ]) {
+            final rect = tester.getRect(find.text(label));
+            expect(rect.width, greaterThan(0));
+            expect(rect.height, greaterThan(0));
+            expect(rect.bottom, lessThanOrEqualTo(844));
+          }
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+        },
+      );
+    }
+  });
 }
