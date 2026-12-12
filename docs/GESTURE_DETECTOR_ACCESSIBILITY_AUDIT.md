@@ -88,8 +88,8 @@ Dokumen ini mencatat seluruh **74** kemunculan `GestureDetector(` di direktori `
 | `lib/features/chat/widgets/nearby_orbital_canvas.dart` | 232 | Gelembung avatar peer radar nearby (pan + tap) | Fokusabel Interaktif | `Semantics(button: item.onTap != null)` + `MekaarFocusable` untuk aktivasi keyboard; pegas pan bersifat visual. |
 | `lib/features/map/screens/location_picker_screen.dart` | 467 | Tombol `Hapus riwayat` pencarian lokasi | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `errorTextOf` + hit target >= 48dp. |
 | `lib/features/settings/screens/add_trip_screen.dart` | 359 | Tombol `Hapus riwayat` pencarian tujuan perjalanan | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `errorTextOf` + hit target >= 48dp. |
-| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1180 | Pilih warna utama gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
-| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1261 | Pilih warna akhir gradasi gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
+| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1181 | Pilih warna utama gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
+| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1262 | Pilih warna akhir gradasi gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
 | `lib/features/settings/screens/duress_pin_screen.dart` | 240 | Tombol papan ketik angka/Batal/Hapus PIN darurat | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
 | `lib/features/settings/screens/profile_screen.dart` | 509 | Buka pratinjau avatar profil penuh | Fokusabel Interaktif | `Semantics(button: ...)` + `MekaarFocusable`. |
 | `lib/features/settings/widgets/sound_preference_section.dart` | 214 | Putar/henti pratinjau nada notifikasi | Fokusabel Interaktif | `Semantics(button: enabled)` + `MekaarFocusable` + hit target >= 48x48dp. |
