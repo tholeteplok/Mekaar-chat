@@ -86,19 +86,27 @@ void main() {
     });
 
     test('DatabaseKeyService menyimpan kunci turunan (bukan PIN) dan memulihkan slot tanpa PIN', () async {
+      const testUserId = 'pinless_test_user';
       expect(
-        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(),
+        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(
+          userId: testUserId,
+        ),
         isFalse,
       );
 
-      await DatabaseKeyService.instance.storePinlessMasterVaultUnlock('123456');
+      await DatabaseKeyService.instance.storePinlessMasterVaultUnlock(
+        '123456',
+        userId: testUserId,
+      );
       expect(
-        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(),
+        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(
+          userId: testUserId,
+        ),
         isTrue,
       );
 
       final rawStored = await MekaarSecureStorage.instance.read(
-        key: 'vault_pinless_master_unlock_v1',
+        key: 'vault_pinless_master_unlock_v1_$testUserId',
       );
       expect(rawStored, isNotNull);
       expect(rawStored!.contains('123456'), isFalse);
@@ -108,7 +116,9 @@ void main() {
 
       await DatabaseKeyService.instance.lockVault();
       final unlockedKey =
-          await DatabaseKeyService.instance.unlockMasterVaultFromKeystore();
+          await DatabaseKeyService.instance.unlockMasterVaultFromKeystore(
+        userId: testUserId,
+      );
       expect(unlockedKey, decoded['db_key']);
       expect(DatabaseKeyService.instance.activeVaultKey, decoded['db_key']);
       expect(DatabaseKeyService.instance.activeVaultKeySlotId, isNotNull);
@@ -116,22 +126,28 @@ void main() {
       // Uji self-healing dari format PIN mentah legacy
       await DatabaseKeyService.instance.lockVault();
       await MekaarSecureStorage.instance.write(
-        key: 'vault_pinless_master_unlock_v1',
+        key: 'vault_pinless_master_unlock_v1_$testUserId',
         value: '654321',
       );
       final healedKey =
-          await DatabaseKeyService.instance.unlockMasterVaultFromKeystore();
+          await DatabaseKeyService.instance.unlockMasterVaultFromKeystore(
+        userId: testUserId,
+      );
       expect(healedKey, isNotNull);
       final healedRaw = await MekaarSecureStorage.instance.read(
-        key: 'vault_pinless_master_unlock_v1',
+        key: 'vault_pinless_master_unlock_v1_$testUserId',
       );
       expect(healedRaw!.contains('654321'), isFalse);
       expect(healedRaw.trim().startsWith('{'), isTrue);
 
-      await DatabaseKeyService.instance.clearPinlessMasterVaultUnlock();
+      await DatabaseKeyService.instance.clearPinlessMasterVaultUnlock(
+        userId: testUserId,
+      );
       await DatabaseKeyService.instance.lockVault();
       expect(
-        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(),
+        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(
+          userId: testUserId,
+        ),
         isFalse,
       );
     });

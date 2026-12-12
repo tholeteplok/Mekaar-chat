@@ -8,6 +8,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/providers/font_provider.dart';
 import '../../../core/services/haptic_service.dart';
@@ -1114,7 +1115,7 @@ class _ChatThemeSettingsScreenState
 
           // Switch Aktifkan Gradasi 2 Warna
           MekaarSwitchTile(
-            title: 'Gunakan Gradasi 2 Warna',
+            title: MekaarCopy.chatThemeUseGradientTitle,
             value: isGradActive,
             activeColor: MekaarColors.primaryOf(context),
             padding: EdgeInsets.zero,

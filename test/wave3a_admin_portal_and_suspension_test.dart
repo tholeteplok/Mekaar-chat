@@ -156,7 +156,8 @@ void main() {
       expect(repoSrc, contains("Akun ditangguhkan"));
 
       final splashSrc = File('lib/features/auth/screens/splash_screen.dart').readAsStringSync();
-      expect(splashSrc, contains('authRepo.getProfile()'));
+      expect(splashSrc, matches(RegExp(r'authRepo\s*\.getProfile\(')));
+      expect(splashSrc, contains('allowCacheFallback: false'));
       expect(splashSrc, contains('authRepo.is2faVerified'));
       expect(splashSrc, contains('userId: authState.user?.id'));
 

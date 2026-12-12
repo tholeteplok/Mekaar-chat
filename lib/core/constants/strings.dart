@@ -324,4 +324,7 @@ abstract final class MekaarCopy {
   // Temuan #7: Kode QR Profil
   static const String myQrPermanentNotice =
       'Kode ini permanen untuk akunmu. Bagikan hanya kepada orang yang kamu percaya — siapa pun yang memindainya dapat mengirim permintaan pertemanan kepadamu.';
+
+  // Tema Obrolan
+  static const String chatThemeUseGradientTitle = 'Gunakan Gradasi 2 Warna';
 }
