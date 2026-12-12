@@ -52,81 +52,84 @@ class MekaarTopBar extends StatelessWidget implements PreferredSizeWidget {
 
     return SafeArea(
       bottom: false,
-      child: Padding(
-        padding: padding,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                if (canPop)
-                  IconButton(
-                    tooltip: 'Kembali',
-                    onPressed: () {
-                      HapticService.trigger(MekaarHapticIntent.selection);
-                      if (onBack != null) {
-                        onBack!();
-                      } else {
-                        Navigator.of(context).pop();
-                      }
-                    },
-                    icon: Icon(
-                      SolarIconsOutline.altArrowLeft,
-                      color: MekaarColors.textPrimaryOf(context),
-                      size: 20,
-                    ),
-                    style: IconButton.styleFrom(
-                      backgroundColor:
-                          MekaarColors.surface2Of(context).withValues(alpha: 0.85),
-                      side: BorderSide(
-                        color: MekaarColors.cardBorderOf(context)
-                            .withValues(alpha: 0.8),
-                        width: 1.0,
-                      ),
-                      shape: const CircleBorder(),
-                    ),
-                  )
-                else
-                  const SizedBox(width: 40, height: 40),
-                ?effectiveTrailing,
-              ],
-            ),
-            const SizedBox(height: 14),
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
+      child: SingleChildScrollView(
+        physics: const NeverScrollableScrollPhysics(),
+        child: Padding(
+          padding: padding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    title,
-                    maxLines: maxTitleLines,
-                    overflow: TextOverflow.ellipsis,
-                    style: MekaarTypography.headingLG.copyWith(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      color: MekaarColors.textPrimaryOf(context),
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  if (subtitle != null && subtitle!.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: MekaarTypography.subtitle.copyWith(
-                        color: MekaarColors.textSecondaryOf(context),
-                        fontSize: 13,
+                  if (canPop)
+                    IconButton(
+                      tooltip: 'Kembali',
+                      onPressed: () {
+                        HapticService.trigger(MekaarHapticIntent.selection);
+                        if (onBack != null) {
+                          onBack!();
+                        } else {
+                          Navigator.of(context).pop();
+                        }
+                      },
+                      icon: Icon(
+                        SolarIconsOutline.altArrowLeft,
+                        color: MekaarColors.textPrimaryOf(context),
+                        size: 20,
                       ),
-                    ),
-                  ],
+                      style: IconButton.styleFrom(
+                        backgroundColor:
+                            MekaarColors.surface2Of(context).withValues(alpha: 0.85),
+                        side: BorderSide(
+                          color: MekaarColors.cardBorderOf(context)
+                              .withValues(alpha: 0.8),
+                          width: 1.0,
+                        ),
+                        shape: const CircleBorder(),
+                      ),
+                    )
+                  else
+                    const SizedBox(width: 40, height: 40),
+                  ?effectiveTrailing,
                 ],
               ),
-            ),
-          ],
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      maxLines: maxTitleLines,
+                      overflow: TextOverflow.ellipsis,
+                      style: MekaarTypography.headingLG.copyWith(
+                        fontSize: 26,
+                        fontWeight: FontWeight.w800,
+                        color: MekaarColors.textPrimaryOf(context),
+                        letterSpacing: -0.5,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: MekaarTypography.subtitle.copyWith(
+                          color: MekaarColors.textSecondaryOf(context),
+                          fontSize: 13,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

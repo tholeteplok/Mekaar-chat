@@ -5,6 +5,7 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/onboarding_tokens.dart';
 import 'package:mekaar_chat/core/routes/app_routes.dart';
+import 'package:mekaar_chat/data/models/guardian_model.dart';
 import 'package:mekaar_chat/data/models/location_payload.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
@@ -12,23 +13,43 @@ import 'package:mekaar_chat/features/auth/screens/onboarding_screen.dart';
 import 'package:mekaar_chat/features/auth/screens/pin_screen.dart';
 import 'package:mekaar_chat/features/chat/providers/pinned_rooms_provider.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_list_tile.dart';
+import 'package:mekaar_chat/features/guardian/providers/guardian_provider.dart';
 import 'package:mekaar_chat/features/map/screens/location_map_screen.dart';
 import 'package:mekaar_chat/features/sos/providers/sos_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeAuthRepository extends Fake implements AuthRepository {
+  final bool _pinSet;
+  _FakeAuthRepository({bool pinSet = false}) : _pinSet = pinSet;
+
   @override
-  Future<bool> isPINSet() async => false;
+  Future<bool> isPINSet() async => _pinSet;
+
+  @override
+  Future<bool> hasLegacyUnsaltedPinHash() async => false;
 }
 
-class _FakeAuthNotifier extends AuthNotifier {
-  _FakeAuthNotifier(super.repo, AuthState initialState) {
-    state = initialState;
-  }
+class _FakeAuthNotifier extends StateNotifier<AuthState>
+    implements AuthNotifier {
+  _FakeAuthNotifier(super.state);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
 }
 
 class _FakeSosNotifier extends StateNotifier<SOSState> implements SOSNotifier {
   _FakeSosNotifier() : super(SOSState());
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeGuardiansNotifier extends StateNotifier<List<Guardian>>
+    implements GuardiansNotifier {
+  _FakeGuardiansNotifier(super.state);
+
+  @override
+  Future<void> refreshGuardians() async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => null;
@@ -297,15 +318,41 @@ void main() {
 
       await tester.pumpWidget(
         ProviderScope(
+          key: const ValueKey('pin_setup_scope'),
           overrides: [
             authRepositoryProvider.overrideWithValue(_FakeAuthRepository()),
             authProvider.overrideWith(
               (ref) => _FakeAuthNotifier(
-                _FakeAuthRepository(),
-                AuthState(isLoading: false, isPinSet: false),
+                AuthState(
+                  isLoading: false,
+                  isPinSet: false,
+                  unlockMode: AuthUnlockMode.master,
+                ),
               ),
             ),
             sosProvider.overrideWith((ref) => _FakeSosNotifier()),
+            sosFeatureEnabledProvider.overrideWith(
+              (ref) => SOSFeatureEnabledNotifier(null, true),
+            ),
+            guardianProvider.overrideWith(
+              (ref) => _FakeGuardiansNotifier([
+                Guardian(
+                  id: 'g-quickwin-active',
+                  ownerId: 'u1',
+                  guardianId: 'u2',
+                  name: 'Siti Wali',
+                  email: 'siti@mekaar.id',
+                  permissions: const {'gps': true, 'mic': true, 'video': false},
+                  storageOption: 'stream_only',
+                  status: 'active',
+                  createdAt: DateTime.utc(2026, 1, 1),
+                  updatedAt: DateTime.utc(2026, 1, 1),
+                ),
+              ]),
+            ),
+            guardianLoadStatusProvider.overrideWith(
+              (ref) => GuardianLoadStatus.data,
+            ),
           ],
           child: const MaterialApp(
             home: PinScreen(isSetup: true),
@@ -318,8 +365,58 @@ void main() {
         find.textContaining('Satu akun untuk satu perangkat'),
         findsOneWidget,
       );
-      // Penjaga regresi Tahap 7/8: tombol darurat SOS tetap ada di layar PIN
-      expect(find.textContaining('SOS'), findsWidgets);
+      // Pada mode setup (_isSetupMode == true), SOS bar sengaja disembunyikan (Ergonomi P1).
+      expect(find.byKey(const ValueKey('pin_sos_fab')), findsNothing);
+
+      // Penjaga regresi Tahap 7/8 & Ergonomi P1: tombol darurat SOS tetap ada di layar PIN unlock
+      // saat pengguna master memiliki guardian aktif.
+      await tester.pumpWidget(
+        ProviderScope(
+          key: const ValueKey('pin_unlock_scope'),
+          overrides: [
+            authRepositoryProvider.overrideWithValue(
+              _FakeAuthRepository(pinSet: true),
+            ),
+            authProvider.overrideWith(
+              (ref) => _FakeAuthNotifier(
+                AuthState(
+                  isLoading: false,
+                  isPinSet: true,
+                  unlockMode: AuthUnlockMode.master,
+                ),
+              ),
+            ),
+            sosProvider.overrideWith((ref) => _FakeSosNotifier()),
+            sosFeatureEnabledProvider.overrideWith(
+              (ref) => SOSFeatureEnabledNotifier(null, true),
+            ),
+            guardianProvider.overrideWith(
+              (ref) => _FakeGuardiansNotifier([
+                Guardian(
+                  id: 'g-quickwin-active',
+                  ownerId: 'u1',
+                  guardianId: 'u2',
+                  name: 'Siti Wali',
+                  email: 'siti@mekaar.id',
+                  permissions: const {'gps': true, 'mic': true, 'video': false},
+                  storageOption: 'stream_only',
+                  status: 'active',
+                  createdAt: DateTime.utc(2026, 1, 1),
+                  updatedAt: DateTime.utc(2026, 1, 1),
+                ),
+              ]),
+            ),
+            guardianLoadStatusProvider.overrideWith(
+              (ref) => GuardianLoadStatus.data,
+            ),
+          ],
+          child: const MaterialApp(
+            home: PinScreen(isSetup: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('pin_sos_fab')), findsOneWidget);
     });
   });
 }

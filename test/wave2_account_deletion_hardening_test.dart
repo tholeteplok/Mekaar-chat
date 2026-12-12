@@ -187,6 +187,7 @@ void main() {
       });
 
       SharedPreferences.setMockInitialValues({
+        'last_local_auth_user_id': 'user_wave2_1',
         'cached_profile_user_wave2_1': '{"id":"user_wave2_1"}',
         'has_pin_set_user_wave2_1': true,
         'has_pin_set': true,
@@ -229,6 +230,7 @@ void main() {
 
     test('HA-03 fail-closed: INVALID_PASSWORD mempertahankan seluruh kunci lokal dan prefs', () async {
       SharedPreferences.setMockInitialValues({
+        'last_local_auth_user_id': 'user_wave2_1',
         'cached_profile_user_wave2_1': '{"id":"user_wave2_1"}',
       });
       final client = _FakeSupabaseClient();

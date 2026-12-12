@@ -1044,6 +1044,7 @@ class AuthRepository {
           );
           await DatabaseKeyService.instance.lockVault();
         } catch (_) {}
+        await prefs.remove(_kHasPinSetKey);
       }
 
       // 2. Evaluasi & tangani material legacy/karantina secara idempoten selama belum 'migrated'

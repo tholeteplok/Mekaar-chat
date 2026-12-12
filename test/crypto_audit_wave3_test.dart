@@ -386,6 +386,9 @@ void main() {
         const pin = '112233';
         final legacySha256 = crypto.sha256.convert(utf8.encode(pin)).toString();
 
+        SharedPreferences.setMockInitialValues({
+          'last_local_auth_user_id': userId,
+        });
         FlutterSecureStorage.setMockInitialValues({
           'pin_hash': legacySha256,
           'duress_pin_hash': legacySha256,
