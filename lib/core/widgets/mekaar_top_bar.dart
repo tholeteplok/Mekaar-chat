@@ -52,11 +52,11 @@ class MekaarTopBar extends StatelessWidget implements PreferredSizeWidget {
 
     return SafeArea(
       bottom: false,
-      child: SingleChildScrollView(
-        physics: const NeverScrollableScrollPhysics(),
-        child: Padding(
-          padding: padding,
-          child: Column(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final content = Padding(
+            padding: padding,
+            child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -130,7 +130,19 @@ class MekaarTopBar extends StatelessWidget implements PreferredSizeWidget {
               ),
             ],
           ),
-        ),
+        );
+          if (!constraints.hasBoundedHeight || !constraints.hasBoundedWidth) {
+            return content;
+          }
+          return FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: constraints.maxWidth,
+              child: content,
+            ),
+          );
+        },
       ),
     );
   }
