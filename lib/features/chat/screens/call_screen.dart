@@ -1555,16 +1555,21 @@ class _CallScreenState extends ConsumerState<CallScreen>
       child: Scaffold(
         backgroundColor: Colors.black,
         body: Stack(
+          fit: StackFit.expand,
           children: [
             // 0. Live region tunggal untuk status panggilan (mencegah pengumuman ganda)
-            Semantics(
-              key: const ValueKey('call_status_live_region'),
-              container: true,
-              liveRegion: true,
-              label: _isReconnecting
-                  ? '$_displayCallStatus, jaringan sedang dipulihkan'
-                  : _displayCallStatus,
-              child: const SizedBox(width: 1, height: 1),
+            Positioned(
+              top: 0,
+              left: 0,
+              child: Semantics(
+                key: const ValueKey('call_status_live_region'),
+                container: true,
+                liveRegion: true,
+                label: _isReconnecting
+                    ? '$_displayCallStatus, jaringan sedang dipulihkan'
+                    : _displayCallStatus,
+                child: const SizedBox(width: 1, height: 1),
+              ),
             ),
 
             // 1. Lapisan Background (Stream video penuh atau Background Blur Dinamis)
