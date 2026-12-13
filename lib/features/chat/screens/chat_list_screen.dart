@@ -60,7 +60,7 @@ class ChatListScreen extends ConsumerStatefulWidget {
 }
 
 class _ChatListScreenState extends ConsumerState<ChatListScreen>
-    with AutomaticKeepAliveClientMixin {
+    with AutomaticKeepAliveClientMixin, WidgetsBindingObserver {
   String _searchQuery = '';
   bool _isSearchActive = false;
   bool _isSelectionMode = false;
@@ -118,7 +118,9 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   }
 
   static bool _permissionPromptShownThisSession = false;
-  static bool _updatePromptShownThisSession = false;
+  static bool _whatsNewCheckedThisSession = false;
+  bool _isCheckingAppUpdate = false;
+  bool _isUpdateSheetOpen = false;
   Timer? _vaultDebounceTimer;
 
   @override
@@ -127,6 +129,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _searchController = TextEditingController();
     _searchFocusNode = FocusNode();
     Future.microtask(() {
@@ -140,42 +143,64 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     });
   }
 
-  Future<void> _checkForAppUpdate() async {
-    if (kIsWeb || !Platform.isAndroid) return;
-    if (_updatePromptShownThisSession) return;
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state == AppLifecycleState.resumed) {
+      _checkForAppUpdate(initialDelay: const Duration(milliseconds: 800));
+    }
+  }
 
-    // Jeda 1.5 detik agar render awal percakapan selesai terlebih dahulu
-    await Future.delayed(const Duration(milliseconds: 1500));
-    if (!mounted || _updatePromptShownThisSession) return;
+  Future<void> _checkForAppUpdate({
+    Duration initialDelay = const Duration(milliseconds: 1500),
+  }) async {
+    if (kIsWeb || !Platform.isAndroid) return;
+    if (_isCheckingAppUpdate || _isUpdateSheetOpen) return;
+    _isCheckingAppUpdate = true;
 
     try {
+      // Jeda singkat agar render awal / transisi resume selesai terlebih dahulu
+      await Future.delayed(initialDelay);
+      if (!mounted || _isUpdateSheetOpen) return;
+      final isCurrentRoute = ModalRoute.of(context)?.isCurrent ?? true;
+      if (!isCurrentRoute) return;
+
       final updateService = ref.read(updateServiceProvider);
-      final whatsNew = await updateService.checkAndConsumePostUpdateWhatsNew();
-      if (whatsNew != null && mounted && !_updatePromptShownThisSession) {
-        _updatePromptShownThisSession = true;
-        await MekaarUpdateBottomSheet.showWhatsNew(
-          context: context,
-          whatsNew: whatsNew,
-        );
-        return;
+      if (!_whatsNewCheckedThisSession) {
+        _whatsNewCheckedThisSession = true;
+        final whatsNew = await updateService.checkAndConsumePostUpdateWhatsNew();
+        if (whatsNew != null && mounted && !_isUpdateSheetOpen) {
+          _isUpdateSheetOpen = true;
+          await MekaarUpdateBottomSheet.showWhatsNew(
+            context: context,
+            whatsNew: whatsNew,
+          );
+          return;
+        }
       }
 
       final shouldCheck = await updateService.shouldRunAutomaticUpdateCheck();
-      if (!shouldCheck || !mounted || _updatePromptShownThisSession) return;
+      if (!shouldCheck || !mounted || _isUpdateSheetOpen) return;
 
       final info = await updateService.checkForUpdate();
+      if (!mounted || _isUpdateSheetOpen) return;
 
-      if (!mounted || _updatePromptShownThisSession) return;
-      if (info.hasUpdate && info.isInAppInstallSupported) {
+      if (info.hasUpdate) {
         final isSnoozed = await updateService.isUpdateSnoozed(
           releaseVersion: info.latestVersion,
           isMandatory: info.isMandatory,
         );
-        if (!mounted || _updatePromptShownThisSession || isSnoozed) return;
+        if (!mounted || _isUpdateSheetOpen || isSnoozed) return;
+        if (!(ModalRoute.of(context)?.isCurrent ?? true)) return;
 
-        _updatePromptShownThisSession = true;
+        _isUpdateSheetOpen = true;
+        if (!info.isMandatory) {
+          await updateService.snoozeUpdatePrompt(
+            releaseVersion: info.latestVersion,
+          );
+        }
         if (mounted) {
-          MekaarUpdateBottomSheet.show(
+          await MekaarUpdateBottomSheet.show(
             context: context,
             info: info,
           );
@@ -183,11 +208,15 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
       }
     } catch (_) {
       // Abaikan jika offline / koneksi timeout pada silent auto-check
+    } finally {
+      _isUpdateSheetOpen = false;
+      _isCheckingAppUpdate = false;
     }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _vaultDebounceTimer?.cancel();
     _searchDebounceTimer?.cancel();
     _searchFocusNode.dispose();

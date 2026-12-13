@@ -196,7 +196,7 @@ void main() {
     });
   });
 
-  group('U-08 Persistent 48-Hour Snooze Tests', () {
+  group('U-08 Persistent 12-Hour Cooldown Tests', () {
     final updateService = UpdateService();
     final t0 = DateTime.utc(2026, 12, 3, 12, 0, 0);
 
@@ -204,7 +204,7 @@ void main() {
       SharedPreferences.setMockInitialValues({});
     });
 
-    test('Snooze menunda versi yang sama selama 48 jam dan gugur tepat di jam ke-48',
+    test('Cooldown menunda versi yang sama selama 12 jam dan gugur tepat di jam ke-12',
         () async {
       final prefs = await SharedPreferences.getInstance();
 
@@ -217,7 +217,7 @@ void main() {
       expect(
         await updateService.isUpdateSnoozed(
           releaseVersion: 'v1.2.0+5',
-          nowOverride: t0.add(const Duration(hours: 47, minutes: 59)),
+          nowOverride: t0.add(const Duration(hours: 11, minutes: 59)),
           prefsOverride: prefs,
         ),
         isTrue,
@@ -226,14 +226,14 @@ void main() {
       expect(
         await updateService.isUpdateSnoozed(
           releaseVersion: 'v1.2.0+5',
-          nowOverride: t0.add(const Duration(hours: 48)),
+          nowOverride: t0.add(const Duration(hours: 12)),
           prefsOverride: prefs,
         ),
         isFalse,
       );
     });
 
-    test('Versi lebih baru atau mode mandatory langsung mem-bypass snooze',
+    test('Versi lebih baru (setelah 10 menit) atau mode mandatory langsung mem-bypass cooldown 12 jam',
         () async {
       final prefs = await SharedPreferences.getInstance();
 
@@ -246,7 +246,7 @@ void main() {
       expect(
         await updateService.isUpdateSnoozed(
           releaseVersion: '1.3.0+6',
-          nowOverride: t0.add(const Duration(hours: 1)),
+          nowOverride: t0.add(const Duration(minutes: 10)),
           prefsOverride: prefs,
         ),
         isFalse,
@@ -256,7 +256,7 @@ void main() {
         await updateService.isUpdateSnoozed(
           releaseVersion: '1.2.0+5',
           isMandatory: true,
-          nowOverride: t0.add(const Duration(hours: 1)),
+          nowOverride: t0.add(const Duration(minutes: 10)),
           prefsOverride: prefs,
         ),
         isFalse,

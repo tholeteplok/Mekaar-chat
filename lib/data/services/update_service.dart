@@ -173,9 +173,9 @@ class UpdateService {
   static const String prefCachedReleaseNotesBodyKey =
       'mekaar_update_cached_notes_body';
 
-  static const Duration defaultSnoozeDuration = Duration(hours: 48);
+  static const Duration defaultSnoozeDuration = Duration(hours: 12);
   static const Duration defaultMaxMetadataAge = Duration(days: 180);
-  static const Duration defaultAutoCheckInterval = Duration(hours: 24);
+  static const Duration defaultAutoCheckInterval = Duration(minutes: 5);
   static const int minStorageMarginBytes = 100 * 1024 * 1024; // 100 MB
   static const double storageMarginRatio = 0.10; // 10%
 
@@ -658,7 +658,8 @@ class UpdateService {
   }
 
   /// Memeriksa apakah pengecekan pembaruan otomatis perlu dijalankan
-  /// berdasarkan batas interval minimal 24 jam dari pengecekan terakhir (#17).
+  /// berdasarkan batas interval minimal 5 menit (selaras cache Edge Function)
+  /// agar versi baru segera terdeteksi tanpa memblokir prompt 12 jam per versi.
   Future<bool> shouldRunAutomaticUpdateCheck({
     Duration minInterval = defaultAutoCheckInterval,
     DateTime? nowOverride,
