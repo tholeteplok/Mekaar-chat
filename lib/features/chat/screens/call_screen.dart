@@ -1996,7 +1996,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
                   child: SafeArea(
                     child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
+                        horizontal: 12,
                         vertical: 14,
                       ),
                       decoration: BoxDecoration(
@@ -2026,33 +2026,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
                                   'Output Audio: $_activeAudioOutputLabel',
                             ),
                           ),
-                          // 2. Kamera
-                          Expanded(
-                            child: _controlButton(
-                              icon: MekaarIcons.videocamBold,
-                              iconBuilder: (_isVideoCall && !_isVideoOn)
-                                  ? (color) => MekaarIcons.videocamOffWidget(
-                                        size: 24,
-                                        color: color,
-                                        cutColor: Colors.white,
-                                      )
-                                  : null,
-                              label: _isVideoCall
-                                  ? (_isVideoOn ? 'Kamera' : 'Kamera Mati')
-                                  : 'Kamera',
-                              isActive: _isVideoCall && _isVideoOn,
-                              isAlert: _isVideoCall && !_isVideoOn,
-                              onTap: _mediaReady && !_isEnding
-                                  ? _onCameraButtonTapped
-                                  : null,
-                              tooltip: _isVideoCall
-                                  ? (_isVideoOn
-                                      ? 'Matikan Kamera'
-                                      : 'Nyalakan Kamera')
-                                  : 'Kamera Tidak Tersedia',
-                            ),
-                          ),
-                          // 3. Mikrofon
+                          // 2. Mikrofon (dipisahkan dari Akhiri pada video call oleh Kamera;
+                          //    pada voice call 3 kolom berjarak pusat >= 96dp @360dp)
                           Expanded(
                             child: _controlButton(
                               icon: MekaarIcons.micBold,
@@ -2069,6 +2044,29 @@ class _CallScreenState extends ConsumerState<CallScreen>
                               tooltip: _isMuted
                                   ? 'Nyalakan Mikrofon'
                                   : 'Bisukan Mikrofon',
+                            ),
+                          ),
+                          // 3. Kamera (hanya pada panggilan video)
+                          if (_isVideoCall)
+                          Expanded(
+                            child: _controlButton(
+                              icon: MekaarIcons.videocamBold,
+                              iconBuilder: (_isVideoCall && !_isVideoOn)
+                                  ? (color) => MekaarIcons.videocamOffWidget(
+                                        size: 24,
+                                        color: color,
+                                        cutColor: Colors.white,
+                                      )
+                                  : null,
+                              label: _isVideoOn ? 'Kamera' : 'Kamera Mati',
+                              isActive: _isVideoOn,
+                              isAlert: !_isVideoOn,
+                              onTap: _mediaReady && !_isEnding
+                                  ? _onCameraButtonTapped
+                                  : null,
+                              tooltip: _isVideoOn
+                                  ? 'Matikan Kamera'
+                                  : 'Nyalakan Kamera',
                             ),
                           ),
                           // 4. Akhiri Panggilan
@@ -2366,7 +2364,7 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
     final pipSize =
-        widget.isVideoCall ? const Size(124, 176) : const Size(220, 58);
+        widget.isVideoCall ? const Size(124, 176) : const Size(224, 64);
     final defaultOffset = Offset(
       media.size.width - media.padding.right - pipSize.width - 12,
       media.padding.top + 64,
@@ -2483,9 +2481,13 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
                   ),
                 ),
               Positioned(
-                top: 6,
-                right: 6,
-                child: _buildMiniHangupButton(size: 28, iconSize: 15),
+                top: 2,
+                right: 2,
+                child: _buildMiniHangupButton(
+                  hitSize: 48,
+                  visualSize: 34,
+                  iconSize: 17,
+                ),
               ),
               Positioned(
                 left: 6,
@@ -2528,12 +2530,12 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
       child: Material(
         color: MekaarColors.surfaceDark,
         elevation: 10,
-        borderRadius: BorderRadius.circular(29),
+        borderRadius: BorderRadius.circular(32),
         clipBehavior: Clip.antiAlias,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          padding: const EdgeInsets.only(left: 10, right: 6, top: 6, bottom: 6),
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(29),
+            borderRadius: BorderRadius.circular(32),
             border: Border.all(
               color: Colors.white.withValues(alpha: 0.18),
               width: 1.2,
@@ -2575,8 +2577,12 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
                   ],
                 ),
               ),
-              const SizedBox(width: 6),
-              _buildMiniHangupButton(size: 32, iconSize: 17),
+              const SizedBox(width: 4),
+              _buildMiniHangupButton(
+                hitSize: 48,
+                visualSize: 38,
+                iconSize: 18,
+              ),
             ],
           ),
         ),
@@ -2585,7 +2591,8 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
   }
 
   Widget _buildMiniHangupButton({
-    required double size,
+    required double hitSize,
+    required double visualSize,
     required double iconSize,
   }) {
     return Semantics(
@@ -2594,18 +2601,28 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
       excludeSemantics: true,
       onTap: widget.isEnding ? null : widget.onHangup,
       child: Material(
-        color: MekaarColors.sosDeep,
+        color: Colors.transparent,
         shape: const CircleBorder(),
         child: InkWell(
           customBorder: const CircleBorder(),
           onTap: widget.isEnding ? null : widget.onHangup,
           child: SizedBox(
-            width: size,
-            height: size,
-            child: Icon(
-              MekaarIcons.callEnd,
-              color: Colors.white,
-              size: iconSize,
+            width: hitSize,
+            height: hitSize,
+            child: Center(
+              child: Container(
+                width: visualSize,
+                height: visualSize,
+                decoration: const BoxDecoration(
+                  color: MekaarColors.sosDeep,
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(
+                  MekaarIcons.callEnd,
+                  color: Colors.white,
+                  size: iconSize,
+                ),
+              ),
             ),
           ),
         ),

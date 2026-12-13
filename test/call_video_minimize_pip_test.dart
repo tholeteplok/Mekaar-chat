@@ -410,7 +410,11 @@ void main() {
           expect(find.text('Siti Aisyah'), findsOneWidget);
           expect(find.text('Akhiri'), findsOneWidget);
           expect(find.text('Mikrofon'), findsOneWidget);
-          expect(find.text('Kamera'), findsOneWidget);
+          if (callType == 'video') {
+            expect(find.text('Kamera'), findsOneWidget);
+          } else {
+            expect(find.text('Kamera'), findsNothing);
+          }
           expect(
             find.text(callType == 'video' ? 'Speaker' : 'Earpiece'),
             findsOneWidget,
@@ -420,7 +424,7 @@ void main() {
             'Siti Aisyah',
             'Akhiri',
             'Mikrofon',
-            'Kamera',
+            if (callType == 'video') 'Kamera',
           ]) {
             final rect = tester.getRect(find.text(label));
             expect(rect.width, greaterThan(0));
