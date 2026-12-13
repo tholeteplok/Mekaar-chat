@@ -1,4 +1,4 @@
-// send-push-notification â€” MEKAAR 3.0
+// send-push-notification — MEKAAR 2.0
 //
 // Supabase Edge Function yang dikirim oleh Database Webhooks (pg_net)
 // saat ada INSERT di tabel messages atau calls.

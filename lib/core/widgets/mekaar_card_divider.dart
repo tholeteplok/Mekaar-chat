@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../constants/colors.dart';
 
-/// Widget terpusat untuk garis pemisah (divider) di dalam kartu / list tile MEKAAR 3.0.
+/// Widget terpusat untuk garis pemisah (divider) di dalam kartu / list tile MEKAAR 2.0.
 ///
 /// Secara default menggunakan Inset Divider (indent: 56, endIndent: 16) dengan warna
 /// lembut ([MekaarColors.dividerOf] opasitas 0.5) agar garis pemisah TIDAK MENYENTUH

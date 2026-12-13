@@ -1,4 +1,4 @@
-// turn-credentials — MEKAAR 3.0
+// turn-credentials — MEKAAR 2.0
 //
 // Supabase Edge Function untuk mencetak kredensial TURN Cloudflare berumur pendek
 // (24 jam) bagi pengguna terautentikasi Supabase.

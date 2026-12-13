@@ -1,4 +1,4 @@
-// request-password-reset — MEKAAR 3.0 (PM-01 / PM-02)
+// request-password-reset — MEKAAR 2.0 (PM-01 / PM-02)
 //
 // Supabase Edge Function untuk mengirim tautan/OTP pemulihan kata sandi serta
 // memverifikasi OTP + memperbarui kata sandi di server tanpa membocorkan

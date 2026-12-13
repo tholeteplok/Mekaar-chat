@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Agent guidance for MEKAAR 3.0, a Flutter personal-safety chat app.
+Agent guidance for MEKAAR 2.0, a Flutter personal-safety chat app.
 
 ## Commands
 

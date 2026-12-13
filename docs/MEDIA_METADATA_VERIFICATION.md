@@ -1,6 +1,6 @@
 # Verifikasi Metadata Media & Risiko Residual (EX-06, EX-07, EX-08, EX-09)
 
-Dokumen ini mencatat ruang lingkup jaminan pembersihan metadata media pada MEKAAR 3.0, risiko residual yang belum dapat dihilangkan oleh pemrosesan sisi aplikasi tanpa native transcoder/muxer khusus, serta checklist audit manual menggunakan `exiftool`.
+Dokumen ini mencatat ruang lingkup jaminan pembersihan metadata media pada MEKAAR 2.0, risiko residual yang belum dapat dihilangkan oleh pemrosesan sisi aplikasi tanpa native transcoder/muxer khusus, serta checklist audit manual menggunakan `exiftool`.
 
 ---
 

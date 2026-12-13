@@ -1,4 +1,4 @@
-// check-latest-release — MEKAAR 3.0
+// check-latest-release — MEKAAR 2.0
 //
 // Supabase Edge Function untuk memproksi dan melakukan caching 5 menit atas
 // endpoint GitHub Releases latest (repos/tholeteplok/Mekaar_chat/releases/latest)

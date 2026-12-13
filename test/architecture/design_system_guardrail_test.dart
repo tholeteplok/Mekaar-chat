@@ -125,7 +125,7 @@ void main() {
             summary.writeln(violation);
           }
           summary.writeln(
-            'WAJIB: Seluruh fitur baru di MEKAAR 3.0 harus tersentralisasi. Dilarang membuat UI ad-hoc.\n'
+            'WAJIB: Seluruh fitur baru di MEKAAR 2.0 harus tersentralisasi. Dilarang membuat UI ad-hoc.\n'
             'Jika butuh komponen baru, perbarui lib/core/ terlebih dahulu sesuai protokol AGENTS.md.\n',
           );
 

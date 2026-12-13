@@ -1,6 +1,6 @@
 <div align="center">
 
-# MEKAAR
+# MEKAAR 2.0
 
 **Aplikasi Perpesanan Pribadi & Keselamatan Personal — Dapat Dikelola Sendiri (*Self-Hosted*)**  
 *Private Messaging & Personal Safety App — Self-Hostable Template*

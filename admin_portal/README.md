@@ -1,7 +1,7 @@
-# MEKAAR 3.0 Admin Moderation Portal (Next.js Blueprint & Security Specification)
+# MEKAAR 2.0 Admin Moderation Portal (Next.js Blueprint & Security Specification)
 
 ## 📌 Deskripsi
-Admin Portal ini adalah aplikasi web internal (*Web-Based Internal Admin Portal*) untuk tim Moderasi, Safety, & Legal Compliance MEKAAR 3.0. Portal ini dibangun menggunakan **Next.js 14+ (App Router)**, **TypeScript**, **TailwindCSS**, **Shadcn UI**, dan **Supabase SSR (`@supabase/ssr`)**.
+Admin Portal ini adalah aplikasi web internal (*Web-Based Internal Admin Portal*) untuk tim Moderasi, Safety, & Legal Compliance MEKAAR 2.0. Portal ini dibangun menggunakan **Next.js 14+ (App Router)**, **TypeScript**, **TailwindCSS**, **Shadcn UI**, dan **Supabase SSR (`@supabase/ssr`)**.
 
 Dokumen ini merupakan **Single Source of Truth (SSOT)** mutlak untuk arsitektur, standar keamanan, kontrak API database, dan implementasi frontend admin portal.
 
@@ -180,7 +180,7 @@ export async function POST(req: Request) {
 ```
 
 ### 4. Pencegahan Stored XSS pada Evidence Viewer
-* Pada arsitektur End-to-End Encryption (E2EE) MEKAAR 3.0, `evidence_snapshot` adalah plaintext yang dikirimkan secara sukarela oleh klien pelapor.
+* Pada arsitektur End-to-End Encryption (E2EE) MEKAAR 2.0, `evidence_snapshot` adalah plaintext yang dikirimkan secara sukarela oleh klien pelapor.
 * Karena teks ini berada di bawah kendali pengguna (potensi payload berbahaya), komponen `report-inspector-modal.tsx` **DILARANG KERAS** menggunakan `dangerouslySetInnerHTML`.
 * Tampilkan *evidence* sebagai teks ter-escape secara default via JSX `{report.evidence_snapshot}` atau gunakan sanitasi allowlist ketat (DOMPurify) jika membutuhkan rich formatting.
 

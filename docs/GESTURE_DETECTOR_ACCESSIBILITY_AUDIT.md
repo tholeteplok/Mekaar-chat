@@ -1,4 +1,4 @@
-# Audit Aksesibilitas `GestureDetector` — MEKAAR 3.0
+# Audit Aksesibilitas `GestureDetector` — MEKAAR 2.0
 
 Dokumen ini mencatat seluruh **71** kemunculan `GestureDetector(` di direktori `lib/` sebagai baseline permanen Gelombang 5 (Sub-paket P5B, T-P5-3 & T-E3-2). Penambahan atau perubahan baris/kategori yang memakai `GestureDetector(` wajib disertai pembaruan audit ini dan dijaga secara otomatis oleh scanner leksikal (`wave5_p5b_scale_call_keyboard_test.dart`).
 

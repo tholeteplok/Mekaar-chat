@@ -1,6 +1,6 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-/// Sentralisasi konfigurasi FlutterSecureStorage untuk MEKAAR 3.0.
+/// Sentralisasi konfigurasi FlutterSecureStorage untuk MEKAAR 2.0.
 ///
 /// Memastikan seluruh penyimpanan kredensial, hash PIN, token sesi, dan
 /// kunci kriptografi (E2EE/Database) terlindungi oleh perangkat keras

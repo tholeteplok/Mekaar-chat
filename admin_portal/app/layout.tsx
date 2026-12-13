@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "MEKAAR 3.0 — Portal Moderasi & Keselamatan Admin",
+  title: "MEKAAR 2.0 — Portal Moderasi & Keselamatan Admin",
   description: "Portal internal untuk Keselamatan, Moderasi, dan Kepatuhan Hukum MEKAAR.",
 };
 

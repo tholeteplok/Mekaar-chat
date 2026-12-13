@@ -68,7 +68,7 @@ export default function DashboardLayout({
             </div>
             <div>
               <h2 className="font-bold text-base tracking-tight leading-tight">
-                MEKAAR 3.0
+                MEKAAR 2.0
               </h2>
               <p className="text-[11px] text-muted-foreground font-mono">
                 Portal Keselamatan & Moderasi

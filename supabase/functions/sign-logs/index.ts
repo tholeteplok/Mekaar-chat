@@ -1,4 +1,4 @@
-// Log Cryptographic Signing — MEKAAR 3.0 (Blind Spot #5)
+// Log Cryptographic Signing — MEKAAR 2.0 (Blind Spot #5)
 //
 // Menandatangani ekspor Log Sistem memakai TANDA TANGAN DIGITAL ASIMETRIS
 // (Ed25519), bukan sekadar hash SHA-256 tanpa kunci. Bedanya penting untuk

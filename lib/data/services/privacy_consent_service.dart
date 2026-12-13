@@ -2,7 +2,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/storage/mekaar_secure_storage.dart';
 
 /// Layanan pencatatan dan verifikasi persetujuan komunikasi privasi (Informed Consent)
-/// MEKAAR 3.0 secara lokal pada perangkat.
+/// MEKAAR 2.0 secara lokal pada perangkat.
 ///
 /// Menyimpan stempel waktu (timestamp) ISO-8601 UTC ke Android Keystore / iOS Keychain
 /// via [MekaarSecureStorage] dengan sinkronisasi ke [SharedPreferences] untuk

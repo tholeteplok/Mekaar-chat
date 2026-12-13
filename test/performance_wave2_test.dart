@@ -101,7 +101,7 @@ void main() {
       'encryptMedia & decryptMedia round-trip via Isolate.run mengembalikan Uint8List identik',
       () async {
         final plain = Uint8List.fromList(
-          utf8.encode('Rahasia MEKAAR 3.0 Wave 2 Isolate Test! ' * 25),
+          utf8.encode('Rahasia MEKAAR 2.0 Wave 2 Isolate Test! ' * 25),
         );
         final encrypted = await E2eeService.instance.encryptMedia(plain);
         expect(encrypted.bytes, isA<Uint8List>());
