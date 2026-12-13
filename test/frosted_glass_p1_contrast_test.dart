@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
+import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_bottom_nav.dart';
+import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_frosted_action_button.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_glass_blur_container.dart';
 import 'package:mekaar_chat/core/widgets/screen_protection_widgets.dart';
@@ -46,6 +48,10 @@ void main() {
                     'navInactive': MekaarColors.navInactiveInkOf(context),
                     'frostedPrimary': MekaarColors.textPrimaryOf(context),
                     'frostedSecondary': MekaarColors.frostedSecondaryInkOf(context),
+                    'chipAccent': MekaarColors.frostedAccentOf(context),
+                    'chipWarn': MekaarColors.frostedWarnOf(context),
+                    'chipError': MekaarColors.frostedErrorOf(context),
+                    'chipSafe': MekaarColors.frostedSafeOf(context),
                   };
 
                   for (final backdrop in worstBackdrops) {
@@ -67,6 +73,49 @@ void main() {
                     }
                   }
 
+                  return const Scaffold(body: SizedBox.shrink());
+                },
+              ),
+            ),
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'Tema default memakai token frosted 0.80 & seluruh preset lolos kontras header >= 4.5:1',
+      (tester) async {
+        for (final isDark in [false, true]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey('p2_presets_$isDark'),
+              theme: isDark ? MekaarTheme.darkTheme() : MekaarTheme.lightTheme(),
+              home: Builder(
+                builder: (context) {
+                  // Default preset menggunakan token frosted bersama (glassBackgroundColor == null)
+                  final defaultSpec = ChatPresetResolver.getRoomThemeSpec(
+                    const ChatThemePreference(),
+                    context,
+                  );
+                  expect(defaultSpec.glassBackgroundColor, isNull);
+
+                  // Seluruh preset menjaga kontras efektif header >= 4.5:1
+                  for (final preset in ChatThemePreset.values) {
+                    final spec = ChatPresetResolver.getRoomThemeSpec(
+                      ChatThemePreference(preset: preset),
+                      context,
+                    );
+                    final effective =
+                        ChatPresetResolver.effectiveFrostedHeaderSurface(
+                          spec,
+                          isDark: isDark,
+                        );
+                    expect(
+                      MekaarColors.contrastRatio(spec.textColor, effective),
+                      greaterThanOrEqualTo(4.5),
+                      reason: '$preset (${isDark ? 'dark' : 'light'}) textColor < 4.5:1',
+                    );
+                  }
                   return const Scaffold(body: SizedBox.shrink());
                 },
               ),

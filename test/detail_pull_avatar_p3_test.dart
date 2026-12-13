@@ -18,6 +18,7 @@ void main() {
     String? subtitle,
     String? imageUrl,
     List<Widget>? topBarActions,
+    Brightness? avatarBrightnessOverride,
     double textScale = 1.0,
   }) {
     return ProviderScope(
@@ -35,6 +36,7 @@ void main() {
                 displayName: displayName,
                 subtitle: subtitle,
                 imageUrl: imageUrl,
+                avatarBrightnessOverride: avatarBrightnessOverride,
                 avatarInitial: displayName[0],
                 topBarActions: topBarActions,
                 actionItems: const [
@@ -181,6 +183,82 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'P3: scrim & tombol adaptif menyesuaikan kecerahan avatar terang vs gelap',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        for (final brightness in [Brightness.light, Brightness.dark]) {
+          await tester.pumpWidget(
+            buildPullHarness(
+              theme: MekaarTheme.lightTheme(),
+              title: 'Info Kontak',
+              displayName: 'Budi Santoso',
+              subtitle: '@budi',
+              avatarBrightnessOverride: brightness,
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          await tester.drag(
+            find.byType(CustomScrollView),
+            const Offset(0, 140),
+          );
+          await tester.pumpAndSettle();
+
+          final scrimContainer = tester.widget<Container>(
+            find.byKey(const ValueKey('detail_pull_avatar_scrim')),
+          );
+          final grad =
+              (scrimContainer.decoration! as BoxDecoration).gradient!
+                  as LinearGradient;
+          final scrimBottom = grad.colors.last;
+
+          final nameText = tester.widget<Text>(find.text('Budi Santoso'));
+          final backIcon = tester.widget<Icon>(
+            find.descendant(
+              of: find.byTooltip('Kembali'),
+              matching: find.byType(Icon),
+            ),
+          );
+
+          if (brightness == Brightness.light) {
+            expect(nameText.style!.color, MekaarColors.nearBlackInk);
+            expect(backIcon.color, MekaarColors.nearBlackInk);
+            final compositedScrim = MekaarColors.compositeOver(
+              scrimBottom,
+              Colors.white,
+            );
+            expect(
+              MekaarColors.contrastRatio(nameText.style!.color!, compositedScrim),
+              greaterThanOrEqualTo(4.5),
+            );
+          } else {
+            expect(nameText.style!.color, Colors.white);
+            expect(backIcon.color, Colors.white);
+            final compositedScrim = MekaarColors.compositeOver(
+              scrimBottom,
+              Colors.black,
+            );
+            expect(
+              MekaarColors.contrastRatio(nameText.style!.color!, compositedScrim),
+              greaterThanOrEqualTo(4.5),
+            );
+          }
+        }
+      },
+    );
+
+    test('WHATSNEW.md jujur sesuai perilaku P1/P2/P3', () {
+      final text = File('WHATSNEW.md').readAsStringSync();
+      expect(text, contains('tema standar'));
+      expect(text, contains('lengket tepat di bawah header'));
+      expect(text, contains('scrim adaptif'));
+      expect(text, isNot(contains('semua tema')));
+    });
 
     test('ketiga layar detail memakai MekaarDetailPullAvatarScaffold & Info Grup bebas RefreshIndicator', () {
       for (final path in [
