@@ -321,7 +321,7 @@ class ChatAppBar extends ConsumerWidget {
               IconButton(
                 tooltip: 'Tutup pencarian',
                 icon: Icon(
-                  SolarIconsOutline.arrowLeft,
+                  MekaarIcons.back,
                   color: roomThemeSpec.iconColor,
                   size: 20,
                 ),

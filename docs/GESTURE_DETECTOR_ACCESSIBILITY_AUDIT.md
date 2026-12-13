@@ -37,8 +37,8 @@ Dokumen ini mencatat seluruh **71** kemunculan `GestureDetector(` di direktori `
 | `lib/core/widgets/comic_theme_widgets.dart` | 301 | `ComicFlashbackBox` lompat ke balasan | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 413 | `ComicStarburstBadge` reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 653 | `ComicNameplate` ketuk profil pengirim | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/custom_app_bar.dart` | 158 | Avatar header material (`_buildMaterialHeader`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
-| `lib/core/widgets/custom_app_bar.dart` | 493 | Avatar header standar (`_buildStandard`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/core/widgets/custom_app_bar.dart` | 157 | Avatar header material (`_buildMaterialHeader`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/core/widgets/custom_app_bar.dart` | 492 | Avatar header standar (`_buildStandard`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/hold_to_confirm_button.dart` | 133 | Tahan N detik untuk konfirmasi darurat | Gestur Khusus Non-Tap + Alternatif | Dibungkus `Semantics(button: true, onTap: _handleSemanticActivate)` agar aktivasi 1-ketuk/pembaca layar tersedia. |
 | `lib/core/widgets/mekaar_in_app_notification_banner.dart` | 177 | Ketuk spanduk notifikasi dalam aplikasi | Fokusabel Interaktif | `Semantics(container: true, button: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/mekaar_map_preview.dart` | 125 | Ketuk pratinjau peta read-only | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |

@@ -351,7 +351,7 @@ class _ChatThemeSettingsScreenState
                 Row(
                   children: [
                     Icon(
-                      SolarIconsOutline.arrowLeft,
+                      MekaarIcons.back,
                       size: 18,
                       color: headerIconColor,
                     ),

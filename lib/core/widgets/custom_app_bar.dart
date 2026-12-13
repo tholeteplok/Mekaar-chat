@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:solar_icons/solar_icons.dart';
 import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
 import '../constants/icons.dart';
@@ -459,7 +458,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
           ? Center(
               child: IconButton(
                 tooltip: 'Kembali',
-                icon: const Icon(SolarIconsOutline.altArrowLeft, size: 20),
+                icon: const Icon(MekaarIcons.back, size: 20),
                 style: IconButton.styleFrom(
                   backgroundColor: MekaarColors.surface2Of(
                     context,

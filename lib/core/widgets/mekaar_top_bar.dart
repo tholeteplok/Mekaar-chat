@@ -1,8 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:solar_icons/solar_icons.dart';
 import '../constants/colors.dart';
+import '../constants/icons.dart';
 import '../constants/typography.dart';
 import '../services/haptic_service.dart';
 
@@ -75,7 +75,7 @@ class MekaarTopBar extends StatelessWidget implements PreferredSizeWidget {
                         }
                       },
                       icon: Icon(
-                        SolarIconsOutline.altArrowLeft,
+                        MekaarIcons.back,
                         color: MekaarColors.textPrimaryOf(context),
                         size: 20,
                       ),

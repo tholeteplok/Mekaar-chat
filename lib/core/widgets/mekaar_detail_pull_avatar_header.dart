@@ -1,10 +1,10 @@
 import 'dart:ui' show ImageByteFormat, lerpDouble;
 
 import 'package:flutter/material.dart';
-import 'package:solar_icons/solar_icons.dart';
 
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
+import '../constants/icons.dart';
 import '../constants/typography.dart';
 import 'mekaar_detail_sticky_action_bar.dart';
 import 'mekaar_glass_blur_container.dart';
@@ -371,7 +371,7 @@ class _MekaarDetailPullAvatarScaffoldState
           wrapAdaptiveControl(
             IconButton(
               tooltip: 'Kembali',
-              icon: Icon(SolarIconsOutline.arrowLeft, color: inkColor),
+              icon: Icon(MekaarIcons.back, color: inkColor),
               constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
               onPressed: () {
                 if (_isExpanded) {

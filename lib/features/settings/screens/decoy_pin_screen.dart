@@ -273,7 +273,7 @@ class _DecoyPinScreenState extends ConsumerState<DecoyPinScreen> {
         children: [
           IconButton(
             tooltip: 'Kembali',
-            icon: const Icon(SolarIconsOutline.arrowLeft),
+            icon: const Icon(MekaarIcons.back),
             onPressed: () => Navigator.pop(context),
           ),
           const SizedBox(width: 8),

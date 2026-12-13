@@ -7,6 +7,7 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
@@ -210,7 +211,7 @@ class _MessageSearchScreenState extends ConsumerState<MessageSearchScreen> {
         scrolledUnderElevation: 1,
         leading: IconButton(
           icon: Icon(
-            SolarIconsOutline.arrowLeft,
+            MekaarIcons.back,
             color: MekaarColors.textPrimaryOf(context),
           ),
           onPressed: () => Navigator.pop(context),

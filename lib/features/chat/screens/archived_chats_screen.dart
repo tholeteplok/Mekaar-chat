@@ -303,7 +303,7 @@ class _ArchivedChatsScreenState extends ConsumerState<ArchivedChatsScreen> {
                       onAction: _searchQuery.isNotEmpty
                           ? null
                           : () => Navigator.pop(context),
-                      icon: SolarIconsOutline.arrowLeft,
+                      icon: MekaarIcons.back,
                     ),
                   );
                 }

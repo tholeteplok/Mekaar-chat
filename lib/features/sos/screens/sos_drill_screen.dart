@@ -6,6 +6,7 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
@@ -197,7 +198,7 @@ class _SosDrillScreenState extends ConsumerState<SosDrillScreen> {
         backgroundColor: MekaarColors.surfaceOf(context),
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(SolarIconsOutline.arrowLeft),
+          icon: const Icon(MekaarIcons.back),
           onPressed: () => Navigator.pop(context),
           tooltip: 'Kembali',
         ),
