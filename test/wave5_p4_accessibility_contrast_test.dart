@@ -1352,6 +1352,18 @@ void main() {
           final chipContext = tester.element(find.byType(E2eeSecurityChip));
           final chipSurface = MekaarColors.frostedSurfaceOf(chipContext);
           final chipTextInk = MekaarColors.textPrimaryOf(chipContext);
+          final chipAccentInk = switch (status) {
+            E2eeRoomStatus.preparing || E2eeRoomStatus.negotiating =>
+              MekaarColors.frostedAccentOf(chipContext),
+            E2eeRoomStatus.peerMissingKey ||
+            E2eeRoomStatus.groupServerEncrypted =>
+              MekaarColors.frostedWarnOf(chipContext),
+            E2eeRoomStatus.needsRestore => MekaarColors.frostedErrorOf(
+              chipContext,
+            ),
+            E2eeRoomStatus.ready || E2eeRoomStatus.groupE2eeReady =>
+              MekaarColors.frostedSafeOf(chipContext),
+          };
 
           for (final backdrop in [Colors.black, Colors.white]) {
             final compositedChipBg = MekaarColors.compositeOver(
@@ -1362,7 +1374,13 @@ void main() {
               MekaarColors.contrastRatio(chipTextInk, compositedChipBg),
               greaterThanOrEqualTo(4.5),
               reason:
-                  'Status $status (${isDark ? 'dark' : 'light'}) vs frosted chip over $backdrop gagal 4.5:1',
+                  'Status $status (${isDark ? 'dark' : 'light'}) teks vs frosted chip over $backdrop gagal 4.5:1',
+            );
+            expect(
+              MekaarColors.contrastRatio(chipAccentInk, compositedChipBg),
+              greaterThanOrEqualTo(4.5),
+              reason:
+                  'Status $status (${isDark ? 'dark' : 'light'}) aksen vs frosted chip over $backdrop gagal 4.5:1',
             );
           }
           final containerBg = MekaarColors.compositeOver(

@@ -99,21 +99,21 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
     switch (widget.status) {
       case E2eeRoomStatus.preparing:
         iconData = SolarIconsOutline.lockKeyhole;
-        accentColor = MekaarColors.accentTextOf(context);
+        accentColor = MekaarColors.frostedAccentOf(context);
         message = MekaarCopy.e2eeInitializingBanner;
         showSpinner = true;
         break;
 
       case E2eeRoomStatus.negotiating:
         iconData = SolarIconsOutline.lockKeyhole;
-        accentColor = MekaarColors.accentTextOf(context);
+        accentColor = MekaarColors.frostedAccentOf(context);
         message = MekaarCopy.e2eeInitializingBanner;
         showSpinner = true;
         break;
 
       case E2eeRoomStatus.peerMissingKey:
         iconData = SolarIconsOutline.dangerTriangle;
-        accentColor = MekaarColors.warnTextOf(context);
+        accentColor = MekaarColors.frostedWarnOf(context);
         message = 'Kunci penerima belum aktif (Pesan ditahan)';
         showSpinner = false;
         if (widget.onRetry != null) {
@@ -131,7 +131,7 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
 
       case E2eeRoomStatus.needsRestore:
         iconData = SolarIconsOutline.keyMinimalisticSquare;
-        accentColor = MekaarColors.errorTextOf(context);
+        accentColor = MekaarColors.frostedErrorOf(context);
         message = 'Kunci obrolan perlu dipulihkan via PIN';
         showSpinner = false;
         if (widget.onRestore != null) {
@@ -150,21 +150,21 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
 
       case E2eeRoomStatus.ready:
         iconData = SolarIconsBold.checkCircle;
-        accentColor = MekaarColors.safeTextOf(context);
+        accentColor = MekaarColors.frostedSafeOf(context);
         message = 'Obrolan Terenkripsi';
         showSpinner = false;
         break;
 
       case E2eeRoomStatus.groupE2eeReady:
         iconData = SolarIconsBold.lockKeyhole;
-        accentColor = MekaarColors.safeTextOf(context);
+        accentColor = MekaarColors.frostedSafeOf(context);
         message = 'Grup Terenkripsi E2EE';
         showSpinner = false;
         break;
 
       case E2eeRoomStatus.groupServerEncrypted:
         iconData = SolarIconsOutline.shieldWarning;
-        accentColor = MekaarColors.warnTextOf(context);
+        accentColor = MekaarColors.frostedWarnOf(context);
         message = 'Belum E2EE (Standar)';
         showSpinner = false;
         break;

@@ -267,6 +267,20 @@ class MekaarColors {
 
   static Color frostedSecondaryInkOf(BuildContext c) => navInactiveInkOf(c);
 
+  /// Tinta aksen chip & permukaan frosted yang terjamin kontras >= 4.5:1
+  /// di atas [frostedSurfaceOf] (alpha 0.80) baik terhadap latar hitam maupun putih.
+  static Color frostedAccentOf(BuildContext c) =>
+      isDarkContext(c) ? cyan : navActiveLightInk;
+
+  static Color frostedWarnOf(BuildContext c) =>
+      isDarkContext(c) ? warnAmber : const Color(0xFF78350F);
+
+  static Color frostedErrorOf(BuildContext c) =>
+      isDarkContext(c) ? const Color(0xFFFFA3A3) : const Color(0xFFA61B26);
+
+  static Color frostedSafeOf(BuildContext c) =>
+      isDarkContext(c) ? safeTeal : const Color(0xFF065F46);
+
   /// Warna teks destruktif di atas permukaan gelap yang memenuhi kontras WCAG AA (>= 4.5:1).
   static const Color errorDarkInk = Color(0xFFFF8A8A);
 
