@@ -26,10 +26,37 @@ class ThemedBubbleContainer extends StatelessWidget {
     this.constraints,
   });
 
+  /// Lebar zona ekor (tail) dalam dp yang tidak boleh dimasuki konten/media.
+  static double tailInsetFor(BubbleTailType tailType) {
+    switch (tailType) {
+      case BubbleTailType.swoopTop:
+      case BubbleTailType.candyTeardropTop:
+      case BubbleTailType.solarLeafBottom:
+        return 8.0;
+      case BubbleTailType.comicBeakBottom:
+      case BubbleTailType.neuroNotchBottom:
+        return 10.0;
+      case BubbleTailType.pixelVoxelBottom:
+        return 6.0;
+      case BubbleTailType.mechaChamfer:
+      case BubbleTailType.none:
+        return 0.0;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Hitung padding efektif agar teks tidak menabrak ekor gelembung
-    final effectivePadding = customPadding ?? _calculateEffectivePadding();
+    // Hitung padding efektif agar konten & media tidak pernah masuk zona ekor
+    final basePadding = (customPadding ?? spec.contentPadding).resolve(
+      Directionality.of(context),
+    );
+    final tailInset = tailInsetFor(spec.tailType);
+    final effectivePadding = EdgeInsets.only(
+      left: basePadding.left + (isMe ? 0.0 : tailInset),
+      right: basePadding.right + (isMe ? tailInset : 0.0),
+      top: basePadding.top,
+      bottom: basePadding.bottom,
+    );
 
     return CustomPaint(
       painter: ThemedBubblePainter(
@@ -43,61 +70,6 @@ class ThemedBubbleContainer extends StatelessWidget {
         padding: effectivePadding,
         child: child,
       ),
-    );
-  }
-
-  /// Menghitung penyesuaian padding berdasarkan posisi ekor & aksen tema
-  EdgeInsetsGeometry _calculateEffectivePadding() {
-    double left = spec.contentPadding.left;
-    double right = spec.contentPadding.right;
-    final top = spec.contentPadding.top;
-    final bottom = spec.contentPadding.bottom;
-
-    if (!isMe) {
-      // Receiver: Ekor ada di sebelah kiri
-      switch (spec.tailType) {
-        case BubbleTailType.swoopTop:
-        case BubbleTailType.candyTeardropTop:
-        case BubbleTailType.solarLeafBottom:
-          left += 8.0;
-          break;
-        case BubbleTailType.comicBeakBottom:
-        case BubbleTailType.neuroNotchBottom:
-          left += 10.0;
-          break;
-        case BubbleTailType.pixelVoxelBottom:
-          left += 6.0;
-          break;
-        case BubbleTailType.mechaChamfer:
-        case BubbleTailType.none:
-          break;
-      }
-    } else {
-      // Sender: Ekor ada di sebelah kanan
-      switch (spec.tailType) {
-        case BubbleTailType.swoopTop:
-        case BubbleTailType.candyTeardropTop:
-        case BubbleTailType.solarLeafBottom:
-          right += 8.0;
-          break;
-        case BubbleTailType.comicBeakBottom:
-        case BubbleTailType.neuroNotchBottom:
-          right += 10.0;
-          break;
-        case BubbleTailType.pixelVoxelBottom:
-          right += 6.0;
-          break;
-        case BubbleTailType.mechaChamfer:
-        case BubbleTailType.none:
-          break;
-      }
-    }
-
-    return EdgeInsets.only(
-      left: left,
-      right: right,
-      top: top,
-      bottom: bottom,
     );
   }
 }
