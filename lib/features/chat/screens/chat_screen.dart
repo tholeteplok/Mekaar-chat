@@ -2806,6 +2806,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       onTap: openContactKeyInfo,
                       content: Semantics(
                         button: true,
+                        excludeSemantics: true,
+                        onTap: openContactKeyInfo,
                         label:
                             'Periksa perubahan kunci keamanan $_effectiveChatName',
                         child: Text(
@@ -2881,6 +2883,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       onTap: openGroupKeyInfo,
                       content: Semantics(
                         button: true,
+                        excludeSemantics: true,
+                        onTap: openGroupKeyInfo,
                         label: bannerText,
                         child: Text(
                           bannerText,
