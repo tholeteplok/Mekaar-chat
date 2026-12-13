@@ -1,4 +1,4 @@
-import 'dart:ui' show lerpDouble;
+import 'dart:ui' show ImageByteFormat, lerpDouble;
 
 import 'package:flutter/material.dart';
 import 'package:solar_icons/solar_icons.dart';
@@ -30,6 +30,7 @@ class MekaarDetailPullAvatarScaffold extends StatefulWidget {
   final List<Widget>? topBarActions;
   final List<MekaarDetailActionItem> actionItems;
   final List<Widget> bodySlivers;
+  final Brightness? avatarBrightnessOverride;
 
   const MekaarDetailPullAvatarScaffold({
     super.key,
@@ -46,6 +47,7 @@ class MekaarDetailPullAvatarScaffold extends StatefulWidget {
     this.avatarOverlayAction,
     this.extraHeaderContent,
     this.topBarActions,
+    this.avatarBrightnessOverride,
   });
 
   @override
@@ -63,6 +65,9 @@ class _MekaarDetailPullAvatarScaffoldState
   double _pullOffset = 0.0;
   double _maxPullInGesture = 0.0;
   bool _isExpanded = false;
+  Brightness? _detectedAvatarBrightness;
+  ImageStream? _avatarImageStream;
+  ImageStreamListener? _avatarImageListener;
 
   @override
   void initState() {
@@ -72,14 +77,89 @@ class _MekaarDetailPullAvatarScaffoldState
       vsync: this,
       duration: const Duration(milliseconds: 220),
     );
+    _resolveAvatarBrightness();
+  }
+
+  @override
+  void didUpdateWidget(covariant MekaarDetailPullAvatarScaffold oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl ||
+        oldWidget.avatarBrightnessOverride != widget.avatarBrightnessOverride) {
+      _resolveAvatarBrightness();
+    }
   }
 
   @override
   void dispose() {
+    _detachAvatarStream();
     _scrollController.dispose();
     _expandController.dispose();
     super.dispose();
   }
+
+  void _detachAvatarStream() {
+    if (_avatarImageStream != null && _avatarImageListener != null) {
+      _avatarImageStream!.removeListener(_avatarImageListener!);
+    }
+    _avatarImageStream = null;
+    _avatarImageListener = null;
+  }
+
+  void _resolveAvatarBrightness() {
+    _detachAvatarStream();
+    if (widget.avatarBrightnessOverride != null) return;
+    final url = widget.imageUrl;
+    if (url == null || url.isEmpty) {
+      if (_detectedAvatarBrightness != null) {
+        setState(() => _detectedAvatarBrightness = null);
+      }
+      return;
+    }
+    final stream = NetworkImage(url).resolve(ImageConfiguration.empty);
+    _avatarImageStream = stream;
+    _avatarImageListener = ImageStreamListener(
+      (imageInfo, _) async {
+        try {
+          final byteData = await imageInfo.image.toByteData(
+            format: ImageByteFormat.rawRgba,
+          );
+          if (byteData == null || !mounted) return;
+          final bytes = byteData.buffer.asUint8List();
+          final pixelCount = bytes.length ~/ 4;
+          if (pixelCount == 0) return;
+          final step = (pixelCount ~/ 64).clamp(1, pixelCount);
+          var sumLum = 0.0;
+          var samples = 0;
+          for (var p = 0; p < pixelCount; p += step) {
+            final idx = p * 4;
+            final a = bytes[idx + 3] / 255.0;
+            if (a < 0.1) continue;
+            final r = bytes[idx] / 255.0;
+            final g = bytes[idx + 1] / 255.0;
+            final b = bytes[idx + 2] / 255.0;
+            sumLum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            samples++;
+          }
+          if (samples == 0 || !mounted) return;
+          final next = (sumLum / samples) > 0.52
+              ? Brightness.light
+              : Brightness.dark;
+          if (_detectedAvatarBrightness != next) {
+            setState(() => _detectedAvatarBrightness = next);
+          }
+        } catch (_) {
+          // Abaikan kegagalan sampling piksel; pertahankan default gelap aman.
+        }
+      },
+      onError: (_, _) {},
+    );
+    stream.addListener(_avatarImageListener!);
+  }
+
+  Brightness get _effectiveAvatarBrightness =>
+      widget.avatarBrightnessOverride ??
+      _detectedAvatarBrightness ??
+      Brightness.dark;
 
   double get _effectiveProgress {
     if (_isExpanded) return _expandController.value;
@@ -247,9 +327,20 @@ class _MekaarDetailPullAvatarScaffoldState
     required double progress,
     required bool isExpandedVisual,
   }) {
-    final frostedSurface = MekaarColors.frostedSurfaceOf(context);
-    final frostedBorder = MekaarColors.frostedBorderOf(context);
-    final inkColor = MekaarColors.textPrimaryOf(context);
+    final isLightAvatar = _effectiveAvatarBrightness == Brightness.light;
+    final frostedSurface = isExpandedVisual
+        ? (isLightAvatar
+              ? MekaarColors.frostedSurfaceLight
+              : MekaarColors.frostedSurfaceDark)
+        : MekaarColors.frostedSurfaceOf(context);
+    final frostedBorder = isExpandedVisual
+        ? (isLightAvatar
+              ? MekaarColors.frostedBorderLight
+              : MekaarColors.frostedBorderDark)
+        : MekaarColors.frostedBorderOf(context);
+    final inkColor = isExpandedVisual
+        ? (isLightAvatar ? MekaarColors.nearBlackInk : Colors.white)
+        : MekaarColors.textPrimaryOf(context);
     final titleOpacity = (1.0 - progress * 2.2).clamp(0.0, 1.0);
 
     Widget wrapAdaptiveControl(Widget child) {
@@ -371,49 +462,63 @@ class _MekaarDetailPullAvatarScaffoldState
               left: 0,
               right: 0,
               bottom: 0,
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(20, 44, 20, 16),
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.transparent,
-                      Colors.black.withValues(alpha: 0.78),
-                    ],
-                  ),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      widget.displayName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: MekaarTypography.headingMD.copyWith(
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
+              child: Builder(
+                builder: (context) {
+                  final isLightAvatar =
+                      _effectiveAvatarBrightness == Brightness.light;
+                  final scrimEnd = isLightAvatar
+                      ? Colors.white.withValues(alpha: 0.90)
+                      : MekaarColors.frostedBaseDark.withValues(alpha: 0.84);
+                  final titleInk = isLightAvatar
+                      ? MekaarColors.nearBlackInk
+                      : Colors.white;
+                  final subtitleInk = isLightAvatar
+                      ? MekaarColors.textPrimaryLight
+                      : Colors.white.withValues(alpha: 0.90);
+
+                  return Container(
+                    key: const ValueKey('detail_pull_avatar_scrim'),
+                    padding: const EdgeInsets.fromLTRB(20, 44, 20, 16),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [Colors.transparent, scrimEnd],
                       ),
                     ),
-                    if (widget.subtitle != null &&
-                        widget.subtitle!.isNotEmpty) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        widget.subtitle!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: MekaarTypography.bodySM.copyWith(
-                          color: Colors.white.withValues(alpha: 0.90),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          widget.displayName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: MekaarTypography.headingMD.copyWith(
+                            color: titleInk,
+                            fontWeight: FontWeight.bold,
+                          ),
                         ),
-                      ),
-                    ],
-                    if (widget.badge != null) ...[
-                      const SizedBox(height: 6),
-                      widget.badge!,
-                    ],
-                  ],
-                ),
+                        if (widget.subtitle != null &&
+                            widget.subtitle!.isNotEmpty) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            widget.subtitle!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: MekaarTypography.bodySM.copyWith(
+                              color: subtitleInk,
+                            ),
+                          ),
+                        ],
+                        if (widget.badge != null) ...[
+                          const SizedBox(height: 6),
+                          widget.badge!,
+                        ],
+                      ],
+                    ),
+                  );
+                },
               ),
             ),
         ],
