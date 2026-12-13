@@ -139,7 +139,7 @@ class ChatBottomArea extends ConsumerWidget {
         key: composerKey,
         chatId: chatId,
         isOtherTyping: isOtherTyping,
-        e2eeStatus: isGroup ? null : e2eeStatus,
+        e2eeStatus: e2eeStatus,
         onRetryE2ee: () => ref
             .read(e2eeRoomStatusProvider(chatId).notifier)
             .retry(isGroup: isGroup),

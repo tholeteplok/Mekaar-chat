@@ -2193,6 +2193,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               status: widget.e2eeStatus!,
               onRetry: widget.onRetryE2ee,
               onRestore: widget.onRestoreE2ee,
+              autoDismissDelay: Duration.zero,
             ),
           // ──── Indikator Lawan Bicara Mengetik (Floating Docked di atas Composer) ────
           AnimatedSwitcher(
