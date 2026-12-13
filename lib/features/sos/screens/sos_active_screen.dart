@@ -300,59 +300,66 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
     required Color statusColor,
     VoidCallback? onTap,
   }) {
-    final chip = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: MekaarColors.stealthSurface,
-        borderRadius: BorderRadius.circular(MekaarRadius.md),
-        border: Border.all(color: MekaarColors.stealthCardBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Row(
-            children: [
-              iconWidget ?? Icon(icon, color: iconColor, size: 20),
-              const Spacer(),
-              Container(
-                width: 8,
-                height: 8,
-                decoration: BoxDecoration(
-                  color: statusColor,
-                  shape: BoxShape.circle,
-                  boxShadow: [
-                    BoxShadow(
-                      color: statusColor.withValues(alpha: 0.5),
-                      blurRadius: 4,
+    final chip = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: MekaarColors.stealthSurface,
+          borderRadius: BorderRadius.circular(MekaarRadius.md),
+          border: Border.all(color: MekaarColors.stealthCardBorder),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            iconWidget ?? Icon(icon, color: iconColor, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    label,
+                    style: MekaarTypography.labelMD.copyWith(
+                      color: MekaarColors.stealthText,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 12,
+                      letterSpacing: 0.4,
                     ),
-                  ],
-                ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  Text(
+                    sublabel,
+                    style: MekaarTypography.caption.copyWith(
+                      color: MekaarColors.stealthTextMuted,
+                      fontSize: 11,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
               ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            label,
-            style: MekaarTypography.labelMD.copyWith(
-              color: MekaarColors.stealthText,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.5,
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-          const SizedBox(height: 2),
-          Text(
-            sublabel,
-            style: MekaarTypography.caption.copyWith(
-              color: MekaarColors.stealthTextMuted,
-              fontSize: 11,
+            const SizedBox(width: 6),
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: statusColor,
+                shape: BoxShape.circle,
+                boxShadow: [
+                  BoxShadow(
+                    color: statusColor.withValues(alpha: 0.5),
+                    blurRadius: 4,
+                  ),
+                ],
+              ),
             ),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+          ],
+        ),
       ),
     );
 
@@ -481,13 +488,13 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 6),
                         TweenAnimationBuilder<double>(
                           tween: Tween(begin: 1, end: 1.15),
                           duration: const Duration(seconds: 1),
                           builder: (context, value, child) => Container(
-                            width: 130 * value,
-                            height: 130 * value,
+                            width: 84 * value,
+                            height: 84 * value,
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
                               color: const Color(0xFF1E0A0A).withValues(
@@ -496,8 +503,8 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
                             ),
                             child: Center(
                               child: Container(
-                                width: 90,
-                                height: 90,
+                                width: 62,
+                                height: 62,
                                 decoration: const BoxDecoration(
                                   shape: BoxShape.circle,
                                   color: Color(0xFF1E0A0A),
@@ -507,25 +514,25 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
                                       ? SolarIconsBold.cloudUpload
                                       : SolarIconsBold.danger,
                                   color: MekaarColors.stealthDanger,
-                                  size: 44,
+                                  size: 32,
                                 ),
                               ),
                             ),
                           ),
                         ),
-                        const SizedBox(height: 20),
+                        const SizedBox(height: 10),
                         Text(
                           title,
                           textAlign: TextAlign.center,
                           style: MekaarTypography.monoLG.copyWith(
-                            fontSize: 22,
+                            fontSize: 20,
                             fontWeight: FontWeight.w800,
                             color: Colors.white,
-                            letterSpacing: 1.2,
+                            letterSpacing: 1.0,
                           ),
                         ),
                         if (isActive) ...[
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 16,
@@ -593,8 +600,8 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 20),
-                        // ── Cockpit Telemetry HUD: Grid 2x2 ──
+                        const SizedBox(height: 12),
+                        // ── Cockpit Telemetry HUD: Grid 2x2 ringkas (<=2 baris) ──
                         Row(
                           children: [
                             Expanded(
@@ -804,7 +811,7 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
                             statusColor: MekaarColors.stealthWarning,
                           ),
                         ],
-                        const SizedBox(height: 24),
+                        const SizedBox(height: 14),
                         if (isActive) ...[
                           // Tombol Kirim Pesan Senyap ke Guardian (Eksklusif Template Terverifikasi)
                           SizedBox(

@@ -1936,51 +1936,6 @@ class _CallScreenState extends ConsumerState<CallScreen>
                   ),
                 ),
               ),
-              Positioned(
-                top: 75,
-                left: 20,
-                child: ExcludeSemantics(
-                  excluding: !controlsVisible,
-                  child: IgnorePointer(
-                    ignoring: !controlsVisible,
-                    child: AnimatedOpacity(
-                      opacity: controlsVisible ? 1.0 : 0.0,
-                      duration: context.motion(MekaarMotion.fast),
-                      child: SafeArea(
-                        child: Semantics(
-                          label: 'Ganti kamera',
-                          button: true,
-                          excludeSemantics: true,
-                          onTap: _switchCamera,
-                          child: Tooltip(
-                            message: 'Ganti kamera',
-                            excludeFromSemantics: true,
-                            child: Material(
-                              color: Colors.black.withValues(alpha: 0.38),
-                              shape: const CircleBorder(),
-                              clipBehavior: Clip.antiAlias,
-                              child: InkWell(
-                                onTap: _switchCamera,
-                                child: const SizedBox(
-                                  width: 48,
-                                  height: 48,
-                                  child: Center(
-                                    child: Icon(
-                                      MekaarIcons.cameraRotate,
-                                      color: Colors.white,
-                                      size: 22,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
             ],
             Positioned(
               bottom: 40,
@@ -1994,7 +1949,42 @@ class _CallScreenState extends ConsumerState<CallScreen>
                   opacity: controlsVisible ? 1.0 : 0.0,
                   duration: context.motion(MekaarMotion.fast),
                   child: SafeArea(
-                    child: Container(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isVideoCall && _isVideoOn) ...[
+                          Semantics(
+                            label: 'Ganti kamera',
+                            button: true,
+                            excludeSemantics: true,
+                            onTap: _switchCamera,
+                            child: Tooltip(
+                              message: 'Ganti kamera',
+                              excludeFromSemantics: true,
+                              child: Material(
+                                color: Colors.black.withValues(alpha: 0.45),
+                                shape: const CircleBorder(),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  onTap: _switchCamera,
+                                  child: const SizedBox(
+                                    width: 48,
+                                    height: 48,
+                                    child: Center(
+                                      child: Icon(
+                                        MekaarIcons.cameraRotate,
+                                        color: Colors.white,
+                                        size: 22,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                        Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
                         vertical: 14,
@@ -2082,6 +2072,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
                           ),
                         ],
                       ),
+                    ),
+                      ],
                     ),
                   ),
                 ),
