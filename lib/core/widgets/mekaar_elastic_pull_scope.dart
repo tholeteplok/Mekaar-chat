@@ -45,6 +45,7 @@ class _MekaarElasticPullScopeState extends State<MekaarElasticPullScope> {
   double _dragDistance = 0.0;
   bool _isUserDragging = false;
   bool _isPullRebound = false;
+  bool _wasAtTop = true;
   bool _hasTriggeredHaptic1 = false;
   bool _hasTriggeredHaptic2 = false;
   bool _isRefreshing = false;
@@ -139,19 +140,29 @@ class _MekaarElasticPullScopeState extends State<MekaarElasticPullScope> {
         _isUserDragging = true;
         _isPullRebound = false;
         _dragDistance = 0.0;
+        _wasAtTop = notification.metrics.pixels <= 0.5;
       }
     }
 
-    // 2. Deteksi tarikan overscroll ke bawah saat di puncak (pixels < 0 pada Bouncing)
+    // 2. Ukur jarak jari mentah (dragDetails.delta.dy) saat scrollable di puncak
+    //    sehingga rasa tarikan identik di BouncingScrollPhysics (ListView /
+    //    SingleChildScrollView) maupun ClampingScrollPhysics.
     if (notification is ScrollUpdateNotification) {
-      if (notification.dragDetails != null) {
+      final drag = notification.dragDetails;
+      if (drag != null) {
         _isUserDragging = true;
         _isPullRebound = false;
         final pixels = notification.metrics.pixels;
-        if (pixels < 0) {
-          _dragDistance = -pixels;
-          _updateProgress(_dragDistance);
+        final dy = drag.delta.dy;
+        if (pixels <= 0.5) {
+          if (_wasAtTop) {
+            _dragDistance = (_dragDistance + dy).clamp(0.0, double.infinity);
+            _updateProgress(_dragDistance);
+          } else {
+            _wasAtTop = true;
+          }
         } else {
+          _wasAtTop = false;
           if (_dragDistance > 0) {
             _dragDistance = 0.0;
             _updateProgress(0.0);
@@ -175,11 +186,14 @@ class _MekaarElasticPullScopeState extends State<MekaarElasticPullScope> {
         }
       }
     } else if (notification is OverscrollNotification) {
-      if (notification.dragDetails != null) {
+      final drag = notification.dragDetails;
+      if (drag != null) {
         _isUserDragging = true;
         _isPullRebound = false;
-        if (notification.overscroll < 0) {
-          _dragDistance += -notification.overscroll;
+        if (notification.overscroll < 0 || _dragDistance > 0) {
+          _wasAtTop = true;
+          _dragDistance =
+              (_dragDistance + drag.delta.dy).clamp(0.0, double.infinity);
           _updateProgress(_dragDistance);
         }
       }
