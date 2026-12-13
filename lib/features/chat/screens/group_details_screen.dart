@@ -17,7 +17,7 @@ import '../../../core/widgets/bubbles/full_screen_image_viewer.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
-import '../../../core/widgets/mekaar_glass_blur_container.dart';
+import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
 import '../../../core/widgets/mekaar_sliding_segment_bar.dart';
@@ -870,70 +870,39 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     }
   }
 
-  Widget _buildActionHubItem({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    Color? iconColor,
-    bool isActive = false,
-  }) {
-    final isDark = MekaarColors.isDarkContext(context);
-    final glassBg = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.white.withValues(alpha: 0.65);
-    final glassBorder = Border.all(
-      color: isDark
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.07),
-      width: 1.0,
-    );
-
-    return Expanded(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MekaarGlassBlurContainer(
-            isFloating: true,
-            blurSigma: 0,
-            height: 52,
-            borderRadius: BorderRadius.circular(MekaarRadius.lg),
-            padding: EdgeInsets.zero,
-            border: glassBorder,
-            customColor: isActive
-                ? MekaarColors.accentOf(context).withValues(alpha: 0.20)
-                : glassBg,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(MekaarRadius.lg),
-              onTap: onTap,
-              child: Center(
-                child: Icon(
-                  icon,
-                  size: 22,
-                  color: iconColor ??
-                      (isActive
-                          ? MekaarColors.accentOf(context)
-                          : MekaarColors.textPrimaryOf(context)),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: MekaarTypography.labelSM.copyWith(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: isActive
-                  ? MekaarColors.accentOf(context)
-                  : MekaarColors.textSecondaryOf(context),
-            ),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+  List<MekaarDetailActionItem> _buildGroupActionItems(BuildContext context) {
+    return [
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.magnifier,
+        label: 'Cari',
+        onTap: () => Navigator.pop(context, 'search'),
       ),
-    );
+      MekaarDetailActionItem(
+        icon: _isMuted ? SolarIconsBold.bellOff : SolarIconsOutline.bell,
+        label: _isMuted ? 'Dibisukan' : 'Bisukan',
+        isActive: _isMuted,
+        activeColor: MekaarColors.accentTextOf(context),
+        onTap: () => _toggleMute(!_isMuted),
+      ),
+      if (_canInviteMembers)
+        MekaarDetailActionItem(
+          icon: SolarIconsOutline.userPlus,
+          label: 'Tambah',
+          onTap: _openAddMembers,
+        ),
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.shieldKeyhole,
+        label: 'Privasi',
+        onTap: () {
+          ChatRoomPrivacySheet.show(
+            context,
+            roomId: widget.roomId,
+            isGroup: true,
+            onSettingsChanged: _loadDetails,
+          );
+        },
+      ),
+    ];
   }
 
   @override
@@ -1106,69 +1075,36 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                 ),
                 const SizedBox(height: 20),
 
-                // ──── 2. Quick Action Hub (Cari, Mute, Tambah, Privasi) ────
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Row(
-                    children: [
-                      _buildActionHubItem(
-                        icon: SolarIconsOutline.magnifier,
-                        label: 'Cari',
-                        onTap: () => Navigator.pop(context, 'search'),
-                      ),
-                      const SizedBox(width: 10),
-                      _buildActionHubItem(
-                        icon: _isMuted
-                            ? SolarIconsBold.bellOff
-                            : SolarIconsOutline.bell,
-                        label: _isMuted ? 'Dibisukan' : 'Bisukan',
-                        isActive: _isMuted,
-                        onTap: () => _toggleMute(!_isMuted),
-                      ),
-                      if (_canInviteMembers) ...[
-                        const SizedBox(width: 10),
-                        _buildActionHubItem(
-                          icon: SolarIconsOutline.userPlus,
-                          label: 'Tambah',
-                          onTap: _openAddMembers,
-                        ),
-                      ],
-                      const SizedBox(width: 10),
-                      _buildActionHubItem(
-                        icon: SolarIconsOutline.shieldKeyhole,
-                        label: 'Privasi',
-                        onTap: () {
-                          ChatRoomPrivacySheet.show(
-                            context,
-                            roomId: widget.roomId,
-                            isGroup: true,
-                            onSettingsChanged: _loadDetails,
-                          );
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-
-                // ──── 3. Bilah Navigasi Segmen Tab ────
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: MekaarSlidingSegmentBar(
-                    tabs: [
-                      'Anggota (${_participants.length})',
-                      'Media & Berkas',
-                      'Pengaturan',
-                    ],
-                    selectedIndex: _selectedTabIndex.clamp(0, 2),
-                    onTabSelected: (idx) {
-                      HapticService.trigger(MekaarHapticIntent.selection);
-                      setState(() => _selectedTabIndex = idx);
-                    },
-                  ),
-                ),
-                const SizedBox(height: 20),
+                // ──── 2. Quick Action Hub Lengket (Frosted Glass) ────
                         ],
+                      ),
+                    ),
+                  ),
+                  SliverPersistentHeader(
+                    pinned: true,
+                    delegate: MekaarDetailStickyActionDelegate(
+                      extent: MekaarDetailStickyActionBar.preferredExtentFor(
+                        context,
+                      ),
+                      items: _buildGroupActionItems(context),
+                    ),
+                  ),
+
+                  // ──── 3. Bilah Navigasi Segmen Tab ────
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
+                    sliver: SliverToBoxAdapter(
+                      child: MekaarSlidingSegmentBar(
+                        tabs: [
+                          'Anggota (${_participants.length})',
+                          'Media & Berkas',
+                          'Pengaturan',
+                        ],
+                        selectedIndex: _selectedTabIndex.clamp(0, 2),
+                        onTabSelected: (idx) {
+                          HapticService.trigger(MekaarHapticIntent.selection);
+                          setState(() => _selectedTabIndex = idx);
+                        },
                       ),
                     ),
                   ),

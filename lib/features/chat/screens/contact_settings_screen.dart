@@ -12,7 +12,7 @@ import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../settings/widgets/settings_tiles.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
-import '../../../core/widgets/mekaar_glass_blur_container.dart';
+import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
 import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/routes/app_routes.dart';
@@ -407,71 +407,88 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     }
   }
 
-  Widget _buildActionHubItem({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    Color? iconColor,
-    bool isActive = false,
-  }) {
-    final isDark = MekaarColors.isDarkContext(context);
-    final glassBg = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.white.withValues(alpha: 0.65);
-    final glassBorder = Border.all(
-      color: isDark
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.07),
-      width: 1.0,
-    );
+  List<MekaarDetailActionItem> _buildContactActionItems(
+    BuildContext context,
+    WidgetRef ref,
+  ) {
+    final isDecoy = ref.watch(authProvider).isDecoyActive;
+    final contacts = ref.watch(userContactsProvider).valueOrNull ?? const [];
+    final isContact = contacts.any((c) => c.contactUserId == widget.otherUserId);
 
-    return Expanded(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MekaarGlassBlurContainer(
-            isFloating: true,
-            blurSigma: 0,
-            height: 52,
-            borderRadius: BorderRadius.circular(MekaarRadius.lg),
-            padding: EdgeInsets.zero,
-            border: glassBorder,
-            customColor: isActive
-                ? MekaarColors.guardianTeal.withValues(alpha: 0.20)
-                : glassBg,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(MekaarRadius.lg),
-              onTap: onTap,
-              child: Center(
-                child: Icon(
-                  icon,
-                  size: 22,
-                  color:
-                      iconColor ??
-                      (isActive
-                          ? MekaarColors.guardianTeal
-                          : MekaarColors.textPrimaryOf(context)),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: MekaarTypography.labelSM.copyWith(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: isActive
-                  ? MekaarColors.guardianTeal
-                  : MekaarColors.textSecondaryOf(context),
-            ),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+    final hiddenRooms = ref.watch(hiddenRoomIdsProvider);
+    final hiddenUsers = ref.watch(hiddenContactUserIdsProvider);
+    final isHidden = hiddenUsers.contains(widget.otherUserId) ||
+        hiddenRooms.contains(_effectiveRoomId);
+
+    return [
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.chatRoundDots,
+        label: 'Obrolan',
+        onTap: _handleChatTap,
       ),
-    );
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.phone,
+        label: 'Panggilan',
+        onTap: () => _initiateCall('voice'),
+      ),
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.videocamera,
+        label: 'Video',
+        onTap: () => _initiateCall('video'),
+      ),
+      if (!isContact || !isDecoy)
+        if (isContact)
+          MekaarDetailActionItem(
+            icon: isHidden ? SolarIconsOutline.eye : SolarIconsOutline.eyeClosed,
+            label: isHidden ? 'Tampilkan' : 'Sembunyikan',
+            isActive: isHidden,
+            activeColor: MekaarColors.safeTextOf(context),
+            onTap: () {
+              if (widget.otherUserId.isNotEmpty) {
+                PrivateVaultDialogs.toggleContactHiddenWithAuth(
+                  context,
+                  ref,
+                  contactUserId: widget.otherUserId,
+                  contactName: widget.chatName,
+                  roomId: _effectiveRoomId,
+                );
+              } else {
+                PrivateVaultDialogs.toggleRoomHiddenWithAuth(
+                  context,
+                  ref,
+                  roomId: _effectiveRoomId,
+                  chatName: widget.chatName,
+                );
+              }
+            },
+          )
+        else
+          MekaarDetailActionItem(
+            icon: SolarIconsOutline.userPlus,
+            label: 'Tambah',
+            onTap: () async {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              try {
+                await ref
+                    .read(userContactsProvider.notifier)
+                    .addContact(widget.otherUserId);
+                if (context.mounted) {
+                  MekaarSnackbar.success(
+                    context,
+                    '${widget.chatName} berhasil ditambahkan ke kontak.',
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  MekaarSnackbar.error(
+                    context,
+                    'Gagal menambahkan kontak: ${ErrorResolver.resolve(e)}',
+                  );
+                }
+              }
+            },
+          ),
+    ];
   }
 
   @override
@@ -491,13 +508,14 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
               message: 'Mengambil detail profil kontak Anda...',
               semanticLabel: 'Memuat info kontak',
             )
-          : ListView(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              children: [
-                // ──── 1. Header Profil (Avatar, Nama, Username, Status Online) ────
-                Center(
-                  child: Column(
-                    children: [
+          : CustomScrollView(
+              slivers: [
+                SliverPadding(
+                  padding: const EdgeInsets.only(top: 16, bottom: 12),
+                  sliver: SliverToBoxAdapter(
+                    child: Center(
+                      child: Column(
+                        children: [
                       Avatar(
                         initial: widget.chatAvatar.isNotEmpty
                             ? widget.chatAvatar
@@ -601,112 +619,25 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                     ],
                   ),
                 ),
-                const SizedBox(height: 24),
-
-                // ──── 2. Quick Action Hub (4 Tombol Frosted Glass) ────
-                Consumer(
-                  builder: (context, ref, _) {
-                    final isDecoy = ref.watch(authProvider).isDecoyActive;
-                    final contacts =
-                        ref.watch(userContactsProvider).valueOrNull ?? const [];
-                    final isContact =
-                        contacts.any((c) => c.contactUserId == widget.otherUserId);
-
-                    final hiddenRooms = ref.watch(hiddenRoomIdsProvider);
-                    final hiddenUsers =
-                        ref.watch(hiddenContactUserIdsProvider);
-                    final isHidden =
-                        hiddenUsers.contains(widget.otherUserId) ||
-                        hiddenRooms.contains(_effectiveRoomId);
-
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
-                      child: Row(
-                        children: [
-                          _buildActionHubItem(
-                            icon: SolarIconsOutline.chatRoundDots,
-                            label: 'Obrolan',
-                            onTap: _handleChatTap,
-                          ),
-                          const SizedBox(width: 12),
-                          _buildActionHubItem(
-                            icon: SolarIconsOutline.phone,
-                            label: 'Panggilan',
-                            onTap: () => _initiateCall('voice'),
-                          ),
-                          const SizedBox(width: 12),
-                          _buildActionHubItem(
-                            icon: SolarIconsOutline.videocamera,
-                            label: 'Video',
-                            onTap: () => _initiateCall('video'),
-                          ),
-                          if (!isContact || !isDecoy) ...[
-                            const SizedBox(width: 12),
-                            if (isContact)
-                              _buildActionHubItem(
-                                icon: isHidden
-                                    ? SolarIconsOutline.eye
-                                    : SolarIconsOutline.eyeClosed,
-                                label: isHidden ? 'Tampilkan' : 'Sembunyikan',
-                                isActive: isHidden,
-                                onTap: () {
-                                  if (widget.otherUserId.isNotEmpty) {
-                                    PrivateVaultDialogs
-                                        .toggleContactHiddenWithAuth(
-                                      context,
-                                      ref,
-                                      contactUserId: widget.otherUserId,
-                                      contactName: widget.chatName,
-                                      roomId: _effectiveRoomId,
-                                    );
-                                  } else {
-                                    PrivateVaultDialogs
-                                        .toggleRoomHiddenWithAuth(
-                                      context,
-                                      ref,
-                                      roomId: _effectiveRoomId,
-                                      chatName: widget.chatName,
-                                    );
-                                  }
-                                },
-                              )
-                            else
-                              _buildActionHubItem(
-                                icon: SolarIconsOutline.userPlus,
-                                label: 'Tambah',
-                                onTap: () async {
-                                  HapticService.trigger(
-                                    MekaarHapticIntent.selection,
-                                  );
-                                  try {
-                                    await ref
-                                        .read(userContactsProvider.notifier)
-                                        .addContact(widget.otherUserId);
-                                    if (context.mounted) {
-                                      MekaarSnackbar.success(
-                                        context,
-                                        '${widget.chatName} berhasil ditambahkan ke kontak.',
-                                      );
-                                    }
-                                  } catch (e) {
-                                    if (context.mounted) {
-                                      MekaarSnackbar.error(
-                                        context,
-                                        'Gagal menambahkan kontak: ${ErrorResolver.resolve(e)}',
-                                      );
-                                    }
-                                  }
-                                },
-                              ),
-                          ],
-                        ],
-                      ),
-                    );
-                  },
+                  ),
                 ),
-                const SizedBox(height: 24),
 
-                // ──── 3. Bio / Catatan Kontak (Borderless) ────
+                // ──── 2. Quick Action Hub Lengket (Frosted Glass) ────
+                SliverPersistentHeader(
+                  pinned: true,
+                  delegate: MekaarDetailStickyActionDelegate(
+                    extent: MekaarDetailStickyActionBar.preferredExtentFor(context),
+                    items: _buildContactActionItems(context, ref),
+                  ),
+                ),
+
+                // ──── 3. Bio / Catatan Kontak & Pengaturan ────
+                SliverPadding(
+                  padding: const EdgeInsets.only(top: 16, bottom: 20),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                   child: Column(
@@ -1254,7 +1185,10 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
     );
