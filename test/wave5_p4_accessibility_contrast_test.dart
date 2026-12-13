@@ -1182,8 +1182,7 @@ void main() {
             theme: isDark ? MekaarTheme.darkTheme() : MekaarTheme.lightTheme(),
             home: Builder(
               builder: (context) {
-                final navTint = (isDark ? MekaarColors.cardDark : Colors.white)
-                    .withValues(alpha: 0.96);
+                final navTint = MekaarColors.frostedSurfaceOf(context);
                 final activeInk = MekaarColors.navActiveInkOf(context);
                 final inactiveInk = MekaarColors.navInactiveInkOf(context);
 
@@ -1351,21 +1350,24 @@ void main() {
           expect(find.byType(E2eeSecurityChip), findsOneWidget);
 
           final chipContext = tester.element(find.byType(E2eeSecurityChip));
-          final containerBg = isDark ? MekaarColors.cardDark : Colors.white;
-          final chipInk = switch (status) {
-            E2eeRoomStatus.preparing || E2eeRoomStatus.negotiating =>
-              MekaarColors.accentTextOf(chipContext),
-            E2eeRoomStatus.peerMissingKey || E2eeRoomStatus.groupServerEncrypted =>
-              MekaarColors.warnTextOf(chipContext),
-            E2eeRoomStatus.needsRestore => MekaarColors.errorTextOf(chipContext),
-            E2eeRoomStatus.ready || E2eeRoomStatus.groupE2eeReady =>
-              MekaarColors.safeTextOf(chipContext),
-          };
+          final chipSurface = MekaarColors.frostedSurfaceOf(chipContext);
+          final chipTextInk = MekaarColors.textPrimaryOf(chipContext);
 
-          expect(
-            MekaarColors.contrastRatio(chipInk, containerBg),
-            greaterThanOrEqualTo(4.5),
-            reason: 'Status $status (${isDark ? 'dark' : 'light'}) vs chip surface gagal 4.5:1',
+          for (final backdrop in [Colors.black, Colors.white]) {
+            final compositedChipBg = MekaarColors.compositeOver(
+              chipSurface,
+              backdrop,
+            );
+            expect(
+              MekaarColors.contrastRatio(chipTextInk, compositedChipBg),
+              greaterThanOrEqualTo(4.5),
+              reason:
+                  'Status $status (${isDark ? 'dark' : 'light'}) vs frosted chip over $backdrop gagal 4.5:1',
+            );
+          }
+          final containerBg = MekaarColors.compositeOver(
+            chipSurface,
+            isDark ? Colors.white : Colors.black,
           );
 
           final liveRegionFinder = find.byWidgetPredicate(

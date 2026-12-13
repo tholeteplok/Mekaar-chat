@@ -87,9 +87,19 @@ class MekaarColors {
   static const Color safeTealInk = Color(0xFF0C6B60);
   static const Color warnAmber = AppColors.warnAmber;
   static const Color warnAmberInk = Color(0xFF92400E);
-  static const Color navActiveLightInk = Color(0xFF0B57D0);
+  static const Color navActiveLightInk = Color(0xFF0842A0);
   static const Color navInactiveLightInk = Color(0xFF334155);
   static const Color navInactiveDarkInk = Color(0xFFCBD5E1);
+
+  // ── Frosted Glass Tokens (Terpusat P1) ──
+  static const double frostedSurfaceAlpha = 0.80;
+  static const double frostedBlurSigma = 10.0;
+  static const Color frostedBaseLight = Color(0xFFFFFFFF);
+  static const Color frostedBaseDark = Color(0xFF0B1220);
+  static const Color frostedSurfaceLight = Color(0xCCFFFFFF);
+  static const Color frostedSurfaceDark = Color(0xCC0B1220);
+  static const Color frostedBorderLight = Color(0x1F000000);
+  static const Color frostedBorderDark = Color(0x29FFFFFF);
 
   // ── Surfaces & Text Tokens ──
   static const Color textPrimaryLight = AppColors.darkBlue;
@@ -127,9 +137,9 @@ class MekaarColors {
   static const Color border = Color(0xFFDCE7F5);
 
   // ── Permukaan komposer chat & mockup preview-nya ──
-  /// Frosted bar komposer di chat_screen (alpha penuh, bukan token tema).
-  static const Color composerOverlayLight = Color(0xF6FFFFFF);
-  static const Color composerOverlayDark = Color(0xF2181D2E);
+  /// Frosted bar komposer & search bar di chat_screen (memakai token frosted terpusat).
+  static const Color composerOverlayLight = frostedSurfaceLight;
+  static const Color composerOverlayDark = frostedSurfaceDark;
 
   /// Pil input "Ketik pesan…" pada preview pengaturan tema chat.
   static const Color composerPillLight = Color(0xFFE8F4FC);
@@ -248,6 +258,14 @@ class MekaarColors {
 
   static Color navInactiveInkOf(BuildContext c) =>
       isDarkContext(c) ? navInactiveDarkInk : navInactiveLightInk;
+
+  static Color frostedSurfaceOf(BuildContext c) =>
+      isDarkContext(c) ? frostedSurfaceDark : frostedSurfaceLight;
+
+  static Color frostedBorderOf(BuildContext c) =>
+      isDarkContext(c) ? frostedBorderDark : frostedBorderLight;
+
+  static Color frostedSecondaryInkOf(BuildContext c) => navInactiveInkOf(c);
 
   /// Warna teks destruktif di atas permukaan gelap yang memenuhi kontras WCAG AA (>= 4.5:1).
   static const Color errorDarkInk = Color(0xFFFF8A8A);

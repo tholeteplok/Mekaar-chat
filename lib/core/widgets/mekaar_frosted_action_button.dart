@@ -29,15 +29,10 @@ class MekaarFrostedActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = MekaarColors.isDarkContext(context);
 
-    final bgColor = (isDark ? MekaarColors.cardDark : Colors.white).withValues(
-      alpha: isDark ? 0.65 : 0.55,
-    );
-
-    final borderColor = isDark
-        ? Colors.white.withValues(alpha: 0.12)
-        : Colors.black.withValues(alpha: 0.08);
+    final bgColor = MekaarColors.frostedSurfaceOf(context);
+    final borderColor = MekaarColors.frostedBorderOf(context);
 
     final buttonWidget = Container(
       width: size,
@@ -56,7 +51,10 @@ class MekaarFrostedActionButton extends StatelessWidget {
       ),
       child: ClipOval(
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+          filter: ImageFilter.blur(
+            sigmaX: MekaarColors.frostedBlurSigma,
+            sigmaY: MekaarColors.frostedBlurSigma,
+          ),
           child: Container(
             width: size,
             height: size,

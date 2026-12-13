@@ -299,12 +299,8 @@ class ChatAppBar extends ConsumerWidget {
     }
 
     final isDark = MekaarColors.isDarkContext(context);
-    final frostedBg = isDark
-        ? MekaarColors.composerOverlayDark
-        : MekaarColors.composerOverlayLight;
-    final frostedBorder = isDark
-        ? Colors.white.withValues(alpha: 0.16)
-        : Colors.black.withValues(alpha: 0.10);
+    final frostedBg = MekaarColors.frostedSurfaceOf(context);
+    final frostedBorder = MekaarColors.frostedBorderOf(context);
     final textPrimary = MekaarColors.textPrimaryOf(context);
 
     // ──────────────────────────────────────────

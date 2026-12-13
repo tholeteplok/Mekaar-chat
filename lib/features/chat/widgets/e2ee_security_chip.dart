@@ -9,6 +9,7 @@ import '../../../core/constants/motion.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/widgets/mekaar_glass_blur_container.dart';
 import '../providers/e2ee_room_status_provider.dart';
 
 /// Floating security pill chip placed right above the [ChatComposer]
@@ -169,7 +170,7 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         break;
     }
 
-    final surfaceColor = MekaarColors.surfaceOf(context);
+    final surfaceColor = MekaarColors.frostedSurfaceOf(context);
     final borderColor = accentColor.withValues(alpha: 0.35);
 
     return Semantics(
@@ -187,31 +188,31 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
               horizontal: MekaarSpacing.md,
               vertical: 4,
             ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: chipTapAction,
-                borderRadius: BorderRadius.circular(MekaarRadius.pill),
-                child: AnimatedContainer(
-                  duration: context.motion(MekaarMotion.counter),
-                  curve: Curves.easeInOut,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: surfaceColor,
-                    borderRadius: BorderRadius.circular(MekaarRadius.pill),
-                    border: Border.all(color: borderColor, width: 1.2),
-                    boxShadow: [
-                      BoxShadow(
-                        color: accentColor.withValues(alpha: 0.12),
-                        blurRadius: 10,
-                        offset: const Offset(0, 2),
-                      ),
-                    ],
-                  ),
-                  child: Row(
+            child: MekaarGlassBlurContainer(
+              isFloating: true,
+              borderRadius: BorderRadius.circular(MekaarRadius.pill),
+              customColor: surfaceColor,
+              border: Border.all(color: borderColor, width: 1.2),
+              boxShadow: [
+                BoxShadow(
+                  color: accentColor.withValues(alpha: 0.12),
+                  blurRadius: 10,
+                  offset: const Offset(0, 2),
+                ),
+              ],
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: chipTapAction,
+                  borderRadius: BorderRadius.circular(MekaarRadius.pill),
+                  child: AnimatedContainer(
+                    duration: context.motion(MekaarMotion.counter),
+                    curve: Curves.easeInOut,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 6,
+                    ),
+                    child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       if (showSpinner) ...[
@@ -250,7 +251,8 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
                           child: actionWidget,
                         ),
                       ],
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
