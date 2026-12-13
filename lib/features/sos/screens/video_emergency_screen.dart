@@ -12,6 +12,7 @@ import '../../../core/constants/webrtc_config.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../../data/repositories/screen_protection_repository.dart';
 import '../../../data/services/sos_streaming_service.dart';
 import '../../../data/services/supabase_service.dart';
 import '../../../data/services/turn_credentials_service.dart';
@@ -35,6 +36,7 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
   int _recordingSeconds = 0;
   SosStreamState _streamState = SosStreamState.idle;
   SOSNotifier? _sosNotifier;
+  ScreenProtectionController? _screenProtectionController;
 
   // Durasi maksimal rekaman sebelum otomatis berhenti (menit). 0 = tanpa batas.
   int _autoStopMinutes = 0;
@@ -44,11 +46,11 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
   void initState() {
     super.initState();
     _sosNotifier = ref.read(sosProvider.notifier);
+    _screenProtectionController = ref.read(screenProtectionControllerProvider);
 
     Future.microtask(() {
-      ref
-          .read(screenProtectionControllerProvider)
-          .enterMandatorySurface('sos_video');
+      if (!mounted) return;
+      _screenProtectionController?.enterMandatorySurface('sos_video');
     });
     _initVideo();
     _startTimer();
@@ -125,7 +127,10 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
 
   void _startTimer() {
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!_isScreenLocked) {
+      if (!mounted) return;
+      if (_isScreenLocked) {
+        _recordingSeconds++;
+      } else {
         setState(() => _recordingSeconds++);
       }
       if (_autoStopMinutes > 0 && _recordingSeconds >= _autoStopMinutes * 60) {
@@ -227,9 +232,7 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
     _streamingService?.cleanUp();
     _localRenderer.dispose();
     unawaited(_sosNotifier?.resumeAudioBroadcastAfterVideo());
-    ref
-        .read(screenProtectionControllerProvider)
-        .leaveMandatorySurface('sos_video');
+    _screenProtectionController?.leaveMandatorySurface('sos_video');
     super.dispose();
   }
 
@@ -259,67 +262,6 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
           else
             const Center(
               child: CircularProgressIndicator(color: Colors.white),
-            ),
-
-          // Inactivity prompt
-          if (sosState.needsInactivityAck)
-            Positioned(
-              top: 100,
-              left: 20,
-              right: 20,
-              child: Material(
-                color: Colors.transparent,
-                child: Container(
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.black87,
-                    borderRadius: BorderRadius.circular(MekaarRadius.md),
-                    border: Border.all(color: MekaarColors.warnAmber, width: 1.5),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Row(
-                        children: [
-                          Icon(SolarIconsBold.shieldWarning,
-                              color: MekaarColors.warnAmber, size: 24),
-                          SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Apakah Anda Aman?',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 16,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      const Text(
-                        'Perangkat Anda terdeteksi tidak bergerak. Sentuh layar atau tekan tombol di bawah jika Anda masih memerlukan rekaman ini.',
-                        style: TextStyle(color: Colors.white70, fontSize: 13),
-                      ),
-                      const SizedBox(height: 12),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton(
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: MekaarColors.warnAmber,
-                            foregroundColor: MekaarColors.textOnYellow,
-                          ),
-                          onPressed: _dismissInactivityPrompt,
-                          child: const Text(
-                            'Saya Masih Butuh Rekaman Ini',
-                            style: TextStyle(fontWeight: FontWeight.bold),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
             ),
 
           // Screen Lock Overlay
@@ -367,6 +309,69 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
               ),
             ),
 
+          // Inactivity prompt (berada di atas overlay Kunci & di area bawah agar terjangkau satu tangan)
+          if (sosState.needsInactivityAck)
+            Positioned(
+              bottom: MediaQuery.of(context).padding.bottom + 24,
+              left: 20,
+              right: 20,
+              child: Material(
+                color: Colors.transparent,
+                child: Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.black87,
+                    borderRadius: BorderRadius.circular(MekaarRadius.md),
+                    border: Border.all(color: MekaarColors.warnAmber, width: 1.5),
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Row(
+                        children: [
+                          Icon(SolarIconsBold.shieldWarning,
+                              color: MekaarColors.warnAmber, size: 24),
+                          SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              'Apakah Anda Aman?',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 16,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Tekan tombol di bawah untuk melanjutkan siaran.',
+                        style: TextStyle(color: Colors.white70, fontSize: 13),
+                      ),
+                      const SizedBox(height: 12),
+                      SizedBox(
+                        width: double.infinity,
+                        height: 56,
+                        child: ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: MekaarColors.warnAmber,
+                            foregroundColor: MekaarColors.textOnYellow,
+                            minimumSize: const Size(double.infinity, 56),
+                          ),
+                          onPressed: _dismissInactivityPrompt,
+                          child: const Text(
+                            'Saya Masih Butuh Rekaman Ini',
+                            style: TextStyle(fontWeight: FontWeight.bold),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
           // Non-locked Controls Overlay
           if (!_isScreenLocked) ...[
             // Top Bar: Timer, Stream Status, REC Indicator
@@ -379,61 +384,93 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      // Timer
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black54,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          _formatDuration(_recordingSeconds),
-                          style: MekaarTypography.monoMD.copyWith(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
+                      // Timer + akses atur timer berhenti otomatis (dipindah keluar dari bar bawah)
+                      Semantics(
+                        button: true,
+                        excludeSemantics: true,
+                        label: 'Atur timer berhenti otomatis',
+                        onTap: _showAutoStopSheet,
+                        child: Material(
+                          color: Colors.transparent,
+                          child: InkWell(
+                            onTap: _showAutoStopSheet,
+                            borderRadius: BorderRadius.circular(20),
+                            child: Container(
+                              constraints: const BoxConstraints(minHeight: 48),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                borderRadius: BorderRadius.circular(20),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    SolarIconsOutline.stopwatch,
+                                    color: Colors.white70,
+                                    size: 14,
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Text(
+                                    _formatDuration(_recordingSeconds),
+                                    style: MekaarTypography.monoMD.copyWith(
+                                      color: Colors.white,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ),
                       // Stream Status Dot
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black45,
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              MekaarIcons.circle,
-                              color: _streamState == SosStreamState.streaming
-                                  ? MekaarColors.safeTeal
-                                  : (_streamState == SosStreamState.waitingForViewer
-                                      ? MekaarColors.warnAmber
-                                      : MekaarColors.cyan),
-                              size: 8,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              _streamState == SosStreamState.streaming
-                                  ? 'Siaran Langsung ke Guardian'
-                                  : (_streamState == SosStreamState.waitingForViewer
-                                      ? 'Menunggu Guardian…'
-                                      : 'Kamera & Mic Aktif'),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
+                      Flexible(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black45,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                MekaarIcons.circle,
+                                color: _streamState == SosStreamState.streaming
+                                    ? MekaarColors.safeTeal
+                                    : (_streamState == SosStreamState.waitingForViewer
+                                        ? MekaarColors.warnAmber
+                                        : MekaarColors.cyan),
+                                size: 8,
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  _streamState == SosStreamState.streaming
+                                      ? 'Siaran Langsung ke Guardian'
+                                      : (_streamState == SosStreamState.waitingForViewer
+                                          ? 'Menunggu Guardian…'
+                                          : 'Kamera & Mic Aktif'),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                       // REC Indicator
@@ -473,7 +510,7 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
                 ],
               ),
             ),
-            // Bottom Action buttons
+            // Bottom Action buttons (Timer dikeluarkan agar jarak Kunci <-> Stop >= 96dp @360dp)
             Positioned(
               bottom: MediaQuery.of(context).padding.bottom + 24,
               left: 0,
@@ -485,11 +522,6 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
                     icon: SolarIconsOutline.refresh,
                     label: 'Kamera',
                     onTap: _switchCamera,
-                  ),
-                  _buildControlBtn(
-                    icon: SolarIconsOutline.stopwatch,
-                    label: 'Timer',
-                    onTap: _showAutoStopSheet,
                   ),
                   _buildControlBtn(
                     icon: SolarIconsOutline.lock,

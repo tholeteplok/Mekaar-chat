@@ -324,76 +324,109 @@ class _ChatLocationPickerSheetState
             // ── Aksi 1: Kirim Lokasi Terpilih (Statis) ──
             if (widget.onSendLocation != null)
               CustomCard(
-                onTap: _isSubmitting ? null : _sendSelected,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: MekaarSpacing.lg,
-                  vertical: MekaarSpacing.md,
-                ),
-                child: Row(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Container(
-                      width: 42,
-                      height: 42,
-                      decoration: BoxDecoration(
-                        color: AppColors.blue.withValues(alpha: 0.14),
-                        shape: BoxShape.circle,
+                    InkWell(
+                      onTap: _isSubmitting ? null : _sendSelected,
+                      borderRadius: const BorderRadius.vertical(
+                        top: Radius.circular(MekaarRadius.lg),
                       ),
-                      child: const Icon(
-                        SolarIconsBold.mapPoint,
-                        color: AppColors.blue,
-                        size: 20,
-                      ),
-                    ),
-                    const SizedBox(width: MekaarSpacing.md),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Kirim Lokasi Ini',
-                            style: MekaarTypography.labelLG.copyWith(
-                              color: MekaarColors.textPrimaryOf(context),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            addressSubtitle,
-                            style: MekaarTypography.subtitle.copyWith(
-                              color: MekaarColors.textSecondaryOf(context),
-                            ),
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 4),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton(
-                              style: TextButton.styleFrom(
-                                padding: EdgeInsets.zero,
-                                minimumSize: Size.zero,
-                                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                                foregroundColor: MekaarColors.accentOf(context),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: MekaarSpacing.lg,
+                          vertical: MekaarSpacing.md,
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 42,
+                              height: 42,
+                              decoration: BoxDecoration(
+                                color: AppColors.blue.withValues(alpha: 0.14),
+                                shape: BoxShape.circle,
                               ),
-                              onPressed: _isResolvingAddress
-                                  ? null
-                                  : _resolveAddressManually,
-                              child: Text(
-                                _isResolvingAddress
-                                    ? 'Mencari nama area...'
-                                    : 'Lihat Nama Area',
-                                style: MekaarTypography.labelSM.copyWith(
-                                  color: MekaarColors.accentOf(context),
-                                ),
+                              child: const Icon(
+                                SolarIconsBold.mapPoint,
+                                color: AppColors.blue,
+                                size: 20,
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(width: MekaarSpacing.md),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Kirim Lokasi Ini',
+                                    style: MekaarTypography.labelLG.copyWith(
+                                      color: MekaarColors.textPrimaryOf(context),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    addressSubtitle,
+                                    style: MekaarTypography.subtitle.copyWith(
+                                      color: MekaarColors.textSecondaryOf(
+                                        context,
+                                      ),
+                                    ),
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              SolarIconsOutline.altArrowRight,
+                              size: 18,
+                              color: MekaarColors.textMutedOf(context),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                    Icon(
-                      SolarIconsOutline.altArrowRight,
-                      size: 18,
-                      color: MekaarColors.textMutedOf(context),
+                    Divider(
+                      height: 1,
+                      thickness: 1,
+                      color: MekaarColors.cardBorderOf(context),
+                    ),
+                    SizedBox(
+                      width: double.infinity,
+                      child: TextButton(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: MekaarSpacing.lg,
+                            vertical: 12,
+                          ),
+                          minimumSize: const Size(double.infinity, 48),
+                          foregroundColor: MekaarColors.accentOf(context),
+                        ),
+                        onPressed: _isResolvingAddress
+                            ? null
+                            : _resolveAddressManually,
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              SolarIconsOutline.map,
+                              size: 16,
+                              color: MekaarColors.accentOf(context),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              _isResolvingAddress
+                                  ? 'Mencari nama area...'
+                                  : 'Lihat Nama Area',
+                              style: MekaarTypography.labelSM.copyWith(
+                                color: MekaarColors.accentOf(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),

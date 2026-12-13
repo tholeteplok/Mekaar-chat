@@ -7,6 +7,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/mekaar_banner.dart';
+import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -372,58 +373,19 @@ class _DecoyPinScreenState extends ConsumerState<DecoyPinScreen> {
           }),
         ),
         const Spacer(),
-        _buildKeypad(context),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 24),
+          child: MekaarPinKeypad(
+            onKeyTap: _onKey,
+            disabled: _isSetting,
+            buttonHeight: 66,
+            bottomLeftLabel: _isEditing ? 'Batal' : null,
+            bottomLeftSemanticLabel: _isEditing ? 'Batal' : null,
+            onBottomLeftTap: _isEditing ? () => _onKey('Batal') : null,
+          ),
+        ),
         const SizedBox(height: 24),
       ],
-    );
-  }
-
-  Widget _buildKeypad(BuildContext context) {
-    final keys = [
-      ['1', '2', '3'],
-      ['4', '5', '6'],
-      ['7', '8', '9'],
-      [_isEditing ? 'Batal' : '', '0', '⌫'],
-    ];
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 36),
-      child: Column(
-        children: keys.map((row) {
-          return Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-              children: row.map((key) {
-                if (key.isEmpty) {
-                  return const SizedBox(width: 72, height: 72);
-                }
-                return InkWell(
-                  onTap: _isSetting ? null : () => _onKey(key),
-                  borderRadius: BorderRadius.circular(36),
-                  child: Container(
-                    width: 72,
-                    height: 72,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: MekaarColors.surfaceOf(context),
-                    ),
-                    child: key == '⌫'
-                        ? const Icon(SolarIconsOutline.backspace)
-                        : Text(
-                            key,
-                            style: MekaarTypography.headingMD.copyWith(
-                              fontSize: key == 'Batal' ? 14 : 22,
-                            ),
-                          ),
-                  ),
-                );
-              }).toList(),
-            ),
-          );
-        }).toList(),
-      ),
     );
   }
 }

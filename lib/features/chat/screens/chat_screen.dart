@@ -16,7 +16,6 @@ import '../../../core/services/haptic_service.dart';
 import '../../../core/services/mekaar_clipboard_service.dart';
 import '../../../core/utils/chat_text_formatter.dart';
 import '../../../core/utils/error_resolver.dart';
-import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -1003,6 +1002,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     if (mounted) {
       setState(() => _changedGroupMemberKeys = changed);
+    }
+  }
+
+  Future<void> _confirmAndDismissKeyChangedBanner({
+    required bool isDanger,
+    required Future<void> Function() onConfirmed,
+  }) async {
+    final confirmed = await MekaarDialog.showConfirmation<bool>(
+      context: context,
+      title: 'Tutup peringatan kunci?',
+      message:
+          'Perubahan kunci kontak ini akan ditandai sudah diperiksa, tanpa verifikasi sidik jari.',
+      isDestructive: isDanger,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Tandai Sudah Diperiksa'),
+        ),
+      ],
+    );
+    if (confirmed == true) {
+      await onConfirmed();
     }
   }
 
@@ -2767,51 +2792,52 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       });
                     }
 
-                    keyChangedBanner = Semantics(
-                      button: true,
-                      excludeSemantics: true,
-                      label: 'Periksa perubahan kunci keamanan $_effectiveChatName',
+                    keyChangedBanner = MekaarBanner(
+                      key: const ValueKey('e2ee_key_changed_banner'),
+                      color: bannerColor,
+                      icon: isDanger
+                          ? SolarIconsBold.shieldWarning
+                          : SolarIconsOutline.shieldWarning,
+                      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                       onTap: openContactKeyInfo,
-                      child: MekaarFocusable(
-                        borderRadius: BorderRadius.circular(14),
-                        onActivate: openContactKeyInfo,
-                        child: GestureDetector(
-                          key: const ValueKey('e2ee_key_changed_banner'),
-                          onTap: openContactKeyInfo,
-                          child: MekaarBanner(
-                            color: bannerColor,
-                            icon: isDanger
-                                ? SolarIconsBold.shieldWarning
-                                : SolarIconsOutline.shieldWarning,
-                            margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            content: Text(
-                              onlyEdChanged
-                                  ? 'Kunci identitas grup $_effectiveChatName berubah. Ketuk untuk memeriksa sidik jari.'
-                                  : (isDanger
-                                        ? 'Kunci keamanan terverifikasi $_effectiveChatName telah berubah. Ketuk untuk memverifikasi ulang.'
-                                        : 'Kunci keamanan $_effectiveChatName berubah. Ketuk untuk memeriksa sidik jari.'),
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: MekaarColors.textPrimaryOf(context),
-                              ),
-                            ),
-                            action: IconButton(
-                              icon: Icon(
-                                SolarIconsOutline.closeCircle,
-                                size: 18,
-                                color: MekaarColors.textMutedOf(context),
-                              ),
-                              tooltip: 'Tutup peringatan',
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              onPressed: _dismissKeyChangedBanner,
-                            ),
+                      content: Semantics(
+                        button: true,
+                        excludeSemantics: true,
+                        onTap: openContactKeyInfo,
+                        label:
+                            'Periksa perubahan kunci keamanan $_effectiveChatName',
+                        child: Text(
+                          onlyEdChanged
+                              ? 'Kunci identitas grup $_effectiveChatName berubah. Ketuk untuk memeriksa sidik jari.'
+                              : (isDanger
+                                    ? 'Kunci keamanan terverifikasi $_effectiveChatName telah berubah. Ketuk untuk memverifikasi ulang.'
+                                    : 'Kunci keamanan $_effectiveChatName berubah. Ketuk untuk memeriksa sidik jari.'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: MekaarColors.textPrimaryOf(context),
                           ),
+                        ),
+                      ),
+                      action: IconButton(
+                        icon: Icon(
+                          SolarIconsOutline.closeCircle,
+                          size: 20,
+                          color: MekaarColors.textMutedOf(context),
+                        ),
+                        tooltip: 'Tutup peringatan',
+                        padding: const EdgeInsets.all(12),
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => _confirmAndDismissKeyChangedBanner(
+                          isDanger: isDanger,
+                          onConfirmed: _dismissKeyChangedBanner,
                         ),
                       ),
                     );
@@ -2843,47 +2869,47 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       });
                     }
 
-                    keyChangedBanner = Semantics(
-                      button: true,
-                      excludeSemantics: true,
-                      label: bannerText,
+                    keyChangedBanner = MekaarBanner(
+                      key: const ValueKey('group_e2ee_key_changed_banner'),
+                      color: bannerColor,
+                      icon: hasVerifiedChange
+                          ? SolarIconsBold.shieldWarning
+                          : SolarIconsOutline.shieldWarning,
+                      margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
                       onTap: openGroupKeyInfo,
-                      child: MekaarFocusable(
-                        borderRadius: BorderRadius.circular(14),
-                        onActivate: openGroupKeyInfo,
-                        child: GestureDetector(
-                          key: const ValueKey('group_e2ee_key_changed_banner'),
-                          onTap: openGroupKeyInfo,
-                          child: MekaarBanner(
-                            color: bannerColor,
-                            icon: hasVerifiedChange
-                                ? SolarIconsBold.shieldWarning
-                                : SolarIconsOutline.shieldWarning,
-                            margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 8,
-                            ),
-                            content: Text(
-                              bannerText,
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: MekaarColors.textPrimaryOf(context),
-                              ),
-                            ),
-                            action: IconButton(
-                              icon: Icon(
-                                SolarIconsOutline.closeCircle,
-                                size: 18,
-                                color: MekaarColors.textMutedOf(context),
-                              ),
-                              tooltip: 'Tutup peringatan',
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                              onPressed: _dismissGroupKeyChangedBanner,
-                            ),
+                      content: Semantics(
+                        button: true,
+                        excludeSemantics: true,
+                        onTap: openGroupKeyInfo,
+                        label: bannerText,
+                        child: Text(
+                          bannerText,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: MekaarColors.textPrimaryOf(context),
                           ),
+                        ),
+                      ),
+                      action: IconButton(
+                        icon: Icon(
+                          SolarIconsOutline.closeCircle,
+                          size: 20,
+                          color: MekaarColors.textMutedOf(context),
+                        ),
+                        tooltip: 'Tutup peringatan',
+                        padding: const EdgeInsets.all(12),
+                        constraints: const BoxConstraints(
+                          minWidth: 48,
+                          minHeight: 48,
+                        ),
+                        onPressed: () => _confirmAndDismissKeyChangedBanner(
+                          isDanger: hasVerifiedChange,
+                          onConfirmed: _dismissGroupKeyChangedBanner,
                         ),
                       ),
                     );

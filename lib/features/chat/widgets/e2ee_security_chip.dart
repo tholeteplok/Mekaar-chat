@@ -50,8 +50,7 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         widget.autoDismissDelay != oldWidget.autoDismissDelay) {
       if (widget.autoDismissDelay == null ||
           (widget.status != E2eeRoomStatus.ready &&
-              widget.status != E2eeRoomStatus.groupE2eeReady &&
-              widget.status != E2eeRoomStatus.groupServerEncrypted)) {
+              widget.status != E2eeRoomStatus.groupE2eeReady)) {
         _dismissTimer?.cancel();
         _dismissed = false;
       }
@@ -67,9 +66,12 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
       return;
     }
     if (widget.status == E2eeRoomStatus.ready ||
-        widget.status == E2eeRoomStatus.groupE2eeReady ||
-        widget.status == E2eeRoomStatus.groupServerEncrypted) {
+        widget.status == E2eeRoomStatus.groupE2eeReady) {
       _dismissTimer?.cancel();
+      if (delay == Duration.zero) {
+        _dismissed = true;
+        return;
+      }
       _dismissTimer = Timer(delay, () {
         if (mounted) {
           setState(() => _dismissed = true);
@@ -86,10 +88,6 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
 
   @override
   Widget build(BuildContext context) {
-    if (_dismissed) {
-      return const SizedBox.shrink();
-    }
-
     final IconData iconData;
     final Color accentColor;
     final String message;
@@ -175,13 +173,15 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
     final borderColor = accentColor.withValues(alpha: 0.35);
 
     return Semantics(
-      liveRegion: true,
-      container: true,
-      label: message,
+      liveRegion: !_dismissed,
+      container: !_dismissed,
+      label: _dismissed ? null : message,
       child: AnimatedSize(
         duration: context.motion(MekaarMotion.normal),
         curve: Curves.easeInOut,
-        child: Center(
+        child: _dismissed
+            ? const SizedBox.shrink()
+            : Center(
           child: Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: MekaarSpacing.md,

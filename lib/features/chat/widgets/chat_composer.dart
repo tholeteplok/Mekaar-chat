@@ -2193,6 +2193,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               status: widget.e2eeStatus!,
               onRetry: widget.onRetryE2ee,
               onRestore: widget.onRestoreE2ee,
+              autoDismissDelay: Duration.zero,
             ),
           // ──── Indikator Lawan Bicara Mengetik (Floating Docked di atas Composer) ────
           AnimatedSwitcher(
@@ -2397,7 +2398,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                     Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        if (!_hasText && !_isEditMode && !_isVoiceSessionActive)
+                        if (!_hasText && !_isEditMode && !_isVoiceSessionActive) ...[
                           Semantics(
                             button: true,
                             excludeSemantics: true,
@@ -2406,66 +2407,73 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                 : 'Beralih ke mikrofon',
                             onTap: _toggleQuickActionMode,
                             child: MekaarFocusable(
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: BorderRadius.circular(14),
                               onActivate: _toggleQuickActionMode,
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTap: _toggleQuickActionMode,
-                                child: Container(
-                                  margin: const EdgeInsets.only(bottom: 4),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 5,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color:
-                                        (Theme.of(context).brightness ==
-                                            Brightness.dark)
-                                        ? Colors.black.withValues(alpha: 0.5)
-                                        : Colors.white.withValues(alpha: 0.85),
-                                    borderRadius: BorderRadius.circular(10),
-                                    border: Border.all(
-                                      color: primaryAccent.withValues(
-                                        alpha: 0.35,
+                                child: SizedBox(
+                                  width: 48,
+                                  height: 48,
+                                  child: Center(
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 3,
                                       ),
-                                      width: 0.8,
-                                    ),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Colors.black.withValues(
-                                          alpha:
-                                              (Theme.of(context).brightness ==
-                                                  Brightness.dark)
-                                              ? 0.3
-                                              : 0.08,
+                                      decoration: BoxDecoration(
+                                        color:
+                                            (Theme.of(context).brightness ==
+                                                Brightness.dark)
+                                            ? Colors.black.withValues(alpha: 0.5)
+                                            : Colors.white.withValues(alpha: 0.85),
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: primaryAccent.withValues(
+                                            alpha: 0.35,
+                                          ),
+                                          width: 0.8,
                                         ),
-                                        blurRadius: 4,
-                                        offset: const Offset(0, 1),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha:
+                                                  (Theme.of(context).brightness ==
+                                                      Brightness.dark)
+                                                  ? 0.3
+                                                  : 0.08,
+                                            ),
+                                            blurRadius: 4,
+                                            offset: const Offset(0, 1),
+                                          ),
+                                        ],
                                       ),
-                                    ],
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        _quickActionMode == QuickActionMode.mic
-                                            ? SolarIconsOutline.camera
-                                            : SolarIconsOutline.microphone,
-                                        size: 11,
-                                        color: primaryAccent,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            _quickActionMode == QuickActionMode.mic
+                                                ? SolarIconsOutline.camera
+                                                : SolarIconsOutline.microphone,
+                                            size: 12,
+                                            color: primaryAccent,
+                                          ),
+                                          const SizedBox(width: 2),
+                                          Icon(
+                                            SolarIconsOutline.altArrowUp,
+                                            size: 10,
+                                            color: primaryAccent,
+                                          ),
+                                        ],
                                       ),
-                                      const SizedBox(width: 1),
-                                      Icon(
-                                        SolarIconsOutline.altArrowUp,
-                                        size: 9,
-                                        color: primaryAccent,
-                                      ),
-                                    ],
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
+                          const SizedBox(height: 8),
+                        ],
                         Semantics(
                           button: true,
                           excludeSemantics: true,

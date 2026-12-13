@@ -6,9 +6,9 @@ import '../constants/motion.dart';
 import '../constants/typography.dart';
 import '../routes/app_routes.dart';
 import '../services/haptic_service.dart';
-import 'animations.dart';
 import 'mekaar_bottom_sheet.dart';
 import 'mekaar_pin_dots_indicator.dart';
+import 'mekaar_pin_keypad.dart';
 import '../../data/services/database_key_service.dart';
 import '../../data/services/local_vault_database.dart';
 import '../../features/auth/providers/auth_provider.dart';
@@ -366,63 +366,13 @@ class _MekaarPinVerificationSheetState
             const SizedBox(height: 24),
 
           // Keypad numerik
-          _buildKeypad(),
+          MekaarPinKeypad(
+            onKeyTap: _handleKey,
+            disabled: _isVerifying,
+            buttonHeight: 62,
+          ),
         ],
       ),
-    );
-  }
-
-  Widget _buildKeypad() {
-    final rows = [
-      ['1', '2', '3'],
-      ['4', '5', '6'],
-      ['7', '8', '9'],
-      ['', '0', '⌫'],
-    ];
-
-    return Column(
-      children: rows.map((row) {
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: row.map((key) {
-            if (key.isEmpty) {
-              return const SizedBox(width: 72, height: 64);
-            }
-            return Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-              child: PressableScale(
-                scale: 0.92,
-                haptic: false,
-                onTap: _isVerifying ? null : () => _handleKey(key),
-                child: Container(
-                  width: 56,
-                  height: 56,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: key == '⌫'
-                        ? Colors.transparent
-                        : MekaarColors.surface2Of(context),
-                  ),
-                  alignment: Alignment.center,
-                  child: key == '⌫'
-                      ? Icon(
-                          SolarIconsOutline.backspace,
-                          color: MekaarColors.textPrimaryOf(context),
-                          size: 24,
-                        )
-                      : Text(
-                          key,
-                          style: MekaarTypography.headingLG.copyWith(
-                            color: MekaarColors.textPrimaryOf(context),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                ),
-              ),
-            );
-          }).toList(),
-        );
-      }).toList(),
     );
   }
 }

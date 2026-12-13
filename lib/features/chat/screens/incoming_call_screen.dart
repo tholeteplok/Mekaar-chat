@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -590,15 +591,15 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                             ],
                           ),
                           const SizedBox(height: 8),
-                          const Text(
-                            'Geser ke atas untuk merespons',
+                          Text(
+                            'Geser ke atas untuk terima atau tolak',
                             textAlign: TextAlign.center,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
                               fontSize: 12,
-                              color: Colors.white38,
-                              letterSpacing: 0.5,
+                              color: Colors.white.withValues(alpha: 0.85),
+                              letterSpacing: 0.4,
                             ),
                           ),
                         ],
@@ -656,6 +657,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                             _SlideUpCallButton(
                               label: 'Tolak',
                               icon: SolarIconsBold.phone,
+                              iconRotationRadians: 135 * math.pi / 180,
                               color: MekaarColors.sosRed,
                               onTrigger: _declineCall,
                               disabled: _isResponding,
@@ -689,6 +691,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
 class _SlideUpCallButton extends StatefulWidget {
   final String label;
   final IconData icon;
+  final double iconRotationRadians;
   final Color color;
   final Color? iconColor;
   final VoidCallback onTrigger;
@@ -697,6 +700,7 @@ class _SlideUpCallButton extends StatefulWidget {
   const _SlideUpCallButton({
     required this.label,
     required this.icon,
+    this.iconRotationRadians = 0.0,
     required this.color,
     this.iconColor,
     required this.onTrigger,
@@ -830,10 +834,13 @@ class _SlideUpCallButtonState extends State<_SlideUpCallButton>
                     ),
                   ],
                 ),
-                child: Icon(
-                  widget.icon,
-                  color: widget.iconColor ?? Colors.white,
-                  size: 34,
+                child: Transform.rotate(
+                  angle: widget.iconRotationRadians,
+                  child: Icon(
+                    widget.icon,
+                    color: widget.iconColor ?? Colors.white,
+                    size: 34,
+                  ),
                 ),
               ),
             ),

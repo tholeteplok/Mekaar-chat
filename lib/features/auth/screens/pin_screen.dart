@@ -8,9 +8,9 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
-import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_pin_dots_indicator.dart';
+import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_privacy_consent_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -528,18 +528,16 @@ class _PinScreenState extends ConsumerState<PinScreen> {
 
               // ── Section Keypad (Ergonomic Circular Buttons 74px) ──
               if (!isLocked) ...[
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _buildKeypadRow(['1', '2', '3']),
-                    _buildKeypadRow(['4', '5', '6']),
-                    _buildKeypadRow(['7', '8', '9']),
-                    _buildKeypadRow([
-                      _isSetupMode ? '' : 'Lupa',
-                      '0',
-                      '⌫',
-                    ]),
-                  ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: MekaarPinKeypad(
+                    onKeyTap: _handleKeyPress,
+                    disabled: _isValidating,
+                    buttonHeight: 68,
+                    bottomLeftLabel: _isSetupMode ? null : 'Lupa\nPIN?',
+                    bottomLeftSemanticLabel: 'Lupa PIN?',
+                    onBottomLeftTap: _isSetupMode ? null : _showForgotPinDialog,
+                  ),
                 ),
               ] else ...[
                 const SizedBox(height: 280),
@@ -612,109 +610,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       ),
     ),
   ),
-      ),
-    );
-  }
-
-  Widget _buildKeypadRow(List<String> keys) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 5),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: keys.map((key) => _buildKeypadButton(key)).toList(),
-      ),
-    );
-  }
-
-  Widget _buildKeypadButton(String key) {
-    final textPrimary = MekaarColors.textPrimaryOf(context);
-    final textSecondary = MekaarColors.textSecondaryOf(context);
-    final surface2 = MekaarColors.surface2Of(context);
-    final cardBorder = MekaarColors.cardBorderOf(context);
-
-    if (key.isEmpty) {
-      return const SizedBox(width: 74, height: 74);
-    }
-
-    final isButtonDisabled = _isValidating;
-
-    if (key == 'Lupa') {
-      return SizedBox(
-        width: 74,
-        height: 74,
-        child: Center(
-          child: PressableScale(
-            scale: 0.92,
-            onTap: isButtonDisabled ? null : _showForgotPinDialog,
-            child: SizedBox(
-              width: 70,
-              height: 70,
-              child: Center(
-                child: Text(
-                  'Lupa\nPIN?',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    color: isButtonDisabled
-                        ? textSecondary.withValues(alpha: 0.4)
-                        : textSecondary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    height: 1.2,
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    }
-
-    final isBackspace = key == '⌫';
-
-    return Semantics(
-      button: true,
-      label: isBackspace ? 'Hapus digit terakhir' : 'Angka $key',
-      onTap: isButtonDisabled ? null : () => _handleKeyPress(key),
-      child: ExcludeSemantics(
-        child: PressableScale(
-          scale: 0.92,
-          haptic: false,
-          onTap: isButtonDisabled ? null : () => _handleKeyPress(key),
-          child: Container(
-            width: 74,
-            height: 74,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: isBackspace ? Colors.transparent : surface2,
-              border: Border.all(
-                color: isBackspace
-                    ? Colors.transparent
-                    : cardBorder.withValues(alpha: 0.4),
-                width: 1,
-              ),
-            ),
-            child: Center(
-              child: isBackspace
-                  ? Icon(
-                      SolarIconsOutline.closeSquare,
-                      color: isButtonDisabled
-                          ? textPrimary.withValues(alpha: 0.4)
-                          : textPrimary,
-                      size: 26,
-                    )
-                  : Text(
-                      key,
-                      style: TextStyle(
-                        fontSize: 28,
-                        fontWeight: FontWeight.w400,
-                        color: isButtonDisabled
-                            ? textPrimary.withValues(alpha: 0.4)
-                            : textPrimary,
-                      ),
-                    ),
-            ),
-          ),
-        ),
       ),
     );
   }
