@@ -300,7 +300,7 @@ void main() {
                       onPressed: () {
                         MekaarVideoPlayerScreen.open(
                           ctx,
-                          file: playable!,
+                          file: playable,
                           kind: VideoPlaybackKind.regular,
                           roomId: 'room-1',
                           lifecycleService: lifecycle,
