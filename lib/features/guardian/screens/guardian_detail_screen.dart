@@ -7,9 +7,8 @@ import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
-import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
-import '../../../core/widgets/mekaar_top_bar.dart';
+import '../../../core/widgets/mekaar_detail_pull_avatar_header.dart';
 import '../../../core/widgets/mekaar_badge.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
@@ -635,9 +634,17 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
 
     return MekaarScaffold(
       flat: true,
-      appBar: MekaarTopBar(
+      body: MekaarDetailPullAvatarScaffold(
         title: 'Detail Guardian',
-        actions: [
+        displayName: widget.guardian.name,
+        subtitle: widget.guardian.email.isNotEmpty ? widget.guardian.email : null,
+        imageUrl: _avatarUrl,
+        avatarInitial: widget.guardian.name.isNotEmpty
+            ? widget.guardian.name[0]
+            : 'U',
+        isGuardian: widget.guardian.status == 'active',
+        badge: _buildStatusBadge(isPending, isExpired),
+        topBarActions: [
           PopupMenuButton<String>(
             icon: const Icon(SolarIconsOutline.menuDotsCircle),
             tooltip: 'Menu Opsi Guardian',
@@ -703,61 +710,8 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
             ],
           ),
         ],
-      ),
-      body: CustomScrollView(
-        slivers: [
-          // ──── 1. Header Profil (Avatar Besar di Tengah, Nama, Email, Badge) ────
-          SliverPadding(
-            padding: const EdgeInsets.only(top: 16, bottom: 12),
-            sliver: SliverToBoxAdapter(
-              child: Center(
-                child: Column(
-                  children: [
-                    Avatar(
-                      initial: widget.guardian.name.isNotEmpty
-                          ? widget.guardian.name[0]
-                          : 'U',
-                      imageUrl: _avatarUrl,
-                      size: 88,
-                      isGuardian: widget.guardian.status == 'active',
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      widget.guardian.name,
-                      style: MekaarTypography.headingMD.copyWith(
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: -0.2,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                    if (widget.guardian.email.isNotEmpty) ...[
-                      const SizedBox(height: 4),
-                      Text(
-                        widget.guardian.email,
-                        style: MekaarTypography.bodySM.copyWith(
-                          color: MekaarColors.textMutedOf(context),
-                          fontWeight: FontWeight.w500,
-                        ),
-                        textAlign: TextAlign.center,
-                      ),
-                    ],
-                    const SizedBox(height: 8),
-                    _buildStatusBadge(isPending, isExpired),
-                  ],
-                ),
-              ),
-            ),
-          ),
-
-          // ──── 2. Quick Action Hub Lengket (Frosted Glass) ────
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: MekaarDetailStickyActionDelegate(
-              extent: MekaarDetailStickyActionBar.preferredExtentFor(context),
-              items: _buildGuardianActionItems(),
-            ),
-          ),
-
+        actionItems: _buildGuardianActionItems(),
+        bodySlivers: [
           // ──── 2b. Manajemen Masa Aktif Guardian & Pengaturan ────
           SliverPadding(
             padding: const EdgeInsets.only(top: 12, bottom: 32),

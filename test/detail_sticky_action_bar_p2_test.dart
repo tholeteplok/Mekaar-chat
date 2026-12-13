@@ -170,17 +170,21 @@ void main() {
       }
     });
 
-    test('ketiga layar detail memakai MekaarDetailStickyActionDelegate tanpa _buildActionHubItem', () {
+    test('ketiga layar detail memakai bilah aksi lengket terpusat tanpa _buildActionHubItem', () {
       for (final path in [
         'lib/features/chat/screens/contact_settings_screen.dart',
         'lib/features/guardian/screens/guardian_detail_screen.dart',
         'lib/features/chat/screens/group_details_screen.dart',
       ]) {
         final src = File(path).readAsStringSync();
-        expect(src, contains('MekaarDetailStickyActionDelegate'));
-        expect(src, contains('SliverPersistentHeader('));
+        expect(src, contains('MekaarDetailPullAvatarScaffold'));
         expect(src, isNot(contains('_buildActionHubItem')));
       }
+      final scaffoldSrc = File(
+        'lib/core/widgets/mekaar_detail_pull_avatar_header.dart',
+      ).readAsStringSync();
+      expect(scaffoldSrc, contains('MekaarDetailStickyActionDelegate'));
+      expect(scaffoldSrc, contains('SliverPersistentHeader('));
     });
   });
 }

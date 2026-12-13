@@ -18,6 +18,7 @@ import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
+import '../../../core/widgets/mekaar_detail_pull_avatar_header.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
 import '../../../core/widgets/mekaar_sliding_segment_bar.dart';
@@ -927,9 +928,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
 
     return MekaarScaffold(
       flat: true,
-      appBar: const MekaarTopBar(
-        title: 'Info Grup',
-      ),
+      appBar: _isLoading ? const MekaarTopBar(title: 'Info Grup') : null,
       body: _isLoading
           ? const MekaarStateView(
               pose: MikaPose.hi,
@@ -937,159 +936,96 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
               message: 'Mengambil informasi dan anggota grup...',
               semanticLabel: 'Memuat detail grup',
             )
-          : RefreshIndicator(
-              onRefresh: _loadDetails,
-              child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                slivers: [
-                  SliverPadding(
-                    padding: const EdgeInsets.only(top: 16),
-                    sliver: SliverToBoxAdapter(
-                      child: Column(
-                        children: [
-                // ──── 1. Header Profil Grup Interaktif ────
-                Center(
-                  child: Column(
-                    children: [
-                      Stack(
-                        children: [
-                          Avatar(
-                            size: 88,
-                            imageUrl: avatarUrl,
-                            initial: name.isNotEmpty ? name[0] : 'G',
-                            heroTag: 'avatar-room-${widget.roomId}',
+          : MekaarDetailPullAvatarScaffold(
+              title: 'Info Grup',
+              displayName: name,
+              subtitle: 'Grup · ${_participants.length} anggota',
+              imageUrl: avatarUrl,
+              avatarInitial: name.isNotEmpty ? name[0] : 'G',
+              heroTag: 'avatar-room-${widget.roomId}',
+              avatarOverlayAction: _canEditGroupInfo
+                  ? Semantics(
+                      button: true,
+                      excludeSemantics: true,
+                      label: 'Ubah foto grup',
+                      onTap: _pickAndUploadAvatar,
+                      child: MekaarFocusable(
+                        borderRadius: BorderRadius.circular(999),
+                        onActivate: _pickAndUploadAvatar,
+                        child: GestureDetector(
+                          onTap: _pickAndUploadAvatar,
+                          child: Container(
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              color: MekaarColors.accentOf(context),
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: MekaarColors.surfaceOf(context),
+                                width: 2,
+                              ),
+                            ),
+                            child: const Icon(
+                              SolarIconsBold.camera,
+                              size: 16,
+                              color: Colors.white,
+                            ),
                           ),
-                          if (_canEditGroupInfo)
-                            Positioned(
-                              bottom: 0,
-                              right: 0,
-                              child: Semantics(
-                                button: true,
-                                excludeSemantics: true,
-                                label: 'Ubah foto grup',
-                                onTap: _pickAndUploadAvatar,
-                                child: MekaarFocusable(
-                                  borderRadius: BorderRadius.circular(999),
-                                  onActivate: _pickAndUploadAvatar,
-                                  child: GestureDetector(
-                                    onTap: _pickAndUploadAvatar,
-                                    child: Container(
-                                      padding: const EdgeInsets.all(6),
-                                      decoration: BoxDecoration(
-                                        color: MekaarColors.accentOf(context),
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: MekaarColors.surfaceOf(context),
-                                          width: 2,
-                                        ),
-                                      ),
-                                      child: const Icon(
-                                        SolarIconsBold.camera,
-                                        size: 16,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                        ],
+                        ),
                       ),
-                      const SizedBox(height: 12),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 24),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Flexible(
-                              child: Text(
-                                name,
-                                style: MekaarTypography.headingMD.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                  color: MekaarColors.textPrimaryOf(context),
+                    )
+                  : null,
+              extraHeaderContent: (description.isNotEmpty || _canEditGroupInfo)
+                  ? Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Flexible(
+                            child: InkWell(
+                              onTap: _canEditGroupInfo
+                                  ? _editGroupInfoDialog
+                                  : null,
+                              borderRadius: BorderRadius.circular(8),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 6,
                                 ),
-                                textAlign: TextAlign.center,
+                                child: Text(
+                                  description.isNotEmpty
+                                      ? description
+                                      : 'Tambahkan deskripsi atau catatan grup...',
+                                  style: MekaarTypography.bodySM.copyWith(
+                                    color: description.isNotEmpty
+                                        ? MekaarColors.textSecondaryOf(context)
+                                        : MekaarColors.textMutedOf(context),
+                                    fontStyle: description.isNotEmpty
+                                        ? FontStyle.normal
+                                        : FontStyle.italic,
+                                  ),
+                                  textAlign: TextAlign.center,
+                                ),
                               ),
                             ),
-                            if (_canEditGroupInfo) ...[
-                              const SizedBox(width: 6),
-                              InkWell(
-                                onTap: _editGroupInfoDialog,
-                                borderRadius: BorderRadius.circular(12),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(4),
-                                  child: Icon(
-                                    SolarIconsOutline.pen,
-                                    size: 16,
-                                    color: MekaarColors.textSecondaryOf(context),
-                                  ),
-                                ),
+                          ),
+                          if (_canEditGroupInfo) ...[
+                            const SizedBox(width: 4),
+                            IconButton(
+                              tooltip: 'Ubah info grup',
+                              icon: Icon(
+                                SolarIconsOutline.pen,
+                                size: 16,
+                                color: MekaarColors.textSecondaryOf(context),
                               ),
-                            ],
+                              onPressed: _editGroupInfoDialog,
+                            ),
                           ],
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        'Grup · ${_participants.length} anggota',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: MekaarColors.textSecondaryOf(context),
-                        ),
-                      ),
-                      if (description.isNotEmpty || _canEditGroupInfo) ...[
-                        const SizedBox(height: 12),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 24),
-                          child: InkWell(
-                            onTap: _canEditGroupInfo
-                                ? _editGroupInfoDialog
-                                : null,
-                            borderRadius: BorderRadius.circular(8),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 12,
-                                vertical: 6,
-                              ),
-                              child: Text(
-                                description.isNotEmpty
-                                    ? description
-                                    : 'Tambahkan deskripsi atau catatan grup...',
-                                style: MekaarTypography.bodySM.copyWith(
-                                  color: description.isNotEmpty
-                                      ? MekaarColors.textSecondaryOf(context)
-                                      : MekaarColors.textMutedOf(context),
-                                  fontStyle: description.isNotEmpty
-                                      ? FontStyle.normal
-                                      : FontStyle.italic,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 20),
-
-                // ──── 2. Quick Action Hub Lengket (Frosted Glass) ────
                         ],
                       ),
-                    ),
-                  ),
-                  SliverPersistentHeader(
-                    pinned: true,
-                    delegate: MekaarDetailStickyActionDelegate(
-                      extent: MekaarDetailStickyActionBar.preferredExtentFor(
-                        context,
-                      ),
-                      items: _buildGroupActionItems(context),
-                    ),
-                  ),
-
+                    )
+                  : null,
+              actionItems: _buildGroupActionItems(context),
+              bodySlivers: [
                   // ──── 3. Bilah Navigasi Segmen Tab ────
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),
@@ -1119,7 +1055,6 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                   const SliverToBoxAdapter(child: SizedBox(height: 40)),
                 ],
               ),
-            ),
     );
   }
 

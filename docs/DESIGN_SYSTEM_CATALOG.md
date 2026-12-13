@@ -83,6 +83,7 @@ Dilarang keras menggunakan widget bawaan Flutter jika padanan sentralnya sudah t
 | **Komponen Tema Comic v2** | Dekorasi/bingkai komik ad-hoc di fitur | `ComicPanelDecoration`, `ComicPortraitFrame`, `ComicNarrationBox`, `ComicFlashbackQuote`, `ComicStarburstBadge`, `ComicThoughtCloud`, `ComicNameplate` | `import 'package:mekaar_chat/core/widgets/comic_theme_widgets.dart';` |
 | **Permukaan Kaca Buram (Frosted Glass)** | `BackdropFilter` + alpha ad-hoc per komponen | `MekaarGlassBlurContainer(...)` & `MekaarFrostedActionButton(...)` menggunakan token `MekaarColors.frostedSurfaceOf` (`0.80` alpha, `frostedBlurSigma = 10.0`) | `import 'package:mekaar_chat/core/widgets/mekaar_glass_blur_container.dart';`<br>`import 'package:mekaar_chat/core/widgets/mekaar_frosted_action_button.dart';` |
 | **Bilah Aksi Detail Lengket** | Duplikasi `_buildActionHubItem` lokal di layar detail | `MekaarDetailStickyActionBar(...)` & `MekaarDetailStickyActionDelegate(...)` (frosted glass token P1, target `>=48dp`, lengket di bawah header) | `import 'package:mekaar_chat/core/widgets/mekaar_detail_sticky_action_bar.dart';` |
+| **Header Tarik Avatar Detail (1:1)** | Header profil detail statis tanpa tarik 1:1 | `MekaarDetailPullAvatarScaffold(...)` (tarik ke bawah memperbesar avatar 1:1 lebar layar + scrim gelap + tombol kaca adaptif + bilah aksi lengket) | `import 'package:mekaar_chat/core/widgets/mekaar_detail_pull_avatar_header.dart';` |
 
 ---
 

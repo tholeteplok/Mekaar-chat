@@ -13,13 +13,13 @@ import '../../settings/widgets/settings_tiles.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
+import '../../../core/widgets/mekaar_detail_pull_avatar_header.dart';
+import '../../../core/widgets/mekaar_top_bar.dart';
 import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/mika_illustration.dart';
-import '../../../core/widgets/mekaar_top_bar.dart';
-import '../../../core/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
@@ -339,12 +339,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     }
   }
 
-  bool _isCurrentlyOnline(DateTime? otherLastSeen) {
-    if (otherLastSeen == null) return false;
-    final diff = DateTime.now().difference(otherLastSeen.toLocal());
-    return diff.inMinutes < 2;
-  }
-
   Future<void> _toggleMute(bool muted) async {
     final previous = _isMuted;
     setState(() => _isMuted = muted);
@@ -493,14 +487,13 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final isOnline = _isCurrentlyOnline(_lastSeenAt);
     final contacts = ref.watch(userContactsProvider).valueOrNull ?? const [];
     final isContact =
         contacts.any((c) => c.contactUserId == widget.otherUserId);
 
     return MekaarScaffold(
       flat: true,
-      appBar: const MekaarTopBar(title: 'Info Kontak'),
+      appBar: _isLoading ? const MekaarTopBar(title: 'Info Kontak') : null,
       body: _isLoading
           ? const MekaarStateView(
               pose: MikaPose.ask,
@@ -508,129 +501,59 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
               message: 'Mengambil detail profil kontak Anda...',
               semanticLabel: 'Memuat info kontak',
             )
-          : CustomScrollView(
-              slivers: [
-                SliverPadding(
-                  padding: const EdgeInsets.only(top: 16, bottom: 12),
-                  sliver: SliverToBoxAdapter(
-                    child: Center(
-                      child: Column(
-                        children: [
-                      Avatar(
-                        initial: widget.chatAvatar.isNotEmpty
-                            ? widget.chatAvatar
-                            : widget.chatName[0],
-                        imageUrl: _avatarUrl,
-                        size: 88,
-                        isGuardian: widget.isGuardian,
-                        heroTag: widget.otherUserId.isNotEmpty
-                            ? 'avatar-user-${widget.otherUserId}'
-                            : (_effectiveRoomId.isNotEmpty
-                                ? 'avatar-room-$_effectiveRoomId'
-                                : null),
+          : MekaarDetailPullAvatarScaffold(
+              title: 'Info Kontak',
+              displayName: widget.chatName,
+              subtitle: _username != null && _username!.isNotEmpty
+                  ? '@$_username · ${_formatPresenceSubtitle(_lastSeenAt)}'
+                  : _formatPresenceSubtitle(_lastSeenAt),
+              imageUrl: _avatarUrl,
+              avatarInitial: widget.chatAvatar.isNotEmpty
+                  ? widget.chatAvatar
+                  : widget.chatName,
+              isGuardian: widget.isGuardian,
+              heroTag: widget.otherUserId.isNotEmpty
+                  ? 'avatar-user-${widget.otherUserId}'
+                  : (_effectiveRoomId.isNotEmpty
+                      ? 'avatar-room-$_effectiveRoomId'
+                      : null),
+              badge: widget.isGuardian
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
                       ),
-                      const SizedBox(height: 12),
-                      Text(
-                        widget.chatName,
-                        style: MekaarTypography.headingMD.copyWith(
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: -0.2,
+                      decoration: BoxDecoration(
+                        color: MekaarColors.guardianTeal.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: MekaarColors.guardianTeal.withValues(alpha: 0.35),
+                          width: 1,
                         ),
-                        textAlign: TextAlign.center,
                       ),
-                      if (_username != null && _username!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          '@$_username',
-                          style: MekaarTypography.bodySM.copyWith(
-                            color: MekaarColors.textMutedOf(context),
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 6),
-                      // Status Presensi (Patuh Privasi Global)
-                      Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: isOnline
-                                  ? MekaarColors.successTextOf(context)
-                                  : MekaarColors.textMutedOf(context),
-                            ),
+                          Icon(
+                            SolarIconsOutline.shieldUser,
+                            size: 13,
+                            color: MekaarColors.safeTextOf(context),
                           ),
-                          const SizedBox(width: 5),
+                          const SizedBox(width: 4),
                           Text(
-                            _formatPresenceSubtitle(_lastSeenAt),
-                            style: MekaarTypography.subtitle.copyWith(
-                              fontSize: 12,
-                              color: isOnline
-                                  ? MekaarColors.successTextOf(context)
-                                  : MekaarColors.textMutedOf(context),
+                            'Guardian',
+                            style: TextStyle(
+                              color: MekaarColors.safeTextOf(context),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
                             ),
                           ),
                         ],
                       ),
-                      if (widget.isGuardian) ...[
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: MekaarColors.guardianTeal.withValues(
-                              alpha: 0.12,
-                            ),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: MekaarColors.guardianTeal.withValues(
-                                alpha: 0.3,
-                              ),
-                              width: 1,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                SolarIconsOutline.shieldUser,
-                                size: 13,
-                                color: MekaarColors.safeTextOf(context),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Guardian',
-                                style: TextStyle(
-                                  color: MekaarColors.safeTextOf(context),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                  ),
-                ),
-
-                // ──── 2. Quick Action Hub Lengket (Frosted Glass) ────
-                SliverPersistentHeader(
-                  pinned: true,
-                  delegate: MekaarDetailStickyActionDelegate(
-                    extent: MekaarDetailStickyActionBar.preferredExtentFor(context),
-                    items: _buildContactActionItems(context, ref),
-                  ),
-                ),
-
+                    )
+                  : null,
+              actionItems: _buildContactActionItems(context, ref),
+              bodySlivers: [
                 // ──── 3. Bio / Catatan Kontak & Pengaturan ────
                 SliverPadding(
                   padding: const EdgeInsets.only(top: 16, bottom: 20),
