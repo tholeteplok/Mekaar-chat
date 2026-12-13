@@ -127,7 +127,10 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
 
   void _startTimer() {
     _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
-      if (!_isScreenLocked) {
+      if (!mounted) return;
+      if (_isScreenLocked) {
+        _recordingSeconds++;
+      } else {
         setState(() => _recordingSeconds++);
       }
       if (_autoStopMinutes > 0 && _recordingSeconds >= _autoStopMinutes * 60) {

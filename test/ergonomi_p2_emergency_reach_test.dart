@@ -106,7 +106,7 @@ void main() {
         expect(find.text('Apakah Anda Aman?'), findsNothing);
 
         await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
       },
     );
 
@@ -150,7 +150,7 @@ void main() {
         );
 
         await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
       },
     );
 
@@ -206,6 +206,53 @@ void main() {
         await tester.tap(find.text('🚨 DARURAT: Siti butuh bantuan!'));
         await tester.pumpAndSettle();
         expect(pushedRoutes, equals([AppRoutes.sosViewer]));
+      },
+    );
+
+    testWidgets(
+      'Blind Spot Fix: Timer durasi rekaman tetap berjalan saat kunci saku aktif',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final notifier = _FakeSosNotifier(SOSState(status: SOSStatus.active));
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sosProvider.overrideWith((ref) => notifier),
+            ],
+            child: const MaterialApp(
+              home: VideoEmergencyScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.text('00:00'), findsOneWidget);
+
+        // Aktifkan kunci saku
+        await tester.tap(find.text('Kunci'));
+        await tester.pump();
+        expect(find.text('Kamera & Mic Tetap Merekam'), findsOneWidget);
+
+        // Majukan waktu 3 detik saat terkunci saku
+        for (var i = 0; i < 3; i++) {
+          await tester.pump(const Duration(seconds: 1));
+        }
+
+        // Buka kunci saku (ketuk 2x pada overlay kunci)
+        final lockOverlay = find.text('Kamera & Mic Tetap Merekam');
+        await tester.tap(lockOverlay);
+        await tester.pump(const Duration(milliseconds: 50));
+        await tester.tap(lockOverlay);
+        await tester.pump();
+
+        expect(find.text('Kamera & Mic Tetap Merekam'), findsNothing);
+        expect(find.text('00:03'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(milliseconds: 300));
       },
     );
   });
