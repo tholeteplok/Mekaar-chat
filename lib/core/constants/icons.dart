@@ -174,8 +174,23 @@ class MekaarIcons {
   /// Putar
   static const play = SolarIconsOutline.play;
 
+  /// Putar (Bold, kontrol utama pemutar video)
+  static const playBold = SolarIconsBold.play;
+
   /// Jeda
   static const pause = SolarIconsOutline.pause;
+
+  /// Jeda (Bold, kontrol utama pemutar video)
+  static const pauseBold = SolarIconsBold.pause;
+
+  /// Masuk layar penuh (pemutar video)
+  static const fullscreenEnter = SolarIconsOutline.maximizeSquareMinimalistic;
+
+  /// Keluar layar penuh (pemutar video)
+  static const fullscreenExit = SolarIconsOutline.minimizeSquareMinimalistic;
+
+  /// Kecepatan putar (pemutar video)
+  static const playbackSpeed = SolarIconsOutline.stopwatch;
 
   /// Galeri
   static const gallery = SolarIconsOutline.gallery;

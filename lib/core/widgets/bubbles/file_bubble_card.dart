@@ -8,7 +8,10 @@ import '../../constants/colors.dart';
 import '../../constants/dimensions.dart';
 import '../../constants/media_attachment_limits.dart';
 import '../../services/haptic_service.dart';
+import '../../utils/video_file_detector.dart';
 import '../mekaar_snackbar.dart';
+import '../video/mekaar_video_player_controller.dart';
+import '../video/mekaar_video_player_screen.dart';
 import 'bubble_media_helper.dart';
 
 /// Kartu tampilan gelembung berkas/dokumen terenkripsi pada pesan chat.
@@ -59,6 +62,20 @@ class _FileBubbleCardState extends State<FileBubbleCard> {
 
     if (_cachedFile != null) {
       final meta = widget.message.fileMeta;
+      if (VideoFileDetector.isVideo(
+        mimeType: meta?.mimeType,
+        fileName: meta?.fileName,
+        path: _cachedFile!.path,
+      )) {
+        await MekaarVideoPlayerScreen.open(
+          context,
+          file: _cachedFile!,
+          kind: VideoPlaybackKind.regular,
+          title: meta?.fileName,
+          roomId: widget.message.roomId,
+        );
+        return;
+      }
       final opened = await FileExportService.openFileWithChooser(
         file: _cachedFile!,
         mimeType: meta?.mimeType,
@@ -92,6 +109,20 @@ class _FileBubbleCardState extends State<FileBubbleCard> {
 
     if (file != null) {
       final meta = widget.message.fileMeta;
+      if (VideoFileDetector.isVideo(
+        mimeType: meta?.mimeType,
+        fileName: meta?.fileName,
+        path: file.path,
+      )) {
+        await MekaarVideoPlayerScreen.open(
+          context,
+          file: file,
+          kind: VideoPlaybackKind.regular,
+          title: meta?.fileName,
+          roomId: widget.message.roomId,
+        );
+        return;
+      }
       await FileExportService.openFileWithChooser(
         file: file,
         mimeType: meta?.mimeType,

@@ -5,7 +5,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:solar_icons/solar_icons.dart';
 import 'package:video_compress/video_compress.dart';
 import '../../../data/models/message_model.dart';
-import '../../../data/services/file_export_service.dart';
+import '../video/mekaar_video_player_controller.dart';
+import '../video/mekaar_video_player_screen.dart';
 import '../../constants/colors.dart';
 import '../../constants/comic_theme_tokens.dart';
 import '../../constants/dimensions.dart';
@@ -22,7 +23,7 @@ import 'themed_bubble_container.dart';
 /// Mendukung:
 /// 1. Tampilan thumbnail cerdas atau backdrop bergradien elegan.
 /// 2. Tombol Play semi-transparan dengan loading spinner saat unduh/dekripsi.
-/// 3. Peluncuran pemutar video bawaan/eksternal via [FileExportService.openFileWithChooser].
+/// 3. Peluncuran pemutar video internal layar penuh via [MekaarVideoPlayerScreen].
 /// 4. Penanganan batas retensi server (7 hari).
 /// 5. Caption teks, timestamp, dan tanda terima baca (read receipt).
 class VideoBubble extends StatefulWidget {
@@ -129,16 +130,14 @@ class _VideoBubbleState extends State<VideoBubble> {
 
     // 1. Jika sudah ter-cache secara lokal
     if (_cachedFile != null && await _cachedFile!.exists()) {
-      final opened = await FileExportService.openFileWithChooser(
+      if (!mounted) return;
+      await MekaarVideoPlayerScreen.open(
+        context,
         file: _cachedFile!,
-        mimeType: 'video/mp4',
+        kind: VideoPlaybackKind.regular,
+        caption: widget.caption,
+        roomId: widget.message.roomId,
       );
-      if (!opened && mounted) {
-        MekaarSnackbar.info(
-          context,
-          'Tidak ada aplikasi pemutar video yang dapat membuka berkas ini.',
-        );
-      }
       return;
     }
 
@@ -197,16 +196,14 @@ class _VideoBubbleState extends State<VideoBubble> {
 
       _generateThumbnail(finalVideoFile);
 
-      final opened = await FileExportService.openFileWithChooser(
+      if (!mounted) return;
+      await MekaarVideoPlayerScreen.open(
+        context,
         file: finalVideoFile,
-        mimeType: 'video/mp4',
+        kind: VideoPlaybackKind.regular,
+        caption: widget.caption,
+        roomId: widget.message.roomId,
       );
-      if (!opened && mounted) {
-        MekaarSnackbar.info(
-          context,
-          'Tidak ada aplikasi pemutar video yang dapat membuka berkas ini.',
-        );
-      }
     } catch (_) {
       if (mounted) {
         setState(() => _isDownloading = false);
