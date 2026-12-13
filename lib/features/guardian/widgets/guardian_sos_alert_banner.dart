@@ -44,6 +44,21 @@ class GuardianSOSAlertBanner extends ConsumerWidget {
         final hasTacticalMessage =
             victimMessage != null && victimMessage.trim().isNotEmpty;
 
+        void navigateToTracker() {
+          HapticService.trigger(MekaarHapticIntent.destructive);
+          AlarmService.stopSOSAlarm();
+          Navigator.pushNamed(
+            context,
+            AppRoutes.sosViewer,
+            arguments: {
+              'sessionId': sessionId,
+              'userId': victimId,
+              'userName': victimName,
+              'message': victimMessage,
+            },
+          );
+        }
+
         return Padding(
           padding: padding,
           child: MekaarBanner(
@@ -52,6 +67,7 @@ class GuardianSOSAlertBanner extends ConsumerWidget {
             margin: EdgeInsets.zero,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             icon: SolarIconsBold.danger,
+            onTap: navigateToTracker,
             content: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
@@ -117,43 +133,17 @@ class GuardianSOSAlertBanner extends ConsumerWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 6),
+                const SizedBox(width: 8),
                 Semantics(
                   button: true,
                   excludeSemantics: true,
                   label: 'Lacak lokasi darurat $victimName',
-                  onTap: () {
-                    HapticService.trigger(MekaarHapticIntent.destructive);
-                    AlarmService.stopSOSAlarm();
-                    Navigator.pushNamed(
-                      context,
-                      AppRoutes.sosViewer,
-                      arguments: {
-                        'sessionId': sessionId,
-                        'userId': victimId,
-                        'userName': victimName,
-                        'message': victimMessage,
-                      },
-                    );
-                  },
+                  onTap: navigateToTracker,
                   child: Tooltip(
                     message: 'Lacak lokasi darurat',
                     excludeFromSemantics: true,
                     child: InkWell(
-                      onTap: () {
-                        HapticService.trigger(MekaarHapticIntent.destructive);
-                        AlarmService.stopSOSAlarm();
-                        Navigator.pushNamed(
-                          context,
-                          AppRoutes.sosViewer,
-                          arguments: {
-                            'sessionId': sessionId,
-                            'userId': victimId,
-                            'userName': victimName,
-                            'message': victimMessage,
-                          },
-                        );
-                      },
+                      onTap: navigateToTracker,
                       borderRadius: BorderRadius.circular(MekaarRadius.sm),
                       child: Container(
                         constraints: const BoxConstraints(

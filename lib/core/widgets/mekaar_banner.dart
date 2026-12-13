@@ -32,6 +32,9 @@ class MekaarBanner extends StatelessWidget {
   /// dan ikon kiri putih alih-alih tint transparan 10%.
   final bool isSolid;
 
+  /// Aksi ketuk pada badan banner (area ikon + konten), terpisah dari [action].
+  final VoidCallback? onTap;
+
   const MekaarBanner({
     super.key,
     required this.color,
@@ -41,6 +44,7 @@ class MekaarBanner extends StatelessWidget {
     this.margin,
     this.padding,
     this.isSolid = false,
+    this.onTap,
   });
 
   /// Banner Mode Offline standar aplikasi MEKAAR
@@ -218,10 +222,45 @@ class MekaarBanner extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final resolvedPadding = (padding ??
+            const EdgeInsets.symmetric(horizontal: 14, vertical: 12))
+        .resolve(Directionality.of(context));
+
+    final bodyRow = Row(
+      children: [
+        if (icon != null) ...[
+          Icon(icon, color: isSolid ? Colors.white : color, size: 20),
+          const SizedBox(width: MekaarSpacing.md),
+        ],
+        Expanded(child: content),
+      ],
+    );
+
+    if (onTap == null) {
+      return Container(
+        margin: margin ?? const EdgeInsets.only(bottom: MekaarSpacing.md),
+        padding: resolvedPadding,
+        decoration: BoxDecoration(
+          color: isSolid ? color : color.withValues(alpha: 0.10),
+          borderRadius: BorderRadius.circular(MekaarRadius.md),
+          border: Border.all(
+            color: isSolid ? color : color.withValues(alpha: 0.30),
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(child: bodyRow),
+            if (action != null) ...[
+              const SizedBox(width: MekaarSpacing.sm),
+              action!,
+            ],
+          ],
+        ),
+      );
+    }
+
     return Container(
       margin: margin ?? const EdgeInsets.only(bottom: MekaarSpacing.md),
-      padding:
-          padding ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
         color: isSolid ? color : color.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(MekaarRadius.md),
@@ -229,18 +268,39 @@ class MekaarBanner extends StatelessWidget {
           color: isSolid ? color : color.withValues(alpha: 0.30),
         ),
       ),
-      child: Row(
-        children: [
-          if (icon != null) ...[
-            Icon(icon, color: isSolid ? Colors.white : color, size: 20),
-            const SizedBox(width: MekaarSpacing.md),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(MekaarRadius.md),
+        clipBehavior: Clip.antiAlias,
+        child: Row(
+          children: [
+            Expanded(
+              child: InkWell(
+                onTap: onTap,
+                child: Padding(
+                  padding: EdgeInsets.only(
+                    left: resolvedPadding.left,
+                    top: resolvedPadding.top,
+                    bottom: resolvedPadding.bottom,
+                    right: action != null
+                        ? MekaarSpacing.sm
+                        : resolvedPadding.right,
+                  ),
+                  child: bodyRow,
+                ),
+              ),
+            ),
+            if (action != null)
+              Padding(
+                padding: EdgeInsets.only(
+                  top: resolvedPadding.top,
+                  bottom: resolvedPadding.bottom,
+                  right: resolvedPadding.right,
+                ),
+                child: action!,
+              ),
           ],
-          Expanded(child: content),
-          if (action != null) ...[
-            const SizedBox(width: MekaarSpacing.sm),
-            action!,
-          ],
-        ],
+        ),
       ),
     );
   }
