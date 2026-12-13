@@ -51,7 +51,7 @@ Template aplikasi perpesanan berbasis Flutter, Rust, dan Supabase yang dapat And
 * **Pesan Harian Lengkap:** Mendukung teks, foto, video, dokumen, lokasi, dan pesan suara (*voice note*) dengan pengatur kecepatan putar (`1x`, `1.5x`, `2x`).
 * **Interaksi Cepat:** Geser untuk membalas (*swipe-to-reply*), reaksi emoji pada pesan, pencarian pesan, draf lokal otomatis, dan arsip obrolan.
 * **Media Sekali Lihat (*View-Once*):** Foto, video, atau pesan suara yang dirancang untuk dihapus setelah dibuka satu kali oleh penerima.
-* **Pesan Menghilang & *Burn on Exit*:** Timer penghapusan pesan otomatis (menit, jam, atau hari) serta opsi membersihkan riwayat saat meninggalkan ruangan.
+* **Pesan Menghilang & *Burn on Exit*:** Timer penghapusan pesan otomatis (menit, jam, atau hari) serta opsi membersihkan riwayat saat meninggalkan ruangan ini.
 
 #### Panggilan Suara & Video
 * **Panggilan WebRTC:** Panggilan suara dan video dua arah menggunakan WebRTC (langsung *peer-to-peer* jika jaringan mendukung, atau melalui server relay **TURN** bila diperlukan).
