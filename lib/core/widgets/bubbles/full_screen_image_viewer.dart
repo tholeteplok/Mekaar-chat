@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../data/repositories/screen_protection_repository.dart';
 import '../../../data/services/aegis_shredder_service.dart';
+import '../../../features/chat/providers/screen_protection_provider.dart';
 
 /// Item foto untuk mode penampil album swipeable pada [FullScreenImageViewer].
 class AlbumViewerItem {
@@ -25,7 +27,7 @@ class AlbumViewerItem {
 
 /// Full-screen image viewer (photo_view) dengan perlindungan tangkapan layar,
 /// dukungan transisi Hero (heroAttributes), serta mode album swipeable.
-class FullScreenImageViewer extends StatefulWidget {
+class FullScreenImageViewer extends ConsumerStatefulWidget {
   final List<AlbumViewerItem> items;
   final int initialIndex;
 
@@ -65,12 +67,15 @@ class FullScreenImageViewer extends StatefulWidget {
   });
 
   @override
-  State<FullScreenImageViewer> createState() => _FullScreenImageViewerState();
+  ConsumerState<FullScreenImageViewer> createState() =>
+      _FullScreenImageViewerState();
 }
 
-class _FullScreenImageViewerState extends State<FullScreenImageViewer> {
+class _FullScreenImageViewerState extends ConsumerState<FullScreenImageViewer> {
   late final PageController _pageController;
   late int _currentIndex;
+  ScreenProtectionController? _screenProtection;
+  String? _mandatorySurfaceId;
 
   @override
   void initState() {
@@ -79,14 +84,24 @@ class _FullScreenImageViewerState extends State<FullScreenImageViewer> {
         ? 0
         : widget.initialIndex.clamp(0, widget.items.length - 1);
     _pageController = PageController(initialPage: _currentIndex);
-    NativeScreenProtection().setEnabled(true);
+    try {
+      _screenProtection = ref.read(screenProtectionControllerProvider);
+      _mandatorySurfaceId = 'full_screen_image_viewer_${identityHashCode(this)}';
+      unawaited(_screenProtection!.enterMandatorySurface(_mandatorySurfaceId!));
+    } catch (_) {
+      unawaited(NativeScreenProtection().setEnabled(true));
+    }
   }
 
   @override
   void dispose() {
     _pageController.dispose();
-    // Catatan: Jangan panggil setEnabled(false) di sini agar tidak mematikan
-    // screen protection global milik room obrolan di bawahnya.
+    final id = _mandatorySurfaceId;
+    final ctrl = _screenProtection;
+    if (id != null && ctrl != null) {
+      _mandatorySurfaceId = null;
+      unawaited(ctrl.leaveMandatorySurface(id));
+    }
     for (final item in widget.items) {
       final file = item.tempFileToPurge;
       if (file != null && file.existsSync()) {
