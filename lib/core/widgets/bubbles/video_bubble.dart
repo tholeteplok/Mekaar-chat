@@ -114,12 +114,12 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
   }
 
   Future<void> _handleTap() async {
+    if (widget.message.isSending || _isDownloading) return;
     if (widget.onOpenVideo != null) {
       await widget.onOpenVideo!();
       return;
     }
 
-    if (_isDownloading) return;
     if (widget.message.isViewOnce && _isViewOnceConsumed) return;
 
     HapticService.trigger(MekaarHapticIntent.selection);
@@ -278,6 +278,23 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
     if (widget.message.isViewOnce && _isViewOnceConsumed) {
       return _viewOnceHidden();
     }
+    String? activeUploadLabel;
+    if (widget.message.isSending) {
+      try {
+        final uploads =
+            ref.watch(activeMediaUploadsProvider(widget.message.roomId));
+        for (final upload in uploads) {
+          if (upload.tempId == widget.message.id) {
+            activeUploadLabel = upload.statusLabel;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+    final isPreparing = widget.message.isSending || _isDownloading;
+    final statusText = widget.message.isSending
+        ? (activeUploadLabel ?? 'Menyiapkan…')
+        : 'Menyiapkan…';
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final hasCaption = widget.caption.trim().isNotEmpty;
     const double cardWidth = 240.0;
@@ -328,10 +345,12 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
               ),
             ),
 
-          // 2. Kontras overlay gelap
+          // 2. Kontras overlay gelap (lebih pekat saat mengompresi/menyiapkan)
           Container(
             color: Colors.black.withValues(
-              alpha: _thumbnailFile != null ? 0.25 : 0.1,
+              alpha: isPreparing
+                  ? 0.56
+                  : (_thumbnailFile != null ? 0.25 : 0.1),
             ),
           ),
 
@@ -371,23 +390,50 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
             ),
           ),
 
-          // 4. Tombol Play / Loading Spinner di tengah
+          // 4. Tombol Play / Bubble Gelap + Spinner + Label Status Jujur
           Center(
-            child: _isDownloading
-                ? Container(
-                    width: 52,
-                    height: 52,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.black.withValues(alpha: 0.65),
-                    ),
-                    padding: const EdgeInsets.all(14),
-                    child: const CircularProgressIndicator(
-                      strokeWidth: 2.5,
-                      valueColor: AlwaysStoppedAnimation<Color>(
-                        Colors.white,
+            child: isPreparing
+                ? Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 52,
+                        height: 52,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.black.withValues(alpha: 0.72),
+                        ),
+                        padding: const EdgeInsets.all(14),
+                        child: const CircularProgressIndicator(
+                          strokeWidth: 2.5,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            Colors.white,
+                          ),
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.72),
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                        child: Text(
+                          statusText,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            fontFamily: widget.fontFamily,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   )
                 : Container(
                     width: 52,
@@ -469,17 +515,20 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
     }
 
     return Semantics(
-      button: true,
+      button: !widget.message.isSending,
       excludeSemantics: true,
-      label: hasCaption
-          ? 'Video: ${widget.caption.trim()}, ketuk untuk memutar'
-          : 'Video, ketuk untuk memutar',
-      onTap: _handleTap,
+      label: isPreparing
+          ? 'Video: $statusText'
+          : (hasCaption
+              ? 'Video: ${widget.caption.trim()}, ketuk untuk memutar'
+              : 'Video, ketuk untuk memutar'),
+      onTap: widget.message.isSending ? null : _handleTap,
       child: MekaarFocusable(
+        enabled: !widget.message.isSending,
         borderRadius: widget.borderRadius,
         onActivate: _handleTap,
         child: GestureDetector(
-          onTap: _handleTap,
+          onTap: widget.message.isSending ? null : _handleTap,
           behavior: HitTestBehavior.opaque,
           child: Column(
             crossAxisAlignment:
