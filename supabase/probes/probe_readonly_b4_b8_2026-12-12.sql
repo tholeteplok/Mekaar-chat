@@ -1,5 +1,5 @@
 -- ============================================================================
--- MEKAAR 3.0 — Probe Baca-Saja Live Prasyarat B-4 & B-8 (12 Des 2026)
+-- MEKAAR 2.0 — Probe Baca-Saja Live Prasyarat B-4 & B-8 (12 Des 2026)
 -- ============================================================================
 -- Tujuan:
 --   Probe non-destruktif (hanya baca, BEGIN ... ROLLBACK) untuk memeriksa:

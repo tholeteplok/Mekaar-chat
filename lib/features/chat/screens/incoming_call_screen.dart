@@ -16,6 +16,7 @@ import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/wakelock_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
@@ -93,6 +94,9 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
   @override
   void initState() {
     super.initState();
+    VideoPlaybackLifecycleService.instance.notifyInterruption(
+      VideoInterruptionReason.incomingCall,
+    );
     FocusManager.instance.primaryFocus?.unfocus();
     try {
       unawaited(

@@ -14,6 +14,8 @@ import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
+import '../../../core/widgets/video/mekaar_video_player_controller.dart';
+import '../../../core/widgets/video/mekaar_video_player_screen.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -223,6 +225,53 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
     }
   }
 
+  Future<void> _openVideoViewer(VaultItem item) async {
+    HapticService.trigger(MekaarHapticIntent.selection);
+    _shredPendingTempFiles();
+
+    final repo = ref.read(vaultRepositoryProvider);
+    final File tempFile;
+    try {
+      tempFile = await repo.getDecryptedMedia(item);
+    } catch (_) {
+      if (mounted) {
+        MekaarSnackbar.error(context, 'Gagal mendekripsi video dari brankas.');
+      }
+      return;
+    }
+
+    if (!tempFile.existsSync()) {
+      if (mounted) {
+        MekaarSnackbar.error(context, 'Berkas fisik sudah tidak ditemukan.');
+      }
+      return;
+    }
+
+    if (!mounted) {
+      if (tempFile.path != item.localPath) {
+        unawaited(AegisShredderService.instance.shredFile(tempFile.path));
+      }
+      return;
+    }
+
+    if (tempFile.path != item.localPath) {
+      _pendingShredTempPaths.add(tempFile.path);
+    }
+
+    await MekaarVideoPlayerScreen.open(
+      context,
+      file: tempFile,
+      kind: VideoPlaybackKind.vault,
+      title: item.fileName,
+      onClosed: (closedFile, _) async {
+        if (closedFile.path != item.localPath) {
+          _pendingShredTempPaths.remove(closedFile.path);
+          await AegisShredderService.instance.shredFile(closedFile.path);
+        }
+      },
+    );
+  }
+
   Future<void> _openExternalFile(VaultItem item) async {
     HapticService.trigger(MekaarHapticIntent.selection);
     _shredPendingTempFiles();
@@ -284,6 +333,8 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
         _togglePlayAudio(item);
         break;
       case VaultFileType.video:
+        _openVideoViewer(item);
+        break;
       case VaultFileType.document:
       case VaultFileType.other:
         _openExternalFile(item);

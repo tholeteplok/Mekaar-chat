@@ -252,12 +252,21 @@ void main() {
       },
     );
 
-    test('WHATSNEW.md jujur sesuai perilaku P1/P2/P3', () {
-      final text = File('WHATSNEW.md').readAsStringSync();
-      expect(text, contains('tema standar'));
-      expect(text, contains('lengket tepat di bawah header'));
-      expect(text, contains('scrim adaptif'));
-      expect(text, isNot(contains('semua tema')));
+    test('WHATSNEW.md mematuhi format & kejujuran rilis', () {
+      final lines = File('WHATSNEW.md')
+          .readAsLinesSync()
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      expect(lines.length, inInclusiveRange(1, 6));
+      final bulletPattern = RegExp(
+        r'^- (Fitur baru|Perbaikan|Tampilan|Kecepatan): .+ — .+$',
+      );
+      for (final line in lines) {
+        expect(bulletPattern.hasMatch(line), isTrue, reason: line);
+        expect(line, isNot(contains('semua tema')));
+        expect(line, isNot(contains('Picture-in-Picture')));
+      }
     });
 
     test('ketiga layar detail memakai MekaarDetailPullAvatarScaffold & Info Grup bebas RefreshIndicator', () {

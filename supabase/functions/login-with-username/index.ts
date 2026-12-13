@@ -1,4 +1,4 @@
-// login-with-username — MEKAAR 3.0
+// login-with-username — MEKAAR 2.0
 //
 // Supabase Edge Function untuk mengautentikasi pengguna via username & password
 // tanpa pernah membocorkan alamat email asli ke sisi klien atau publik (Penutupan H3 Email Oracle).

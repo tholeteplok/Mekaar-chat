@@ -2,23 +2,31 @@
 
 # MEKAAR 2.0
 
-**Build Your Own Private Chat App**
+**Aplikasi Perpesanan Pribadi & Keselamatan Personal — Dapat Dikelola Sendiri (*Self-Hosted*)**  
+*Private Messaging & Personal Safety App — Self-Hostable Template*
 
-Template aplikasi perpesanan berbasis Flutter, Rust, dan Supabase yang bisa kamu pasang dan kelola sendiri untuk keluarga, pasangan, atau lingkaran dekat.
+Template aplikasi perpesanan berbasis Flutter, Rust, dan Supabase yang dapat Anda pasang dan kelola sendiri untuk keluarga, pasangan, atau lingkaran dekat.  
+*A Flutter, Rust, and Supabase messaging template that you can deploy and manage yourself for family, partners, or close circles.*
 
 <p align="center">
-  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.x-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.x" /></a>
-  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-Crypto%20Engine-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust Crypto Engine" /></a>
+  <a href="https://flutter.dev"><img src="https://img.shields.io/badge/Flutter-3.x%20(Dart%203.11%2B)-02569B?style=flat-square&logo=flutter&logoColor=white" alt="Flutter 3.x" /></a>
+  <a href="https://www.rust-lang.org"><img src="https://img.shields.io/badge/Rust-Native%20Security%20Core-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust Native Security Core" /></a>
   <a href="https://supabase.com"><img src="https://img.shields.io/badge/Supabase-Backend-3ECF8E?style=flat-square&logo=supabase&logoColor=white" alt="Supabase" /></a>
-  <a href="https://webrtc.org"><img src="https://img.shields.io/badge/WebRTC-E2EE_Calls-333333?style=flat-square&logo=webrtc&logoColor=white" alt="WebRTC E2EE Calls" /></a>
+  <a href="https://webrtc.org"><img src="https://img.shields.io/badge/WebRTC-DTLS--SRTP%20%2B%20SAS-333333?style=flat-square&logo=webrtc&logoColor=white" alt="WebRTC DTLS-SRTP + SAS" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square" alt="License MIT" /></a>
 </p>
 
-[Tampilan](#tampilan) • [Desain](#desain) • [Fitur](#fitur) • [Keamanan](#keamanan--kriptografi) • [Tech Stack](#tech-stack) • [Cara Pasang](#cara-pasang-sendiri-quick-start) • [Catatan & Batasan](#catatan--batasan-teknis) • [Dukungan](#dukungan)
+**[🇮🇩 Bahasa Indonesia](#bahasa-indonesia)** • **[🇬🇧 English](#english)**
 
 </div>
 
-## Tampilan
+---
+
+## Bahasa Indonesia
+
+[Tampilan & Desain](#tampilan--desain) • [Fitur](#fitur) • [Keamanan & Batasan](#keamanan-kriptografi--batasan) • [Tech Stack](#arsitektur--tech-stack) • [Struktur Folder](#struktur-folder) • [Cara Pasang](#cara-pasang-sendiri) • [Kontak & Lisensi](#kontak-dukungan--lisensi)
+
+### Tampilan & Desain
 
 <div align="center">
   <img src="docs/screenshots/mockup_banner.png" alt="Mekaar App Mockup" width="100%" />
@@ -26,186 +34,276 @@ Template aplikasi perpesanan berbasis Flutter, Rust, dan Supabase yang bisa kamu
 
 | Daftar Obrolan | Ruang Chat & Tema | Kabar Perjalanan (Guardian) | Pengaturan & Privasi |
 | :---: | :---: | :---: | :---: |
-| <img src="docs/screenshots/01_chat_list_mockup.png" width="100%" /> | <img src="docs/screenshots/02_chat_room_mockup.png" width="100%" /> | <img src="docs/screenshots/03_guardian_mockup.png" width="100%" /> | <img src="docs/screenshots/04_settings_mockup.png" width="100%" /> |
+| <img src="docs/screenshots/01_chat_list_mockup.png" alt="Daftar Obrolan" width="100%" /> | <img src="docs/screenshots/02_chat_room_mockup.png" alt="Ruang Chat & Tema" width="100%" /> | <img src="docs/screenshots/03_guardian_mockup.png" alt="Kabar Perjalanan" width="100%" /> | <img src="docs/screenshots/04_settings_mockup.png" alt="Pengaturan & Privasi" width="100%" /> |
 
-## Desain
+* **Mode Tampilan:** Mendukung mode **Otomatis** (mengikuti jam perangkat), **Terang (*Light*)**, dan **Gelap (*Dark*)**.
+* **Tema Ruang Chat Kustom:** Pilihan warna gelembung, gradien, dan bentuk sudut yang dapat disesuaikan per ruang obrolan.
+* **Tata Letak Bersih:** Menggunakan tipografi **Plus Jakarta Sans** dan **Space Grotesk** tanpa iklan maupun pelacak analitik pihak ketiga.
 
-* **3 Mode Tampilan:** Mendukung mode **Terang (*Light*)**, **Gelap (*Dark*)**, dan **Hitam Pekat (*Stealth OLED*)** yang hemat baterai di layar AMOLED.
-* **Tema Ruang Chat Kustom:** Pilihan warna dan bentuk sudut gelembung pesan yang bisa diatur berbeda untuk setiap ruang obrolan tanpa hardcoded styling.
-* **Tata Letak Bersih & Ringan:** Menggunakan tipografi **Plus Jakarta Sans** dan **Space Grotesk** dengan fokus pada kemudahan membaca pesan tanpa iklan, tanpa pelacak analitik, dan tanpa elemen dekoratif yang mengganggu.
+### Fitur
 
-## Fitur
+#### Istilah Kunci
+* **Guardian:** Kontak tepercaya pilihan pengguna yang menerima kabar perjalanan (*Quick Trip*) atau sinyal darurat (*SOS*).
+* **Vault:** Ruang penyimpanan lokal terenkripsi (`SQLCipher`) di perangkat untuk menyimpan berkas dan catatan pribadi secara terpisah.
+* **Duress (PIN Darurat):** PIN alternatif untuk membuka tampilan sekunder/tersamar dan menyembunyikan akses ke ruang utama saat berada di bawah tekanan.
 
-### Obrolan & Media
-* **Pesan Harian Lengkap:** Mendukung teks, foto, video, dokumen, lokasi, dan pesan suara (*voice note*) dengan kontrol kecepatan putar (`1x`, `1.5x`, `2x`).
-* **Interaksi Cepat:** *Swipe-to-reply* (geser untuk membalas), reaksi di pesan, pencarian pesan di dalam obrolan, draf lokal otomatis, dan arsip obrolan.
-* **Media Sekali Lihat (*View-Once*):** Kirim foto, video, atau pesan suara yang otomatis terhapus dari ruang obrolan setelah dibuka satu kali oleh penerima.
-* **Pesan Menghilang & Bersihkan Saat Keluar:** Atur timer penghapusan pesan otomatis (`1 Jam`, `1 Hari`, `7 Hari`, atau custom menit) atau hapus riwayat percakapan untuk kedua pihak saat Anda meninggalkan ruangan ini (*Burn on Exit*).
+#### Obrolan & Media
+* **Pesan Harian Lengkap:** Mendukung teks, foto, video, dokumen, lokasi, dan pesan suara (*voice note*) dengan pengatur kecepatan putar (`1x`, `1.5x`, `2x`).
+* **Interaksi Cepat:** Geser untuk membalas (*swipe-to-reply*), reaksi emoji pada pesan, pencarian pesan, draf lokal otomatis, dan arsip obrolan.
+* **Media Sekali Lihat (*View-Once*):** Foto, video, atau pesan suara yang dirancang untuk dihapus setelah dibuka satu kali oleh penerima.
+* **Pesan Menghilang & *Burn on Exit*:** Timer penghapusan pesan otomatis (menit, jam, atau hari) serta opsi membersihkan riwayat saat meninggalkan ruangan ini.
 
-### Panggilan Suara & Video
-* **Panggilan Langsung (WebRTC):** Panggilan suara dan video dua arah antarperangkat tanpa perantara pihak ketiga.
-* **Kode Verifikasi Panggilan:** Menampilkan 4 simbol di layar panggilan untuk dicocokkan dengan lawan bicara guna memastikan koneksi terhubung langsung dan bebas penyadapan (*anti-MITM*).
-* **Integrasi Panggilan Masuk:** Mendukung layar panggilan masuk dengan nada dering sistem dan pencatatan riwayat panggilan.
+#### Panggilan Suara & Video
+* **Panggilan WebRTC:** Panggilan suara dan video dua arah menggunakan WebRTC (langsung *peer-to-peer* jika jaringan mendukung, atau melalui server relay **TURN** bila diperlukan).
+* **Kode Verifikasi Panggilan (SAS):** Menampilkan 4 emoji yang diturunkan dari fingerprint sertifikat DTLS kedua pihak untuk dicocokkan secara lisan guna membantu mendeteksi penyadapan *Man-in-the-Middle* (MITM).
 
-### Privasi & Penyimpanan Lokal
-* **Enkripsi Pesan Otomatis:** Isi pesan dan media dikunci di perangkat sebelum dikirim menggunakan `X25519` dan `ChaCha20-Poly1305`, lalu disimpan di perangkat dalam database lokal `SQLCipher`.
-* **Kunci PIN & Ruang Kedua:** Kunci aplikasi dengan kode PIN, dilengkapi opsi PIN terpisah (*Decoy* & *Duress*) untuk membuka tampilan profil kedua atau mereset tampilan riwayat lokal saat diperlukan.
-* **Batasi Tangkapan Layar:** Memanfaatkan `FLAG_SECURE` di Android untuk menonaktifkan fungsi *screenshot* sistem di dalam aplikasi dan menyamarkan layar di *App Switcher*.
+#### Privasi, Guardian & Darurat (SOS)
+* **Kunci PIN, Decoy & Duress:** Penguncian aplikasi dengan PIN 6 digit, opsi PIN *Decoy*/*Duress*, serta ruang *Vault* lokal terenkripsi.
+* **Batasi Tangkapan Layar:** Memanfaatkan `FLAG_SECURE` di Android untuk memblokir tangkapan layar sistem dan menyamarkan pratinjau di *App Switcher*.
+* **Berbagi Rute (*Quick Trip*) & Teman di Sekitar (*Nearby Friends*):** Berbagi rute perjalanan dan perkiraan waktu tiba (*ETA*) secara sadar kepada *Guardian*, serta fitur opsional berbasis izin untuk melihat kontak di sekitar.
+* **Sinyal Darurat (*SOS*) & Pencari HP:** Tombol darurat dengan hitung mundur pembatalan untuk mengirim lokasi (*OpenStreetMap*) serta siaran audio/video WebRTC ke *Guardian*, ditambah nada dering keras (*device_lost*) untuk membantu mencari ponsel yang terselip.
 
-### Kabar Perjalanan (*Guardian*) & Darurat (*SOS*)
-* **Berbagi Rute Sementara (*Quick Trip*):** Bagikan rute perjalanan dan perkiraan waktu tiba (*ETA*) hanya saat kamu sedang di jalan kepada anggota keluarga atau teman dekat yang dipilih secara sadar (*Consent-Based*).
-* **Teman di Sekitar (*Nearby Friends*):** Fitur opsional berbasis izin untuk melihat kontak yang sedang berada di sekitar tanpa memamerkan titik koordinat GPS mentah.
-* **Sinyal Darurat (*SOS*):** Tombol darurat dengan hitung mundur pembatalan untuk mengirim lokasi GPS (*OpenStreetMap*) serta membuka siaran audio/video WebRTC ke kontak *Guardian*.
-* **Bunyi Pencari HP:** Membunyikan nada dering keras dari dalam aplikasi untuk membantu mencari ponsel yang terselip atau lupa ditaruh di sekitar rumah.
+### Keamanan, Kriptografi & Batasan
 
-## Keamanan & Kriptografi
+Proyek ini berstatus **sumber terbuka (*open-source*) dan belum menjalani audit kriptografi komersial pihak ketiga**. Berikut spesifikasi aktual beserta batasan teknisnya di kode saat ini:
 
-| Komponen | Spesifikasi Teknis | Standar / Manfaat |
+| Komponen | Implementasi Aktual | Catatan & Batasan |
 |---|---|---|
-| Key Exchange (KEX) | Diffie-Hellman over Curve25519 (X25519) | RFC 7748 |
-| Symmetric Cipher | ChaCha20-Poly1305 AEAD | RFC 8439 (Zero-Knowledge Payload) |
-| Key Derivation (KDF) | Argon2id + PBKDF2 Hybrid Fallback | Tahan serangan perangkat keras ASIC/GPU |
-| Memory Protection | Zeroize on Drop (Rust Native Memory Guard untuk Vault, SOS, & Kunci Database; kunci pesan 1:1 dikelola runtime Dart) | Mitigasi kebocoran kunci sensitif di RAM |
-| File Shredder | Overwrite 2-pass (acak + nol) + truncate; pada media flash, jaminan utama adalah crypto-erase kunci SQLCipher | Penghapusan aman berkas sementara & cache |
-| Call Verification (SAS) | 4-Emoji / Symbol Short Authentication String | Verifikasi visual anti Man-In-The-Middle (MITM) |
-| Device Storage | Android Keystore / iOS Keychain | Hardware-backed TPM / Secure Enclave |
-| Passcode Security | Argon2id (19 MiB, t=2, p=1) + Lockout | 5x salah input = kunci otomatis 30 menit |
-| Network Security | TLS 1.3 + Supabase Row Level Security (RLS) | Otorisasi ketat per-baris pada PostgreSQL |
-
-### Model Ancaman & Batasan
-1. **Enkripsi 1:1 tanpa Forward Secrecy penuh:** Kompromi kunci identitas perangkat yang telah tersimpan dapat membuka riwayat pesan yang sudah didekripsi/disimpan pada sesi perangkat tersebut.
-2. **Cadangan Kunci Server:** Backup kunci di server dibungkus menggunakan Argon2id dari PIN 6 digit pengguna — jika database server bocor, ketahanan cadangan terhadap *brute-force offline* sebanding dengan entropi PIN pengguna.
-3. **Legal Hold Operator:** Penahanan hukum (*legal hold*) dapat menahan penghapusan riwayat pada fitur *Burn on Exit* dan pembersihan terjadwal; aplikasi memberitahukan pengguna terdampak secara eksplisit saat penghapusan ditahan.
-4. **Sanitasi Media Flash:** Pada penyimpanan berbasis *flash* (SSD/UFS/eMMC), mekanisme *wear-leveling* OS membuat penimpaan berkas tidak menjamin penghapusan fisik instan — perlindungan utama mengandalkan *crypto-erase* pada kunci SQLCipher.
+| Enkripsi Pesan 1:1 | `X25519` + `HKDF-SHA256` + `XChaCha20-Poly1305` (Dart `cryptography`) | **Kunci identitas statis tanpa *forward secrecy*:** kompromi kunci privat perangkat yang tersimpan dapat membuka riwayat pesan pada sesi tersebut. |
+| Enkripsi Grup | *Sender Keys* (`XChaCha20-Poly1305` + `Ed25519`, `encryption_version = 1`) | **Grup `v0` masih *plaintext*:** ruang grup lama (`encryption_version = 0`) mengirim pesan tanpa enkripsi isi hingga ditingkatkan ke `v1`. |
+| Autentisitas Kunci | Direktori kunci publik di server (`profiles.e2ee_public_key`) | **Kepercayaan pada operator:** verifikasi kunci bergantung pada server operator kecuali pengguna memverifikasi kunci secara langsung di luar aplikasi. |
+| Cadangan Kunci Server | `Argon2id` (`19 MiB` / `19456 KiB`, `t=2`, `p=1`) dari PIN 6 digit | **Ketahanan setara entropi PIN:** jika database server bocor, ketahanan cadangan terhadap *brute-force offline* bergantung pada kekuatan PIN pengguna. |
+| Reaksi & Metadata | RPC `toggle_reaction` & kolom routing PostgreSQL | **Tidak terenkripsi:** reaksi emoji dan metadata pengiriman (pengirim, waktu, ID ruang) terbaca oleh server untuk perutean. |
+| Panggilan (WebRTC) | Transport `DTLS-SRTP` + 4-emoji SAS fingerprint | Membantu verifikasi MITM secara manual; signaling SDP dan lalu lintas relay TURN (jika terpakai) tetap melewati infrastruktur jaringan/server. |
+| PIN Lokal & Lockout | `Argon2id` (`12.000 KiB` / ~11,7 MiB, `t=2`, `p=1`) + lockout | 5x salah input memicu penguncian otomatis 30 menit. |
+| Proteksi Memori & Shredder | Modul native Rust (`rust/src/api/`): `Zeroizing` & shredder 2-pass | *Memory guard* melindungi kunci *Vault*, SOS, dan DB lokal (kunci pesan 1:1 dikelola runtime Dart). Pada memori *flash* (SSD/UFS/eMMC), penimpaan berkas tidak menjamin penghapusan fisik instan karena *wear-leveling*; perlindungan utama mengandalkan *crypto-erase* kunci `SQLCipher`. |
+| Anti-Screenshot, Pencari HP & *Legal Hold* | `FLAG_SECURE` Android, alarm aplikasi, & status *legal hold* server | `FLAG_SECURE` tidak mencegah pemotretan layar memakai kamera lain; pencari HP hanya berbunyi saat aplikasi aktif (bukan kunci tingkat OS); dan *legal hold* dapat menahan penghapusan riwayat di server saat *Burn on Exit* atau hapus akun sesuai kebutuhan hukum. |
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor Alice as Pengguna (Alice)
-    participant RustCore as Modul Native Rust (Crypto)
-    participant Server as Supabase / WebRTC Relay
-    actor Bob as Guardian (Bob)
+    participant App as Klien Flutter (Dart + Rust Core)
+    participant Server as Supabase / TURN Relay
+    actor Bob as Lawan Bicara / Guardian (Bob)
 
-    Note over Alice,Bob: 1. Inisialisasi Kunci Kriptografi & Identity
-    Alice->>RustCore: Buat Pasangan Kunci X25519 & Derivasi Argon2id
-    RustCore->>Alice: Zeroize RAM & Simpan Kunci di Hardware Keystore
-    Alice->>Server: Publikasikan Public Key (Identity)
+    Note over Alice,Bob: 1. Inisialisasi Identitas & Penyimpanan Lokal
+    Alice->>App: Buat X25519/Ed25519 (Dart) & lindungi kunci lokal/Vault (Rust + Secure Storage)
+    App->>Server: Publikasikan Public Key ke direktori operator
 
-    Note over Alice,Bob: 2. Obrolan Terenkripsi (E2EE)
-    Alice->>RustCore: Enkripsi Pesan via ChaCha20-Poly1305
-    Alice->>Server: Kirim Payload Terenkripsi (Zero-Knowledge)
-    Server->>Bob: Relai Payload (Server tidak dapat membaca isi pesan)
-    Bob->>Bob: Dekripsi Pesan dengan Private Key Bob
+    Note over Alice,Bob: 2. Pesan 1:1 (XChaCha20-Poly1305) & Grup v1 (Sender Keys)
+    Alice->>App: Enkripsi isi pesan (metadata & reaksi tetap plaintext)
+    App->>Server: Kirim ciphertext + metadata routing
+    Server->>Bob: Teruskan pesan ke penerima
+    Bob->>Bob: Dekripsi isi pesan dengan kunci lokal
 
-    Note over Alice,Bob: 3. Panggilan E2EE & Verifikasi Simbol SAS
-    Alice->>Server: WebRTC Signaling + Negosiasi Kunci E2EE
-    Server->>Bob: Relai Panggilan Masuk (High Priority)
-    Alice->>Bob: P2P Encrypted Media Stream (SRTP)
-    Alice->>Alice: Hitung Simbol SAS secara deterministik
-    Bob->>Bob: Hitung Simbol SAS secara deterministik
-    Note over Alice,Bob: Keduanya mencocokkan simbol untuk verifikasi anti-MITM
-
-    Note over Alice,Bob: 4. Respon Krisis SOS Darurat
-    Alice->>Alice: Tekan Tombol Panik SOS
-    Alice->>Server: Siarkan Sinyal Darurat + SDP Offer
-    Server->>Bob: Notifikasi Krisis Prioritas Tinggi
-    Bob->>Server: SDP Answer
-    Alice->>Bob: Siaran Langsung Audio, Video & Koordinat Darurat
+    Note over Alice,Bob: 3. Panggilan WebRTC (DTLS-SRTP + SAS)
+    Alice->>Server: Tukar SDP & ICE via Supabase Signaling
+    Alice-->>Bob: Media terenkripsi DTLS-SRTP (P2P atau via TURN)
+    Note over Alice,Bob: Kedua pihak mencocokkan 4 emoji SAS dari fingerprint DTLS
 ```
 
-## Tech Stack
+### Arsitektur & Tech Stack
 
-Kamu memegang kendali penuh atas aplikasi dan database milikmu sendiri:
-
-* **Aplikasi Klien:** Flutter 3.x (Dart 3.x) + Riverpod.
-* **Modul Kriptografi Native:** Rust (`rust/` via `flutter_rust_bridge`).
-* **Database & Relai Pesan:** Supabase (PostgreSQL, Row Level Security, Realtime WebSockets) — bisa menggunakan paket *Free Tier* Supabase Cloud atau *self-hosted* di server sendiri.
-* **Database Lokal di HP:** SQLCipher (`sqflite_sqlcipher`) & `flutter_secure_storage`.
+* **Klien:** Flutter 3.x (Dart SDK `^3.11.5`) + Riverpod.
+* **Modul Native Rust:** `rust/` (`flutter_rust_bridge`) untuk *memory guard*, *file shredder*, *stream cipher* media, dan *safety signature*.
+* **Backend & Relai:** Supabase (PostgreSQL, Row Level Security, Realtime WebSockets, Edge Functions) — mendukung Supabase Cloud maupun *self-hosted*.
+* **Penyimpanan Lokal:** `SQLCipher` (`sqflite_sqlcipher`) & `flutter_secure_storage`.
 * **Panggilan & Peta:** `flutter_webrtc`, `record`, `audioplayers`, dan OpenStreetMap (`flutter_map`).
 
-## Struktur Folder
+### Struktur Folder
 
 ```text
 Mekaar_chat/
-├── android/               # Konfigurasi Android, notifikasi, & layanan panggilan
-├── assets/                # Font, ikon, audio dering, & ilustrasi
-├── docs/                  # Dokumentasi publik & katalog sistem desain
-│   ├── screenshots/       # Gambar mockup aplikasi untuk README
-│   └── DESIGN_SYSTEM_CATALOG.md # Kamus komponen & token sentral MEKAAR
+├── android/               # Konfigurasi Android, FLAG_SECURE, notifikasi & layanan panggilan
+├── assets/                # Font, ikon, audio dering, dan ilustrasi
+├── docs/                  # Dokumentasi publik, screenshot, & katalog sistem desain
 ├── lib/
-│   ├── core/              # Design tokens (colors, typography), rute, & widget umum
-│   ├── data/              # Model data, repositori Supabase, SQLCipher, & WebRTC
-│   └── features/
-│       ├── auth/          # Login, layar PIN, & brankas ruang kedua
-│       ├── chat/          # Daftar obrolan, ruang chat, voice note, & privasi chat
-│       ├── guardian/      # Berbagi rute perjalanan & radar teman sekitar
-│       ├── map/           # Peta OpenStreetMap & pemilih lokasi
-│       ├── settings/      # Pengaturan tema, PIN, keamanan, & donasi
-│       └── sos/           # Layar sinyal darurat & pencari HP terselip
-├── rust/                  # Kode Rust untuk enkripsi pesan, hashing PIN, & utilitas memori
-├── supabase/migrations/   # Skrip tabel database & aturan RLS Supabase (01 s/d 114)
-└── test/                  # Pengujian otomatis (unit, widget, & guardrail tests)
+│   ├── core/              # Design tokens, rute, tema, & widget terpusat
+│   ├── data/              # Model data, repositori Supabase, E2EE, SQLCipher, & WebRTC
+│   └── features/          # Fitur auth, chat, guardian, map, settings, & sos
+├── rust/                  # Modul native Rust (memory guard, shredder, stream cipher, signature)
+├── supabase/
+│   ├── functions/         # Supabase Edge Functions
+│   └── migrations/        # Skrip migrasi skema & RLS PostgreSQL (01 s.d. 156)
+└── test/                  # Pengujian otomatis (unit, widget, & guardrail arsitektur)
 ```
 
-## Cara Pasang Sendiri (Quick Start)
+### Cara Pasang Sendiri
 
-### 1. Yang Perlu Disiapkan
-* **Flutter SDK** (`>= 3.19.0`)
-* **Rust Toolchain** (`cargo` & `rustc`)
-* **Akun Supabase** (Buat 1 proyek baru di [supabase.com](https://supabase.com) atau gunakan instansi *self-hosted*)
+1. **Prasyarat:** Flutter SDK (dengan dukungan Dart `^3.11.5`), Rust toolchain (`cargo` & `rustc`), serta proyek Supabase (Cloud atau *self-hosted*).
+2. **Siapkan Database:** Jalankan seluruh skrip di `supabase/migrations/` secara berurutan numerik (`01` → `156`) melalui SQL Editor Supabase.
+3. **Siapkan Berkas `.env`:** Buat berkas `.env` di akar proyek (jangan di-commit ke Git):
+   ```env
+   SUPABASE_URL=https://id-proyek-kamu.supabase.co
+   SUPABASE_ANON_KEY=anon-key-supabase-kamu
+   ```
+4. **Uji & Jalankan:** Aplikasi membaca konfigurasi lewat `--dart-define` (lihat `lib/main.dart`), sehingga wajib dijalankan dengan `--dart-define-from-file=.env`:
+   ```bash
+   flutter pub get
+   cd rust && cargo test && cd ..
+   flutter test
+   flutter run --dart-define-from-file=.env
+   ```
+5. **Opsional — Build APK Produksi dengan Server TURN:**
+   ```bash
+   flutter build apk \
+     --dart-define-from-file=.env \
+     --dart-define=TURN_URL=turn:turn-server-kamu.com:3478 \
+     --dart-define=TURN_USERNAME=username_kamu \
+     --dart-define=TURN_CREDENTIAL=password_kamu
+   ```
 
-### 2. Siapkan Database Supabase
-Buka menu **SQL Editor** di dashboard Supabase kamu, lalu jalankan skrip SQL yang ada di folder `supabase/migrations/` secara berurutan.
+### Kontak, Dukungan & Lisensi
 
-### 3. Atur File `.env`
-Buat file `.env` di folder paling luar (*root*) proyek ini dan masukkan URL serta Anon Key dari proyek Supabase milikmu:
-```env
-SUPABASE_URL=https://id-proyek-kamu.supabase.co
-SUPABASE_ANON_KEY=anon-key-supabase-kamu
+* **Kontak Pengembangan:** [mekaar.chat@gmail.com](mailto:mekaar.chat@gmail.com)
+* **Lisensi:** Didistribusikan di bawah **[MIT License](LICENSE)** (`Copyright (c) 2026 thole teplok`).
+* **Dukungan Sukarela (Opsional):**
+  * **Solana (SOL & SPL):** `8NygxsjfWmcDMMTVuBS2VSAq7b6MnfGTqsPutCfLobyk`
+  * **EVM (ETH, Base, Arbitrum, Polygon, BNB):** `0x49a2013dcbb322079e18136e25e39ab940a74c5e`
+  * **TRON (TRX & USDT-TRC20):** `TBQf6zEfjhsBbcAAyam626JED3ordfX6Y1`
+  * **Bitcoin (BTC):** `bc1pywldcavnzq7ztmsqvm8unq3rkrlzafvenzhgmsvz7t32ysq0lcvqmcwfvw`
+
+---
+
+## English
+
+[Preview & Design](#preview--design) • [Features](#features) • [Security & Limitations](#security-cryptography--limitations) • [Tech Stack](#architecture--tech-stack) • [Folder Structure](#folder-structure) • [Quick Start](#self-hosting-quick-start) • [Contact & License](#contact-support--license)
+
+### Preview & Design
+
+<div align="center">
+  <img src="docs/screenshots/mockup_banner.png" alt="Mekaar App Mockup" width="100%" />
+</div>
+
+| Chat List | Chat Room & Themes | Trip Sharing (Guardian) | Settings & Privacy |
+| :---: | :---: | :---: | :---: |
+| <img src="docs/screenshots/01_chat_list_mockup.png" alt="Chat List" width="100%" /> | <img src="docs/screenshots/02_chat_room_mockup.png" alt="Chat Room & Themes" width="100%" /> | <img src="docs/screenshots/03_guardian_mockup.png" alt="Trip Sharing" width="100%" /> | <img src="docs/screenshots/04_settings_mockup.png" alt="Settings & Privacy" width="100%" /> |
+
+* **Appearance Modes:** Supports **Auto** (time-of-day based), **Light**, and **Dark** themes.
+* **Custom Room Themes:** Per-conversation bubble colors, gradients, and corner styles.
+* **Clean Layout:** Built with **Plus Jakarta Sans** and **Space Grotesk** typography, free of ads and third-party analytics trackers.
+
+### Features
+
+#### Key Terms
+* **Guardian:** A user-selected trusted contact who can receive trip updates (*Quick Trip*) or emergency broadcasts (*SOS*).
+* **Vault:** An encrypted local storage space (`SQLCipher`) on the device for keeping private files and notes separate.
+* **Duress (Duress PIN):** An alternate PIN designed to open a decoy/masked view and hide access to primary local history when under coercion.
+
+#### Messaging & Media
+* **Daily Messaging:** Supports text, photos, videos, documents, locations, and voice notes with playback speed control (`1x`, `1.5x`, `2x`).
+* **Quick Interactions:** Swipe-to-reply, emoji reactions, in-chat message search, automatic local drafts, and chat archiving.
+* **View-Once Media:** Photos, videos, or voice notes designed to be removed after being opened once by the recipient.
+* **Disappearing Messages & Burn on Exit:** Configurable auto-delete timers (minutes, hours, or days) and an option to clear conversation history when leaving a room.
+
+#### Voice & Video Calls
+* **WebRTC Calling:** Two-way audio and video calls powered by WebRTC (direct peer-to-peer when network topology allows, or via a **TURN** relay server when needed).
+* **Call Verification Code (SAS):** Displays 4 emojis derived from both peers' DTLS certificate fingerprints so participants can verbally compare them to help detect Man-in-the-Middle (MITM) interception.
+
+#### Privacy, Guardian & Emergency (SOS)
+* **PIN Lock, Decoy & Duress:** 6-digit PIN app lock, optional *Decoy*/*Duress* PINs, and encrypted local *Vault* spaces.
+* **Screen Capture Restriction:** Uses Android `FLAG_SECURE` to block system screenshots and mask previews in the App Switcher.
+* **Quick Trip & Nearby Friends:** Consent-based trip route and ETA sharing with *Guardians*, plus an optional permission-based nearby contacts view.
+* **SOS Signal & Lost Device Alert:** Emergency trigger with a cancellation countdown that shares location (`OpenStreetMap`) and starts WebRTC audio/video broadcast to *Guardians*, plus a loud in-app alert tone (`device_lost`) to help locate a misplaced phone.
+
+### Security, Cryptography & Limitations
+
+This project is **open-source and has not undergone a commercial third-party cryptographic audit**. Below are the verified specifications and current technical limitations:
+
+| Component | Actual Implementation | Notes & Limitations |
+|---|---|---|
+| 1:1 Message Encryption | `X25519` + `HKDF-SHA256` + `XChaCha20-Poly1305` (Dart `cryptography`) | **Static identity keys without forward secrecy:** compromising a stored device private key can decrypt past messages stored on that session. |
+| Group Encryption | Sender Keys (`XChaCha20-Poly1305` + `Ed25519`, `encryption_version = 1`) | **v0 groups remain plaintext:** legacy group rooms (`encryption_version = 0`) send plaintext payloads until upgraded to `v1`. |
+| Key Authenticity | Operator-hosted public key directory (`profiles.e2ee_public_key`) | **Relies on the operator:** key distribution follows a trust-on-first-use directory model unless verified out-of-band between users. |
+| Server Key Backup | `Argon2id` (`19 MiB` / `19456 KiB`, `t=2`, `p=1`) derived from 6-digit PIN | **Bounded by PIN entropy:** if the server database leaks, offline brute-force resistance equals the entropy of the user's PIN. |
+| Reactions & Metadata | `toggle_reaction` RPC & PostgreSQL routing columns | **Not encrypted:** emoji reactions and delivery metadata (sender, timestamp, room ID) remain readable by the server for routing. |
+| Calls (WebRTC) | Standard `DTLS-SRTP` transport + 4-emoji DTLS SAS verification | Helps users manually check for MITM; SDP signaling and TURN relay traffic (when used) still traverse server/network infrastructure. |
+| Local PIN & Lockout | `Argon2id` (`12,000 KiB` / ~11.7 MiB, `t=2`, `p=1`) + lockout | 5 failed attempts trigger an automatic 30-minute lockout. |
+| Memory Guard & Shredder | Rust native module (`rust/src/api/`): `Zeroizing` & 2-pass shredder | Memory guard isolates *Vault*, SOS, and local DB keys (1:1 message keys live in the Dart runtime). On flash storage (SSD/UFS/eMMC), wear-leveling prevents instant physical erasure guarantees, so primary protection relies on `SQLCipher` key crypto-erase. |
+| Anti-Screenshot, Lost Device & Legal Hold | Android `FLAG_SECURE`, in-app alarm, & server legal hold | `FLAG_SECURE` cannot stop someone from photographing the screen with another camera; lost-device alerts only ring while the app is active (not an OS device-admin lock); and server-side *legal hold* can preserve history during *Burn on Exit* or account deletion when legally required. |
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Alice as User (Alice)
+    participant App as Flutter Client (Dart + Rust Core)
+    participant Server as Supabase / TURN Relay
+    actor Bob as Peer / Guardian (Bob)
+
+    Note over Alice,Bob: 1. Identity Initialization & Local Storage
+    Alice->>App: Generate X25519/Ed25519 (Dart) & guard local/Vault keys (Rust + Secure Storage)
+    App->>Server: Publish Public Key to operator directory
+
+    Note over Alice,Bob: 2. 1:1 Messages (XChaCha20-Poly1305) & Group v1 (Sender Keys)
+    Alice->>App: Encrypt message payload (metadata & reactions stay plaintext)
+    App->>Server: Send ciphertext + routing metadata
+    Server->>Bob: Relay payload to recipient
+    Bob->>Bob: Decrypt payload with local keys
+
+    Note over Alice,Bob: 3. WebRTC Calls (DTLS-SRTP + SAS)
+    Alice->>Server: Exchange SDP & ICE via Supabase Signaling
+    Alice-->>Bob: DTLS-SRTP encrypted media (P2P or via TURN)
+    Note over Alice,Bob: Both peers compare 4 DTLS fingerprint SAS emojis
 ```
 
-### 4. Jalankan atau Build APK
-```bash
-# 1. Unduh paket dependensi Flutter
-flutter pub get
+### Architecture & Tech Stack
 
-# 2. Uji modul Rust (opsional)
-cd rust && cargo test && cd ..
+* **Client:** Flutter 3.x (Dart SDK `^3.11.5`) + Riverpod.
+* **Rust Native Module:** `rust/` (`flutter_rust_bridge`) for memory guard, file shredder, media stream cipher, and safety signatures.
+* **Backend & Relay:** Supabase (PostgreSQL, Row Level Security, Realtime WebSockets, Edge Functions) — supports Supabase Cloud or self-hosted instances.
+* **Local Storage:** `SQLCipher` (`sqflite_sqlcipher`) & `flutter_secure_storage`.
+* **Calls & Maps:** `flutter_webrtc`, `record`, `audioplayers`, and OpenStreetMap (`flutter_map`).
 
-# 3. Uji unit, widget & guardrail Flutter
-flutter test
+### Folder Structure
 
-# 4. Jalankan langsung di HP / Emulator
-flutter run
+```text
+Mekaar_chat/
+├── android/               # Android config, FLAG_SECURE, notifications & call services
+├── assets/                # Fonts, icons, ringtones, and illustrations
+├── docs/                  # Public docs, screenshots, & design system catalog
+├── lib/
+│   ├── core/              # Design tokens, routes, themes, & centralized widgets
+│   ├── data/              # Models, Supabase repositories, E2EE, SQLCipher, & WebRTC
+│   └── features/          # Auth, chat, guardian, map, settings, & sos screens
+├── rust/                  # Rust native code (memory guard, shredder, stream cipher, signature)
+├── supabase/
+│   ├── functions/         # Supabase Edge Functions
+│   └── migrations/        # PostgreSQL schema & RLS migrations (01 through 156)
+└── test/                  # Automated tests (unit, widget, & architecture guardrails)
 ```
 
-> **Opsional — Server TURN untuk Panggilan WebRTC Lintas Jaringan:**  
-> Agar panggilan suara/video tetap lancar saat kedua HP berada di jaringan seluler/NAT yang ketat, kamu bisa menambahkan kredensial server TURN saat mem-build APK:
-> ```bash
-> flutter build apk \
->   --dart-define=TURN_URL=turn:turn-server-kamu.com:3478 \
->   --dart-define=TURN_USERNAME=username_kamu \
->   --dart-define=TURN_CREDENTIAL=password_kamu
-> ```
+### Self-Hosting Quick Start
 
-## Catatan & Batasan Teknis
+1. **Prerequisites:** Flutter SDK (with Dart `^3.11.5`), Rust toolchain (`cargo` & `rustc`), and a Supabase project (Cloud or self-hosted).
+2. **Database Setup:** Run all SQL scripts in `supabase/migrations/` in numeric order (`01` → `156`) inside the Supabase SQL Editor.
+3. **Create `.env`:** Place a `.env` file in the repository root (never commit it to Git):
+   ```env
+   SUPABASE_URL=https://your-project-id.supabase.co
+   SUPABASE_ANON_KEY=your-supabase-anon-key
+   ```
+4. **Test & Run:** The app reads configuration via `--dart-define` (`lib/main.dart`), so pass `--dart-define-from-file=.env`:
+   ```bash
+   flutter pub get
+   cd rust && cargo test && cd ..
+   flutter test
+   flutter run --dart-define-from-file=.env
+   ```
+5. **Optional — Production APK Build with TURN Server:**
+   ```bash
+   flutter build apk \
+     --dart-define-from-file=.env \
+     --dart-define=TURN_URL=turn:your-turn-server.com:3478 \
+     --dart-define=TURN_USERNAME=your_username \
+     --dart-define=TURN_CREDENTIAL=your_password
+   ```
 
-Agar pengguna dan pengembang memahami cara kerja aplikasi ini secara apa adanya:
+### Contact, Support & License
 
-* **Apa yang Dienkripsi:** Isi pesan teks, suara, dan file media dienkripsi di perangkat sebelum dikirim ke Supabase. Namun, server Supabase tetap membutuhkan metadata dasar (seperti waktu pengiriman dan ID ruang obrolan) agar pesan bisa diteruskan ke penerima.
-* **Batas Fitur Anti-Screenshot:** Pengaturan *Batasi Tangkapan Layar* menggunakan `FLAG_SECURE` dari sistem Android. Fitur ini mencegah *screenshot* dari tombol HP itu sendiri, tetapi tidak bisa mencegah orang memotret layar memakai kamera HP lain.
-* **Fitur Pencari HP (`device_lost`):** Berfungsi membunyikan nada peringatan dan menampilkan pesan di dalam aplikasi Mekaar saat aplikasi berjalan, bukan fitur penguncian paksa tingkat sistem operasi (*OS Device Admin Lock*).
-* **Audit Kode:** Proyek ini bersifat terbuka (*open-source*) untuk keperluan belajar dan penggunaan mandiri, serta belum menjalani audit kriptografi komersial dari lembaga pihak ketiga.
-
-## Dukungan
-
-Proyek ini dibuat dan dibagikan secara terbuka tanpa iklan. Jika kamu merasa terbantu dan ingin mendukung pengembangannya:
-
-* **Solana (SOL & SPL):** `8NygxsjfWmcDMMTVuBS2VSAq7b6MnfGTqsPutCfLobyk`
-* **EVM (ETH, Base, Arbitrum, Polygon, BNB):** `0x49a2013dcbb322079e18136e25e39ab940a74c5e`
-* **TRON (TRX & USDT-TRC20):** `TBQf6zEfjhsBbcAAyam626JED3ordfX6Y1`
-* **Bitcoin (BTC):** `bc1pywldcavnzq7ztmsqvm8unq3rkrlzafvenzhgmsvz7t32ysq0lcvqmcwfvw`
-
-## Lisensi
-
-Didistribusikan di bawah lisensi **MIT License**. Silakan gunakan, modifikasi, dan kembangkan sesuai kebutuhanmu.
+* **Development Contact:** [mekaar.chat@gmail.com](mailto:mekaar.chat@gmail.com)
+* **License:** Distributed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 thole teplok`).
+* **Voluntary Support (Optional):**
+  * **Solana (SOL & SPL):** `8NygxsjfWmcDMMTVuBS2VSAq7b6MnfGTqsPutCfLobyk`
+  * **EVM (ETH, Base, Arbitrum, Polygon, BNB):** `0x49a2013dcbb322079e18136e25e39ab940a74c5e`
+  * **TRON (TRX & USDT-TRC20):** `TBQf6zEfjhsBbcAAyam626JED3ordfX6Y1`
+  * **Bitcoin (BTC):** `bc1pywldcavnzq7ztmsqvm8unq3rkrlzafvenzhgmsvz7t32ysq0lcvqmcwfvw`

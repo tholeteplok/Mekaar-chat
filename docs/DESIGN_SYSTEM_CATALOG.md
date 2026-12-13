@@ -1,7 +1,7 @@
-# 📘 MEKAAR 3.0 — Design System Catalog & Agent Governance
+# 📘 MEKAAR 2.0 — Design System Catalog & Agent Governance
 
 > **Buku Pegangan Utama Agen AI & Pengembang:**
-> Dokumen ini adalah Single Source of Truth (SSOT) teknis yang mengatur implementasi antarmuka (UI) pada aplikasi MEKAAR 3.0.
+> Dokumen ini adalah Single Source of Truth (SSOT) teknis yang mengatur implementasi antarmuka (UI) pada aplikasi MEKAAR 2.0.
 > **ATURAN MUTLAK:** Tidak ada pembuatan widget UI ad-hoc atau hardcoded styling di `lib/features/`. Seluruh komponen dan token WAJIB merujuk ke pustaka sentral `lib/core/`.
 
 ---

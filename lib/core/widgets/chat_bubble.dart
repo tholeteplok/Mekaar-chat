@@ -1260,26 +1260,6 @@ class ChatBubble extends ConsumerWidget {
         );
 
       case MessageType.video:
-        if (message.isViewOnce) {
-          return ImageBubble(
-            message: message,
-            textColor: textColor,
-            isComic: isComic,
-            isMe: isMe,
-            borderRadius:
-                borderRadius ?? const BorderRadius.all(Radius.circular(16)),
-            isPureFrameless: false,
-            isSelected: isSelected,
-            receiptStatus: receiptStatus,
-            caption: caption,
-            contentScrimColor: contentScrimColor,
-            onViewOnceOpened: () => ViewOnceStore.markViewed(message.id),
-            onSaveToVault:
-                onSaveToVault != null && isMessageEligibleForVault(message)
-                    ? () => onSaveToVault!(message)
-                    : null,
-          );
-        }
         return VideoBubble(
           message: message,
           textColor: textColor,
@@ -1293,6 +1273,9 @@ class ChatBubble extends ConsumerWidget {
           metaWidget: metaWidget,
           contentScrimColor: contentScrimColor,
           fontFamily: fontFamily,
+          onViewOnceOpened: message.isViewOnce
+              ? () => ViewOnceStore.markViewed(message.id)
+              : null,
           onSaveToVault:
               onSaveToVault != null && isMessageEligibleForVault(message)
                   ? () => onSaveToVault!(message)

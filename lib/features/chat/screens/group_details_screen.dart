@@ -10,10 +10,13 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/utils/video_file_detector.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../../../core/widgets/bubbles/full_screen_image_viewer.dart';
+import '../../../core/widgets/video/mekaar_video_player_controller.dart';
+import '../../../core/widgets/video/mekaar_video_player_screen.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -1546,9 +1549,12 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
         void openItem() {
           if (file != null && context.mounted) {
             if (isVideo) {
-              FileExportService.openFileWithChooser(
+              MekaarVideoPlayerScreen.open(
+                context,
                 file: file,
-                mimeType: msg.fileMeta?.mimeType ?? 'video/mp4',
+                kind: VideoPlaybackKind.regular,
+                title: msg.fileMeta?.fileName,
+                roomId: msg.roomId,
               );
             } else {
               Navigator.push(
@@ -1687,6 +1693,20 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
           final file = await FileExportService.resolveOrDownloadFile(msg);
           if (!mounted) return;
           if (file != null) {
+            if (VideoFileDetector.isVideo(
+              mimeType: meta?.mimeType,
+              fileName: meta?.fileName,
+              path: file.path,
+            )) {
+              await MekaarVideoPlayerScreen.open(
+                context,
+                file: file,
+                kind: VideoPlaybackKind.regular,
+                title: meta?.fileName,
+                roomId: msg.roomId,
+              );
+              return;
+            }
             final opened = await FileExportService.openFileWithChooser(
               file: file,
               mimeType: meta?.mimeType,

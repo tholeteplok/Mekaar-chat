@@ -1,11 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import 'package:video_compress/video_compress.dart';
 import '../../../data/models/message_model.dart';
-import '../../../data/services/file_export_service.dart';
+import '../../../data/services/video_playback_lifecycle_service.dart';
+import '../../../features/chat/providers/chat_provider.dart';
 import '../../constants/colors.dart';
 import '../../constants/comic_theme_tokens.dart';
 import '../../constants/dimensions.dart';
@@ -13,19 +15,22 @@ import '../../constants/media_attachment_limits.dart';
 import '../../services/haptic_service.dart';
 import '../animations.dart';
 import '../mekaar_snackbar.dart';
+import '../video/mekaar_video_player_controller.dart';
+import '../video/mekaar_video_player_screen.dart';
 import 'bubble_media_helper.dart';
 import 'read_receipt_icon.dart';
 import 'themed_bubble_container.dart';
+import 'view_once_store.dart';
 
 /// Komponen bubble terpusat untuk pesan media video.
 ///
 /// Mendukung:
 /// 1. Tampilan thumbnail cerdas atau backdrop bergradien elegan.
 /// 2. Tombol Play semi-transparan dengan loading spinner saat unduh/dekripsi.
-/// 3. Peluncuran pemutar video bawaan/eksternal via [FileExportService.openFileWithChooser].
+/// 3. Peluncuran pemutar video internal layar penuh via [MekaarVideoPlayerScreen].
 /// 4. Penanganan batas retensi server (7 hari).
 /// 5. Caption teks, timestamp, dan tanda terima baca (read receipt).
-class VideoBubble extends StatefulWidget {
+class VideoBubble extends ConsumerStatefulWidget {
   final Message message;
   final Color textColor;
   final bool isComic;
@@ -39,6 +44,10 @@ class VideoBubble extends StatefulWidget {
   final String? fontFamily;
   final VoidCallback? onSaveToVault;
   final Future<void> Function()? onOpenVideo;
+  final VoidCallback? onViewOnceOpened;
+  final MekaarVideoAdapterFactory? adapterFactory;
+  final VideoPlaybackLifecycleService? lifecycleService;
+  final Future<File?> Function()? mediaDownloaderOverride;
 
   const VideoBubble({
     super.key,
@@ -55,51 +64,38 @@ class VideoBubble extends StatefulWidget {
     this.fontFamily,
     this.onSaveToVault,
     this.onOpenVideo,
+    this.onViewOnceOpened,
+    this.adapterFactory,
+    this.lifecycleService,
+    this.mediaDownloaderOverride,
   });
 
   @override
-  State<VideoBubble> createState() => _VideoBubbleState();
+  ConsumerState<VideoBubble> createState() => _VideoBubbleState();
 }
 
-class _VideoBubbleState extends State<VideoBubble> {
+class _VideoBubbleState extends ConsumerState<VideoBubble> {
   bool _isDownloading = false;
-  File? _cachedFile;
+  bool _isViewOnceConsumed = false;
   File? _thumbnailFile;
+
+  VideoPlaybackLifecycleService get _lifecycle =>
+      widget.lifecycleService ?? VideoPlaybackLifecycleService.instance;
 
   @override
   void initState() {
     super.initState();
-    _checkLocalCache();
+    _isViewOnceConsumed = widget.message.isOpened;
+    if (widget.message.isViewOnce && !_isViewOnceConsumed) {
+      unawaited(_syncViewOnceState());
+    }
   }
 
-  Future<void> _checkLocalCache() async {
-    try {
-      final tempDir = await getTemporaryDirectory();
-      final targetMp4 = File(
-        '${tempDir.path}/mekaar_video_${widget.message.id}.mp4',
-      );
-      if (await targetMp4.exists() && await targetMp4.length() > 0) {
-        if (mounted) setState(() => _cachedFile = targetMp4);
-        _generateThumbnail(targetMp4);
-        return;
-      }
-
-      final inMemory = getDecryptedFromMemory(widget.message.id);
-      if (inMemory != null && await inMemory.exists()) {
-        if (inMemory.path.endsWith('.mp4')) {
-          if (mounted) setState(() => _cachedFile = inMemory);
-          _generateThumbnail(inMemory);
-        } else {
-          try {
-            final mp4File = await inMemory.copy(targetMp4.path);
-            if (mounted) setState(() => _cachedFile = mp4File);
-            _generateThumbnail(mp4File);
-          } catch (_) {
-            if (mounted) setState(() => _cachedFile = inMemory);
-          }
-        }
-      }
-    } catch (_) {}
+  Future<void> _syncViewOnceState() async {
+    final viewed = await ViewOnceStore.isViewed(widget.message.id);
+    if (mounted && viewed) {
+      setState(() => _isViewOnceConsumed = true);
+    }
   }
 
   Future<void> _generateThumbnail(File video) async {
@@ -124,26 +120,44 @@ class _VideoBubbleState extends State<VideoBubble> {
     }
 
     if (_isDownloading) return;
+    if (widget.message.isViewOnce && _isViewOnceConsumed) return;
 
     HapticService.trigger(MekaarHapticIntent.selection);
 
-    // 1. Jika sudah ter-cache secara lokal
-    if (_cachedFile != null && await _cachedFile!.exists()) {
-      final opened = await FileExportService.openFileWithChooser(
-        file: _cachedFile!,
-        mimeType: 'video/mp4',
+    final isViewOnce = widget.message.isViewOnce;
+    final kind =
+        isViewOnce ? VideoPlaybackKind.viewOnce : VideoPlaybackKind.regular;
+
+    // 1. Untuk video biasa, coba dekripsi dari cache terenkripsi sandbox dulu
+    if (!isViewOnce) {
+      final cachedPlayable = await _lifecycle.tryDecryptCachedRegular(
+        mediaId: widget.message.id,
+        roomId: widget.message.roomId,
       );
-      if (!opened && mounted) {
-        MekaarSnackbar.info(
+      if (cachedPlayable != null && await cachedPlayable.exists()) {
+        if (!mounted) {
+          await _lifecycle.onPlayerClosed(
+            playbackFile: cachedPlayable,
+            kind: kind,
+          );
+          return;
+        }
+        await MekaarVideoPlayerScreen.open(
           context,
-          'Tidak ada aplikasi pemutar video yang dapat membuka berkas ini.',
+          file: cachedPlayable,
+          kind: kind,
+          caption: widget.caption,
+          roomId: widget.message.roomId,
+          adapterFactory: widget.adapterFactory,
+          onClosed: (f, k) =>
+              _lifecycle.onPlayerClosed(playbackFile: f, kind: k),
         );
+        return;
       }
-      return;
     }
 
     // 2. Cek apakah berkas di server telah melewati batas retensi (7 hari)
-    final isExpired = _cachedFile == null &&
+    final isExpired =
         MediaAttachmentLimits.isServerMediaExpired(widget.message.createdAt);
     if (isExpired) {
       if (mounted) {
@@ -158,13 +172,18 @@ class _VideoBubbleState extends State<VideoBubble> {
     setState(() => _isDownloading = true);
 
     try {
-      final payload = parseMediaPayload(widget.message);
-      final decrypted = await getOrDecryptMedia(
-        messageId: widget.message.id,
-        url: widget.message.mediaUrl,
-        isEncrypted: widget.message.isEncrypted,
-        fileKeyB64: payload.fileKeyB64,
-      );
+      File? decrypted;
+      if (widget.mediaDownloaderOverride != null) {
+        decrypted = await widget.mediaDownloaderOverride!();
+      } else {
+        final payload = parseMediaPayload(widget.message);
+        decrypted = await getOrDecryptMedia(
+          messageId: widget.message.id,
+          url: widget.message.mediaUrl,
+          isEncrypted: widget.message.isEncrypted,
+          fileKeyB64: payload.fileKeyB64,
+        );
+      }
 
       if (!mounted) return;
 
@@ -176,37 +195,50 @@ class _VideoBubbleState extends State<VideoBubble> {
         return;
       }
 
-      final tempDir = await getTemporaryDirectory();
-      final targetMp4 = File(
-        '${tempDir.path}/mekaar_video_${widget.message.id}.mp4',
-      );
-
-      File finalVideoFile = decrypted;
-      if (!decrypted.path.endsWith('.mp4')) {
-        try {
-          finalVideoFile = await decrypted.copy(targetMp4.path);
-        } catch (_) {
-          finalVideoFile = decrypted;
-        }
+      if (!isViewOnce) {
+        unawaited(_generateThumbnail(decrypted));
       }
 
-      setState(() {
-        _isDownloading = false;
-        _cachedFile = finalVideoFile;
-      });
-
-      _generateThumbnail(finalVideoFile);
-
-      final opened = await FileExportService.openFileWithChooser(
-        file: finalVideoFile,
-        mimeType: 'video/mp4',
+      final playableFile = await _lifecycle.preparePlayableFile(
+        mediaId: widget.message.id,
+        sourceFile: decrypted,
+        kind: kind,
+        roomId: widget.message.roomId,
       );
-      if (!opened && mounted) {
-        MekaarSnackbar.info(
-          context,
-          'Tidak ada aplikasi pemutar video yang dapat membuka berkas ini.',
-        );
+
+      if (!mounted) {
+        await _lifecycle.onPlayerClosed(playbackFile: playableFile, kind: kind);
+        return;
       }
+
+      setState(() => _isDownloading = false);
+
+      var consumedThisSession = false;
+      await MekaarVideoPlayerScreen.open(
+        context,
+        file: playableFile,
+        kind: kind,
+        caption: widget.caption,
+        roomId: widget.message.roomId,
+        adapterFactory: widget.adapterFactory,
+        onFirstFrameRendered: isViewOnce
+            ? () {
+                if (consumedThisSession) return;
+                consumedThisSession = true;
+                ViewOnceStore.markViewed(widget.message.id);
+                widget.onViewOnceOpened?.call();
+                try {
+                  ref
+                      .read(chatActionsProvider)
+                      .markViewOnceOpened(widget.message.id);
+                } catch (_) {}
+                if (mounted) {
+                  setState(() => _isViewOnceConsumed = true);
+                }
+              }
+            : null,
+        onClosed: (f, k) => _lifecycle.onPlayerClosed(playbackFile: f, kind: k),
+      );
     } catch (_) {
       if (mounted) {
         setState(() => _isDownloading = false);
@@ -215,8 +247,37 @@ class _VideoBubbleState extends State<VideoBubble> {
     }
   }
 
+  Widget _viewOnceHidden() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            SolarIconsOutline.eyeClosed,
+            size: 18,
+            color: widget.textColor.withValues(alpha: 0.7),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            'Video sekali lihat sudah dibuka',
+            style: TextStyle(
+              color: widget.textColor.withValues(alpha: 0.7),
+              fontStyle: FontStyle.italic,
+              fontSize: 13.5,
+              fontFamily: widget.fontFamily,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.message.isViewOnce && _isViewOnceConsumed) {
+      return _viewOnceHidden();
+    }
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final hasCaption = widget.caption.trim().isNotEmpty;
     const double cardWidth = 240.0;

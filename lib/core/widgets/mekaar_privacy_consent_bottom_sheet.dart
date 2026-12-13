@@ -11,7 +11,7 @@ import 'mekaar_bottom_sheet.dart';
 import 'mekaar_toggle_controls.dart';
 
 /// MekaarPrivacyConsentBottomSheet — Lembar persetujuan komunikasi privasi
-/// dan transparansi radikal arsitektur E2EE MEKAAR 3.0.
+/// dan transparansi radikal arsitektur E2EE MEKAAR 2.0.
 ///
 /// Mengomunikasikan dua sisi koin yang setara: apa yang dilindungi dan apa
 /// yang dikorbankan (misal: ganti HP/instal ulang = riwayat percakapan hilang permanen).

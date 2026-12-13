@@ -1,5 +1,5 @@
 -- ============================================================================
--- MEKAAR 3.0 — Probe E1 KANONIS Gelombang 5 (satu-satunya versi yang sah dijalankan)
+-- MEKAAR 2.0 — Probe E1 KANONIS Gelombang 5 (satu-satunya versi yang sah dijalankan)
 -- ============================================================================
 -- Tujuan:
 --   Membuktikan seluruh perilaku server Paket E1 secara non-destruktif terhadap

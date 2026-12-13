@@ -1,4 +1,4 @@
-// delete-account — MEKAAR 3.0 (HA-03, HA-04, Gelombang 5 E1)
+// delete-account — MEKAAR 2.0 (HA-03, HA-04, Gelombang 5 E1)
 //
 // Supabase Edge Function untuk penghapusan akun permanen dengan:
 // 1. Verifikasi JWT sesi aktif (auth.getUser) ATAU jalur terproteksi khusus

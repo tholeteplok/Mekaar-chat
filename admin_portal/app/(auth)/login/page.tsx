@@ -145,7 +145,7 @@ export default function LoginPage() {
             <Shield className="w-8 h-8" />
           </div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            MEKAAR 3.0
+            MEKAAR 2.0
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
             Portal Moderasi & Keselamatan Admin
