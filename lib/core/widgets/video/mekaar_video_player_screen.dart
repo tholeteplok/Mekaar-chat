@@ -3,6 +3,11 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../data/repositories/screen_protection_repository.dart';
+import '../../../data/services/video_playback_lifecycle_service.dart';
+import '../../../features/chat/providers/call_state_provider.dart';
+import '../../../features/chat/providers/screen_protection_provider.dart';
+import '../../../features/sos/providers/sos_provider.dart';
 import '../../constants/colors.dart';
 import '../../constants/dimensions.dart';
 import '../../constants/icons.dart';
@@ -30,6 +35,7 @@ class MekaarVideoPlayerScreen extends ConsumerStatefulWidget {
   final MekaarVideoAdapterFactory? adapterFactory;
   final VoidCallback? onFirstFrameRendered;
   final FutureOr<void> Function(File file, VideoPlaybackKind kind)? onClosed;
+  final VideoPlaybackLifecycleService? lifecycleService;
 
   const MekaarVideoPlayerScreen({
     super.key,
@@ -42,6 +48,7 @@ class MekaarVideoPlayerScreen extends ConsumerStatefulWidget {
     this.adapterFactory,
     this.onFirstFrameRendered,
     this.onClosed,
+    this.lifecycleService,
   });
 
   /// Membuka pemutar video internal sebagai rute layar penuh.
@@ -56,6 +63,7 @@ class MekaarVideoPlayerScreen extends ConsumerStatefulWidget {
     MekaarVideoAdapterFactory? adapterFactory,
     VoidCallback? onFirstFrameRendered,
     FutureOr<void> Function(File file, VideoPlaybackKind kind)? onClosed,
+    VideoPlaybackLifecycleService? lifecycleService,
   }) {
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -70,6 +78,7 @@ class MekaarVideoPlayerScreen extends ConsumerStatefulWidget {
           adapterFactory: adapterFactory,
           onFirstFrameRendered: onFirstFrameRendered,
           onClosed: onClosed,
+          lifecycleService: lifecycleService,
         ),
       ),
     );
@@ -89,6 +98,18 @@ class _MekaarVideoPlayerScreenState
   bool _closedNotified = false;
   bool _isScrubbing = false;
   double? _scrubSeconds;
+  bool _isInterrupted = false;
+  bool _adapterDisposed = false;
+  ScreenProtectionController? _screenProtection;
+  String? _mandatorySurfaceId;
+  StreamSubscription<VideoInterruptionEvent>? _interruptionSub;
+
+  VideoPlaybackLifecycleService get _lifecycle =>
+      widget.lifecycleService ?? VideoPlaybackLifecycleService.instance;
+
+  bool get _requiresMandatoryScreenProtection =>
+      widget.kind == VideoPlaybackKind.vault ||
+      widget.kind == VideoPlaybackKind.viewOnce;
 
   @override
   void initState() {
@@ -97,7 +118,58 @@ class _MekaarVideoPlayerScreenState
         ? widget.adapterFactory!(widget.file)
         : FlutterVideoPlayerAdapter(file: widget.file);
     _adapter.addListener(_handlePlaybackStateChanged);
+    _activateScreenProtectionIfNeeded();
+    _interruptionSub = _lifecycle.interruptionStream.listen((event) {
+      if (event.reason == VideoInterruptionReason.burnOnExit &&
+          event.roomId != null &&
+          widget.roomId != null &&
+          event.roomId != widget.roomId) {
+        return;
+      }
+      _interruptAndClose(event.reason);
+    });
     unawaited(_initPlayer());
+  }
+
+  void _activateScreenProtectionIfNeeded() {
+    if (!_requiresMandatoryScreenProtection) return;
+    try {
+      _screenProtection = ref.read(screenProtectionControllerProvider);
+      _mandatorySurfaceId = 'internal_video_player_${identityHashCode(this)}';
+      unawaited(_screenProtection!.enterMandatorySurface(_mandatorySurfaceId!));
+    } catch (_) {}
+  }
+
+  void _leaveMandatorySurfaceOnce() {
+    final id = _mandatorySurfaceId;
+    final ctrl = _screenProtection;
+    if (id == null || ctrl == null) return;
+    _mandatorySurfaceId = null;
+    unawaited(ctrl.leaveMandatorySurface(id));
+  }
+
+  void _disposeAdapterOnce() {
+    if (_adapterDisposed) return;
+    _adapterDisposed = true;
+    _adapter.removeListener(_handlePlaybackStateChanged);
+    _adapter.dispose();
+  }
+
+  void _interruptAndClose(VideoInterruptionReason reason) {
+    if (_isInterrupted) return;
+    _isInterrupted = true;
+    unawaited(_adapter.pause());
+    _disposeAdapterOnce();
+    _leaveMandatorySurfaceOnce();
+    unawaited(_restoreSystemUi());
+    _notifyClosedOnce();
+    if (mounted) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          Navigator.of(context).maybePop();
+        }
+      });
+    }
   }
 
   Future<void> _initPlayer() async {
@@ -186,8 +258,9 @@ class _MekaarVideoPlayerScreenState
 
   @override
   void dispose() {
-    _adapter.removeListener(_handlePlaybackStateChanged);
-    _adapter.dispose();
+    _interruptionSub?.cancel();
+    _leaveMandatorySurfaceOnce();
+    _disposeAdapterOnce();
     unawaited(_restoreSystemUi());
     _notifyClosedOnce();
     super.dispose();
@@ -202,6 +275,17 @@ class _MekaarVideoPlayerScreenState
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<SOSState>(sosProvider, (_, next) {
+      if (next.isSOSActive) {
+        _interruptAndClose(VideoInterruptionReason.sosActive);
+      }
+    });
+    ref.listen<ActiveCallOverlayState>(activeCallOverlayProvider, (_, next) {
+      if (next.hasActiveSession) {
+        _interruptAndClose(VideoInterruptionReason.incomingCall);
+      }
+    });
+
     final state = _adapter.value;
     final maxSeconds = state.duration.inMilliseconds > 0
         ? state.duration.inMilliseconds / 1000.0
