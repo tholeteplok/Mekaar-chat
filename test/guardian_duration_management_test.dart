@@ -193,9 +193,19 @@ void main() {
 
       expect(spyRepo.updateDurationCallCount, 1);
       expect(spyRepo.lastUpdatedExpiresAt, isNull);
+      await tester.scrollUntilVisible(
+        find.text('Guardian Aktif • Permanen'),
+        -150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.pumpAndSettle();
       expect(find.text('Guardian Aktif • Permanen'), findsOneWidget);
 
       // Ubah ke 30 Hari dari Sekarang
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('guardian_duration_tile')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('guardian_duration_tile')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('30 Hari dari Sekarang'));
