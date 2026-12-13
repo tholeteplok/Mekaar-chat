@@ -1,12 +1,12 @@
 # Audit Aksesibilitas `GestureDetector` — MEKAAR 3.0
 
-Dokumen ini mencatat seluruh **72** kemunculan `GestureDetector(` di direktori `lib/` sebagai baseline permanen Gelombang 5 (Sub-paket P5B, T-P5-3 & T-E3-2). Penambahan atau perubahan baris/kategori yang memakai `GestureDetector(` wajib disertai pembaruan audit ini dan dijaga secara otomatis oleh scanner leksikal (`wave5_p5b_scale_call_keyboard_test.dart`).
+Dokumen ini mencatat seluruh **71** kemunculan `GestureDetector(` di direktori `lib/` sebagai baseline permanen Gelombang 5 (Sub-paket P5B, T-P5-3 & T-E3-2). Penambahan atau perubahan baris/kategori yang memakai `GestureDetector(` wajib disertai pembaruan audit ini dan dijaga secara otomatis oleh scanner leksikal (`wave5_p5b_scale_call_keyboard_test.dart`).
 
 ## Ringkasan Kategori
 
 | Kategori | Jumlah | Penjelasan |
 | --- | ---: | --- |
-| **Fokusabel Interaktif** | 59 | Kontrol dengan aksi utama ketuk/tahan (`onTap`/`onLongPress`) yang dibungkus `MekaarFocusable` (`FocusableActionDetector` + aktivasi `Enter`/`Space` + cincin fokus kontras tinggi) dan/atau `Semantics(button: true, onTap: ...)`. |
+| **Fokusabel Interaktif** | 58 | Kontrol dengan aksi utama ketuk/tahan (`onTap`/`onLongPress`) yang dibungkus `MekaarFocusable` (`FocusableActionDetector` + aktivasi `Enter`/`Space` + cincin fokus kontras tinggi) dan/atau `Semantics(button: true, onTap: ...)`. |
 | **Gestur Khusus Non-Tap + Alternatif** | 13 | Gestur geser/tarik/cubit/tahan/ketuk-ganda (*pan*, *drag*, *swipe*, *tap-focus* kamera, *pocket-lock*) yang secara inheren membutuhkan gerakan kontinyu, koordinat layar, atau proteksi sentuhan tak disengaja; kontrol berisiko tinggi (SOS, Terima/Tolak Panggilan, Balas Pesan, Hapus Rekam, Batal Edit/Balas, Buka Kunci Layar Darurat) tetap memiliki aksi tombol/semantik alternatif. |
 
 ---
@@ -50,7 +50,7 @@ Dokumen ini mencatat seluruh **72** kemunculan `GestureDetector(` di direktori `
 
 ---
 
-## 2. Fitur Aplikasi (`lib/features/`) — 40 kemunculan
+## 2. Fitur Aplikasi (`lib/features/`) — 39 kemunculan
 
 | File | Baris | Aksi & Fungsi | Kategori | Dukungan Keyboard & Pembaca Layar |
 | --- | ---: | --- | --- | --- |
@@ -88,7 +88,6 @@ Dokumen ini mencatat seluruh **72** kemunculan `GestureDetector(` di direktori `
 | `lib/features/settings/screens/add_trip_screen.dart` | 359 | Tombol `Hapus riwayat` pencarian tujuan perjalanan | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `errorTextOf` + hit target >= 48dp. |
 | `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1181 | Pilih warna utama gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
 | `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1262 | Pilih warna akhir gradasi gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
-| `lib/features/settings/screens/duress_pin_screen.dart` | 240 | Tombol papan ketik angka/Batal/Hapus PIN darurat | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
 | `lib/features/settings/screens/profile_screen.dart` | 509 | Buka pratinjau avatar profil penuh | Fokusabel Interaktif | `Semantics(button: ...)` + `MekaarFocusable`. |
 | `lib/features/settings/widgets/sound_preference_section.dart` | 214 | Putar/henti pratinjau nada notifikasi | Fokusabel Interaktif | `Semantics(button: enabled)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/features/sos/screens/sos_active_screen.dart` | 375 | Ketuk chip aksi/status pada layar SOS aktif | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |

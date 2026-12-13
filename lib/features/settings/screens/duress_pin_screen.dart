@@ -7,7 +7,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
-import '../../../core/widgets/animations.dart';
+import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -215,67 +215,6 @@ class _DuressPinScreenState extends ConsumerState<DuressPinScreen> {
         MekaarSnackbar.error(context, 'Gagal menonaktifkan Kode Reset Cepat: $e');
       }
     }
-  }
-
-  Widget _keypadRow(List<String> keys) => Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: keys.map((k) => _key(k)).toList(),
-      );
-
-  Widget _key(String k) {
-    if (k.isEmpty) return const SizedBox(width: 80, height: 64);
-    final back = k == '⌫';
-    final cancel = k == 'Batal';
-    final semanticLabel = back
-        ? 'Hapus digit'
-        : (cancel ? 'Batal ubah PIN darurat' : 'Angka $k');
-    return Semantics(
-      button: true,
-      excludeSemantics: true,
-      label: semanticLabel,
-      onTap: () => _onKey(k),
-      child: MekaarFocusable(
-        borderRadius: BorderRadius.circular(999),
-        onActivate: () => _onKey(k),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _onKey(k),
-          child: Container(
-            margin: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-            width: 64,
-            height: 64,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: (back || cancel)
-                  ? Colors.transparent
-                  : MekaarColors.surface2Of(context),
-            ),
-            child: Center(
-              child: back
-                  ? Icon(
-                      SolarIconsOutline.backspace,
-                      color: Theme.of(context).colorScheme.onSurface,
-                    )
-                  : cancel
-                      ? Text(
-                          'Batal',
-                          style: MekaarTypography.labelMD.copyWith(
-                            color: MekaarColors.textSecondaryOf(context),
-                            fontWeight: FontWeight.w600,
-                          ),
-                        )
-                      : Text(
-                          k,
-                          style: MekaarTypography.monoMD.copyWith(
-                            fontSize: 22,
-                            color: Theme.of(context).colorScheme.onSurface,
-                          ),
-                        ),
-            ),
-          ),
-        ),
-      ),
-    );
   }
 
   Widget _buildActiveView() {
@@ -495,10 +434,15 @@ class _DuressPinScreenState extends ConsumerState<DuressPinScreen> {
                   ),
                   const Spacer(),
                   // Papan keypad PIN — selalu tampil saat mode input/ubah PIN
-                  _keypadRow(['1', '2', '3']),
-                  _keypadRow(['4', '5', '6']),
-                  _keypadRow(['7', '8', '9']),
-                  _keypadRow([_isEditing ? 'Batal' : '', '0', '⌫']),
+                  MekaarPinKeypad(
+                    onKeyTap: _onKey,
+                    buttonHeight: 64,
+                    bottomLeftLabel: _isEditing ? 'Batal' : null,
+                    bottomLeftSemanticLabel:
+                        _isEditing ? 'Batal ubah PIN darurat' : null,
+                    onBottomLeftTap:
+                        _isEditing ? () => _onKey('Batal') : null,
+                  ),
                   const SizedBox(height: 16),
                 ],
               ),

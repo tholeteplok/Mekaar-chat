@@ -13,6 +13,7 @@ import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/mekaar_badge.dart';
 import '../../../core/widgets/mekaar_banner.dart';
+import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../providers/guardian_provider.dart';
 import '../../../data/models/guardian_model.dart';
@@ -329,7 +330,11 @@ class _SwapGuardianScreenState extends ConsumerState<SwapGuardianScreen> {
               illustrationSize: 96,
             )
           else
-            _buildKeypad(),
+            MekaarPinKeypad(
+              onKeyTap: _handlePinKey,
+              backspaceKey: _backspaceKey,
+              buttonHeight: 66,
+            ),
           const SizedBox(height: 24),
           TextButton(
             onPressed: () => setState(() {
@@ -346,60 +351,6 @@ class _SwapGuardianScreenState extends ConsumerState<SwapGuardianScreen> {
           const SizedBox(height: 16),
         ],
       ),
-    );
-  }
-
-  Widget _buildKeypad() {
-    final rows = [
-      ['1', '2', '3'],
-      ['4', '5', '6'],
-      ['7', '8', '9'],
-      ['', '0', _backspaceKey],
-    ];
-    return Column(
-      children: rows
-          .map(
-            (row) => Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: row.map((key) {
-                if (key.isEmpty) return const SizedBox(width: 80, height: 70);
-                return Container(
-                  margin: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  width: 70,
-                  height: 70,
-                  child: InkWell(
-                    onTap: () => _handlePinKey(key),
-                    borderRadius: BorderRadius.circular(35),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: key == _backspaceKey
-                            ? Colors.transparent
-                            : MekaarColors.surface2Of(context),
-                      ),
-                      child: Center(
-                        child: key == _backspaceKey
-                            ? Icon(
-                                SolarIconsOutline.backspace,
-                                color: Theme.of(context).colorScheme.onSurface,
-                              )
-                            : Text(
-                                key,
-                                style: MekaarTypography.monoLG.copyWith(
-                                  color: Theme.of(context).colorScheme.onSurface,
-                                ),
-                              ),
-                      ),
-                    ),
-                  ),
-                );
-              }).toList(),
-            ),
-          )
-          .toList(),
     );
   }
 
