@@ -35,19 +35,15 @@ class RoomPrivacyIndicatorCapsule extends StatelessWidget {
   Widget build(BuildContext context) {
     if (items.isEmpty) return const SizedBox.shrink();
 
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = MekaarColors.isDarkContext(context);
 
     final capsuleContent = Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
       decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF0F172A).withValues(alpha: 0.50)
-            : Colors.white.withValues(alpha: 0.60),
+        color: MekaarColors.frostedSurfaceOf(context),
         borderRadius: BorderRadius.circular(100),
         border: Border.all(
-          color: isDark
-              ? Colors.white.withValues(alpha: 0.18)
-              : Colors.black.withValues(alpha: 0.12),
+          color: MekaarColors.frostedBorderOf(context),
           width: 0.8,
         ),
         boxShadow: [
@@ -87,7 +83,10 @@ class RoomPrivacyIndicatorCapsule extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(100),
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              filter: ImageFilter.blur(
+                sigmaX: MekaarColors.frostedBlurSigma,
+                sigmaY: MekaarColors.frostedBlurSigma,
+              ),
               child: capsuleContent,
             ),
           ),
@@ -111,14 +110,12 @@ class ScreenProtectionStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = MekaarColors.isDarkContext(context);
 
     final badgeContent = Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
       decoration: BoxDecoration(
-        color: isDark
-            ? const Color(0xFF0F172A).withValues(alpha: 0.45)
-            : Colors.white.withValues(alpha: 0.55),
+        color: MekaarColors.frostedSurfaceOf(context),
         borderRadius: BorderRadius.circular(100),
         border: Border.all(
           color: MekaarColors.safeTeal.withValues(alpha: isDark ? 0.40 : 0.35),
@@ -171,7 +168,10 @@ class ScreenProtectionStatusBadge extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(100),
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              filter: ImageFilter.blur(
+                sigmaX: MekaarColors.frostedBlurSigma,
+                sigmaY: MekaarColors.frostedBlurSigma,
+              ),
               child: badgeContent,
             ),
           ),

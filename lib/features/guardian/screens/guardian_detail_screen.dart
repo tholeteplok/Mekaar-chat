@@ -3,19 +3,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
-import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
-import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
-import '../../../core/widgets/mekaar_top_bar.dart';
+import '../../../core/widgets/mekaar_detail_pull_avatar_header.dart';
 import '../../../core/widgets/mekaar_badge.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
-import '../../../core/widgets/mekaar_glass_blur_container.dart';
+import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -599,73 +597,34 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
     }
   }
 
-  Widget _buildActionHubItem({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    Color? iconColor,
-    bool isActive = false,
-  }) {
-    final isDark = MekaarColors.isDarkContext(context);
-    final glassBg = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.white.withValues(alpha: 0.65);
-    final glassBorder = Border.all(
-      color: isDark
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.07),
-      width: 1.0,
-    );
+  List<MekaarDetailActionItem> _buildGuardianActionItems() {
+    void trigger(VoidCallback fn) {
+      HapticService.trigger(MekaarHapticIntent.selection);
+      fn();
+    }
 
-    return Expanded(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MekaarGlassBlurContainer(
-            isFloating: true,
-            blurSigma: 0,
-            height: 52,
-            borderRadius: BorderRadius.circular(MekaarRadius.lg),
-            padding: EdgeInsets.zero,
-            border: glassBorder,
-            customColor: isActive
-                ? MekaarColors.guardianTeal.withValues(alpha: 0.20)
-                : glassBg,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(MekaarRadius.lg),
-              onTap: () {
-                HapticService.trigger(MekaarHapticIntent.selection);
-                onTap();
-              },
-              child: Center(
-                child: Icon(
-                  icon,
-                  size: 22,
-                  color: iconColor ??
-                      (isActive
-                          ? MekaarColors.guardianTeal
-                          : MekaarColors.textPrimaryOf(context)),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: MekaarTypography.labelSM.copyWith(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: isActive
-                  ? MekaarColors.guardianTeal
-                  : MekaarColors.textSecondaryOf(context),
-            ),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+    return [
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.chatRoundDots,
+        label: 'Obrolan',
+        onTap: () => trigger(_openChat),
       ),
-    );
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.phone,
+        label: 'Panggilan',
+        onTap: () => trigger(_initiateCall),
+      ),
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.mapPointWave,
+        label: 'Lacak GPS',
+        onTap: () => trigger(_trackGuardian),
+      ),
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.refresh,
+        label: 'Tukar Posisi',
+        onTap: () => trigger(_initiateSwap),
+      ),
+    ];
   }
 
   @override
@@ -675,9 +634,17 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
 
     return MekaarScaffold(
       flat: true,
-      appBar: MekaarTopBar(
+      body: MekaarDetailPullAvatarScaffold(
         title: 'Detail Guardian',
-        actions: [
+        displayName: widget.guardian.name,
+        subtitle: widget.guardian.email.isNotEmpty ? widget.guardian.email : null,
+        imageUrl: _avatarUrl,
+        avatarInitial: widget.guardian.name.isNotEmpty
+            ? widget.guardian.name[0]
+            : 'U',
+        isGuardian: widget.guardian.status == 'active',
+        badge: _buildStatusBadge(isPending, isExpired),
+        topBarActions: [
           PopupMenuButton<String>(
             icon: const Icon(SolarIconsOutline.menuDotsCircle),
             tooltip: 'Menu Opsi Guardian',
@@ -743,86 +710,15 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
             ],
           ),
         ],
-      ),
-      body: SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(vertical: 16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // ──── 1. Header Profil (Avatar Besar di Tengah, Nama, Email, Badge) ────
-            Center(
+        actionItems: _buildGuardianActionItems(),
+        bodySlivers: [
+          // ──── 2b. Manajemen Masa Aktif Guardian & Pengaturan ────
+          SliverPadding(
+            padding: const EdgeInsets.only(top: 12, bottom: 32),
+            sliver: SliverToBoxAdapter(
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Avatar(
-                    initial: widget.guardian.name.isNotEmpty
-                        ? widget.guardian.name[0]
-                        : 'U',
-                    imageUrl: _avatarUrl,
-                    size: 88,
-                    isGuardian: widget.guardian.status == 'active',
-                  ),
-                  const SizedBox(height: 12),
-                  Text(
-                    widget.guardian.name,
-                    style: MekaarTypography.headingMD.copyWith(
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: -0.2,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                  if (widget.guardian.email.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      widget.guardian.email,
-                      style: MekaarTypography.bodySM.copyWith(
-                        color: MekaarColors.textMutedOf(context),
-                        fontWeight: FontWeight.w500,
-                      ),
-                      textAlign: TextAlign.center,
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  _buildStatusBadge(isPending, isExpired),
-                ],
-              ),
-            ),
-            const SizedBox(height: 24),
-
-            // ──── 2. Quick Action Hub (4 Tombol Frosted Glass) ────
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: Row(
-                children: [
-                  _buildActionHubItem(
-                    icon: SolarIconsOutline.chatRoundDots,
-                    label: 'Obrolan',
-                    onTap: _openChat,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildActionHubItem(
-                    icon: SolarIconsOutline.phone,
-                    label: 'Panggilan',
-                    onTap: _initiateCall,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildActionHubItem(
-                    icon: SolarIconsOutline.mapPointWave,
-                    label: 'Lacak GPS',
-                    onTap: _trackGuardian,
-                  ),
-                  const SizedBox(width: 12),
-                  _buildActionHubItem(
-                    icon: SolarIconsOutline.refresh,
-                    label: 'Tukar Posisi',
-                    onTap: _initiateSwap,
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            // ──── 2b. Manajemen Masa Aktif Guardian ────
             if (!isPending) ...[
               const MekaarSectionHeader(
                 title: 'Masa Aktif Hubungan',
@@ -1123,9 +1019,11 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
               ),
               onTap: _confirmBlockGuardian,
             ),
-            const SizedBox(height: 32),
-          ],
-        ),
+                ],
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

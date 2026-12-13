@@ -26,7 +26,7 @@ class MekaarGlassBlurContainer extends StatelessWidget {
     super.key,
     required this.child,
     this.position = BlurPosition.none,
-    this.blurSigma = 10.0,
+    this.blurSigma = MekaarColors.frostedBlurSigma,
     this.width,
     this.height,
     this.constraints,
@@ -42,21 +42,17 @@ class MekaarGlassBlurContainer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final isDark = MekaarColors.isDarkContext(context);
 
     final Color bgColor = customColor ??
         (isFloating
-            ? (isDark
-                ? Colors.white.withValues(alpha: 0.10)
-                : Colors.white.withValues(alpha: 0.22))
+            ? MekaarColors.frostedSurfaceOf(context)
             : MekaarColors.backgroundOf(context));
 
     final BoxBorder? effectiveBorder = border ??
         (isFloating
             ? Border.all(
-                color: isDark
-                    ? Colors.white.withValues(alpha: 0.20)
-                    : Colors.black.withValues(alpha: 0.12),
+                color: MekaarColors.frostedBorderOf(context),
                 width: 1.0,
               )
             : null);

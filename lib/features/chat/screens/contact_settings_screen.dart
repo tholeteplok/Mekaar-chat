@@ -12,14 +12,14 @@ import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../settings/widgets/settings_tiles.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
-import '../../../core/widgets/mekaar_glass_blur_container.dart';
+import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
+import '../../../core/widgets/mekaar_detail_pull_avatar_header.dart';
+import '../../../core/widgets/mekaar_top_bar.dart';
 import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/mika_illustration.dart';
-import '../../../core/widgets/mekaar_top_bar.dart';
-import '../../../core/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
@@ -339,12 +339,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     }
   }
 
-  bool _isCurrentlyOnline(DateTime? otherLastSeen) {
-    if (otherLastSeen == null) return false;
-    final diff = DateTime.now().difference(otherLastSeen.toLocal());
-    return diff.inMinutes < 2;
-  }
-
   Future<void> _toggleMute(bool muted) async {
     final previous = _isMuted;
     setState(() => _isMuted = muted);
@@ -407,83 +401,99 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     }
   }
 
-  Widget _buildActionHubItem({
-    required IconData icon,
-    required String label,
-    required VoidCallback onTap,
-    Color? iconColor,
-    bool isActive = false,
-  }) {
-    final isDark = MekaarColors.isDarkContext(context);
-    final glassBg = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.white.withValues(alpha: 0.65);
-    final glassBorder = Border.all(
-      color: isDark
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.07),
-      width: 1.0,
-    );
+  List<MekaarDetailActionItem> _buildContactActionItems(
+    BuildContext context,
+    WidgetRef ref,
+  ) {
+    final isDecoy = ref.watch(authProvider).isDecoyActive;
+    final contacts = ref.watch(userContactsProvider).valueOrNull ?? const [];
+    final isContact = contacts.any((c) => c.contactUserId == widget.otherUserId);
 
-    return Expanded(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          MekaarGlassBlurContainer(
-            isFloating: true,
-            blurSigma: 0,
-            height: 52,
-            borderRadius: BorderRadius.circular(MekaarRadius.lg),
-            padding: EdgeInsets.zero,
-            border: glassBorder,
-            customColor: isActive
-                ? MekaarColors.guardianTeal.withValues(alpha: 0.20)
-                : glassBg,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(MekaarRadius.lg),
-              onTap: onTap,
-              child: Center(
-                child: Icon(
-                  icon,
-                  size: 22,
-                  color:
-                      iconColor ??
-                      (isActive
-                          ? MekaarColors.guardianTeal
-                          : MekaarColors.textPrimaryOf(context)),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            label,
-            style: MekaarTypography.labelSM.copyWith(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w600,
-              color: isActive
-                  ? MekaarColors.guardianTeal
-                  : MekaarColors.textSecondaryOf(context),
-            ),
-            textAlign: TextAlign.center,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+    final hiddenRooms = ref.watch(hiddenRoomIdsProvider);
+    final hiddenUsers = ref.watch(hiddenContactUserIdsProvider);
+    final isHidden = hiddenUsers.contains(widget.otherUserId) ||
+        hiddenRooms.contains(_effectiveRoomId);
+
+    return [
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.chatRoundDots,
+        label: 'Obrolan',
+        onTap: _handleChatTap,
       ),
-    );
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.phone,
+        label: 'Panggilan',
+        onTap: () => _initiateCall('voice'),
+      ),
+      MekaarDetailActionItem(
+        icon: SolarIconsOutline.videocamera,
+        label: 'Video',
+        onTap: () => _initiateCall('video'),
+      ),
+      if (!isContact || !isDecoy)
+        if (isContact)
+          MekaarDetailActionItem(
+            icon: isHidden ? SolarIconsOutline.eye : SolarIconsOutline.eyeClosed,
+            label: isHidden ? 'Tampilkan' : 'Sembunyikan',
+            isActive: isHidden,
+            activeColor: MekaarColors.safeTextOf(context),
+            onTap: () {
+              if (widget.otherUserId.isNotEmpty) {
+                PrivateVaultDialogs.toggleContactHiddenWithAuth(
+                  context,
+                  ref,
+                  contactUserId: widget.otherUserId,
+                  contactName: widget.chatName,
+                  roomId: _effectiveRoomId,
+                );
+              } else {
+                PrivateVaultDialogs.toggleRoomHiddenWithAuth(
+                  context,
+                  ref,
+                  roomId: _effectiveRoomId,
+                  chatName: widget.chatName,
+                );
+              }
+            },
+          )
+        else
+          MekaarDetailActionItem(
+            icon: SolarIconsOutline.userPlus,
+            label: 'Tambah',
+            onTap: () async {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              try {
+                await ref
+                    .read(userContactsProvider.notifier)
+                    .addContact(widget.otherUserId);
+                if (context.mounted) {
+                  MekaarSnackbar.success(
+                    context,
+                    '${widget.chatName} berhasil ditambahkan ke kontak.',
+                  );
+                }
+              } catch (e) {
+                if (context.mounted) {
+                  MekaarSnackbar.error(
+                    context,
+                    'Gagal menambahkan kontak: ${ErrorResolver.resolve(e)}',
+                  );
+                }
+              }
+            },
+          ),
+    ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final isOnline = _isCurrentlyOnline(_lastSeenAt);
     final contacts = ref.watch(userContactsProvider).valueOrNull ?? const [];
     final isContact =
         contacts.any((c) => c.contactUserId == widget.otherUserId);
 
     return MekaarScaffold(
       flat: true,
-      appBar: const MekaarTopBar(title: 'Info Kontak'),
+      appBar: _isLoading ? const MekaarTopBar(title: 'Info Kontak') : null,
       body: _isLoading
           ? const MekaarStateView(
               pose: MikaPose.ask,
@@ -491,222 +501,66 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
               message: 'Mengambil detail profil kontak Anda...',
               semanticLabel: 'Memuat info kontak',
             )
-          : ListView(
-              padding: const EdgeInsets.symmetric(vertical: 16),
-              children: [
-                // ──── 1. Header Profil (Avatar, Nama, Username, Status Online) ────
-                Center(
-                  child: Column(
-                    children: [
-                      Avatar(
-                        initial: widget.chatAvatar.isNotEmpty
-                            ? widget.chatAvatar
-                            : widget.chatName[0],
-                        imageUrl: _avatarUrl,
-                        size: 88,
-                        isGuardian: widget.isGuardian,
-                        heroTag: widget.otherUserId.isNotEmpty
-                            ? 'avatar-user-${widget.otherUserId}'
-                            : (_effectiveRoomId.isNotEmpty
-                                ? 'avatar-room-$_effectiveRoomId'
-                                : null),
+          : MekaarDetailPullAvatarScaffold(
+              title: 'Info Kontak',
+              displayName: widget.chatName,
+              subtitle: _username != null && _username!.isNotEmpty
+                  ? '@$_username · ${_formatPresenceSubtitle(_lastSeenAt)}'
+                  : _formatPresenceSubtitle(_lastSeenAt),
+              imageUrl: _avatarUrl,
+              avatarInitial: widget.chatAvatar.isNotEmpty
+                  ? widget.chatAvatar
+                  : widget.chatName,
+              isGuardian: widget.isGuardian,
+              heroTag: widget.otherUserId.isNotEmpty
+                  ? 'avatar-user-${widget.otherUserId}'
+                  : (_effectiveRoomId.isNotEmpty
+                      ? 'avatar-room-$_effectiveRoomId'
+                      : null),
+              badge: widget.isGuardian
+                  ? Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 3,
                       ),
-                      const SizedBox(height: 12),
-                      Text(
-                        widget.chatName,
-                        style: MekaarTypography.headingMD.copyWith(
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: -0.2,
+                      decoration: BoxDecoration(
+                        color: MekaarColors.guardianTeal.withValues(alpha: 0.16),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: MekaarColors.guardianTeal.withValues(alpha: 0.35),
+                          width: 1,
                         ),
-                        textAlign: TextAlign.center,
                       ),
-                      if (_username != null && _username!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          '@$_username',
-                          style: MekaarTypography.bodySM.copyWith(
-                            color: MekaarColors.textMutedOf(context),
-                            fontWeight: FontWeight.w500,
-                          ),
-                        ),
-                      ],
-                      const SizedBox(height: 6),
-                      // Status Presensi (Patuh Privasi Global)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Container(
-                            width: 7,
-                            height: 7,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: isOnline
-                                  ? MekaarColors.successTextOf(context)
-                                  : MekaarColors.textMutedOf(context),
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          Text(
-                            _formatPresenceSubtitle(_lastSeenAt),
-                            style: MekaarTypography.subtitle.copyWith(
-                              fontSize: 12,
-                              color: isOnline
-                                  ? MekaarColors.successTextOf(context)
-                                  : MekaarColors.textMutedOf(context),
-                            ),
-                          ),
-                        ],
-                      ),
-                      if (widget.isGuardian) ...[
-                        const SizedBox(height: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: MekaarColors.guardianTeal.withValues(
-                              alpha: 0.12,
-                            ),
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: MekaarColors.guardianTeal.withValues(
-                                alpha: 0.3,
-                              ),
-                              width: 1,
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                SolarIconsOutline.shieldUser,
-                                size: 13,
-                                color: MekaarColors.safeTextOf(context),
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'Guardian',
-                                style: TextStyle(
-                                  color: MekaarColors.safeTextOf(context),
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-
-                // ──── 2. Quick Action Hub (4 Tombol Frosted Glass) ────
-                Consumer(
-                  builder: (context, ref, _) {
-                    final isDecoy = ref.watch(authProvider).isDecoyActive;
-                    final contacts =
-                        ref.watch(userContactsProvider).valueOrNull ?? const [];
-                    final isContact =
-                        contacts.any((c) => c.contactUserId == widget.otherUserId);
-
-                    final hiddenRooms = ref.watch(hiddenRoomIdsProvider);
-                    final hiddenUsers =
-                        ref.watch(hiddenContactUserIdsProvider);
-                    final isHidden =
-                        hiddenUsers.contains(widget.otherUserId) ||
-                        hiddenRooms.contains(_effectiveRoomId);
-
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 20),
                       child: Row(
+                        mainAxisSize: MainAxisSize.min,
                         children: [
-                          _buildActionHubItem(
-                            icon: SolarIconsOutline.chatRoundDots,
-                            label: 'Obrolan',
-                            onTap: _handleChatTap,
+                          Icon(
+                            SolarIconsOutline.shieldUser,
+                            size: 13,
+                            color: MekaarColors.safeTextOf(context),
                           ),
-                          const SizedBox(width: 12),
-                          _buildActionHubItem(
-                            icon: SolarIconsOutline.phone,
-                            label: 'Panggilan',
-                            onTap: () => _initiateCall('voice'),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Guardian',
+                            style: TextStyle(
+                              color: MekaarColors.safeTextOf(context),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
                           ),
-                          const SizedBox(width: 12),
-                          _buildActionHubItem(
-                            icon: SolarIconsOutline.videocamera,
-                            label: 'Video',
-                            onTap: () => _initiateCall('video'),
-                          ),
-                          if (!isContact || !isDecoy) ...[
-                            const SizedBox(width: 12),
-                            if (isContact)
-                              _buildActionHubItem(
-                                icon: isHidden
-                                    ? SolarIconsOutline.eye
-                                    : SolarIconsOutline.eyeClosed,
-                                label: isHidden ? 'Tampilkan' : 'Sembunyikan',
-                                isActive: isHidden,
-                                onTap: () {
-                                  if (widget.otherUserId.isNotEmpty) {
-                                    PrivateVaultDialogs
-                                        .toggleContactHiddenWithAuth(
-                                      context,
-                                      ref,
-                                      contactUserId: widget.otherUserId,
-                                      contactName: widget.chatName,
-                                      roomId: _effectiveRoomId,
-                                    );
-                                  } else {
-                                    PrivateVaultDialogs
-                                        .toggleRoomHiddenWithAuth(
-                                      context,
-                                      ref,
-                                      roomId: _effectiveRoomId,
-                                      chatName: widget.chatName,
-                                    );
-                                  }
-                                },
-                              )
-                            else
-                              _buildActionHubItem(
-                                icon: SolarIconsOutline.userPlus,
-                                label: 'Tambah',
-                                onTap: () async {
-                                  HapticService.trigger(
-                                    MekaarHapticIntent.selection,
-                                  );
-                                  try {
-                                    await ref
-                                        .read(userContactsProvider.notifier)
-                                        .addContact(widget.otherUserId);
-                                    if (context.mounted) {
-                                      MekaarSnackbar.success(
-                                        context,
-                                        '${widget.chatName} berhasil ditambahkan ke kontak.',
-                                      );
-                                    }
-                                  } catch (e) {
-                                    if (context.mounted) {
-                                      MekaarSnackbar.error(
-                                        context,
-                                        'Gagal menambahkan kontak: ${ErrorResolver.resolve(e)}',
-                                      );
-                                    }
-                                  }
-                                },
-                              ),
-                          ],
                         ],
                       ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 24),
-
-                // ──── 3. Bio / Catatan Kontak (Borderless) ────
+                    )
+                  : null,
+              actionItems: _buildContactActionItems(context, ref),
+              bodySlivers: [
+                // ──── 3. Bio / Catatan Kontak & Pengaturan ────
+                SliverPadding(
+                  padding: const EdgeInsets.only(top: 16, bottom: 20),
+                  sliver: SliverToBoxAdapter(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
                   child: Column(
@@ -1254,7 +1108,10 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 20),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
     );

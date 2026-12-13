@@ -593,29 +593,21 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
     required VoidCallback onTap,
     Color? iconColor,
   }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final glassBg = isDark
-        ? Colors.white.withValues(alpha: 0.08)
-        : Colors.white.withValues(alpha: 0.65);
-    final glassBorder = Border.all(
-      color: isDark
-          ? Colors.white.withValues(alpha: 0.14)
-          : Colors.black.withValues(alpha: 0.07),
-      width: 1.0,
-    );
-
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         MekaarGlassBlurContainer(
           isFloating: true,
-          blurSigma: 0,
+          blurSigma: MekaarColors.frostedBlurSigma,
           width: 56,
           height: 56,
           borderRadius: BorderRadius.circular(18),
           padding: EdgeInsets.zero,
-          border: glassBorder,
-          customColor: glassBg,
+          border: Border.all(
+            color: MekaarColors.frostedBorderOf(context),
+            width: 1.0,
+          ),
+          customColor: MekaarColors.frostedSurfaceOf(context),
           child: InkWell(
             borderRadius: BorderRadius.circular(18),
             onTap: onTap,
@@ -628,13 +620,13 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
             ),
           ),
         ),
-        SizedBox(height: 6),
+        const SizedBox(height: 6),
         Text(
           label,
           style: MekaarTypography.labelSM.copyWith(
             fontSize: 11.5,
             fontWeight: FontWeight.w600,
-            color: MekaarColors.textSecondaryOf(context),
+            color: MekaarColors.frostedSecondaryInkOf(context),
           ),
           textAlign: TextAlign.center,
           maxLines: 1,

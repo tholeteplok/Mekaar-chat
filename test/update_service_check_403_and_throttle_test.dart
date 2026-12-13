@@ -185,8 +185,8 @@ void main() {
     });
   });
 
-  group('#17 Auto-Check 24h Throttle', () {
-    test('Mengizinkan saat belum pernah cek, menahan <24j, mengizinkan >=24j',
+  group('#17 Auto-Check 5m Throttle', () {
+    test('Mengizinkan saat belum pernah cek, menahan <5m, mengizinkan >=5m',
         () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -207,7 +207,7 @@ void main() {
       expect(
         await updateService.shouldRunAutomaticUpdateCheck(
           prefsOverride: prefs,
-          nowOverride: fixedNowUtc.add(const Duration(hours: 23, minutes: 59)),
+          nowOverride: fixedNowUtc.add(const Duration(minutes: 4, seconds: 59)),
         ),
         isFalse,
       );
@@ -215,13 +215,13 @@ void main() {
       expect(
         await updateService.shouldRunAutomaticUpdateCheck(
           prefsOverride: prefs,
-          nowOverride: fixedNowUtc.add(const Duration(hours: 24)),
+          nowOverride: fixedNowUtc.add(const Duration(minutes: 5)),
         ),
         isTrue,
       );
     });
 
-    test('HTTP 404 mencatat timestamp sehingga auto-check berikutnya di-throttle',
+    test('HTTP 404 mencatat timestamp sehingga auto-check berikutnya di-throttle 5 menit lalu aktif lagi',
         () async {
       SharedPreferences.setMockInitialValues({});
       final prefs = await SharedPreferences.getInstance();
@@ -245,9 +245,16 @@ void main() {
       expect(
         await updateService.shouldRunAutomaticUpdateCheck(
           prefsOverride: prefs,
-          nowOverride: fixedNowUtc.add(const Duration(hours: 1)),
+          nowOverride: fixedNowUtc.add(const Duration(minutes: 3)),
         ),
         isFalse,
+      );
+      expect(
+        await updateService.shouldRunAutomaticUpdateCheck(
+          prefsOverride: prefs,
+          nowOverride: fixedNowUtc.add(const Duration(minutes: 6)),
+        ),
+        isTrue,
       );
     });
   });

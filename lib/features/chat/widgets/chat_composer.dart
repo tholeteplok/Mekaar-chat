@@ -2066,7 +2066,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
         MekaarColors.primaryOf(context);
     final secondaryAccent =
         widget.roomThemeSpec?.secondaryAccentColor ??
-        MekaarColors.textSecondaryOf(context);
+        MekaarColors.frostedSecondaryInkOf(context);
     final glassBorder = widget.roomThemeSpec?.glassBorder;
     final glassBg = widget.roomThemeSpec?.glassBackgroundColor;
     final chatPref =
@@ -2620,10 +2620,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               isFloating: true,
               borderRadius: BorderRadius.circular(20),
               border: glassBorder,
-              customColor: glassBg ??
-                  (Theme.of(context).brightness == Brightness.dark
-                      ? MekaarColors.surfaceOf(context).withValues(alpha: 0.90)
-                      : MekaarColors.surfaceOf(context).withValues(alpha: 0.94)),
+              customColor: glassBg ?? MekaarColors.frostedSurfaceOf(context),
               child: _buildEmojiPickerPanel(),
             ),
           ],

@@ -58,12 +58,9 @@ class MekaarBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final navBgColor = (isDark ? MekaarColors.cardDark : Colors.white)
-        .withValues(alpha: 0.96);
-    final navBorderColor = isDark
-        ? Colors.white.withValues(alpha: 0.12)
-        : Colors.black.withValues(alpha: 0.08);
+    final isDark = MekaarColors.isDarkContext(context);
+    final navBgColor = MekaarColors.frostedSurfaceOf(context);
+    final navBorderColor = MekaarColors.frostedBorderOf(context);
     final effectiveActive = activeColor ?? MekaarColors.navActiveInkOf(context);
     final effectiveInactive =
         inactiveColor ?? MekaarColors.navInactiveInkOf(context);
@@ -105,7 +102,10 @@ class MekaarBottomNav extends StatelessWidget {
           child: ClipRRect(
             borderRadius: BorderRadius.circular(_barCornerRadius),
             child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 10, sigmaY: 10),
+              filter: ImageFilter.blur(
+                sigmaX: MekaarColors.frostedBlurSigma,
+                sigmaY: MekaarColors.frostedBlurSigma,
+              ),
               child: Container(
                 decoration: BoxDecoration(
                   color: navBgColor,
