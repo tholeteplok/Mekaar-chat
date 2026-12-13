@@ -265,6 +265,7 @@ class ChatAppBar extends ConsumerWidget {
                 selectedMessageIds.contains(m.id) &&
                 !m.isDeleted &&
                 !m.isSilentDeleted &&
+                !m.isViewOnce &&
                 (m.type == MessageType.file ||
                     m.type == MessageType.image ||
                     m.type == MessageType.video ||

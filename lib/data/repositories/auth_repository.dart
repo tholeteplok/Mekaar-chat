@@ -21,6 +21,7 @@ import '../services/local_storage_usage_service.dart';
 import '../services/local_vault_database.dart';
 import '../services/supabase_service.dart';
 import '../services/turn_credentials_service.dart';
+import '../services/video_playback_lifecycle_service.dart';
 import 'device_repository.dart';
 
 enum SuspendedPinGateDecision {
@@ -691,6 +692,7 @@ class AuthRepository {
       GroupE2eeService.instance.clearSession();
       GroupKeyDistributionService.instance.clearSession();
       TurnCredentialsService.clearCache();
+      await VideoPlaybackLifecycleService.instance.sweepAllVideoCaches();
       await LocalMessageDatabase.instance.clearAll();
     } catch (_) {}
 

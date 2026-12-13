@@ -27,6 +27,7 @@ import 'package:image_picker_platform_interface/image_picker_platform_interface.
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:mekaar_chat/data/services/aegis_shredder_service.dart';
 import 'package:mekaar_chat/data/services/local_message_database.dart';
+import 'package:mekaar_chat/data/services/video_playback_lifecycle_service.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'app.dart';
 
@@ -108,6 +109,9 @@ void main() async {
 }
 
 Future<void> _initializeSecondaryServices() async {
+  unawaited(
+    VideoPlaybackLifecycleService.instance.sweepOrphanedPlaybackFiles(),
+  );
   await Future.wait([
     // 1. Inisialisasi Deep Link Service secara independen
     () async {

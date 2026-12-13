@@ -7,6 +7,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../data/repositories/chat_repository.dart';
+import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/local_message_database.dart';
 import '../providers/chat_provider.dart';
 
@@ -364,6 +365,7 @@ class ChatScreenController extends ChangeNotifier {
   Future<void> triggerBurnOnExit() async {
     if (_burnTriggered || !_burnOnExit || _isDisposed) return;
     _burnTriggered = true;
+    unawaited(VideoPlaybackLifecycleService.instance.sweepRoomCaches(chatId));
     try {
       final outcome = await ref
           .read(chatRepositoryProvider)

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/guest_session_guard.dart';
+import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/notification_service.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import 'auth_provider.dart';
@@ -361,6 +362,10 @@ class AutoLockController {
 
     container.read(unlockedVaultSlotsProvider.notifier).state = {};
     container.read(privateVaultUnlockedProvider.notifier).state = false;
+    VideoPlaybackLifecycleService.instance.notifyInterruption(
+      VideoInterruptionReason.appLocked,
+    );
+    unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
     unawaited(GuestSessionGuard.restoreMasterPreferences(container));
 
     final nav = AppNavigator.navigatorKey.currentState;
@@ -382,6 +387,10 @@ class AutoLockController {
     // 1. Segel brankas dari memori (RAM) dan bersihkan override sesi tamu
     ref.read(unlockedVaultSlotsProvider.notifier).state = {};
     ref.read(privateVaultUnlockedProvider.notifier).state = false;
+    VideoPlaybackLifecycleService.instance.notifyInterruption(
+      VideoInterruptionReason.appLocked,
+    );
+    unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
     unawaited(GuestSessionGuard.restoreMasterPreferences(ref));
 
     // 2. Arahkan navigator ke PinScreen
