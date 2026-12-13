@@ -148,7 +148,8 @@ class _MekaarDetailPullAvatarScaffoldState
         final isExpandedVisual = progress > 0.35;
         final avatarSize = lerpDouble(88.0, viewportWidth, progress)!;
         final avatarRadius = lerpDouble(44.0, 0.0, progress)!;
-        final topOffset = lerpDouble(safeTop + topBarHeight + 12.0, 0.0, progress)!;
+        final pinnedTopBarExtent =
+            (safeTop + topBarHeight) * (1.0 - (progress / 0.35).clamp(0.0, 1.0));
 
         return Stack(
           children: [
@@ -169,11 +170,26 @@ class _MekaarDetailPullAvatarScaffoldState
                   parent: AlwaysScrollableScrollPhysics(),
                 ),
                 slivers: [
+                  if (pinnedTopBarExtent > 0.5)
+                    SliverPersistentHeader(
+                      pinned: true,
+                      delegate: _DetailPinnedTopBarDelegate(
+                        extent: pinnedTopBarExtent,
+                        fullExtent: safeTop + topBarHeight,
+                        child: _buildAdaptiveTopBar(
+                          context,
+                          safeTop: safeTop,
+                          topBarHeight: topBarHeight,
+                          progress: progress,
+                          isExpandedVisual: false,
+                        ),
+                      ),
+                    ),
                   SliverToBoxAdapter(
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        SizedBox(height: topOffset),
+                        SizedBox(height: lerpDouble(12.0, 0.0, progress)!),
                         _buildAvatarAndIdentity(
                           context,
                           progress: progress,
@@ -204,19 +220,20 @@ class _MekaarDetailPullAvatarScaffoldState
               ),
             ),
             ),
-            // Floating / Pinned Top Bar adaptif terhadap avatar terang maupun gelap
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              child: _buildAdaptiveTopBar(
-                context,
-                safeTop: safeTop,
-                topBarHeight: topBarHeight,
-                progress: progress,
-                isExpandedVisual: isExpandedVisual,
+            // Floating Top Bar adaptif hanya muncul saat avatar ditarik 1:1
+            if (isExpandedVisual)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                child: _buildAdaptiveTopBar(
+                  context,
+                  safeTop: safeTop,
+                  topBarHeight: topBarHeight,
+                  progress: progress,
+                  isExpandedVisual: true,
+                ),
               ),
-            ),
           ],
         );
       },
@@ -248,6 +265,9 @@ class _MekaarDetailPullAvatarScaffoldState
     }
 
     return Container(
+      key: isExpandedVisual
+          ? const ValueKey('detail_floating_top_bar')
+          : const ValueKey('detail_pinned_top_bar'),
       padding: EdgeInsets.only(top: safeTop, left: 8, right: 8),
       height: safeTop + topBarHeight,
       decoration: isExpandedVisual
@@ -486,5 +506,46 @@ class _MekaarDetailPullAvatarScaffoldState
         ),
       ),
     );
+  }
+}
+
+class _DetailPinnedTopBarDelegate extends SliverPersistentHeaderDelegate {
+  final double extent;
+  final double fullExtent;
+  final Widget child;
+
+  const _DetailPinnedTopBarDelegate({
+    required this.extent,
+    required this.fullExtent,
+    required this.child,
+  });
+
+  @override
+  double get minExtent => extent;
+
+  @override
+  double get maxExtent => extent;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) {
+    return ClipRect(
+      child: OverflowBox(
+        minHeight: fullExtent,
+        maxHeight: fullExtent,
+        alignment: Alignment.bottomCenter,
+        child: child,
+      ),
+    );
+  }
+
+  @override
+  bool shouldRebuild(covariant _DetailPinnedTopBarDelegate oldDelegate) {
+    return extent != oldDelegate.extent ||
+        fullExtent != oldDelegate.fullExtent ||
+        child != oldDelegate.child;
   }
 }
