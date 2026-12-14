@@ -709,13 +709,27 @@ class ActiveMediaUpload {
   final String fileName;
   final MessageType type;
   final MediaUploadCancelToken cancelToken;
+  final String? statusLabel;
 
   const ActiveMediaUpload({
     required this.tempId,
     required this.fileName,
     required this.type,
     required this.cancelToken,
+    this.statusLabel,
   });
+
+  ActiveMediaUpload copyWith({
+    String? statusLabel,
+  }) {
+    return ActiveMediaUpload(
+      tempId: tempId,
+      fileName: fileName,
+      type: type,
+      cancelToken: cancelToken,
+      statusLabel: statusLabel ?? this.statusLabel,
+    );
+  }
 }
 
 class ActiveMediaUploadsNotifier
@@ -724,6 +738,13 @@ class ActiveMediaUploadsNotifier
 
   void addUpload(ActiveMediaUpload upload) {
     state = [...state, upload];
+  }
+
+  void updateStatus(String tempId, String? statusLabel) {
+    state = [
+      for (final u in state)
+        if (u.tempId == tempId) u.copyWith(statusLabel: statusLabel) else u,
+    ];
   }
 
   void removeUpload(String tempId) {

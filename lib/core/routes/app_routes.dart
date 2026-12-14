@@ -55,6 +55,8 @@ import 'package:mekaar_chat/features/chat/screens/group_details_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/vault_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/archived_chats_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/message_search_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/whats_new_timeline_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/whats_new_contact_detail_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/storage_settings_screen.dart';
 import '../constants/motion.dart';
 
@@ -156,11 +158,21 @@ class AppRoutes {
   static const String messageSearch = '/chat/search';
   static const String pinManagement = '/settings/pin-management';
   static const String storageSettings = '/settings/storage';
+  static const String whatsNewTimeline = '/whats-new';
+  static const String whatsNewDetail = '/whats-new/detail';
 
   static Route<dynamic> generateRoute(RouteSettings settings) {
     switch (settings.name) {
       case AppRoutes.vault:
         return MekaarPageRoute(builder: (_) => const VaultScreen());
+
+      case AppRoutes.whatsNewTimeline:
+        return MekaarPageRoute(builder: (_) => const WhatsNewTimelineScreen());
+
+      case AppRoutes.whatsNewDetail:
+        return MekaarPageRoute(
+          builder: (_) => const WhatsNewContactDetailScreen(),
+        );
 
       case AppRoutes.archivedChats:
         return MekaarPageRoute(builder: (_) => const ArchivedChatsScreen());

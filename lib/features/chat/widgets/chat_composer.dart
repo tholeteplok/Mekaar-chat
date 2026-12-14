@@ -640,32 +640,15 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
       );
       if (pickedList.isEmpty || !mounted) return;
 
-      // Video hanya diizinkan pada pengiriman tunggal (ultra ketat)
+      // Video hanya diizinkan pada pengiriman tunggal (ultra ketat); kompresi berlangsung
+      // langsung di dalam bubble video dengan spinner & label "Mengompresi…".
       if (pickedList.length == 1 && _isVideoXFile(pickedList.single)) {
         final picked = pickedList.single;
-        setState(() {
-          _isUploading = true;
-          _uploadStatusText = 'Mengompresi video...';
-        });
-        final compressed = await MediaCompressor.compressVideo(
+        await _dispatchMedia(
           File(picked.path),
+          MessageType.video,
+          preSanitized: false,
         );
-
-        final videoSize = await compressed.length();
-        if (videoSize > MediaAttachmentLimits.maxSingleFileBytes) {
-          if (mounted) {
-            MekaarSnackbar.error(
-              context,
-              'Ukuran video (${MediaAttachmentLimits.formatBytes(videoSize)}) melebihi batas maksimal 10.0 MB.',
-            );
-          }
-          return;
-        }
-
-        if (mounted) {
-          setState(() => _uploadStatusText = 'Mengirim video...');
-        }
-        await _dispatchMedia(compressed, MessageType.video, preSanitized: true);
         return;
       }
 
@@ -899,40 +882,11 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
     if (result == null || !mounted) return;
 
     if (result.isVideo) {
-      setState(() {
-        _isUploading = true;
-        _uploadStatusText = 'Mengompresi video...';
-      });
-      try {
-        final compressed = await MediaCompressor.compressVideo(result.file);
-
-        // Validasi batas ketat 10 MB per berkas
-        final videoSize = await compressed.length();
-        if (videoSize > MediaAttachmentLimits.maxSingleFileBytes) {
-          if (mounted) {
-            MekaarSnackbar.error(
-              context,
-              'Ukuran video (${MediaAttachmentLimits.formatBytes(videoSize)}) melebihi batas maksimal 10.0 MB.',
-            );
-          }
-          return;
-        }
-
-        if (mounted) {
-          setState(() => _uploadStatusText = 'Mengirim video...');
-        }
-        await _dispatchMedia(compressed, MessageType.video, preSanitized: true);
-      } on MediaSanitizationException catch (e) {
-        if (mounted) {
-          MekaarSnackbar.error(context, e.message);
-        }
-      } catch (_) {
-        if (mounted) {
-          MekaarSnackbar.error(context, MediaCompressor.sanitizationFailedMessage);
-        }
-      } finally {
-        if (mounted) setState(() => _isUploading = false);
-      }
+      await _dispatchMedia(
+        result.file,
+        MessageType.video,
+        preSanitized: false,
+      );
     } else {
       setState(() => _isUploading = true);
       try {

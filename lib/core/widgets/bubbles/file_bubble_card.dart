@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/services/file_export_service.dart';
+import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../constants/colors.dart';
 import '../../constants/dimensions.dart';
 import '../../constants/media_attachment_limits.dart';
@@ -21,6 +23,9 @@ class FileBubbleCard extends StatefulWidget {
   final Color textColor;
   final String? fontFamily;
   final VoidCallback? onSaveToVault;
+  final VideoPlaybackLifecycleService? lifecycleService;
+  final MekaarVideoAdapterFactory? adapterFactory;
+  final Future<File?> Function()? fileDownloaderOverride;
 
   const FileBubbleCard({
     super.key,
@@ -29,6 +34,9 @@ class FileBubbleCard extends StatefulWidget {
     required this.textColor,
     this.fontFamily,
     this.onSaveToVault,
+    this.lifecycleService,
+    this.adapterFactory,
+    this.fileDownloaderOverride,
   });
 
   @override
@@ -47,35 +55,125 @@ class _FileBubbleCardState extends State<FileBubbleCard> {
 
   Future<void> _checkLocalCache() async {
     final meta = widget.message.fileMeta;
-    final fileName = meta?.fileName ?? 'dokumen';
-    final tempDir = await getTemporaryDirectory();
-    final safeFileName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    final file =
-        File('${tempDir.path}/mekaar_file_${widget.message.id}_$safeFileName');
-    if (await file.exists() && await file.length() > 0) {
-      if (mounted) setState(() => _cachedFile = file);
+    if (VideoFileDetector.isVideo(
+      mimeType: meta?.mimeType,
+      fileName: meta?.fileName,
+    )) {
+      return;
     }
+    try {
+      final fileName = meta?.fileName ?? 'dokumen';
+      final tempDir = await getTemporaryDirectory();
+      final safeFileName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+      final file =
+          File('${tempDir.path}/mekaar_file_${widget.message.id}_$safeFileName');
+      if (await file.exists() && await file.length() > 0) {
+        if (mounted) setState(() => _cachedFile = file);
+      }
+    } catch (_) {}
   }
+
+  VideoPlaybackLifecycleService get _lifecycle =>
+      widget.lifecycleService ?? VideoPlaybackLifecycleService.instance;
 
   Future<void> _handleTap() async {
     if (_isDownloading) return;
 
-    if (_cachedFile != null) {
-      final meta = widget.message.fileMeta;
-      if (VideoFileDetector.isVideo(
-        mimeType: meta?.mimeType,
-        fileName: meta?.fileName,
-        path: _cachedFile!.path,
-      )) {
+    final meta = widget.message.fileMeta;
+    final isVideoFile = VideoFileDetector.isVideo(
+      mimeType: meta?.mimeType,
+      fileName: meta?.fileName,
+      path: _cachedFile?.path,
+    );
+
+    if (isVideoFile) {
+      HapticService.trigger(MekaarHapticIntent.selection);
+      final cachedPlayable = await _lifecycle.tryDecryptCachedRegular(
+        mediaId: widget.message.id,
+        roomId: widget.message.roomId,
+      );
+      if (cachedPlayable != null && await cachedPlayable.exists()) {
+        if (!mounted) {
+          await _lifecycle.onPlayerClosed(
+            playbackFile: cachedPlayable,
+            kind: VideoPlaybackKind.regular,
+          );
+          return;
+        }
         await MekaarVideoPlayerScreen.open(
           context,
-          file: _cachedFile!,
+          file: cachedPlayable,
           kind: VideoPlaybackKind.regular,
           title: meta?.fileName,
           roomId: widget.message.roomId,
+          adapterFactory: widget.adapterFactory,
+          lifecycleService: _lifecycle,
+          onClosed: (f, k) =>
+              _lifecycle.onPlayerClosed(playbackFile: f, kind: k),
         );
         return;
       }
+
+      if (MediaAttachmentLimits.isServerMediaExpired(widget.message.createdAt)) {
+        if (mounted) {
+          MekaarSnackbar.warning(
+            context,
+            MediaAttachmentLimits.expiredMediaMessage,
+          );
+        }
+        return;
+      }
+
+      setState(() => _isDownloading = true);
+      final downloaded = widget.fileDownloaderOverride != null
+          ? await widget.fileDownloaderOverride!()
+          : await FileExportService.resolveOrDownloadFile(widget.message);
+      if (!mounted) return;
+      setState(() => _isDownloading = false);
+
+      if (downloaded == null || !await downloaded.exists()) {
+        if (MediaAttachmentLimits.isServerMediaExpired(
+          widget.message.createdAt,
+        )) {
+          MekaarSnackbar.warning(
+            context,
+            MediaAttachmentLimits.expiredMediaMessage,
+          );
+        } else {
+          MekaarSnackbar.error(context, 'Gagal mengunduh berkas video.');
+        }
+        return;
+      }
+
+      final playable = await _lifecycle.preparePlayableFile(
+        mediaId: widget.message.id,
+        sourceFile: downloaded,
+        kind: VideoPlaybackKind.regular,
+        roomId: widget.message.roomId,
+      );
+      if (!mounted) {
+        await _lifecycle.onPlayerClosed(
+          playbackFile: playable,
+          kind: VideoPlaybackKind.regular,
+        );
+        return;
+      }
+
+      await MekaarVideoPlayerScreen.open(
+        context,
+        file: playable,
+        kind: VideoPlaybackKind.regular,
+        title: meta?.fileName,
+        roomId: widget.message.roomId,
+        adapterFactory: widget.adapterFactory,
+        lifecycleService: _lifecycle,
+        onClosed: (f, k) =>
+            _lifecycle.onPlayerClosed(playbackFile: f, kind: k),
+      );
+      return;
+    }
+
+    if (_cachedFile != null) {
       final opened = await FileExportService.openFileWithChooser(
         file: _cachedFile!,
         mimeType: meta?.mimeType,
@@ -108,21 +206,6 @@ class _FileBubbleCardState extends State<FileBubbleCard> {
     });
 
     if (file != null) {
-      final meta = widget.message.fileMeta;
-      if (VideoFileDetector.isVideo(
-        mimeType: meta?.mimeType,
-        fileName: meta?.fileName,
-        path: file.path,
-      )) {
-        await MekaarVideoPlayerScreen.open(
-          context,
-          file: file,
-          kind: VideoPlaybackKind.regular,
-          title: meta?.fileName,
-          roomId: widget.message.roomId,
-        );
-        return;
-      }
       await FileExportService.openFileWithChooser(
         file: file,
         mimeType: meta?.mimeType,

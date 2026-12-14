@@ -1,3 +1,5 @@
+import '../../core/utils/call_history_presenter.dart';
+
 class CallModel {
   final String id;
   final String roomId;
@@ -51,31 +53,7 @@ class CallModel {
 
   /// Label deskripsi status panggilan berdasarkan perspektif pengguna saat ini (pemanggil vs penerima)
   String getDisplayStatus(bool isCaller) {
-    if (isConnected) {
-      if (durationSeconds > 0) {
-        return 'Terhubung • $formattedDuration';
-      }
-      return 'Terhubung';
-    }
-
-    switch (status) {
-      case 'declined':
-        return isCaller ? 'Panggilan ditolak' : 'Ditolak';
-      case 'busy':
-        return 'Sedang sibuk';
-      case 'missed':
-        return isCaller ? 'Panggilan dibatalkan' : 'Panggilan tak terjawab';
-      case 'failed':
-        return 'Panggilan gagal';
-      case 'calling':
-        return isCaller ? 'Memanggil...' : 'Panggilan masuk...';
-      case 'ringing':
-        return isCaller ? 'Berdering...' : 'Panggilan masuk...';
-      case 'ended':
-        return isCaller ? 'Panggilan dibatalkan' : 'Panggilan tak terjawab';
-      default:
-        return status;
-    }
+    return CallHistoryPresenter.resolve(this, isOutgoing: isCaller).statusLabel;
   }
 
   factory CallModel.fromJson(Map<String, dynamic> json) {

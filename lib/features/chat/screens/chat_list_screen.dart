@@ -27,6 +27,8 @@ import '../../../core/widgets/mekaar_selection_header.dart';
 import '../../../core/widgets/mekaar_tab_header.dart';
 import '../../../core/widgets/skeletons.dart';
 import '../../../core/widgets/mika_illustration.dart';
+import '../../../core/widgets/whats_new_chat_list_tile.dart';
+import '../../../core/widgets/whats_new_feed_viewer_sheet.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../../sos/widgets/emergency_active_banner.dart';
@@ -35,6 +37,8 @@ import '../providers/chat_provider.dart';
 import '../providers/pinned_rooms_provider.dart';
 import '../providers/private_vault_provider.dart';
 import '../providers/vault_provider.dart';
+import '../providers/whats_new_feed_provider.dart';
+import '../utils/chat_list_whats_new_ordering.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/local_vault_database.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
@@ -168,14 +172,29 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
       final updateService = ref.read(updateServiceProvider);
       if (!_whatsNewCheckedThisSession) {
         _whatsNewCheckedThisSession = true;
-        final whatsNew = await updateService.checkAndConsumePostUpdateWhatsNew();
-        if (whatsNew != null && mounted && !_isUpdateSheetOpen) {
-          _isUpdateSheetOpen = true;
-          await MekaarUpdateBottomSheet.showWhatsNew(
-            context: context,
-            whatsNew: whatsNew,
-          );
-          return;
+        final authState = ref.read(authProvider);
+        final feedState = ref.read(whatsNewFeedProvider);
+        if (authState.vaultSpace == VaultSpace.master &&
+            feedState.shouldAutoOpenOnce &&
+            mounted &&
+            !_isUpdateSheetOpen) {
+          final feedNotifier = ref.read(whatsNewFeedProvider.notifier);
+          final eligible = await feedNotifier.isAutoShowEligible();
+          if (eligible && mounted && !_isUpdateSheetOpen) {
+            _isUpdateSheetOpen = true;
+            var didPresent = false;
+            await WhatsNewFeedViewerSheet.show(
+              context,
+              onPresented: () {
+                didPresent = true;
+                unawaited(feedNotifier.markAutoShown());
+              },
+            );
+            if (didPresent && mounted) {
+              await feedNotifier.markOpened();
+            }
+            return;
+          }
         }
       }
 
@@ -1562,7 +1581,15 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     return ordered;
   }
 
+  Future<void> _openWhatsNewFeed() async {
+    await Navigator.pushNamed(context, AppRoutes.whatsNewTimeline);
+    if (!mounted) return;
+    await ref.read(whatsNewFeedProvider.notifier).markOpened();
+  }
+
   Widget _buildChatList(List<Map<String, dynamic>> filtered) {
+    final authState = ref.watch(authProvider);
+    final feedState = ref.watch(whatsNewFeedProvider);
     final pinnedRoomIds = ref.watch(pinnedRoomsProvider);
     final hiddenRoomIds = ref.watch(hiddenRoomIdsProvider);
     final hiddenContactUserIds = ref.watch(hiddenContactUserIdsProvider);
@@ -1573,13 +1600,19 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
         .map((c) => c.contactUserId)
         .toSet();
 
-    if (filtered.isEmpty) {
-      final hasSearch = _searchQuery.trim().isNotEmpty;
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    final hasSearch = _searchQuery.trim().isNotEmpty;
+    final showWhatsNewRow =
+        authState.vaultSpace != VaultSpace.duress &&
+        feedState.hasVisibleFeed &&
+        matchesWhatsNewSearchQuery(query: _searchQuery, isEnglish: isEn);
+
+    if (filtered.isEmpty && (!hasSearch || !showWhatsNewRow)) {
       final MikaIllustrationType emptyIllustration = hasSearch
           ? MikaIllustrationType.emptySearch
           : MikaIllustrationType.emptyChat;
 
-      return _EmptyChats(
+      final emptyWidget = _EmptyChats(
         onStart: _showNewChatDialog,
         illustration: emptyIllustration,
         title: hasSearch ? 'Tidak Ditemukan' : 'Belum Ada Obrolan',
@@ -1589,18 +1622,37 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
         showStartButton: !hasSearch,
         searchQuery: hasSearch ? _searchQuery.trim() : null,
       );
+
+      if (!showWhatsNewRow) return emptyWidget;
+      return Column(
+        children: [
+          WhatsNewChatListTile(
+            releaseTitle: feedState.release!.titleId,
+            version: feedState.release!.version,
+            showNewBadge: feedState.hasUnreadBadge,
+            publishedAt: feedState.release!.publishedAt,
+            onTap: _openWhatsNewFeed,
+          ),
+          Expanded(child: emptyWidget),
+        ],
+      );
     }
 
-    final hasSearch = _searchQuery.trim().isNotEmpty;
+    final entries = mergeChatRoomsWithWhatsNew(
+      orderedRooms: filtered,
+      pinnedRoomIds: pinnedRoomIds.toSet(),
+      whatsNewRelease: feedState.release,
+      includeWhatsNew: showWhatsNewRow,
+    );
 
     return ListView.builder(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
       padding: const EdgeInsets.only(top: 4, bottom: 110),
-      itemCount: filtered.length + (hasSearch ? 1 : 0),
+      itemCount: entries.length + (hasSearch ? 1 : 0),
       itemBuilder: (context, index) {
-        if (index == filtered.length) {
+        if (index == entries.length) {
           return Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: InkWell(
@@ -1657,7 +1709,34 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           );
         }
 
-        final room = filtered[index];
+        final isLastItem = index == entries.length - 1 && !hasSearch;
+        final entry = entries[index];
+        if (entry is WhatsNewContactEntry) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              WhatsNewChatListTile(
+                releaseTitle: entry.release.titleId,
+                version: entry.release.version,
+                showNewBadge: feedState.hasUnreadBadge,
+                publishedAt: entry.release.publishedAt,
+                onTap: _openWhatsNewFeed,
+              ),
+              if (!isLastItem)
+                Divider(
+                  height: 1,
+                  thickness: 0.8,
+                  indent: 76,
+                  endIndent: 0,
+                  color: MekaarColors.borderOf(
+                    context,
+                  ).withValues(alpha: 0.35),
+                ),
+            ],
+          );
+        }
+
+        final room = (entry as ChatRoomEntry).room;
         final roomId = (room['id'] ?? room['room_id'] ?? '') as String;
         final otherUserId =
             (room['otherUserId'] ?? room['other_user_id']) as String?;
@@ -1666,8 +1745,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
             (otherUserId != null &&
                 (hiddenContactUserIds.contains(otherUserId) ||
                     vaultedContactIds.contains(otherUserId)));
-
-        final isLastItem = index == filtered.length - 1 && !hasSearch;
 
         return Column(
           mainAxisSize: MainAxisSize.min,

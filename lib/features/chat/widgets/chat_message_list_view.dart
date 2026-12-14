@@ -8,6 +8,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
+import '../../../core/utils/call_history_presenter.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -29,6 +30,7 @@ import '../providers/chat_provider.dart';
 import '../providers/e2ee_room_status_provider.dart';
 import '../providers/forwarding_protection_provider.dart';
 import '../utils/chat_key_registry.dart';
+import '../providers/private_vault_provider.dart';
 import 'call_history_bubble.dart';
 import 'chat_floating_reaction_pill.dart';
 import 'message_flash.dart';
@@ -555,20 +557,24 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                             final calls = (searchQuery.isEmpty || !isFilterMode)
                                 ? effectiveCalls
                                 : effectiveCalls
-                                      .where(
-                                        (c) =>
-                                            c.callType.toLowerCase().contains(
-                                              searchQuery.toLowerCase(),
-                                            ) ||
-                                            c
-                                                .getDisplayStatus(
+                                      .where((c) {
+                                        final q = searchQuery.toLowerCase();
+                                        final presented =
+                                            CallHistoryPresenter.resolve(
+                                              c,
+                                              isOutgoing:
                                                   c.callerId == currentUserId,
-                                                )
+                                            );
+                                        return c.callType.toLowerCase().contains(
+                                              q,
+                                            ) ||
+                                            presented.typeLabel
                                                 .toLowerCase()
-                                                .contains(
-                                                  searchQuery.toLowerCase(),
-                                                ),
-                                      )
+                                                .contains(q) ||
+                                            presented.statusLabel
+                                                .toLowerCase()
+                                                .contains(q);
+                                      })
                                       .toList();
 
                             if (isFilterMode &&
@@ -939,15 +945,28 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     if (entry.kind == ChatItemKind.call) {
       final call = entry.call!;
       final isMe = call.callerId == currentUserId;
+      final otherUserId = isMe ? call.receiverId : call.callerId;
+      final isVaulted = VaultIsolationHelper.isRoomOrContactVaulted(
+        ref,
+        roomId: widget.chatId,
+        otherUserId: otherUserId,
+      );
       final isSelected = widget.selectedCallIds.contains(call.id);
       final callWidget = CallHistoryBubble(
         call: call,
         isMe: isMe,
+        currentUserId: currentUserId,
+        senderName: widget.isGroup && !isMe
+            ? widget.participantNames[call.callerId]
+            : null,
+        isVaulted: isVaulted,
         isSelected: isSelected,
         isSelectionMode: isSelectionMode,
         onSelectionTap: () => widget.onToggleCallSelection(call.id),
         onSelectionLongPress: () => widget.onCallLongPress(call.id),
-        onCallBack: () => widget.onInitiateCall(call.callType),
+        onCallBack: isVaulted
+            ? null
+            : () => widget.onInitiateCall(call.callType),
       );
 
       return RepaintBoundary(

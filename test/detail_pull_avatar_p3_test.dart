@@ -282,6 +282,97 @@ void main() {
         }
       }
     });
+
+    testWidgets('avatar pull tidak menyusut saat lepas tarikan', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        buildPullHarness(
+          theme: MekaarTheme.lightTheme(),
+          title: 'Info Kontak',
+          displayName: 'Budi Santoso',
+          subtitle: 'Terakhir dilihat baru saja',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final avatarFinder = find.byKey(const Key('detail_pull_avatar_surface'));
+      final initialWidth = tester.getSize(avatarFinder).width;
+      expect(initialWidth, closeTo(88, 1));
+
+      final gesture = await tester.startGesture(const Offset(180, 320));
+      final widthsDuringDrag = <double>[initialWidth];
+      for (var i = 0; i < 6; i++) {
+        await gesture.moveBy(const Offset(0, 24));
+        await tester.pump(const Duration(milliseconds: 16));
+        widthsDuringDrag.add(tester.getSize(avatarFinder).width);
+      }
+      final widthAtRelease = widthsDuringDrag.last;
+      expect(widthAtRelease, greaterThan(initialWidth));
+
+      await gesture.up();
+      var prevWidth = widthAtRelease;
+      for (var i = 0; i < 25; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        final w = tester.getSize(avatarFinder).width;
+        expect(
+          w,
+          greaterThanOrEqualTo(prevWidth - 0.1),
+          reason:
+              'Lebar avatar menyusut pada frame $i pasca-lepas: $prevWidth -> $w',
+        );
+        prevWidth = w;
+      }
+
+      await tester.pumpAndSettle();
+      expect(tester.getSize(avatarFinder).width, closeTo(360, 1));
+    });
+
+    testWidgets('tarikan parsial (<48dp) kembali ke 88dp & scroll naik (>24dp) menutup avatar', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+
+      await tester.pumpWidget(
+        buildPullHarness(
+          theme: MekaarTheme.lightTheme(),
+          title: 'Info Kontak',
+          displayName: 'Budi Santoso',
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final avatarFinder = find.byKey(const Key('detail_pull_avatar_surface'));
+
+      // 1. Tarikan parsial (<48dp) -> kembali ke 88dp
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, 28),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(avatarFinder).width, closeTo(88, 1));
+
+      // 2. Tarikan penuh -> 360dp, lalu scroll naik (>24dp) -> kembali ke 88dp
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, 140),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(avatarFinder).width, closeTo(360, 1));
+
+      await tester.drag(
+        find.byType(CustomScrollView),
+        const Offset(0, -120),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.getSize(avatarFinder).width, closeTo(88, 1));
+    });
   });
 }
 

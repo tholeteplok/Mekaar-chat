@@ -137,6 +137,12 @@ class MekaarIcons {
   /// Panggilan telepon
   static const phone = SolarIconsOutline.phoneRounded;
 
+  /// Ikon arah riwayat panggilan (Solar Bold)
+  static const callIncoming = SolarIconsBold.incomingCallRounded;
+  static const callOutgoing = SolarIconsBold.outgoingCallRounded;
+  static const callMissed = SolarIconsBold.callDroppedRounded;
+  static const callDeclined = SolarIconsBold.callCancelRounded;
+
   /// Akhiri panggilan
   static const callEnd = SolarIconsBold.endCall;
 

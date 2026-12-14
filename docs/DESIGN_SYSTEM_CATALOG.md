@@ -214,6 +214,7 @@ Jika sebuah fitur baru membutuhkan tampilan yang belum didukung oleh komponen ya
 1. **DILARANG:** Menambahkan logic visual ad-hoc langsung di file `lib/features/.../xxx_screen.dart`.
 2. **WAJIB:** Buka komponen sentral yang bersangkutan di `lib/core/widgets/` (misalnya `custom_card.dart` atau `custom_app_bar.dart`).
 3. Tambahkan parameter opsional atau varian enum baru yang terabstraksi bersih.
+   - Ikon arah riwayat panggilan kanonis (`MekaarIcons.callIncoming`, `callOutgoing`, `callMissed`, `callDeclined`) dan presenter terpusat `CallHistoryPresenter` (`lib/core/utils/call_history_presenter.dart`) digunakan seragam untuk kartu riwayat panggilan dalam bubble (`BubbleTailType.none`), pencarian/daftar riwayat, dan notifikasi panggilan tak terjawab.
 4. Buat / perbarui unit test di `test/` untuk menguji varian baru tersebut.
 5. Jalankan `flutter test test/architecture/design_system_guardrail_test.dart` untuk memastikan tidak ada pelanggaran arsitektur baru.
 6. Jalankan `flutter analyze` dan pastikan 0 error/warning.

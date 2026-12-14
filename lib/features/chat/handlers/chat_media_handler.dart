@@ -20,6 +20,7 @@ import '../../../data/models/location_payload.dart';
 import '../../../data/services/location_service.dart';
 import '../../../data/services/media_compressor.dart';
 import '../../../data/services/media_upload_service.dart';
+import '../../../data/services/supabase_service.dart';
 import '../../settings/providers/chat_theme_provider.dart';
 import '../providers/chat_provider.dart';
 import '../widgets/document_send_preview_sheet.dart';
@@ -318,8 +319,53 @@ class ChatMediaHandler {
     required VoidCallback onScrollToBottom,
     VoidCallback? onAfterSend,
   }) async {
+    final tempId = 'temp_media_${DateTime.now().microsecondsSinceEpoch}';
+    final cancelToken = MediaUploadCancelToken();
+    final currentUserId = SupabaseService.isInitialized
+        ? (Supabase.instance.client.auth.currentUser?.id ?? '')
+        : '';
+    final nowUtc = DateTime.now().toUtc();
+    final isDeferredVideoCompression =
+        type == MessageType.video && !preSanitized;
+    bool pendingRegistered = false;
+
+    void registerPendingIfNeeded(String filePath, {String? statusLabel}) {
+      if (pendingRegistered) return;
+      pendingRegistered = true;
+      final fileName = filePath.split(Platform.pathSeparator).last;
+      ref.read(pendingMessagesProvider(chatId).notifier).addPending(
+        Message(
+          id: tempId,
+          roomId: chatId,
+          senderId: currentUserId,
+          content: caption?.trim() ?? '',
+          mediaUrl: filePath,
+          type: type,
+          isViewOnce: isViewOnce ?? false,
+          replyToId: replyMessage?.id,
+          createdAt: nowUtc,
+          updatedAt: nowUtc,
+          isSending: true,
+        ),
+      );
+      ref.read(activeMediaUploadsProvider(chatId).notifier).addUpload(
+        ActiveMediaUpload(
+          tempId: tempId,
+          fileName: fileName,
+          type: type,
+          cancelToken: cancelToken,
+          statusLabel: statusLabel,
+        ),
+      );
+      onScrollToBottom();
+    }
+
+    if (isDeferredVideoCompression) {
+      registerPendingIfNeeded(file.path, statusLabel: 'Mengompresi…');
+    }
+
     // EX-01: Sanitasi fail-closed & cek ulang maxSingleFileBytes SEBELUM
-    // membuat pesan pending atau memulai pengunggahan.
+    // memulai pengunggahan ke server.
     File fileToUpload;
     try {
       fileToUpload = await sanitizeMediaBeforeUpload(
@@ -329,13 +375,38 @@ class ChatMediaHandler {
         mediaKind: mediaKind,
       );
     } on MediaSanitizationException catch (e) {
+      if (pendingRegistered) {
+        ref.read(pendingMessagesProvider(chatId).notifier).removePending(tempId);
+        ref.read(activeMediaUploadsProvider(chatId).notifier).removeUpload(tempId);
+      }
       if (context.mounted) {
         MekaarSnackbar.error(context, e.message);
       }
       return;
     } on MediaPostSanitizeSizeException catch (e) {
+      if (pendingRegistered) {
+        ref.read(pendingMessagesProvider(chatId).notifier).removePending(tempId);
+        ref.read(activeMediaUploadsProvider(chatId).notifier).removeUpload(tempId);
+      }
       if (context.mounted) {
         MekaarSnackbar.error(context, e.toString());
+      }
+      return;
+    } catch (_) {
+      if (pendingRegistered) {
+        ref.read(pendingMessagesProvider(chatId).notifier).removePending(tempId);
+        ref.read(activeMediaUploadsProvider(chatId).notifier).removeUpload(tempId);
+      }
+      if (context.mounted) {
+        MekaarSnackbar.error(context, MediaCompressor.sanitizationFailedMessage);
+      }
+      return;
+    }
+
+    if (cancelToken.isCancelled) {
+      if (pendingRegistered) {
+        ref.read(pendingMessagesProvider(chatId).notifier).removePending(tempId);
+        ref.read(activeMediaUploadsProvider(chatId).notifier).removeUpload(tempId);
       }
       return;
     }
@@ -345,35 +416,17 @@ class ChatMediaHandler {
 
     String? uploadedUrl;
     final uploader = MediaUploadService(Supabase.instance.client);
-    final tempId = 'temp_media_${DateTime.now().microsecondsSinceEpoch}';
-    final cancelToken = MediaUploadCancelToken();
-    final currentUserId = Supabase.instance.client.auth.currentUser?.id ?? '';
-    final fileName = fileToUpload.path.split(Platform.pathSeparator).last;
-    final nowUtc = DateTime.now().toUtc();
 
-    ref.read(pendingMessagesProvider(chatId).notifier).addPending(
-      Message(
-        id: tempId,
-        roomId: chatId,
-        senderId: currentUserId,
-        content: caption?.trim() ?? '',
-        mediaUrl: fileToUpload.path,
-        type: type,
-        isViewOnce: isViewOnce ?? false,
-        replyToId: replyMessage?.id,
-        createdAt: nowUtc,
-        updatedAt: nowUtc,
-        isSending: true,
-      ),
-    );
-    ref.read(activeMediaUploadsProvider(chatId).notifier).addUpload(
-      ActiveMediaUpload(
-        tempId: tempId,
-        fileName: fileName,
-        type: type,
-        cancelToken: cancelToken,
-      ),
-    );
+    if (pendingRegistered) {
+      ref
+          .read(activeMediaUploadsProvider(chatId).notifier)
+          .updateStatus(tempId, 'Mengirim…');
+    } else {
+      registerPendingIfNeeded(
+        fileToUpload.path,
+        statusLabel: type == MessageType.video ? 'Mengirim…' : null,
+      );
+    }
 
     Future<void> cleanupTempFileIfScratch() async {
       final extraScratch = sanitizedTempFile;

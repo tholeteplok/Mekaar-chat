@@ -137,19 +137,6 @@ class StorageSpaceCheckResult {
   });
 }
 
-/// Catatan rilis untuk lembaran "Apa yang baru" sekali tampil pasca-pembaruan (U-10).
-class PostUpdateWhatsNew {
-  final String version;
-  final String previousVersion;
-  final String releaseNotes;
-
-  const PostUpdateWhatsNew({
-    required this.version,
-    required this.previousVersion,
-    required this.releaseNotes,
-  });
-}
-
 class UpdateService {
   static const String _repoOwner = 'tholeteplok';
   static const String _repoName = 'Mekaar_chat';
@@ -167,11 +154,6 @@ class UpdateService {
       'mekaar_update_last_checked_at';
   static const String prefSnoozeUntilKey = 'mekaar_update_snooze_until';
   static const String prefSnoozedVersionKey = 'mekaar_update_snoozed_version';
-  static const String prefLastRunVersionKey = 'mekaar_update_last_run_version';
-  static const String prefCachedReleaseNotesVersionKey =
-      'mekaar_update_cached_notes_version';
-  static const String prefCachedReleaseNotesBodyKey =
-      'mekaar_update_cached_notes_body';
 
   static const Duration defaultSnoozeDuration = Duration(hours: 12);
   static const Duration defaultMaxMetadataAge = Duration(days: 180);
@@ -275,80 +257,6 @@ class UpdateService {
           'tersedia ${formatBytesMb(availableBytes)}. '
           'Kosongkan minimal ${formatBytesMb(shortfall)} lalu coba lagi.',
     );
-  }
-
-  /// Menyimpan catatan rilis untuk versi target agar dapat ditampilkan sekali
-  /// pada lembaran "Apa yang baru" setelah aplikasi diperbarui (U-10).
-  Future<void> cacheReleaseNotesForVersion({
-    required String version,
-    required String releaseNotes,
-    SharedPreferences? prefsOverride,
-  }) async {
-    final cleanVersion = _sanitizeVersion(version);
-    final trimmedNotes = releaseNotes.trim();
-    if (cleanVersion.isEmpty || trimmedNotes.isEmpty) return;
-    try {
-      final prefs = prefsOverride ?? await SharedPreferences.getInstance();
-      await prefs.setString(prefCachedReleaseNotesVersionKey, cleanVersion);
-      await prefs.setString(prefCachedReleaseNotesBodyKey, trimmedNotes);
-    } catch (_) {
-      // Abaikan kegagalan persistence lokal
-    }
-  }
-
-  /// Memeriksa apakah aplikasi baru saja naik versi dibanding sesi sebelumnya.
-  /// Mengembalikan payload "Apa yang baru" maksimal **sekali** per peningkatan versi,
-  /// atau `null` pada fresh install / versi sama (U-10).
-  Future<PostUpdateWhatsNew?> checkAndConsumePostUpdateWhatsNew({
-    String? currentVersionOverride,
-    SharedPreferences? prefsOverride,
-  }) async {
-    try {
-      final currentVersion = _sanitizeVersion(
-        currentVersionOverride ?? await getCurrentVersion(),
-      );
-      if (currentVersion.isEmpty) return null;
-
-      final prefs = prefsOverride ?? await SharedPreferences.getInstance();
-      final lastRunRaw = prefs.getString(prefLastRunVersionKey)?.trim();
-
-      // Fresh install: catat versi berjalan saat ini secara diam-diam.
-      if (lastRunRaw == null || lastRunRaw.isEmpty) {
-        await prefs.setString(prefLastRunVersionKey, currentVersion);
-        return null;
-      }
-
-      final lastRunClean = _sanitizeVersion(lastRunRaw);
-      if (!isNewerVersion(currentVersion, lastRunClean)) {
-        return null;
-      }
-
-      // Segera catat versi baru sebelum menampilkan sheet agar dijamin 1x tampil.
-      await prefs.setString(prefLastRunVersionKey, currentVersion);
-
-      final cachedVersion = _sanitizeVersion(
-        prefs.getString(prefCachedReleaseNotesVersionKey) ?? '',
-      );
-      final cachedBody =
-          prefs.getString(prefCachedReleaseNotesBodyKey)?.trim() ?? '';
-
-      final cachedSemver = _normalizeSemverCore(cachedVersion);
-      final currentSemver = _normalizeSemverCore(currentVersion);
-      final notes =
-          (cachedSemver.isNotEmpty &&
-              cachedSemver == currentSemver &&
-              cachedBody.isNotEmpty)
-          ? cachedBody
-          : 'Pembaruan stabilitas, performa, dan penguatan keamanan aplikasi Mekaar.';
-
-      return PostUpdateWhatsNew(
-        version: currentVersion,
-        previousVersion: lastRunClean.isNotEmpty ? lastRunClean : lastRunRaw,
-        releaseNotes: notes,
-      );
-    } catch (_) {
-      return null;
-    }
   }
 
   /// Mengambil kebijakan versi minimum didukung dari Supabase (`get_app_update_policy`).
@@ -1558,13 +1466,6 @@ class UpdateService {
       clean = clean.substring(1).trim();
     }
     return clean;
-  }
-
-  /// Mengambil bagian SemVer inti tanpa prefix 'v' maupun sufiks '+build'.
-  String _normalizeSemverCore(String version) {
-    final clean = _sanitizeVersion(version);
-    final plusIdx = clean.indexOf('+');
-    return plusIdx > 0 ? clean.substring(0, plusIdx).trim() : clean;
   }
 
   /// Membandingkan dua string SemVer (misal "1.1.0" vs "1.0.0+1")

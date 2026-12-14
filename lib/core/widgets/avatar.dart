@@ -6,6 +6,7 @@ import '../utils/mekaar_text_encoding.dart';
 class Avatar extends StatelessWidget {
   final String? initial;
   final String? imageUrl;
+  final String? assetPath;
   final double size;
   final bool isGuardian;
   final Color? backgroundColor;
@@ -16,6 +17,7 @@ class Avatar extends StatelessWidget {
     super.key,
     this.initial,
     this.imageUrl,
+    this.assetPath,
     this.size = 48,
     this.isGuardian = false,
     this.backgroundColor,
@@ -31,7 +33,23 @@ class Avatar extends StatelessWidget {
 
     Widget avatarChild;
 
-    if (imageUrl != null && imageUrl!.isNotEmpty) {
+    if (assetPath != null && assetPath!.isNotEmpty) {
+      final cacheDim = (innerSize * MediaQuery.devicePixelRatioOf(context))
+          .round();
+      avatarChild = ClipRRect(
+        borderRadius: BorderRadius.circular(size),
+        child: Image.asset(
+          assetPath!,
+          fit: BoxFit.cover,
+          width: innerSize,
+          height: innerSize,
+          cacheWidth: cacheDim > 0 ? cacheDim : null,
+          cacheHeight: cacheDim > 0 ? cacheDim : null,
+          errorBuilder: (context, error, stackTrace) =>
+              _buildInitialWidget(context, letter, innerSize, isDark),
+        ),
+      );
+    } else if (imageUrl != null && imageUrl!.isNotEmpty) {
       final cacheDim = (innerSize * MediaQuery.devicePixelRatioOf(context))
           .round();
       avatarChild = ClipRRect(
@@ -52,7 +70,10 @@ class Avatar extends StatelessWidget {
     }
 
     final BoxDecoration boxDecoration;
-    if (useCrayonStyle && (imageUrl == null || imageUrl!.isEmpty)) {
+    final hasCustomImage =
+        (assetPath != null && assetPath!.isNotEmpty) ||
+        (imageUrl != null && imageUrl!.isNotEmpty);
+    if (useCrayonStyle && !hasCustomImage) {
       final circleBg = isDark
           ? const Color(0xFF152641)
           : const Color(0xFFFFFDF8);
