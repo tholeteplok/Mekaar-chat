@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../theme/chat_preset_resolver.dart';
 
@@ -48,6 +49,10 @@ class ThemedBubblePainter extends CustomPainter {
   }
 
   /// Membangun Path terpadu antara badan gelembung dan ekornya
+  @visibleForTesting
+  Path buildUnifiedPathForTest(Size size) => _buildUnifiedPath(size);
+
+  /// Membangun Path terpadu antara badan gelembung dan ekornya
   Path _buildUnifiedPath(Size size) {
     switch (spec.shapeType) {
       case BubbleShapeType.mechaChamfered:
@@ -68,51 +73,126 @@ class ThemedBubblePainter extends CustomPainter {
   }
 
   // ──────────────────────────────────────────────────────────────────────────
-  // 1. MEKAAR CORE: Top-Corner Swoop (Top-Left / Top-Right)
+  // 1. MEKAAR CORE: Top-Corner Swoop (Top-Left / Top-Right) — 1 kontur utuh
   // ──────────────────────────────────────────────────────────────────────────
   Path _buildMekaarCorePath(Size size) {
-    const tailW = 8.0;
-    const tailH = 8.0;
+    final w = size.width;
+    final h = size.height;
+    final tailW = math.min(8.0, w / 3);
+    final bodyW = math.max(0.0, w - tailW);
+    final r = math.min(14.0, math.min(bodyW / 2, h / 2));
+    final tailH = math.min(8.0, math.max(0.0, h - r));
     final path = Path();
 
     if (!isMe) {
-      // Receiver: Body dari x = tailW ke size.width
-      final bodyRect = Rect.fromLTWH(tailW, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topRight: const Radius.circular(14),
-        bottomRight: const Radius.circular(14),
-        bottomLeft: const Radius.circular(14),
-        topLeft: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Ekor segitiga di top-left
-      final tailPath = Path()
-        ..moveTo(tailW, 0)
-        ..lineTo(0, 0)
+      // Receiver: satu kontur searah jarum jam dimulai dari ujung paruh top-left
+      path
+        ..moveTo(0, 0)
+        ..lineTo(w - r, 0)
+        ..arcToPoint(Offset(w, r), radius: Radius.circular(r), clockwise: true)
+        ..lineTo(w, h - r)
+        ..arcToPoint(
+          Offset(w - r, h),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(tailW + r, h)
+        ..arcToPoint(
+          Offset(tailW, h - r),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
         ..lineTo(tailW, tailH)
+        ..lineTo(0, 0)
         ..close();
-      path.addPath(tailPath, Offset.zero);
     } else {
-      // Sender: Body dari x = 0 ke size.width - tailW
-      final bodyRect = Rect.fromLTWH(0, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(14),
-        bottomLeft: const Radius.circular(14),
-        bottomRight: const Radius.circular(14),
-        topRight: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Ekor segitiga di top-right
-      final tailPath = Path()
-        ..moveTo(size.width - tailW, 0)
-        ..lineTo(size.width, 0)
-        ..lineTo(size.width - tailW, tailH)
+      // Sender: satu kontur searah jarum jam dengan paruh di top-right
+      path
+        ..moveTo(r, 0)
+        ..lineTo(w, 0)
+        ..lineTo(w - tailW, tailH)
+        ..lineTo(w - tailW, h - r)
+        ..arcToPoint(
+          Offset(w - tailW - r, h),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(r, h)
+        ..arcToPoint(
+          Offset(0, h - r),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(0, r)
+        ..arcToPoint(
+          Offset(r, 0),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
         ..close();
-      path.addPath(tailPath, Offset.zero);
+    }
+    return path;
+  }
+
+  /// Helper bersama untuk gelembung berparuh bawah (Comic, Neuro, Solar) — 1 kontur utuh
+  Path _buildBottomBeakPath(
+    Size size, {
+    required double tailW,
+    required double tailH,
+    required double radius,
+  }) {
+    final w = size.width;
+    final h = size.height;
+    final effTailW = math.min(tailW, w / 3);
+    final bodyW = math.max(0.0, w - effTailW);
+    final r = math.min(radius, math.min(bodyW / 2, h / 2));
+    final th = math.min(tailH, math.max(0.0, h - r));
+    final path = Path();
+
+    if (!isMe) {
+      path
+        ..moveTo(effTailW + r, 0)
+        ..lineTo(w - r, 0)
+        ..arcToPoint(Offset(w, r), radius: Radius.circular(r), clockwise: true)
+        ..lineTo(w, h - r)
+        ..arcToPoint(
+          Offset(w - r, h),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(0, h)
+        ..lineTo(effTailW, h - th)
+        ..lineTo(effTailW, r)
+        ..arcToPoint(
+          Offset(effTailW + r, 0),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..close();
+    } else {
+      path
+        ..moveTo(r, 0)
+        ..lineTo(w - effTailW - r, 0)
+        ..arcToPoint(
+          Offset(w - effTailW, r),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(w - effTailW, h - th)
+        ..lineTo(w, h)
+        ..lineTo(r, h)
+        ..arcToPoint(
+          Offset(0, h - r),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(0, r)
+        ..arcToPoint(
+          Offset(r, 0),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..close();
     }
     return path;
   }
@@ -120,98 +200,14 @@ class ThemedBubblePainter extends CustomPainter {
   // ──────────────────────────────────────────────────────────────────────────
   // 2. COMIC ART: Corner Beak (Bottom-Left / Bottom-Right)
   // ──────────────────────────────────────────────────────────────────────────
-  Path _buildComicPath(Size size) {
-    const tailW = 10.0;
-    const tailH = 10.0;
-    final path = Path();
-
-    if (!isMe) {
-      // Receiver: Body x = tailW ke size.width
-      final bodyRect = Rect.fromLTWH(tailW, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(12),
-        topRight: const Radius.circular(12),
-        bottomRight: const Radius.circular(12),
-        bottomLeft: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Paruh komik di bottom-left
-      final beakPath = Path()
-        ..moveTo(tailW, size.height - tailH)
-        ..lineTo(0, size.height)
-        ..lineTo(tailW, size.height)
-        ..close();
-      path.addPath(beakPath, Offset.zero);
-    } else {
-      // Sender: Body x = 0 ke size.width - tailW
-      final bodyRect = Rect.fromLTWH(0, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(12),
-        topRight: const Radius.circular(12),
-        bottomLeft: const Radius.circular(12),
-        bottomRight: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Paruh komik di bottom-right
-      final beakPath = Path()
-        ..moveTo(size.width - tailW, size.height - tailH)
-        ..lineTo(size.width, size.height)
-        ..lineTo(size.width - tailW, size.height)
-        ..close();
-      path.addPath(beakPath, Offset.zero);
-    }
-    return path;
-  }
+  Path _buildComicPath(Size size) =>
+      _buildBottomBeakPath(size, tailW: 10.0, tailH: 10.0, radius: 12.0);
 
   // ──────────────────────────────────────────────────────────────────────────
   // 3. NEURO UI: Corner Notch (Bottom-Left / Bottom-Right)
   // ──────────────────────────────────────────────────────────────────────────
-  Path _buildNeuroPath(Size size) {
-    const tailW = 10.0;
-    const tailH = 10.0;
-    final path = Path();
-
-    if (!isMe) {
-      final bodyRect = Rect.fromLTWH(tailW, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(16),
-        topRight: const Radius.circular(16),
-        bottomRight: const Radius.circular(16),
-        bottomLeft: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      final notchPath = Path()
-        ..moveTo(tailW, size.height - tailH)
-        ..lineTo(0, size.height)
-        ..lineTo(tailW, size.height)
-        ..close();
-      path.addPath(notchPath, Offset.zero);
-    } else {
-      final bodyRect = Rect.fromLTWH(0, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(16),
-        topRight: const Radius.circular(16),
-        bottomLeft: const Radius.circular(16),
-        bottomRight: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      final notchPath = Path()
-        ..moveTo(size.width - tailW, size.height - tailH)
-        ..lineTo(size.width, size.height)
-        ..lineTo(size.width - tailW, size.height)
-        ..close();
-      path.addPath(notchPath, Offset.zero);
-    }
-    return path;
-  }
+  Path _buildNeuroPath(Size size) =>
+      _buildBottomBeakPath(size, tailW: 10.0, tailH: 10.0, radius: 16.0);
 
   // ──────────────────────────────────────────────────────────────────────────
   // 4. MECHA STYLE: Chamfer Apex Clip-Path (Cut corners 12px)
@@ -245,101 +241,109 @@ class ThemedBubblePainter extends CustomPainter {
   }
 
   // ──────────────────────────────────────────────────────────────────────────
-  // 5. PIXEL CRAFT: Minecraft Stepped Voxel + 5x5px Voxel Ear
+  // 5. PIXEL CRAFT: Minecraft Stepped Voxel + 5x5px Voxel Ear — 1 kontur utuh
   // ──────────────────────────────────────────────────────────────────────────
   Path _buildPixelVoxelPath(Size size) {
     const tailW = 6.0;
     final path = Path();
     final w = size.width;
     final h = size.height;
+    final earH = math.min(5.0, h);
 
     if (!isMe) {
-      // Receiver: Body x = tailW ke w. Top-right has 2-step cut: (w - 8, 0) -> (w - 8, 4) -> (w - 4, 4) -> (w - 4, 8) -> (w, 8)
-      path.moveTo(tailW, 0);
-      path.lineTo(w - 8, 0);
-      path.lineTo(w - 8, 4);
-      path.lineTo(w - 4, 4);
-      path.lineTo(w - 4, 8);
-      path.lineTo(w, 8);
-      path.lineTo(w, h);
-      path.lineTo(tailW, h);
-      path.close();
-
-      // Kubus voxel 5x5px menonjol di bottom-left
-      final block = Path()
-        ..addRect(Rect.fromLTWH(0, h - 5, tailW, 5));
-      path.addPath(block, Offset.zero);
+      path
+        ..moveTo(tailW, 0)
+        ..lineTo(w - 8, 0)
+        ..lineTo(w - 8, 4)
+        ..lineTo(w - 4, 4)
+        ..lineTo(w - 4, 8)
+        ..lineTo(w, 8)
+        ..lineTo(w, h)
+        ..lineTo(0, h)
+        ..lineTo(0, h - earH)
+        ..lineTo(tailW, h - earH)
+        ..close();
     } else {
-      // Sender: Body x = 0 ke w - tailW. Top-left has 2-step cut: (0, 8) -> (4, 8) -> (4, 4) -> (8, 4) -> (8, 0)
-      path.moveTo(0, 8);
-      path.lineTo(4, 8);
-      path.lineTo(4, 4);
-      path.lineTo(8, 4);
-      path.lineTo(8, 0);
-      path.lineTo(w - tailW, 0);
-      path.lineTo(w - tailW, h);
-      path.lineTo(0, h);
-      path.close();
-
-      // Kubus voxel 5x5px menonjol di bottom-right
-      final block = Path()
-        ..addRect(Rect.fromLTWH(w - tailW, h - 5, tailW, 5));
-      path.addPath(block, Offset.zero);
+      path
+        ..moveTo(0, 8)
+        ..lineTo(4, 8)
+        ..lineTo(4, 4)
+        ..lineTo(8, 4)
+        ..lineTo(8, 0)
+        ..lineTo(w - tailW, 0)
+        ..lineTo(w - tailW, h - earH)
+        ..lineTo(w, h - earH)
+        ..lineTo(w, h)
+        ..lineTo(0, h)
+        ..close();
     }
     return path;
   }
 
   // ──────────────────────────────────────────────────────────────────────────
-  // 6. CANDY POP: Playful & Top Teardrop (Half-Circle 10x10px)
+  // 6. CANDY POP: Playful & Top Teardrop (Half-Circle 10x10px) — 1 kontur utuh
   // ──────────────────────────────────────────────────────────────────────────
   Path _buildCandyPath(Size size) {
-    const tailW = 8.0;
+    final w = size.width;
+    final h = size.height;
+    final tailW = math.min(8.0, w / 3);
+    final bodyW = math.max(0.0, w - tailW);
+    final r = math.min(18.0, math.min(bodyW / 2, h / 2));
+    final tearH = math.min(10.0, math.max(2.0, h - r));
     final path = Path();
 
     if (!isMe) {
-      // Body x = tailW ke size.width
-      final bodyRect = Rect.fromLTWH(tailW, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topRight: const Radius.circular(18),
-        bottomRight: const Radius.circular(18),
-        bottomLeft: const Radius.circular(18),
-        topLeft: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Teardrop setengah lingkaran di top-left
-      final teardrop = Path()
+      path
         ..moveTo(tailW, 0)
+        ..lineTo(w - r, 0)
+        ..arcToPoint(Offset(w, r), radius: Radius.circular(r), clockwise: true)
+        ..lineTo(w, h - r)
         ..arcToPoint(
-          const Offset(tailW, 10),
-          radius: const Radius.circular(5),
-          clockwise: false,
+          Offset(w - r, h),
+          radius: Radius.circular(r),
+          clockwise: true,
         )
-        ..close();
-      path.addPath(teardrop, Offset.zero);
-    } else {
-      // Body x = 0 ke size.width - tailW
-      final bodyRect = Rect.fromLTWH(0, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(18),
-        bottomLeft: const Radius.circular(18),
-        bottomRight: const Radius.circular(18),
-        topRight: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Teardrop setengah lingkaran di top-right
-      final teardrop = Path()
-        ..moveTo(size.width - tailW, 0)
+        ..lineTo(tailW + r, h)
         ..arcToPoint(
-          Offset(size.width - tailW, 10),
-          radius: const Radius.circular(5),
+          Offset(tailW, h - r),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(tailW, tearH)
+        ..arcToPoint(
+          Offset(tailW, 0),
+          radius: Radius.circular(tearH / 2),
           clockwise: true,
         )
         ..close();
-      path.addPath(teardrop, Offset.zero);
+    } else {
+      path
+        ..moveTo(r, 0)
+        ..lineTo(w - tailW, 0)
+        ..arcToPoint(
+          Offset(w - tailW, tearH),
+          radius: Radius.circular(tearH / 2),
+          clockwise: true,
+        )
+        ..lineTo(w - tailW, h - r)
+        ..arcToPoint(
+          Offset(w - tailW - r, h),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(r, h)
+        ..arcToPoint(
+          Offset(0, h - r),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..lineTo(0, r)
+        ..arcToPoint(
+          Offset(r, 0),
+          radius: Radius.circular(r),
+          clockwise: true,
+        )
+        ..close();
     }
     return path;
   }
@@ -347,50 +351,8 @@ class ThemedBubblePainter extends CustomPainter {
   // ──────────────────────────────────────────────────────────────────────────
   // 7. SOLAR PUNK: Calm Leaf Stem (Diagonal Triangle Stem with 1px border)
   // ──────────────────────────────────────────────────────────────────────────
-  Path _buildSolarPath(Size size) {
-    const tailW = 8.0;
-    const stemH = 9.0;
-    final path = Path();
-
-    if (!isMe) {
-      final bodyRect = Rect.fromLTWH(tailW, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(16),
-        topRight: const Radius.circular(16),
-        bottomRight: const Radius.circular(16),
-        bottomLeft: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Tangkai daun di bottom-left
-      final stemPath = Path()
-        ..moveTo(tailW, size.height - stemH)
-        ..lineTo(0, size.height)
-        ..lineTo(tailW, size.height)
-        ..close();
-      path.addPath(stemPath, Offset.zero);
-    } else {
-      final bodyRect = Rect.fromLTWH(0, 0, size.width - tailW, size.height);
-      final rrect = RRect.fromRectAndCorners(
-        bodyRect,
-        topLeft: const Radius.circular(16),
-        topRight: const Radius.circular(16),
-        bottomLeft: const Radius.circular(16),
-        bottomRight: Radius.zero,
-      );
-      path.addRRect(rrect);
-
-      // Tangkai daun di bottom-right
-      final stemPath = Path()
-        ..moveTo(size.width - tailW, size.height - stemH)
-        ..lineTo(size.width, size.height)
-        ..lineTo(size.width - tailW, size.height)
-        ..close();
-      path.addPath(stemPath, Offset.zero);
-    }
-    return path;
-  }
+  Path _buildSolarPath(Size size) =>
+      _buildBottomBeakPath(size, tailW: 8.0, tailH: 9.0, radius: 16.0);
 
   // ──────────────────────────────────────────────────────────────────────────
   // LUKIS SHADOWS & GLOW
@@ -488,12 +450,11 @@ class ThemedBubblePainter extends CustomPainter {
         ..strokeCap = StrokeCap.square;
 
       if (!isMe) {
-        // Top & Left edges = highlight
+        // Top & Left edges = highlight (mengikuti kontur luar tanpa garis pertemuan)
         final highlightPath = Path()
-          ..moveTo(tailW, h - 5)
+          ..moveTo(0, h)
           ..lineTo(0, h - 5)
-          ..lineTo(0, h)
-          ..moveTo(tailW, h)
+          ..lineTo(tailW, h - 5)
           ..lineTo(tailW, 0)
           ..lineTo(w - 8, 0);
         canvas.drawPath(highlightPath, highlightPaint);
@@ -506,7 +467,7 @@ class ThemedBubblePainter extends CustomPainter {
           ..lineTo(w - 4, 8)
           ..lineTo(w, 8)
           ..lineTo(w, h)
-          ..lineTo(tailW, h);
+          ..lineTo(0, h);
         canvas.drawPath(shadowPath, shadowPaint);
       } else {
         // Sender: Top & Left = highlight
