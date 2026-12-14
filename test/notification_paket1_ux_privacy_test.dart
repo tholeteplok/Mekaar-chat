@@ -226,9 +226,9 @@ void main() {
         await tester.pump(const Duration(milliseconds: 250));
 
         expect(find.byType(MekaarInAppNotificationBanner), findsOneWidget);
-        expect(find.text('Panggilan Tak Terjawab'), findsOneWidget);
+        expect(find.text('Panggilan video tak terjawab'), findsOneWidget);
         expect(
-          find.text('Mika mencoba menghubungi Anda (Video)'),
+          find.text('Mika (Panggilan video)'),
           findsOneWidget,
         );
 

@@ -54,7 +54,7 @@ object MekaarCallNotificationManager {
             // 2. Channel Panggilan Tak Terjawab (Default Importance)
             val missedChannel = NotificationChannel(
                 MISSED_CALL_CHANNEL_ID,
-                "Panggilan Tak Terjawab",
+                "Panggilan tak terjawab",
                 NotificationManager.IMPORTANCE_DEFAULT
             ).apply {
                 description = "Notifikasi saat ada panggilan Mekaar yang tidak terjawab"
@@ -104,7 +104,8 @@ object MekaarCallNotificationManager {
         val callerId = data["callerId"] ?: data["caller_id"] ?: ""
         val callType = data["callType"] ?: "voice"
         val isVideo = callType.equals("video", ignoreCase = true)
-        val typeLabel = if (isVideo) "Panggilan Video" else "Panggilan Suara"
+        val typeLabel = if (isVideo) "Panggilan video" else "Panggilan suara"
+        val missedTitle = if (isVideo) "Panggilan video tak terjawab" else "Panggilan suara tak terjawab"
 
         // Gerbang 1: Vault check; Gerbang 2: Peta nama lokal (roomId -> callerId); Gerbang 3: "MEKAAR"
         val isVaultLocked = AegisNativeBridge.isRoomVaultLocked(context, roomId, callerId)
@@ -264,7 +265,8 @@ object MekaarCallNotificationManager {
         val callerId = data["callerId"] ?: data["caller_id"] ?: ""
         val callType = data["callType"] ?: "voice"
         val isVideo = callType.equals("video", ignoreCase = true)
-        val typeLabel = if (isVideo) "Panggilan Video" else "Panggilan Suara"
+        val typeLabel = if (isVideo) "Panggilan video" else "Panggilan suara"
+        val missedTitle = if (isVideo) "Panggilan video tak terjawab" else "Panggilan suara tak terjawab"
 
         val isVaultLocked = AegisNativeBridge.isRoomVaultLocked(context, roomId, callerId)
         val callerName = if (isVaultLocked) {
@@ -292,7 +294,7 @@ object MekaarCallNotificationManager {
 
         val builder = NotificationCompat.Builder(context, MISSED_CALL_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_mekaar)
-            .setContentTitle("Panggilan Tak Terjawab")
+            .setContentTitle(missedTitle)
             .setContentText("$callerName ($typeLabel)")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)

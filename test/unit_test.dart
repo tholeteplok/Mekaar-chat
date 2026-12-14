@@ -328,8 +328,8 @@ void main() {
         updatedAt: now,
       );
       expect(callingCall.isConnected, isFalse);
-      expect(callingCall.getDisplayStatus(true), 'Memanggil...');
-      expect(callingCall.getDisplayStatus(false), 'Panggilan masuk...');
+      expect(callingCall.getDisplayStatus(true), 'Keluar • Memanggil...');
+      expect(callingCall.getDisplayStatus(false), 'Masuk');
 
       // Test 'ringing' state (Berdering...)
       final ringingCall = CallModel(
@@ -344,8 +344,8 @@ void main() {
       );
       expect(ringingCall.isVideo, isTrue);
       expect(ringingCall.isConnected, isFalse);
-      expect(ringingCall.getDisplayStatus(true), 'Berdering...');
-      expect(ringingCall.getDisplayStatus(false), 'Panggilan masuk...');
+      expect(ringingCall.getDisplayStatus(true), 'Keluar • Berdering...');
+      expect(ringingCall.getDisplayStatus(false), 'Masuk');
 
       // Test connected state with duration
       final answeredCall = CallModel(
@@ -361,7 +361,7 @@ void main() {
       );
       expect(answeredCall.isConnected, isTrue);
       expect(answeredCall.formattedDuration, '02:05');
-      expect(answeredCall.getDisplayStatus(true), 'Terhubung • 02:05');
+      expect(answeredCall.getDisplayStatus(true), 'Keluar • 02:05');
 
       // Test missed state
       final missedCall = CallModel(
@@ -374,8 +374,8 @@ void main() {
         createdAt: now,
         updatedAt: now,
       );
-      expect(missedCall.getDisplayStatus(true), 'Panggilan dibatalkan');
-      expect(missedCall.getDisplayStatus(false), 'Panggilan tak terjawab');
+      expect(missedCall.getDisplayStatus(true), 'Keluar • Tidak dijawab');
+      expect(missedCall.getDisplayStatus(false), 'Tak terjawab');
     });
 
     testWidgets('MekaarNotificationDot renders active guardian count badge and dot correctly', (tester) async {

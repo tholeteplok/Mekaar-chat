@@ -15,6 +15,7 @@ import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/mekaar_clipboard_service.dart';
 import '../../../core/utils/chat_text_formatter.dart';
+import '../../../core/utils/call_history_presenter.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -2385,14 +2386,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     final searchCalls = rawCalls
                         .where((c) => !_hiddenCallIds.contains(c.id))
                         .where((c) {
+                          final presented = CallHistoryPresenter.resolve(
+                            c,
+                            isOutgoing:
+                                c.callerId == ref.read(authProvider).user?.id,
+                          );
                           return c.callType.toLowerCase().contains(q) ||
-                              c
-                                  .getDisplayStatus(
-                                    c.callerId ==
-                                        ref.read(authProvider).user?.id,
-                                  )
-                                  .toLowerCase()
-                                  .contains(q);
+                              presented.typeLabel.toLowerCase().contains(q) ||
+                              presented.statusLabel.toLowerCase().contains(q);
                         });
                     searchResultCount = searchHits.length + searchCalls.length;
                   }

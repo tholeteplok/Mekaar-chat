@@ -16,6 +16,7 @@ import '../services/supabase_service.dart';
 import 'alarm_service.dart';
 import '../../core/navigation/app_navigator.dart';
 import '../../core/services/haptic_service.dart';
+import '../../core/utils/call_history_presenter.dart';
 import '../../core/widgets/mekaar_in_app_notification_banner.dart';
 
 /// Jenis navigasi yang dihasilkan dari tap notifikasi.
@@ -911,6 +912,15 @@ class NotificationService {
     String? callerId,
     bool allowInAppBanner = true,
   }) async {
+    final isVideo = callType == 'video';
+    final missedTitle = CallHistoryPresenter.missedCallNotificationTitle(
+      isVideo: isVideo,
+    );
+    final missedBody = CallHistoryPresenter.missedCallNotificationBody(
+      callerName: callerName,
+      isVideo: isVideo,
+    );
+
     if (shouldUseInAppBanner(allowInAppBanner: allowInAppBanner)) {
       final route = NotificationRoute(
         type: NotificationRouteType.message,
@@ -919,9 +929,8 @@ class NotificationService {
         otherUserId: callerId,
       );
       MekaarInAppNotificationBanner.show(
-        title: 'Panggilan Tak Terjawab',
-        body:
-            '$callerName mencoba menghubungi Anda (${callType == "video" ? "Video" : "Suara"})',
+        title: missedTitle,
+        body: missedBody,
         avatarInitial: callerName.isNotEmpty
             ? callerName[0].toUpperCase()
             : 'U',
@@ -945,7 +954,7 @@ class NotificationService {
     final details = NotificationDetails(
       android: AndroidNotificationDetails(
         missedCallChannelId,
-        'Panggilan Tak Terjawab',
+        CallHistoryPresenter.missedCallChannelName,
         channelDescription: 'Notifikasi saat ada panggilan Mekaar yang tidak terjawab',
         importance: Importance.defaultImportance,
         priority: Priority.defaultPriority,
@@ -963,9 +972,8 @@ class NotificationService {
 
     await _safeShowNotification(
       id: notificationId,
-      title: 'Panggilan Tak Terjawab',
-      body:
-          '$callerName mencoba menghubungi Anda (${callType == "video" ? "Video" : "Suara"})',
+      title: missedTitle,
+      body: missedBody,
       notificationDetails: details,
       payload: NotificationRoute(
         type: NotificationRouteType.message,
