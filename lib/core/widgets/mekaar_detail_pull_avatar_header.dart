@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' show ImageByteFormat, lerpDouble;
 
 import 'package:flutter/material.dart';
@@ -174,6 +175,12 @@ class _MekaarDetailPullAvatarScaffoldState
       _maxPullInGesture = 0.0;
     } else if (notification is ScrollUpdateNotification) {
       final pixels = notification.metrics.pixels;
+      if (!_isExpanded &&
+          notification.dragDetails == null &&
+          _maxPullInGesture >= _expandThreshold) {
+        _expandAvatar(fromProgress: _effectiveProgress);
+        return;
+      }
       if (pixels < 0) {
         final nextPull = (-pixels).clamp(0.0, 140.0);
         if (nextPull > _maxPullInGesture) {
@@ -189,7 +196,7 @@ class _MekaarDetailPullAvatarScaffoldState
       }
     } else if (notification is ScrollEndNotification) {
       if (!_isExpanded && _maxPullInGesture >= _expandThreshold) {
-        _expandAvatar();
+        _expandAvatar(fromProgress: _effectiveProgress);
       } else if (_pullOffset != 0.0) {
         setState(() => _pullOffset = 0.0);
       }
@@ -197,13 +204,20 @@ class _MekaarDetailPullAvatarScaffoldState
     }
   }
 
-  void _expandAvatar() {
+  void _expandAvatar({double? fromProgress}) {
+    final startProgress = math.max(
+      _expandController.value,
+      (fromProgress ?? _effectiveProgress).clamp(0.0, 1.0),
+    );
+    _expandController.value = startProgress;
     setState(() {
       _isExpanded = true;
       _pullOffset = 0.0;
       _maxPullInGesture = 0.0;
     });
-    _expandController.forward();
+    if (startProgress < 1.0) {
+      _expandController.forward(from: startProgress);
+    }
   }
 
   void _collapseAvatar() {
