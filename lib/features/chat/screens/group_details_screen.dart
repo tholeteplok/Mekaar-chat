@@ -34,6 +34,7 @@ import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/file_export_service.dart';
 import '../../../data/services/local_message_database.dart';
+import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 import '../widgets/add_group_members_sheet.dart';
@@ -1533,6 +1534,23 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     );
   }
 
+  Future<void> _openGroupVideoWithLifecycle({
+    required Message msg,
+    required File sourceFile,
+    String? title,
+    VideoPlaybackLifecycleService? lifecycleService,
+    MekaarVideoAdapterFactory? adapterFactory,
+  }) =>
+      openGroupVideoWithLifecycle(
+        context,
+        msg: msg,
+        sourceFile: sourceFile,
+        title: title,
+        lifecycleService: lifecycleService,
+        adapterFactory: adapterFactory,
+        isMounted: () => mounted,
+      );
+
   Widget _buildMediaGridItem(Message msg, {required int cacheWidth}) {
     final payload = parseMediaPayload(msg);
     final isVideo = msg.type == MessageType.video;
@@ -1549,12 +1567,12 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
         void openItem() {
           if (file != null && context.mounted) {
             if (isVideo) {
-              MekaarVideoPlayerScreen.open(
-                context,
-                file: file,
-                kind: VideoPlaybackKind.regular,
-                title: msg.fileMeta?.fileName,
-                roomId: msg.roomId,
+              unawaited(
+                _openGroupVideoWithLifecycle(
+                  msg: msg,
+                  sourceFile: file,
+                  title: msg.fileMeta?.fileName,
+                ),
               );
             } else {
               Navigator.push(
@@ -1698,12 +1716,10 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
               fileName: meta?.fileName,
               path: file.path,
             )) {
-              await MekaarVideoPlayerScreen.open(
-                context,
-                file: file,
-                kind: VideoPlaybackKind.regular,
+              await _openGroupVideoWithLifecycle(
+                msg: msg,
+                sourceFile: file,
                 title: meta?.fileName,
-                roomId: msg.roomId,
               );
               return;
             }
@@ -1987,4 +2003,46 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
       ),
     );
   }
+}
+
+/// Membuka video grup (grid media & daftar berkas) melalui siklus hidup
+/// terenkripsi [VideoPlaybackLifecycleService] + `onClosed` shredder.
+Future<void> openGroupVideoWithLifecycle(
+  BuildContext context, {
+  required Message msg,
+  required File sourceFile,
+  String? title,
+  VideoPlaybackLifecycleService? lifecycleService,
+  MekaarVideoAdapterFactory? adapterFactory,
+  bool Function()? isMounted,
+}) async {
+  final lifecycle = lifecycleService ?? VideoPlaybackLifecycleService.instance;
+  var playable = await lifecycle.tryDecryptCachedRegular(
+    mediaId: msg.id,
+    roomId: msg.roomId,
+  );
+  playable ??= await lifecycle.preparePlayableFile(
+    mediaId: msg.id,
+    sourceFile: sourceFile,
+    kind: VideoPlaybackKind.regular,
+    roomId: msg.roomId,
+  );
+  final stillMounted = isMounted != null ? isMounted() : context.mounted;
+  if (!stillMounted || !context.mounted) {
+    await lifecycle.onPlayerClosed(
+      playbackFile: playable,
+      kind: VideoPlaybackKind.regular,
+    );
+    return;
+  }
+  await MekaarVideoPlayerScreen.open(
+    context,
+    file: playable,
+    kind: VideoPlaybackKind.regular,
+    title: title ?? msg.fileMeta?.fileName,
+    roomId: msg.roomId,
+    adapterFactory: adapterFactory,
+    lifecycleService: lifecycle,
+    onClosed: (f, k) => lifecycle.onPlayerClosed(playbackFile: f, kind: k),
+  );
 }
