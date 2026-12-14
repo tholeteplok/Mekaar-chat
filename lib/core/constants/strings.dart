@@ -252,6 +252,8 @@ abstract final class MekaarCopy {
       'Gelembung, warna, font & wallpaper obrolan';
 
   // Seksi Informasi & Akun
+  static const String whatsNewTitle = 'Apa yang Baru';
+  static const String whatsNewSubtitle = 'Sorotan pembaruan terbaru';
   static const String aboutTitle = 'Tentang Mekaar';
   static const String aboutSubtitle =
       'Versi aplikasi, lisensi & info privasi';

@@ -443,8 +443,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (showWhatsNew) ...[
           SettingsNavTile(
             icon: SolarIconsOutline.star,
-            title: 'Apa yang Baru',
-            subtitle: feedState.release?.titleId ?? 'Sorotan pembaruan terbaru',
+            title: MekaarCopy.whatsNewTitle,
+            subtitle:
+                feedState.release?.titleId ?? MekaarCopy.whatsNewSubtitle,
             onTap: () async {
               await Navigator.pushNamed(context, AppRoutes.whatsNewTimeline);
               if (!context.mounted) return;
