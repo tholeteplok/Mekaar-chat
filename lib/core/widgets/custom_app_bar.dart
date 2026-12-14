@@ -18,6 +18,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   final String? subtitle;
   final String? avatarInitial;
   final String? avatarUrl;
+  final String? avatarAssetPath;
   final Object? avatarHeroTag;
   final bool isGuardian;
   final bool showOnlineIndicator;
@@ -41,6 +42,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.subtitle,
     this.avatarInitial,
     this.avatarUrl,
+    this.avatarAssetPath,
     this.avatarHeroTag,
     this.isGuardian = false,
     this.showOnlineIndicator = false,
@@ -134,7 +136,9 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
             else
               const SizedBox(width: 16),
 
-            if (avatarInitial != null || avatarUrl != null) ...[
+            if (avatarInitial != null ||
+                avatarUrl != null ||
+                avatarAssetPath != null) ...[
               if (isComic)
                 ComicPortraitFrame(
                   size: MekaarComicMetrics.mastheadPortraitSize,
@@ -168,6 +172,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                           child: Avatar(
                             initial: avatarInitial,
                             imageUrl: avatarUrl,
+                            assetPath: avatarAssetPath,
                             size: 38,
                             isGuardian: isGuardian,
                             heroTag: avatarHeroTag,
@@ -321,10 +326,13 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                   borderRadius: BorderRadius.circular(25),
                   child: Row(
                     children: [
-                      if (avatarInitial != null || avatarUrl != null) ...[
+                      if (avatarInitial != null ||
+                          avatarUrl != null ||
+                          avatarAssetPath != null) ...[
                         Avatar(
                           initial: avatarInitial,
                           imageUrl: avatarUrl,
+                          assetPath: avatarAssetPath,
                           size: 38,
                           isGuardian: isGuardian,
                           heroTag: avatarHeroTag,
@@ -477,7 +485,9 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
           : null,
       title: Row(
         children: [
-          if (avatarInitial != null || avatarUrl != null) ...[
+          if (avatarInitial != null ||
+              avatarUrl != null ||
+              avatarAssetPath != null) ...[
             const SizedBox(width: 8),
             Semantics(
               container: true,
@@ -503,6 +513,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                       child: Avatar(
                         initial: avatarInitial,
                         imageUrl: avatarUrl,
+                        assetPath: avatarAssetPath,
                         size: 38,
                         isGuardian: isGuardian,
                         heroTag: avatarHeroTag,

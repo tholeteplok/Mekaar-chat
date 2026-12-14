@@ -9,7 +9,9 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/routes/app_routes.dart';
+import 'package:mekaar_chat/core/widgets/custom_app_bar.dart';
 import 'package:mekaar_chat/core/widgets/whats_new_chat_list_tile.dart';
+import 'package:mekaar_chat/core/widgets/whats_new_inline_video_player.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
@@ -115,8 +117,8 @@ void main() {
               'release_id': 'rel-212',
               'sort_order': 2,
               'audience': 'all',
-              'media_type': 'image',
-              'media_url': 'https://media.rhytmu.space/releases/v2.12.0/2.webp',
+              'media_type': 'video',
+              'media_url': 'https://media.rhytmu.space/releases/v2.12.0/2.mp4',
               'sha256': sha,
               'bytes': imgBytes.length,
               'caption_id': 'Pemutar Video Internal\nVideo obrolan diputar di dalam aplikasi',
@@ -229,6 +231,13 @@ void main() {
     expect(find.byType(TextField), findsNothing);
     expect(find.text('Hanya Mekaar yang bisa mengirim pesan'), findsOneWidget);
     expect(find.byKey(const Key('whats_new_release_block_2.12.0')), findsOneWidget);
+    expect(find.byKey(const Key('whats_new_github_2.12.0')), findsNothing);
+    expect(find.byType(WhatsNewInlineVideoPlayer), findsOneWidget);
+    expect(find.byKey(const Key('whats_new_timeline_video_card-new')), findsOneWidget);
+
+    final appBar = tester.widget<CustomAppBar>(find.byType(CustomAppBar));
+    expect(appBar.avatarAssetPath, 'assets/logo/app_icon.webp');
+    expect(appBar.avatarInitial, isNull);
 
     // Gulir ke atas (reverse ListView) untuk mencapai rilis lama 2.11.0
     await tester.scrollUntilVisible(

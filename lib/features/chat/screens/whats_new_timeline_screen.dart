@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lottie/lottie.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
@@ -16,6 +15,7 @@ import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/video/mekaar_video_player_controller.dart';
 import '../../../core/widgets/video/mekaar_video_player_screen.dart';
+import '../../../core/widgets/whats_new_inline_video_player.dart';
 import '../../../data/models/whats_new_feed_model.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
@@ -58,12 +58,6 @@ class _WhatsNewTimelineScreenState
 
   void _openContactDetail() {
     Navigator.of(context).pushNamed(AppRoutes.whatsNewDetail);
-  }
-
-  Future<void> _openGithubUrl(String url) async {
-    final uri = Uri.tryParse(url);
-    if (uri == null || uri.scheme.toLowerCase() != 'https') return;
-    await launchUrl(uri, mode: LaunchMode.externalApplication);
   }
 
   Future<void> _openInternalVideo(
@@ -145,7 +139,7 @@ class _WhatsNewTimelineScreenState
       appBar: CustomAppBar(
         title: displayName,
         subtitle: officialSubtitle,
-        avatarInitial: 'M',
+        avatarAssetPath: 'assets/logo/app_icon.webp',
         onAvatarTap: _openContactDetail,
         actions: [
           IconButton(
@@ -263,23 +257,6 @@ class _WhatsNewTimelineScreenState
             _buildTimelineCard(context, card: card, isEn: isEn),
             const SizedBox(height: 12),
           ],
-          if (release.githubUrl.startsWith('https://'))
-            Align(
-              alignment: Alignment.centerLeft,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-                child: OutlinedButton.icon(
-                  key: Key('whats_new_github_${release.version}'),
-                  onPressed: () => _openGithubUrl(release.githubUrl),
-                  icon: const Icon(MekaarIcons.forward, size: 16),
-                  label: Text(
-                    isEn
-                        ? 'Release Notes v${release.version}'
-                        : 'Catatan Rilis v${release.version}',
-                  ),
-                ),
-              ),
-            ),
         ],
       ),
     );
@@ -317,45 +294,10 @@ class _WhatsNewTimelineScreenState
                 Icon(MekaarIcons.play, size: 40, color: primary),
           );
         case WhatsNewMediaType.video:
-          mediaContent = InkWell(
-            key: Key('whats_new_timeline_video_${card.id}'),
-            onTap: () => _openInternalVideo(card, isEn: isEn),
-            borderRadius: BorderRadius.circular(MekaarRadius.lg),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  DecoratedBox(
-                    decoration: BoxDecoration(
-                      color: primary,
-                      shape: BoxShape.circle,
-                    ),
-                    child: SizedBox(
-                      width: 56,
-                      height: 56,
-                      child: Icon(
-                        MekaarIcons.playBold,
-                        color: MekaarColors.pickContrastingInk(
-                          primary,
-                          null,
-                          Colors.white,
-                          MekaarColors.nearBlackInk,
-                        ),
-                        size: 28,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    isEn ? 'Play Video' : 'Putar Video',
-                    style: MekaarTypography.labelLG.copyWith(
-                      color: MekaarColors.textPrimaryOf(context),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          mediaContent = WhatsNewInlineVideoPlayer(
+            file: File(path),
+            tapKey: Key('whats_new_timeline_video_${card.id}'),
+            onOpenFullscreen: () => _openInternalVideo(card, isEn: isEn),
           );
       }
     }

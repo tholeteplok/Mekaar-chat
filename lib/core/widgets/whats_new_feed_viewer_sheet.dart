@@ -18,6 +18,7 @@ import '../constants/typography.dart';
 import 'mekaar_bottom_sheet.dart';
 import 'video/mekaar_video_player_controller.dart';
 import 'video/mekaar_video_player_screen.dart';
+import 'whats_new_inline_video_player.dart';
 
 /// Penampil kartu geser Feed "Apa yang Baru" Mekaar.
 ///
@@ -369,43 +370,10 @@ class _WhatsNewFeedViewerSheetState
                 Icon(MekaarIcons.play, size: 40, color: primary),
           );
         case WhatsNewMediaType.video:
-          content = InkWell(
-            key: Key('whats_new_video_play_${card.id}'),
-            onTap: () => _openInternalVideo(card),
-            borderRadius: BorderRadius.circular(MekaarRadius.lg),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Container(
-                    width: 56,
-                    height: 56,
-                    decoration: BoxDecoration(
-                      color: primary,
-                      shape: BoxShape.circle,
-                    ),
-                    child: Icon(
-                      MekaarIcons.playBold,
-                      color: MekaarColors.pickContrastingInk(
-                        primary,
-                        null,
-                        Colors.white,
-                        MekaarColors.nearBlackInk,
-                      ),
-                      size: 28,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    'Putar Video',
-                    style: MekaarTypography.labelLG.copyWith(
-                      color: MekaarColors.textPrimaryOf(context),
-                    ),
-                  ),
-                ],
-              ),
-            ),
+          content = WhatsNewInlineVideoPlayer(
+            file: File(path),
+            tapKey: Key('whats_new_video_play_${card.id}'),
+            onOpenFullscreen: () => _openInternalVideo(card),
           );
       }
     }
