@@ -46,19 +46,36 @@ BEGIN
   ) VALUES
   (
     v_release_id, 1, 'all', 'image',
-    'https://cdn.example.com/probe_all.webp',
+    'https://media.rhytmu.space/probe_all.webp',
     repeat('a', 64), 1024,
     'Kartu umum', 'Public card'
   ),
   (
     v_release_id, 2, 'master_only', 'lottie',
-    'https://cdn.example.com/probe_master.json',
+    'https://media.rhytmu.space/probe_master.json',
     repeat('b', 64), 2048,
     'Kartu khusus master', 'Master only card'
   );
 
   INSERT INTO _probe_results (bagian, skenario, hasil, detail)
   VALUES ('P1', 'service_role dapat menyisipkan release + cards', 'PASS', 'Seed berhasil pada ' || v_release_id::text);
+
+  -- 0b. service_role ditolak menyisipkan URL r2.dev atau host asing
+  BEGIN
+    INSERT INTO public.whats_new_cards (
+      release_id, sort_order, audience, media_type, media_url, sha256, bytes, caption_id, caption_en
+    ) VALUES (
+      v_release_id, 99, 'all', 'image',
+      'https://pub-12345.r2.dev/bad.webp',
+      repeat('c', 64), 512,
+      'Ditolak', 'Rejected'
+    );
+    INSERT INTO _probe_results (bagian, skenario, hasil, detail)
+    VALUES ('P1', 'service_role ditolak menyisipkan URL r2.dev', 'FAIL', 'URL r2.dev berhasil disisipkan');
+  EXCEPTION WHEN check_violation THEN
+    INSERT INTO _probe_results (bagian, skenario, hasil, detail)
+    VALUES ('P1', 'service_role ditolak menyisipkan URL r2.dev', 'PASS', SQLERRM);
+  END;
 
   -- 1. anon ditolak SELECT & RPC
   BEGIN

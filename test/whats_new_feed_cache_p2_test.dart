@@ -54,7 +54,7 @@ void main() {
           sortOrder: 1,
           audience: WhatsNewAudience.all,
           mediaType: WhatsNewMediaType.image,
-          mediaUrl: 'https://cdn.mekaar.test/card1.webp',
+          mediaUrl: 'https://media.rhytmu.space/card1.webp',
           sha256: validHash,
           bytes: payloadBytes.length,
           captionId: 'Kartu 1',
@@ -114,7 +114,7 @@ void main() {
               sortOrder: 1,
               audience: WhatsNewAudience.all,
               mediaType: WhatsNewMediaType.image,
-              mediaUrl: 'https://cdn.mekaar.test/badhash.webp',
+              mediaUrl: 'https://media.rhytmu.space/badhash.webp',
               sha256: expectedBadHash,
               bytes: badHashBytes.length,
               captionId: 'Rusak Hash',
@@ -126,7 +126,7 @@ void main() {
               sortOrder: 2,
               audience: WhatsNewAudience.all,
               mediaType: WhatsNewMediaType.video,
-              mediaUrl: 'https://cdn.mekaar.test/badlen.mp4',
+              mediaUrl: 'https://media.rhytmu.space/badlen.mp4',
               sha256: wrongLenHash,
               bytes: wrongLenBytes.length + 10,
               captionId: 'Rusak Panjang',
@@ -138,7 +138,7 @@ void main() {
               sortOrder: 3,
               audience: WhatsNewAudience.all,
               mediaType: WhatsNewMediaType.lottie,
-              mediaUrl: 'https://cdn.mekaar.test/good.json',
+              mediaUrl: 'https://media.rhytmu.space/good.json',
               sha256: goodHash,
               bytes: goodBytes.length,
               captionId: 'Valid',
@@ -196,7 +196,7 @@ void main() {
                   'sort_order': 1,
                   'audience': 'all',
                   'media_type': 'image',
-                  'media_url': 'https://cdn.mekaar.test/off.webp',
+                  'media_url': 'https://media.rhytmu.space/off.webp',
                   'sha256': mediaHash,
                   'bytes': mediaBytes.length,
                   'caption_id': 'Umum',
@@ -268,7 +268,7 @@ void main() {
                 'sort_order': 1,
                 'audience': 'all',
                 'media_type': 'image',
-                'media_url': 'https://cdn.mekaar.test/all.webp',
+                'media_url': 'https://media.rhytmu.space/all.webp',
                 'sha256': mediaHash,
                 'bytes': mediaBytes.length,
                 'caption_id': 'Umum',
@@ -280,7 +280,7 @@ void main() {
                 'sort_order': 2,
                 'audience': 'master_only',
                 'media_type': 'image',
-                'media_url': 'https://cdn.mekaar.test/master.webp',
+                'media_url': 'https://media.rhytmu.space/master.webp',
                 'sha256': mediaHash,
                 'bytes': mediaBytes.length,
                 'caption_id': 'Khusus Master',
@@ -337,7 +337,7 @@ void main() {
                 'sort_order': 1,
                 'audience': 'all',
                 'media_type': 'image',
-                'media_url': 'https://cdn.mekaar.test/all.webp',
+                'media_url': 'https://media.rhytmu.space/all.webp',
                 'sha256': mediaHash,
                 'bytes': mediaBytes.length,
                 'caption_id': 'Umum',
@@ -349,7 +349,7 @@ void main() {
                 'sort_order': 2,
                 'audience': 'master_only',
                 'media_type': 'image',
-                'media_url': 'https://cdn.mekaar.test/master.webp',
+                'media_url': 'https://media.rhytmu.space/master.webp',
                 'sha256': mediaHash,
                 'bytes': mediaBytes.length,
                 'caption_id': 'Khusus Master',
@@ -392,6 +392,49 @@ void main() {
         );
         expect(liveNotifier.state.release, isNull);
         expect(liveNotifier.state.verifiedCards, isEmpty);
+      },
+    );
+
+    test(
+      'menolak URL r2.dev, root rhytmu.space, dan host asing sebelum membuka koneksi HTTP',
+      () async {
+        final payloadBytes = Uint8List.fromList(utf8.encode('valid-bytes'));
+        final validHash = sha256Of(payloadBytes);
+        var httpCalls = 0;
+
+        final mockHttp = MockClient((_) async {
+          httpCalls++;
+          return http.Response.bytes(payloadBytes, 200);
+        });
+
+        final service = WhatsNewFeedService(
+          httpClient: mockHttp,
+          cacheDirProvider: () async => tempDir,
+        );
+
+        for (final rejectedUrl in [
+          'https://pub-abc123.r2.dev/card.webp',
+          'https://rhytmu.space/card.webp',
+          'http://media.rhytmu.space/card.webp',
+          'https://evil.example/card.webp',
+        ]) {
+          final result = await service.downloadAndVerifyMedia(
+            WhatsNewCard(
+              id: 'c-bad-host',
+              releaseId: 'rel-1',
+              sortOrder: 1,
+              audience: WhatsNewAudience.all,
+              mediaType: WhatsNewMediaType.image,
+              mediaUrl: rejectedUrl,
+              sha256: validHash,
+              bytes: payloadBytes.length,
+              captionId: 'Ditolak',
+              captionEn: 'Rejected',
+            ),
+          );
+          expect(result, isNull, reason: 'Seharusnya ditolak: $rejectedUrl');
+        }
+        expect(httpCalls, 0);
       },
     );
   });

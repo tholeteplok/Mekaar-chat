@@ -35,7 +35,7 @@ void main() {
         'sort_order integer NOT NULL',
         "audience text NOT NULL CHECK (audience IN ('all', 'master_only'))",
         "media_type text NOT NULL CHECK (media_type IN ('image', 'lottie', 'video'))",
-        'media_url text NOT NULL',
+        "media_url text NOT NULL CHECK (media_url ~ '^https://media\\.rhytmu\\.space/.+')",
         "sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}\$')",
         'bytes bigint NOT NULL CHECK (bytes > 0)',
         'caption_id text NOT NULL',
@@ -71,6 +71,8 @@ void main() {
       expect(probe, contains('guest'));
       expect(probe, contains('duress'));
       expect(probe, contains('master_only'));
+      expect(probe, contains('https://media.rhytmu.space/'));
+      expect(probe, contains('service_role ditolak menyisipkan URL r2.dev'));
       expect(probe, contains('authenticated non-admin ditolak INSERT'));
     });
   });

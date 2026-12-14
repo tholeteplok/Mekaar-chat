@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS public.whats_new_cards (
   sort_order integer NOT NULL CHECK (sort_order >= 0),
   audience text NOT NULL CHECK (audience IN ('all', 'master_only')),
   media_type text NOT NULL CHECK (media_type IN ('image', 'lottie', 'video')),
-  media_url text NOT NULL CHECK (media_url ~ '^https://'),
+  media_url text NOT NULL CHECK (media_url ~ '^https://media\.rhytmu\.space/.+'),
   sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}$'),
   bytes bigint NOT NULL CHECK (bytes > 0),
   caption_id text NOT NULL,

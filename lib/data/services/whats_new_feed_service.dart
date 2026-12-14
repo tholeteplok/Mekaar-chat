@@ -27,6 +27,7 @@ class WhatsNewFeedService {
   static const String prefAutoShownVersionKey =
       'whats_new_auto_shown_version_v1';
   static const String cacheSubdirName = 'whats_new_cache';
+  static const String allowedMediaHost = 'media.rhytmu.space';
 
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
@@ -176,7 +177,8 @@ class WhatsNewFeedService {
     final uri = Uri.tryParse(card.mediaUrl);
     if (uri == null ||
         uri.scheme.toLowerCase() != 'https' ||
-        uri.host.isEmpty) {
+        uri.host.toLowerCase() != allowedMediaHost ||
+        uri.path.length <= 1) {
       return null;
     }
     final expectedHash = card.sha256.toLowerCase().trim();
