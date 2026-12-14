@@ -1,71 +1,88 @@
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
 import '../constants/typography.dart';
 import 'animations.dart';
 
-/// Baris khusus paling atas daftar chat untuk Feed "Apa yang Baru" Mekaar.
+/// Baris kontak resmi "Apa yang Baru" di daftar obrolan, sejajar dengan [ChatListTile].
 ///
-/// Menyerupai kontak semu: avatar logo Mekaar, nama "Apa yang Baru",
-/// cuplikan judul rilis terbaru, penanda "Baru" sampai dibuka, dan tetap
-/// bertahan di daftar sesudah dibaca.
+/// Mengikuti urutan waktu rilis terbaru (`publishedAt`), menampilkan avatar logo
+/// Mekaar, nama sesuai bahasa aplikasi ("Apa yang Baru" / "What's New"),
+/// pratinjau "Yang baru di `v<versi>`", serta badge "Baru" hingga timeline dibuka.
 class WhatsNewChatListTile extends StatelessWidget {
   final String releaseTitle;
   final String version;
   final bool showNewBadge;
+  final DateTime? publishedAt;
   final VoidCallback onTap;
 
   const WhatsNewChatListTile({
     super.key,
-    required this.releaseTitle,
+    this.releaseTitle = '',
     required this.version,
     required this.showNewBadge,
+    this.publishedAt,
     required this.onTap,
   });
 
+  static final DateFormat _timeFormat = DateFormat('HH:mm');
+  static final DateFormat _dateFormat = DateFormat('dd/MM');
+
+  String _formatTimestamp(DateTime dt, {required bool isEn}) {
+    final local = dt.toLocal();
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final target = DateTime(local.year, local.month, local.day);
+    final diffDays = today.difference(target).inDays;
+    if (diffDays == 0) return _timeFormat.format(local);
+    if (diffDays == 1) return isEn ? 'Yesterday' : 'Kemarin';
+    return _dateFormat.format(local);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isDark = MekaarColors.isDarkContext(context);
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    final displayName = isEn ? "What's New" : 'Apa yang Baru';
+    final previewText = isEn
+        ? "What's new in v$version"
+        : 'Yang baru di v$version';
+    final badgeText = isEn ? 'New' : 'Baru';
     final primary = MekaarColors.primaryOf(context);
-    final surface = MekaarColors.surfaceOf(context);
-    final borderColor = MekaarColors.borderOf(context).withValues(
-      alpha: isDark ? 0.45 : 0.65,
-    );
+    final formattedTime = publishedAt != null
+        ? _formatTimestamp(publishedAt!, isEn: isEn)
+        : null;
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-      child: Semantics(
-        button: true,
-        label: showNewBadge
-            ? 'Apa yang Baru, Baru, $releaseTitle, ketuk untuk melihat'
-            : 'Apa yang Baru, $releaseTitle, ketuk untuk melihat',
-        onTap: onTap,
-        child: MekaarFocusable(
-          borderRadius: BorderRadius.circular(MekaarRadius.lg),
-          onActivate: onTap,
-          child: Material(
-            color: surface,
-            borderRadius: BorderRadius.circular(MekaarRadius.lg),
-            child: InkWell(
-              key: const Key('whats_new_chat_list_tile'),
-              onTap: onTap,
-              borderRadius: BorderRadius.circular(MekaarRadius.lg),
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 64),
+    final semanticLabel = showNewBadge
+        ? '$displayName, $badgeText, $previewText'
+        : '$displayName, $previewText';
+
+    return Semantics(
+      button: true,
+      excludeSemantics: true,
+      label: semanticLabel,
+      onTap: onTap,
+      child: MekaarFocusable(
+        borderRadius: BorderRadius.zero,
+        onActivate: onTap,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const Key('whats_new_chat_list_tile'),
+            onTap: onTap,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 64),
+              child: Padding(
                 padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(MekaarRadius.lg),
-                  border: Border.all(color: borderColor, width: 1),
+                  horizontal: 18,
+                  vertical: 12,
                 ),
                 child: Row(
                   children: [
                     Container(
-                      width: 48,
-                      height: 48,
+                      width: MekaarSizes.avatarLg,
+                      height: MekaarSizes.avatarLg,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         color: primary.withValues(alpha: 0.12),
@@ -73,8 +90,8 @@ class WhatsNewChatListTile extends StatelessWidget {
                       clipBehavior: Clip.antiAlias,
                       child: Image.asset(
                         'assets/logo/app_icon.webp',
-                        width: 48,
-                        height: 48,
+                        width: MekaarSizes.avatarLg,
+                        height: MekaarSizes.avatarLg,
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => Icon(
                           Icons.campaign_rounded,
@@ -83,7 +100,7 @@ class WhatsNewChatListTile extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -91,36 +108,73 @@ class WhatsNewChatListTile extends StatelessWidget {
                         children: [
                           Row(
                             children: [
-                              Flexible(
+                              Expanded(
                                 child: Text(
-                                  'Apa yang Baru',
+                                  displayName,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: MekaarTypography.bodySM.copyWith(
-                                    fontWeight: FontWeight.w700,
+                                  style: MekaarTypography.bodyMD.copyWith(
+                                    fontSize: 16,
+                                    fontWeight: showNewBadge
+                                        ? FontWeight.w700
+                                        : FontWeight.w600,
                                     color: MekaarColors.textPrimaryOf(context),
                                   ),
                                 ),
                               ),
+                              if (formattedTime != null) ...[
+                                SizedBox(width: MekaarSpacing.sm),
+                                Text(
+                                  formattedTime,
+                                  style: MekaarTypography.bodySM.copyWith(
+                                    color: showNewBadge
+                                        ? MekaarColors.accentTextOf(context)
+                                        : MekaarColors.textMutedOf(context),
+                                    fontWeight: showNewBadge
+                                        ? FontWeight.w700
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: MekaarSpacing.xs),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  previewText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: MekaarTypography.bodySM.copyWith(
+                                    color: MekaarColors.textSecondaryOf(context),
+                                    fontWeight: showNewBadge
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                  ),
+                                ),
+                              ),
                               if (showNewBadge) ...[
-                                const SizedBox(width: 8),
+                                SizedBox(width: MekaarSpacing.sm),
                                 Container(
                                   key: const Key('whats_new_unread_badge'),
+                                  constraints: const BoxConstraints(minWidth: 20),
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
-                                    vertical: 2,
+                                    vertical: 3,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: primary,
+                                    color: MekaarColors.accentOf(context),
                                     borderRadius: BorderRadius.circular(
                                       MekaarRadius.pill,
                                     ),
                                   ),
                                   child: Text(
-                                    'Baru',
+                                    badgeText,
+                                    textAlign: TextAlign.center,
                                     style: MekaarTypography.labelSM.copyWith(
                                       color: MekaarColors.pickContrastingInk(
-                                        primary,
+                                        MekaarColors.accentOf(context),
                                         null,
                                         Colors.white,
                                         MekaarColors.nearBlackInk,
@@ -131,25 +185,8 @@ class WhatsNewChatListTile extends StatelessWidget {
                               ],
                             ],
                           ),
-                          const SizedBox(height: 3),
-                          Text(
-                            releaseTitle.isNotEmpty
-                                ? releaseTitle
-                                : 'Pembaruan Mekaar v$version',
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: MekaarTypography.subtitle.copyWith(
-                              color: MekaarColors.textSecondaryOf(context),
-                            ),
-                          ),
                         ],
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    Icon(
-                      Icons.chevron_right_rounded,
-                      size: 20,
-                      color: MekaarColors.textSecondaryOf(context),
                     ),
                   ],
                 ),

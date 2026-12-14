@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -199,6 +200,13 @@ void main() {
               whatsNewFeedProvider.overrideWith((_) => notifier),
             ],
             child: MaterialApp(
+              locale: const Locale('id'),
+              supportedLocales: const [Locale('id'), Locale('en')],
+              localizationsDelegates: const [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
               theme: MekaarTheme.lightTheme(),
               home: Consumer(
                 builder: (context, ref, _) {
@@ -225,7 +233,7 @@ void main() {
 
         expect(find.byKey(const Key('whats_new_chat_list_tile')), findsOneWidget);
         expect(find.text('Apa yang Baru'), findsOneWidget);
-        expect(find.text('Pembaruan Privasi & Media'), findsOneWidget);
+        expect(find.text('Yang baru di v2.9.0'), findsOneWidget);
         expect(find.byKey(const Key('whats_new_unread_badge')), findsOneWidget);
 
         final tileSize = tester.getSize(find.byKey(const Key('whats_new_chat_list_tile')));
@@ -263,6 +271,13 @@ void main() {
               whatsNewFeedProvider.overrideWith((_) => guestNotifier),
             ],
             child: MaterialApp(
+              locale: const Locale('id'),
+              supportedLocales: const [Locale('id'), Locale('en')],
+              localizationsDelegates: const [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
               theme: MekaarTheme.lightTheme(),
               home: Consumer(
                 builder: (context, ref, _) {
@@ -341,6 +356,13 @@ void main() {
               whatsNewFeedProvider.overrideWith((_) => masterNotifier),
             ],
             child: MaterialApp(
+              locale: const Locale('id'),
+              supportedLocales: const [Locale('id'), Locale('en')],
+              localizationsDelegates: const [
+                GlobalMaterialLocalizations.delegate,
+                GlobalWidgetsLocalizations.delegate,
+                GlobalCupertinoLocalizations.delegate,
+              ],
               theme: MekaarTheme.lightTheme(),
               home: Builder(
                 builder: (context) => MediaQuery(

@@ -38,6 +38,7 @@ import '../providers/pinned_rooms_provider.dart';
 import '../providers/private_vault_provider.dart';
 import '../providers/vault_provider.dart';
 import '../providers/whats_new_feed_provider.dart';
+import '../utils/chat_list_whats_new_ordering.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/local_vault_database.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
@@ -1581,7 +1582,8 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   }
 
   Future<void> _openWhatsNewFeed() async {
-    await WhatsNewFeedViewerSheet.show(context);
+    await Navigator.pushNamed(context, AppRoutes.whatsNewTimeline);
+    if (!mounted) return;
     await ref.read(whatsNewFeedProvider.notifier).markOpened();
   }
 
@@ -1627,6 +1629,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
             releaseTitle: feedState.release!.titleId,
             version: feedState.release!.version,
             showNewBadge: feedState.hasUnreadBadge,
+            publishedAt: feedState.release!.publishedAt,
             onTap: _openWhatsNewFeed,
           ),
           Expanded(child: emptyWidget),
@@ -1634,25 +1637,21 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
       );
     }
 
-    final feedOffset = showWhatsNewRow ? 1 : 0;
+    final entries = mergeChatRoomsWithWhatsNew(
+      orderedRooms: filtered,
+      pinnedRoomIds: pinnedRoomIds.toSet(),
+      whatsNewRelease: feedState.release,
+      includeWhatsNew: showWhatsNewRow,
+    );
 
     return ListView.builder(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
       ),
       padding: const EdgeInsets.only(top: 4, bottom: 110),
-      itemCount: feedOffset + filtered.length + (hasSearch ? 1 : 0),
+      itemCount: entries.length + (hasSearch ? 1 : 0),
       itemBuilder: (context, index) {
-        if (showWhatsNewRow && index == 0) {
-          return WhatsNewChatListTile(
-            releaseTitle: feedState.release!.titleId,
-            version: feedState.release!.version,
-            showNewBadge: feedState.hasUnreadBadge,
-            onTap: _openWhatsNewFeed,
-          );
-        }
-        final roomIndex = index - feedOffset;
-        if (roomIndex == filtered.length) {
+        if (index == entries.length) {
           return Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             child: InkWell(
@@ -1709,7 +1708,34 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           );
         }
 
-        final room = filtered[roomIndex];
+        final isLastItem = index == entries.length - 1 && !hasSearch;
+        final entry = entries[index];
+        if (entry is WhatsNewContactEntry) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              WhatsNewChatListTile(
+                releaseTitle: entry.release.titleId,
+                version: entry.release.version,
+                showNewBadge: feedState.hasUnreadBadge,
+                publishedAt: entry.release.publishedAt,
+                onTap: _openWhatsNewFeed,
+              ),
+              if (!isLastItem)
+                Divider(
+                  height: 1,
+                  thickness: 0.8,
+                  indent: 76,
+                  endIndent: 0,
+                  color: MekaarColors.borderOf(
+                    context,
+                  ).withValues(alpha: 0.35),
+                ),
+            ],
+          );
+        }
+
+        final room = (entry as ChatRoomEntry).room;
         final roomId = (room['id'] ?? room['room_id'] ?? '') as String;
         final otherUserId =
             (room['otherUserId'] ?? room['other_user_id']) as String?;
@@ -1718,8 +1744,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
             (otherUserId != null &&
                 (hiddenContactUserIds.contains(otherUserId) ||
                     vaultedContactIds.contains(otherUserId)));
-
-        final isLastItem = roomIndex == filtered.length - 1 && !hasSearch;
 
         return Column(
           mainAxisSize: MainAxisSize.min,
