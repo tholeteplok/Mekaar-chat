@@ -23,8 +23,8 @@ Dokumen ini mencatat seluruh **71** kemunculan `GestureDetector(` di direktori `
 | `lib/core/widgets/bubbles/image_bubble.dart` | 496 | Buka foto penuh (tanpa caption) | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/image_bubble.dart` | 565 | Buka foto penuh (dengan caption) | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/media_album_bubble.dart` | 183 | Seleksi/menu konteks bubble album | Fokusabel Interaktif | `MekaarFocusable(enabled: canFocusBubble)` saat mode pilih atau `onSelectionLongPress`. |
-| `lib/core/widgets/bubbles/media_album_bubble.dart` | 338 | Buka profil pengirim pada album | Fokusabel Interaktif | `Semantics(button: onSenderTap != null, onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/bubbles/media_album_bubble.dart` | 525 | Buka item foto ke-n pada kolase | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
+| `lib/core/widgets/bubbles/media_album_bubble.dart` | 341 | Buka profil pengirim pada album | Fokusabel Interaktif | `Semantics(button: onSenderTap != null, onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/bubbles/media_album_bubble.dart` | 528 | Buka item foto ke-n pada kolase | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/message_context_menu.dart` | 87 | Pilih reaksi cepat emoji | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/bubbles/reactions_strip.dart` | 105 | Ketuk/tahan chip reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/bubbles/video_bubble.dart` | 530 | Putar pesan video | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |

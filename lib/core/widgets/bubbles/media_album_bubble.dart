@@ -189,7 +189,10 @@ class MediaAlbumBubble extends ConsumerWidget {
         isSelected: isSelected,
         selectionColor: MekaarColors.blue.withValues(alpha: 0.25),
         customPadding: const EdgeInsets.all(6),
-        constraints: BoxConstraints(maxWidth: albumWidth + 12),
+        constraints: BoxConstraints(
+          maxWidth:
+              albumWidth + 12 + ThemedBubbleContainer.tailInsetFor(spec.tailType),
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
