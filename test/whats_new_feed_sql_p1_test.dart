@@ -1,0 +1,77 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  group('P1 — Katalog Server Feed Apa yang Baru (Migrasi 157 & Probe SQL)', () {
+    final migrationFile = File(
+      'supabase/migrations/157_whats_new_feed_catalog_and_rls.sql',
+    );
+    final probeFile = File(
+      'supabase/probes/probe_whats_new_feed_p1_2026-12-14.sql',
+    );
+
+    test('migrasi 157 mendefinisikan skema lengkap whats_new_releases & whats_new_cards + RLS fail-closed', () {
+      expect(migrationFile.existsSync(), isTrue);
+      final sql = migrationFile.readAsStringSync();
+
+      // Kolom whats_new_releases
+      for (final col in [
+        'CREATE TABLE IF NOT EXISTS public.whats_new_releases',
+        'version text NOT NULL UNIQUE',
+        'title_id text NOT NULL',
+        'title_en text NOT NULL',
+        'published_at timestamptz',
+        'github_url text NOT NULL',
+        'is_active boolean NOT NULL',
+      ]) {
+        expect(sql, contains(col));
+      }
+
+      // Kolom & constraint whats_new_cards
+      for (final col in [
+        'CREATE TABLE IF NOT EXISTS public.whats_new_cards',
+        'release_id uuid NOT NULL REFERENCES public.whats_new_releases(id) ON DELETE CASCADE',
+        'sort_order integer NOT NULL',
+        "audience text NOT NULL CHECK (audience IN ('all', 'master_only'))",
+        "media_type text NOT NULL CHECK (media_type IN ('image', 'lottie', 'video'))",
+        'media_url text NOT NULL',
+        "sha256 text NOT NULL CHECK (sha256 ~ '^[0-9a-f]{64}\$')",
+        'bytes bigint NOT NULL CHECK (bytes > 0)',
+        'caption_id text NOT NULL',
+        'caption_en text NOT NULL',
+      ]) {
+        expect(sql, contains(col));
+      }
+
+      // RLS & hak akses ketat
+      expect(sql, contains('ENABLE ROW LEVEL SECURITY'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.whats_new_releases FROM PUBLIC, anon'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.whats_new_cards FROM PUBLIC, anon'));
+      expect(sql, contains('GRANT SELECT ON TABLE public.whats_new_releases TO authenticated'));
+      expect(sql, contains('GRANT SELECT ON TABLE public.whats_new_cards TO authenticated'));
+      expect(sql, contains('GRANT ALL ON TABLE public.whats_new_releases TO service_role'));
+      expect(sql, contains('GRANT ALL ON TABLE public.whats_new_cards TO service_role'));
+      expect(sql, contains("p.is_admin = true"));
+      expect(sql, contains("public.whats_new_effective_mode() <> 'duress'"));
+      expect(sql, contains("audience = 'all'"));
+      expect(sql, isNot(contains('current_user')));
+    });
+
+    test('probe SQL siap tempel mencakup BEGIN..ROLLBACK dan seluruh matriks peran (anon, guest, master, duress, write)', () {
+      expect(probeFile.existsSync(), isTrue);
+      final probe = probeFile.readAsStringSync();
+
+      expect(probe, contains('BEGIN;'));
+      expect(probe, contains('ROLLBACK;'));
+      expect(probe, contains("'PASS'"));
+      expect(probe, contains("'FAIL'"));
+      expect(probe, contains('SET LOCAL ROLE anon'));
+      expect(probe, contains('x-mekaar-vault-space'));
+      expect(probe, contains('guest'));
+      expect(probe, contains('duress'));
+      expect(probe, contains('master_only'));
+      expect(probe, contains('authenticated non-admin ditolak INSERT'));
+    });
+  });
+}
