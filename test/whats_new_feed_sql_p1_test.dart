@@ -75,6 +75,8 @@ void main() {
       expect(probe, contains('service_role ditolak menyisipkan URL r2.dev'));
       expect(probe, contains('authenticated non-admin ditolak INSERT'));
       expect(probe, contains('authenticated tanpa header mode default guest'));
+      expect(probe, contains("get_whats_new_feed(''master'') tanpa header menerima master_only"));
+      expect(probe, contains("get_whats_new_feed(''guest'') hanya menerima audience=all"));
       expect(probe, contains('penyaring tampilan'));
       expect(probe, isNot(contains('fail-closed per mode')));
     });
@@ -87,6 +89,11 @@ void main() {
       final sql = mig158.readAsStringSync();
 
       expect(sql, contains("COALESCE(v_jwt_mode, v_header_mode, 'guest')"));
+      expect(sql, contains('CREATE FUNCTION public.get_whats_new_feed'));
+      expect(sql, contains('SECURITY DEFINER'));
+      expect(sql, contains("IF auth.uid() IS NULL THEN"));
+      expect(sql, isNot(contains('current_user')));
+      expect(sql, isNot(contains("IF v_eff_mode = 'guest' THEN")));
       expect(sql, contains('REVOKE ALL ON TABLE public.whats_new_releases FROM PUBLIC, anon, authenticated'));
       expect(sql, contains('REVOKE ALL ON TABLE public.whats_new_cards FROM PUBLIC, anon, authenticated'));
       expect(sql, contains('REVOKE ALL ON FUNCTION public.whats_new_effective_mode() FROM PUBLIC, anon, authenticated'));

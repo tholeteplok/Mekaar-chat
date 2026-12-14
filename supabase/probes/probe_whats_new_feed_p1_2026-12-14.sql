@@ -159,7 +159,7 @@ BEGIN
     FROM public.whats_new_cards
     WHERE release_id = v_release_id AND audience = 'master_only';
 
-    v_payload := public.get_whats_new_feed('master');
+    v_payload := public.get_whats_new_feed('guest');
   EXCEPTION WHEN OTHERS THEN
     v_detail := SQLERRM;
   END;
@@ -177,10 +177,10 @@ BEGIN
      AND jsonb_array_length(v_payload -> 'cards') = 1
      AND (v_payload -> 'cards' -> 0 ->> 'audience') = 'all' THEN
     INSERT INTO _probe_results (bagian, skenario, hasil, detail)
-    VALUES ('P1', 'RPC get_whats_new_feed tetap menyaring master_only saat header guest', 'PASS', 'cards=1 (all)');
+    VALUES ('P1', 'RPC get_whats_new_feed(''guest'') hanya menerima audience=all', 'PASS', 'cards=1 (all)');
   ELSE
     INSERT INTO _probe_results (bagian, skenario, hasil, detail)
-    VALUES ('P1', 'RPC get_whats_new_feed tetap menyaring master_only saat header guest', 'FAIL', COALESCE(NULLIF(v_detail, ''), COALESCE(v_payload::text, 'null')));
+    VALUES ('P1', 'RPC get_whats_new_feed(''guest'') hanya menerima audience=all', 'FAIL', COALESCE(NULLIF(v_detail, ''), COALESCE(v_payload::text, 'null')));
   END IF;
 
   -- 3. authenticated mode master: melihat all + master_only
@@ -258,9 +258,11 @@ BEGIN
   INSERT INTO _probe_results (bagian, skenario, hasil, detail)
   VALUES ('P1', 'authenticated non-admin ditolak INSERT', CASE WHEN v_passed THEN 'PASS' ELSE 'FAIL' END, v_detail);
 
-  -- 5b. authenticated tanpa header mode -> default 'guest' (hanya melihat audience=all)
+  -- 5b. authenticated tanpa header mode -> RLS default 'guest' (hanya audience=all),
+  --     sedangkan RPC get_whats_new_feed('master') tanpa header menerima master_only (Rekomendasi B)
   v_cards_count := -1;
   v_master_only_count := -1;
+  v_payload := NULL;
   v_detail := '';
   BEGIN
     PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
@@ -276,6 +278,8 @@ BEGIN
     SELECT count(*) INTO v_master_only_count
     FROM public.whats_new_cards
     WHERE release_id = v_release_id AND audience = 'master_only';
+
+    v_payload := public.get_whats_new_feed('master');
   EXCEPTION WHEN OTHERS THEN
     v_detail := SQLERRM;
   END;
@@ -287,6 +291,14 @@ BEGIN
   ELSE
     INSERT INTO _probe_results (bagian, skenario, hasil, detail)
     VALUES ('P1', 'authenticated tanpa header mode default guest (hanya audience=all)', 'FAIL', COALESCE(NULLIF(v_detail, ''), 'cards=' || v_cards_count || ', master_only=' || v_master_only_count));
+  END IF;
+
+  IF v_detail = '' AND v_payload IS NOT NULL AND jsonb_array_length(v_payload -> 'cards') = 2 THEN
+    INSERT INTO _probe_results (bagian, skenario, hasil, detail)
+    VALUES ('P1', 'RPC get_whats_new_feed(''master'') tanpa header menerima master_only', 'PASS', 'cards=2 (all+master_only)');
+  ELSE
+    INSERT INTO _probe_results (bagian, skenario, hasil, detail)
+    VALUES ('P1', 'RPC get_whats_new_feed(''master'') tanpa header menerima master_only', 'FAIL', COALESCE(NULLIF(v_detail, ''), COALESCE(v_payload::text, 'null')));
   END IF;
 
   -- 6. authenticated admin dapat tulis (jika profil admin tersedia)
