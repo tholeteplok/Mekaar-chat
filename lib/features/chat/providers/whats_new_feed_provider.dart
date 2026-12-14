@@ -73,9 +73,12 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
             .where((c) => c.audience == WhatsNewAudience.all)
             .toList(),
       );
+      final guestHistory = state.visibleReleasesFor(VaultSpace.guest);
       state = state.copyWith(
         release: filteredRelease,
         verifiedCards: guestCards,
+        historyReleases: guestHistory,
+        hasUnreadBadge: false,
         shouldAutoOpenOnce: false,
         isLoading: false,
       );
@@ -118,15 +121,28 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
       return;
     }
 
-    final unread = await _service.hasUnreadForRelease(
-      releaseVersion: release.version,
+    final historyReleases = await _service.loadVerifiedHistory(
+      latestRelease: release,
+      latestVerifiedCards: verifiedCards,
       space: targetSpace,
+      isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
     );
+    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+      return;
+    }
+
+    final unread = targetSpace == VaultSpace.master
+        ? await _service.hasUnreadForRelease(
+            releaseVersion: release.version,
+            space: targetSpace,
+          )
+        : false;
     if (!mounted || myGen != _generation) return;
 
     state = WhatsNewFeedState(
       release: release,
       verifiedCards: verifiedCards,
+      historyReleases: historyReleases,
       hasUnreadBadge: unread,
       isLoading: false,
       isOfflineFallback: catalogResult.isOfflineFallback,

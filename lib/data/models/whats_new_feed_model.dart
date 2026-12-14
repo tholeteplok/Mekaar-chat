@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../services/database_key_service.dart';
+
 enum WhatsNewAudience {
   all('all'),
   masterOnly('master_only');
@@ -230,6 +232,7 @@ class WhatsNewRelease {
 class WhatsNewFeedState {
   final WhatsNewRelease? release;
   final List<WhatsNewCard> verifiedCards;
+  final List<WhatsNewRelease> historyReleases;
   final bool hasUnreadBadge;
   final bool isLoading;
   final bool isOfflineFallback;
@@ -238,6 +241,7 @@ class WhatsNewFeedState {
   const WhatsNewFeedState({
     this.release,
     this.verifiedCards = const [],
+    this.historyReleases = const [],
     this.hasUnreadBadge = false,
     this.isLoading = false,
     this.isOfflineFallback = false,
@@ -248,10 +252,36 @@ class WhatsNewFeedState {
 
   bool get hasVisibleFeed => release != null && verifiedCards.isNotEmpty;
 
+  /// Mengembalikan daftar rilis yang layak tampil sesuai [space] (urut terlama -> terbaru).
+  /// - `duress`: selalu kosong.
+  /// - `guest`: hanya kartu `audience == all`; rilis tanpa kartu tersisa dihilangkan.
+  /// - `master`: semua rilis dengan minimal 1 kartu terverifikasi.
+  List<WhatsNewRelease> visibleReleasesFor(VaultSpace space) {
+    if (space == VaultSpace.duress) return const [];
+    final source = historyReleases.isNotEmpty
+        ? historyReleases
+        : (hasVisibleFeed
+              ? [release!.copyWith(cards: verifiedCards)]
+              : const <WhatsNewRelease>[]);
+    final result = <WhatsNewRelease>[];
+    for (final rel in source) {
+      final filteredCards = space == VaultSpace.guest
+          ? rel.cards
+                .where((c) => c.audience == WhatsNewAudience.all)
+                .toList()
+          : rel.cards;
+      if (filteredCards.isNotEmpty) {
+        result.add(rel.copyWith(cards: filteredCards));
+      }
+    }
+    return result;
+  }
+
   WhatsNewFeedState copyWith({
     WhatsNewRelease? release,
     bool clearRelease = false,
     List<WhatsNewCard>? verifiedCards,
+    List<WhatsNewRelease>? historyReleases,
     bool? hasUnreadBadge,
     bool? isLoading,
     bool? isOfflineFallback,
@@ -260,6 +290,7 @@ class WhatsNewFeedState {
     return WhatsNewFeedState(
       release: clearRelease ? null : (release ?? this.release),
       verifiedCards: verifiedCards ?? this.verifiedCards,
+      historyReleases: historyReleases ?? this.historyReleases,
       hasUnreadBadge: hasUnreadBadge ?? this.hasUnreadBadge,
       isLoading: isLoading ?? this.isLoading,
       isOfflineFallback: isOfflineFallback ?? this.isOfflineFallback,

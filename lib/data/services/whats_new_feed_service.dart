@@ -22,6 +22,7 @@ typedef WhatsNewCatalogFetcher =
 /// - Mengelola penanda terbaca & auto-tampil sekali khusus mode `Master`.
 class WhatsNewFeedService {
   static const String prefCachedCatalogKey = 'whats_new_cached_catalog_v1';
+  static const String prefCachedHistoryKey = 'whats_new_cached_history_v1';
   static const String prefLastOpenedVersionKey =
       'whats_new_last_opened_version_v1';
   static const String prefAutoShownVersionKey =
@@ -29,6 +30,7 @@ class WhatsNewFeedService {
   static const String cacheSubdirName = 'whats_new_cache';
   static const String allowedMediaHost = 'media.rhytmu.space';
   static const int maxCardsPerRelease = 5;
+  static const int maxCachedHistoryReleases = 12;
 
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
@@ -95,6 +97,7 @@ class WhatsNewFeedService {
             prefCachedCatalogKey,
             jsonEncode(parsed.toJson()),
           );
+          await _upsertCachedHistory(prefs, parsed);
         }
         return (release: parsed, isOfflineFallback: false);
       }
@@ -301,6 +304,104 @@ class WhatsNewFeedService {
       }
     }
     return verified;
+  }
+
+  Future<void> _upsertCachedHistory(
+    SharedPreferences prefs,
+    WhatsNewRelease release,
+  ) async {
+    final existing = _decodeHistoryList(prefs.getString(prefCachedHistoryKey));
+    final byVersion = <String, WhatsNewRelease>{
+      for (final item in existing)
+        if (item.version.isNotEmpty) item.version: item,
+    };
+    if (release.version.isNotEmpty) {
+      byVersion[release.version] = release;
+    }
+    final merged = byVersion.values.toList()
+      ..sort((a, b) => a.publishedAt.compareTo(b.publishedAt));
+    final trimmed = merged.length > maxCachedHistoryReleases
+        ? merged.sublist(merged.length - maxCachedHistoryReleases)
+        : merged;
+    await prefs.setString(
+      prefCachedHistoryKey,
+      jsonEncode(trimmed.map((r) => r.toJson()).toList()),
+    );
+  }
+
+  List<WhatsNewRelease> _decodeHistoryList(String? rawStr) {
+    if (rawStr == null || rawStr.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(rawStr);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((m) => WhatsNewRelease.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Memuat riwayat rilis terverifikasi dari cache lokal (`prefCachedHistoryKey`)
+  /// digabungkan dengan [latestRelease] & [latestVerifiedCards], diurutkan
+  /// terlama -> terbaru (`publishedAt ASC`).
+  Future<List<WhatsNewRelease>> loadVerifiedHistory({
+    required WhatsNewRelease? latestRelease,
+    required List<WhatsNewCard> latestVerifiedCards,
+    required VaultSpace space,
+    bool Function()? isCancelled,
+  }) async {
+    if (space == VaultSpace.duress || isCancelled?.call() == true) {
+      return const [];
+    }
+
+    final prefs = await _getPrefs();
+    final cachedList = _decodeHistoryList(prefs.getString(prefCachedHistoryKey));
+    final byVersion = <String, WhatsNewRelease>{
+      for (final item in cachedList)
+        if (item.version.isNotEmpty) item.version: item,
+    };
+
+    final verifiedByVersion = <String, WhatsNewRelease>{};
+    if (latestRelease != null && latestRelease.version.isNotEmpty) {
+      byVersion[latestRelease.version] = latestRelease;
+      if (latestVerifiedCards.isNotEmpty) {
+        final filteredLatest = space == VaultSpace.guest
+            ? latestVerifiedCards
+                  .where((c) => c.audience == WhatsNewAudience.all)
+                  .toList()
+            : latestVerifiedCards;
+        if (filteredLatest.isNotEmpty) {
+          verifiedByVersion[latestRelease.version] = latestRelease.copyWith(
+            cards: filteredLatest,
+          );
+        }
+      }
+    }
+
+    final sortedEntries = byVersion.values.toList()
+      ..sort((a, b) => a.publishedAt.compareTo(b.publishedAt));
+
+    final result = <WhatsNewRelease>[];
+    for (final rel in sortedEntries) {
+      if (isCancelled?.call() == true) break;
+      final already = verifiedByVersion[rel.version];
+      if (already != null) {
+        result.add(already);
+        continue;
+      }
+      final cards = await resolveVerifiedCards(
+        rel,
+        space: space,
+        isCancelled: isCancelled,
+      );
+      if (isCancelled?.call() == true) break;
+      if (cards.isNotEmpty) {
+        result.add(rel.copyWith(cards: cards));
+      }
+    }
+    return result;
   }
 
   /// Mengecek apakah penanda "Baru" masih aktif untuk [releaseVersion] pada [space].
