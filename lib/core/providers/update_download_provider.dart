@@ -115,12 +115,6 @@ class UpdateDownloadController extends StateNotifier<UpdateDownloadState> {
     final targetVersion = updateInfo.latestVersion;
     final expectedBytes = updateInfo.downloadSizeBytes;
 
-    // Simpan catatan rilis untuk lembaran "Apa yang baru" pasca-pembaruan (U-10)
-    await _updateService.cacheReleaseNotesForVersion(
-      version: targetVersion,
-      releaseNotes: updateInfo.releaseNotes,
-    );
-
     // Cek apakah file sudah 100% tersimpan sebelumnya dan lolos verifikasi SHA-256 + sertifikat
     final isAlreadyComplete = await _updateService.isApkFullyDownloaded(
       targetVersion,

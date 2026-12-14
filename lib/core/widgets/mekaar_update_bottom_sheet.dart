@@ -107,22 +107,6 @@ class MekaarUpdateBottomSheet {
     }
   }
 
-  /// 4. Menampilkan Bottom Sheet "Apa yang baru" sekali tampil pasca-pembaruan versi (U-10)
-  static Future<void> showWhatsNew({
-    required BuildContext context,
-    required PostUpdateWhatsNew whatsNew,
-  }) async {
-    HapticService.trigger(MekaarHapticIntent.success);
-
-    await MekaarBottomSheet.show<void>(
-      context: context,
-      showDragHandle: true,
-      isDismissible: true,
-      enableDrag: true,
-      builder: (sheetContext) => _WhatsNewSheet(whatsNew: whatsNew),
-    );
-  }
-
   /// Helper auto-minimize saat sheet ditutup (baik via tap luar/barrier maupun swipe down)
   static void _checkAndAutoMinimize([BuildContext? context]) {
     final targetContext = (context != null && context.mounted)
@@ -923,108 +907,6 @@ class _ReleaseNotesListView extends StatelessWidget {
           }).toList(),
         ),
       ),
-    );
-  }
-}
-
-class _WhatsNewSheet extends StatelessWidget {
-  const _WhatsNewSheet({required this.whatsNew});
-
-  final PostUpdateWhatsNew whatsNew;
-
-  String _formatDisplayVersion(String raw) {
-    var clean = raw.trim();
-    if (clean.toLowerCase().startsWith('v')) {
-      clean = clean.substring(1).trim();
-    }
-    final plusIdx = clean.indexOf('+');
-    if (plusIdx > 0) {
-      clean = clean.substring(0, plusIdx).trim();
-    }
-    return clean;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = MekaarColors.isDarkContext(context);
-    const accentColor = MekaarColors.primary;
-    final displayVersion = _formatDisplayVersion(whatsNew.version);
-    final displayPrevVersion = _formatDisplayVersion(whatsNew.previousVersion);
-
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Center(
-          child: Text(
-            'Apa yang baru di v$displayVersion',
-            style: MekaarTypography.headingSM.copyWith(
-              fontWeight: FontWeight.bold,
-              color: MekaarColors.textPrimaryOf(context),
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ),
-        const SizedBox(height: 6),
-        Center(
-          child: Text(
-            'Diperbarui dari v$displayPrevVersion',
-            style: MekaarTypography.caption.copyWith(
-              color: MekaarColors.textSecondaryOf(context),
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ),
-        const SizedBox(height: 16),
-        Center(
-          child: Container(
-            width: 68,
-            height: 68,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: accentColor.withValues(alpha: 0.14),
-              border: Border.all(
-                color: accentColor.withValues(alpha: 0.30),
-                width: 2,
-              ),
-            ),
-            child: const Center(
-              child: Icon(
-                SolarIconsBold.smartphoneUpdate,
-                color: accentColor,
-                size: 32,
-              ),
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
-        _ReleaseNotesListView(
-          releaseNotes: whatsNew.releaseNotes,
-          isDark: isDark,
-          maxHeight: 220,
-          compact: false,
-        ),
-        const SizedBox(height: 18),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: accentColor,
-            foregroundColor: Colors.white,
-            minimumSize: const Size.fromHeight(48),
-            elevation: 0,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(MekaarRadius.md),
-            ),
-          ),
-          onPressed: () {
-            HapticService.trigger(MekaarHapticIntent.selection);
-            Navigator.pop(context);
-          },
-          child: const Text(
-            'Mengerti',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-          ),
-        ),
-      ],
     );
   }
 }

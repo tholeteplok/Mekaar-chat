@@ -171,14 +171,20 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
       final updateService = ref.read(updateServiceProvider);
       if (!_whatsNewCheckedThisSession) {
         _whatsNewCheckedThisSession = true;
-        final whatsNew = await updateService.checkAndConsumePostUpdateWhatsNew();
-        if (whatsNew != null && mounted && !_isUpdateSheetOpen) {
-          _isUpdateSheetOpen = true;
-          await MekaarUpdateBottomSheet.showWhatsNew(
-            context: context,
-            whatsNew: whatsNew,
-          );
-          return;
+        final authState = ref.read(authProvider);
+        final feedState = ref.read(whatsNewFeedProvider);
+        if (authState.vaultSpace == VaultSpace.master &&
+            feedState.shouldAutoOpenOnce &&
+            mounted &&
+            !_isUpdateSheetOpen) {
+          final shouldShow = await ref
+              .read(whatsNewFeedProvider.notifier)
+              .consumeAutoShowIfEligible();
+          if (shouldShow && mounted && !_isUpdateSheetOpen) {
+            _isUpdateSheetOpen = true;
+            await _openWhatsNewFeed();
+            return;
+          }
         }
       }
 
