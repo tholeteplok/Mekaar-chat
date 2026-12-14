@@ -23,7 +23,10 @@ import '../../../core/constants/webrtc_config.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
+import '../../../core/widgets/whats_new_feed_viewer_sheet.dart';
+import '../../../data/services/database_key_service.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../chat/providers/whats_new_feed_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
 import '../../guardian/providers/guardian_provider.dart';
 import '../../sos/providers/sos_provider.dart';
@@ -429,10 +432,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   // SEKSI 6: Informasi
   // ─────────────────────────────────────────────────
   Widget _buildAboutSection(BuildContext context) {
+    final authState = ref.watch(authProvider);
+    final feedState = ref.watch(whatsNewFeedProvider);
+    final showWhatsNew =
+        authState.vaultSpace != VaultSpace.duress && feedState.hasVisibleFeed;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader(title: MekaarCopy.settingsAboutSection),
+        if (showWhatsNew) ...[
+          SettingsNavTile(
+            icon: SolarIconsOutline.star,
+            title: 'Apa yang Baru',
+            subtitle: feedState.release?.titleId ?? 'Sorotan pembaruan terbaru',
+            onTap: () async {
+              await WhatsNewFeedViewerSheet.show(context);
+              await ref.read(whatsNewFeedProvider.notifier).markOpened();
+            },
+          ),
+          const SettingsDivider(),
+        ],
         SettingsNavTile(
           icon: SolarIconsOutline.infoCircle,
           title: MekaarCopy.aboutTitle,
