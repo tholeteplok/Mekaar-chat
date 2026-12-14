@@ -54,6 +54,9 @@ class ThemedBubblePainter extends CustomPainter {
 
   /// Membangun Path terpadu antara badan gelembung dan ekornya
   Path _buildUnifiedPath(Size size) {
+    if (spec.tailType == BubbleTailType.none) {
+      return _buildTaillessPath(size);
+    }
     switch (spec.shapeType) {
       case BubbleShapeType.mechaChamfered:
         return _buildMechaPath(size);
@@ -69,6 +72,83 @@ class ThemedBubblePainter extends CustomPainter {
         return _buildSolarPath(size);
       case BubbleShapeType.roundedPill:
         return _buildMekaarCorePath(size);
+    }
+  }
+
+  /// Path badan gelembung utuh tanpa ekor/paruh pengirim (untuk kartu non-pesan,
+  /// seperti riwayat panggilan), tetap mempertahankan siluet & border tema.
+  Path _buildTaillessPath(Size size) {
+    final w = size.width;
+    final h = size.height;
+    switch (spec.shapeType) {
+      case BubbleShapeType.mechaChamfered:
+        final c = math.min(10.0, math.min(w / 4, h / 4));
+        return Path()
+          ..moveTo(c, 0)
+          ..lineTo(w - c, 0)
+          ..lineTo(w, c)
+          ..lineTo(w, h - c)
+          ..lineTo(w - c, h)
+          ..lineTo(c, h)
+          ..lineTo(0, h - c)
+          ..lineTo(0, c)
+          ..close();
+      case BubbleShapeType.pixelSteppedVoxel:
+        return Path()
+          ..moveTo(8, 0)
+          ..lineTo(w - 8, 0)
+          ..lineTo(w - 8, 4)
+          ..lineTo(w - 4, 4)
+          ..lineTo(w - 4, 8)
+          ..lineTo(w, 8)
+          ..lineTo(w, h - 8)
+          ..lineTo(w - 4, h - 8)
+          ..lineTo(w - 4, h - 4)
+          ..lineTo(w - 8, h - 4)
+          ..lineTo(w - 8, h)
+          ..lineTo(8, h)
+          ..lineTo(8, h - 4)
+          ..lineTo(4, h - 4)
+          ..lineTo(4, h - 8)
+          ..lineTo(0, h - 8)
+          ..lineTo(0, 8)
+          ..lineTo(4, 8)
+          ..lineTo(4, 4)
+          ..lineTo(8, 4)
+          ..close();
+      case BubbleShapeType.comicBox:
+        return Path()
+          ..addRRect(
+            RRect.fromRectAndRadius(
+              Offset.zero & size,
+              const Radius.circular(12.0),
+            ),
+          );
+      case BubbleShapeType.neuroClay:
+      case BubbleShapeType.solarLeafBox:
+        return Path()
+          ..addRRect(
+            RRect.fromRectAndRadius(
+              Offset.zero & size,
+              const Radius.circular(16.0),
+            ),
+          );
+      case BubbleShapeType.candyRounded:
+        return Path()
+          ..addRRect(
+            RRect.fromRectAndRadius(
+              Offset.zero & size,
+              const Radius.circular(18.0),
+            ),
+          );
+      case BubbleShapeType.roundedPill:
+        return Path()
+          ..addRRect(
+            RRect.fromRectAndRadius(
+              Offset.zero & size,
+              const Radius.circular(14.0),
+            ),
+          );
     }
   }
 
@@ -433,7 +513,7 @@ class ThemedBubblePainter extends CustomPainter {
     // 1. Pixel Craft: 3D Beveled Voxel Border (Top/Left highlight, Bottom/Right shadow)
     if (spec.voxelBevel != null) {
       final bevel = spec.voxelBevel!;
-      const tailW = 6.0;
+      final tailW = spec.tailType == BubbleTailType.none ? 0.0 : 6.0;
       final w = size.width;
       final h = size.height;
 
@@ -448,6 +528,37 @@ class ThemedBubblePainter extends CustomPainter {
         ..strokeWidth = bevel.width
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.square;
+
+      if (spec.tailType == BubbleTailType.none) {
+        final highlightPath = Path()
+          ..moveTo(0, h - 8)
+          ..lineTo(0, 8)
+          ..lineTo(4, 8)
+          ..lineTo(4, 4)
+          ..lineTo(8, 4)
+          ..lineTo(8, 0)
+          ..lineTo(w - 8, 0);
+        canvas.drawPath(highlightPath, highlightPaint);
+
+        final shadowPath = Path()
+          ..moveTo(w - 8, 0)
+          ..lineTo(w - 8, 4)
+          ..lineTo(w - 4, 4)
+          ..lineTo(w - 4, 8)
+          ..lineTo(w, 8)
+          ..lineTo(w, h - 8)
+          ..lineTo(w - 4, h - 8)
+          ..lineTo(w - 4, h - 4)
+          ..lineTo(w - 8, h - 4)
+          ..lineTo(w - 8, h)
+          ..lineTo(8, h)
+          ..lineTo(8, h - 4)
+          ..lineTo(4, h - 4)
+          ..lineTo(4, h - 8)
+          ..lineTo(0, h - 8);
+        canvas.drawPath(shadowPath, shadowPaint);
+        return;
+      }
 
       if (!isMe) {
         // Top & Left edges = highlight (mengikuti kontur luar tanpa garis pertemuan)

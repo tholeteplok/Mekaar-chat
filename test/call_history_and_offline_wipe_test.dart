@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_container.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/repositories/call_repository.dart';
@@ -212,14 +213,14 @@ void main() {
         ),
       );
 
-      // Pastikan ThemedBubbleContainer digunakan dengan warna solid abu-abu netral (Slate-200) tanpa gradien
+      // Pastikan ThemedBubbleContainer digunakan tanpa ekor pengirim (BubbleTailType.none)
       final container = tester.widget<ThemedBubbleContainer>(find.byType(ThemedBubbleContainer));
-      expect(container.spec.backgroundColor, const Color(0xFFE2E8F0));
-      expect(container.spec.gradient, isNull);
+      expect(container.spec.tailType, BubbleTailType.none);
+      expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
 
       // Pastikan teks judul dan status kontekstual dirender
       expect(find.text('Panggilan suara'), findsOneWidget);
-      expect(find.text('Terhubung • 02:05'), findsOneWidget);
+      expect(find.text('Keluar • 02:05'), findsOneWidget);
     });
 
     testWidgets('CallHistoryBubble merender status panggilan tak terjawab (missed) dengan warna kontekstual', (tester) async {
@@ -249,14 +250,14 @@ void main() {
       );
 
       final container = tester.widget<ThemedBubbleContainer>(find.byType(ThemedBubbleContainer));
-      expect(container.spec.backgroundColor, Colors.white);
-      expect(container.spec.gradient, isNull);
+      expect(container.spec.tailType, BubbleTailType.none);
+      expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
 
       expect(find.text('Panggilan video'), findsOneWidget);
-      expect(find.text('Panggilan tak terjawab'), findsOneWidget);
+      expect(find.text('Tak terjawab'), findsOneWidget);
     });
 
-    testWidgets('CallHistoryBubble panggilan keluar dibatalkan (isMe: true, missed) menampilkan Panggilan dibatalkan', (tester) async {
+    testWidgets('CallHistoryBubble panggilan keluar tidak dijawab (isMe: true, missed) menampilkan Keluar • Tidak dijawab', (tester) async {
       final now = DateTime.utc(2026, 11, 4, 15, 30);
       final cancelledCall = CallModel(
         id: 'call_test_3',
@@ -283,11 +284,11 @@ void main() {
       );
 
       final container = tester.widget<ThemedBubbleContainer>(find.byType(ThemedBubbleContainer));
-      expect(container.spec.backgroundColor, const Color(0xFFE2E8F0));
-      expect(container.spec.gradient, isNull);
+      expect(container.spec.tailType, BubbleTailType.none);
+      expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
 
       expect(find.text('Panggilan suara'), findsOneWidget);
-      expect(find.text('Panggilan dibatalkan'), findsOneWidget);
+      expect(find.text('Keluar • Tidak dijawab'), findsOneWidget);
     });
   });
 

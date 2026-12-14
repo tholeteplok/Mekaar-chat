@@ -29,6 +29,7 @@ import '../providers/chat_provider.dart';
 import '../providers/e2ee_room_status_provider.dart';
 import '../providers/forwarding_protection_provider.dart';
 import '../utils/chat_key_registry.dart';
+import '../providers/private_vault_provider.dart';
 import 'call_history_bubble.dart';
 import 'chat_floating_reaction_pill.dart';
 import 'message_flash.dart';
@@ -939,15 +940,28 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     if (entry.kind == ChatItemKind.call) {
       final call = entry.call!;
       final isMe = call.callerId == currentUserId;
+      final otherUserId = isMe ? call.receiverId : call.callerId;
+      final isVaulted = VaultIsolationHelper.isRoomOrContactVaulted(
+        ref,
+        roomId: widget.chatId,
+        otherUserId: otherUserId,
+      );
       final isSelected = widget.selectedCallIds.contains(call.id);
       final callWidget = CallHistoryBubble(
         call: call,
         isMe: isMe,
+        currentUserId: currentUserId,
+        senderName: widget.isGroup && !isMe
+            ? widget.participantNames[call.callerId]
+            : null,
+        isVaulted: isVaulted,
         isSelected: isSelected,
         isSelectionMode: isSelectionMode,
         onSelectionTap: () => widget.onToggleCallSelection(call.id),
         onSelectionLongPress: () => widget.onCallLongPress(call.id),
-        onCallBack: () => widget.onInitiateCall(call.callType),
+        onCallBack: isVaulted
+            ? null
+            : () => widget.onInitiateCall(call.callType),
       );
 
       return RepaintBoundary(

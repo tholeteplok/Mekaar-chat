@@ -68,7 +68,7 @@ Dokumen ini mencatat seluruh **71** kemunculan `GestureDetector(` di direktori `
 | `lib/features/chat/screens/main_navigation_screen.dart` | 310 | Tombol `Hentikan` pada banner hangout | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + hit target >= 48dp. |
 | `lib/features/chat/screens/unified_camera_screen.dart` | 464 | `onTapUp` tentukan titik fokus pratinjau kamera | Gestur Khusus Non-Tap + Alternatif | Gestur ketuk koordinat spasial viewfinder kamera; tombol Shutter & Flash memakai kontrol fokusabel tersendiri. |
 | `lib/features/chat/screens/unified_camera_screen.dart` | 596 | Shutter kamera (tap foto / tahan video) | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` (`Enter`/`Space` foto atau henti rekam). |
-| `lib/features/chat/widgets/call_history_bubble.dart` | 171 | Ketuk riwayat panggilan untuk panggil balik / pilih | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `Tooltip`. |
+| `lib/features/chat/widgets/call_history_bubble.dart` | 251 | Ketuk riwayat panggilan untuk panggil balik / pilih | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `Tooltip`. |
 | `lib/features/chat/widgets/chat_composer.dart` | 1188 | Pilih paket tab emoji/stiker | Fokusabel Interaktif | `Semantics(button: true, selected: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
 | `lib/features/chat/widgets/chat_composer.dart` | 1344 | Sisipkan emoji terbaru | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/features/chat/widgets/chat_composer.dart` | 1409 | Sisipkan emoji standar | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |

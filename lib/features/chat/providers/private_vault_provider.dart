@@ -489,6 +489,51 @@ class VaultIsolationHelper {
     return false;
   }
 
+  /// Menentukan apakah room atau kontak berstatus vault (baik terkunci maupun terbuka),
+  /// untuk mematuhi aturan non-vault pada panggil balik dari kartu riwayat panggilan.
+  static bool isRoomOrContactVaulted(
+    dynamic ref, {
+    required String? roomId,
+    String? otherUserId,
+  }) {
+    final Set<String> hiddenRooms;
+    final Set<String> hiddenUsers;
+    final List<ContactItem>? contacts;
+
+    if (ref is WidgetRef) {
+      hiddenRooms = ref.read(hiddenRoomIdsProvider);
+      hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+      contacts = ref.read(userContactsProvider).valueOrNull;
+    } else if (ref is Ref) {
+      hiddenRooms = ref.read(hiddenRoomIdsProvider);
+      hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+      contacts = ref.read(userContactsProvider).valueOrNull;
+    } else if (ref is ProviderContainer) {
+      hiddenRooms = ref.read(hiddenRoomIdsProvider);
+      hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+      contacts = ref.read(userContactsProvider).valueOrNull;
+    } else {
+      hiddenRooms = <String>{};
+      hiddenUsers = <String>{};
+      contacts = null;
+    }
+
+    if (roomId != null && hiddenRooms.contains(roomId)) {
+      return true;
+    }
+    if (otherUserId != null && otherUserId.isNotEmpty) {
+      if (hiddenUsers.contains(otherUserId)) return true;
+      if (contacts != null) {
+        for (final c in contacts) {
+          if (c.contactUserId == otherUserId && c.isVaulted) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
   /// Mengeksekusi Silent Vaulting terpusat untuk Mode Tamu: menyembunyikan
   /// room dan/atau kontak ke vault secara lokal & idempoten tanpa menghapus
   /// data asli milik Master di server maupun SQLite.
