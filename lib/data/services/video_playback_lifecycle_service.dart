@@ -225,16 +225,41 @@ class VideoPlaybackLifecycleService {
     await _shredPath(playbackFile.path);
   }
 
-  /// Menyapu seluruh berkas plaintext yatim di `mekaar_video_playback/` (mis. pasca crash/kill).
+  /// Menyapu seluruh berkas plaintext yatim di `mekaar_video_playback/` serta
+  /// berkas `.aegis` yatim dari sesi lama di `mekaar_video_cache/` (mis. pasca crash/kill).
   Future<int> sweepOrphanedPlaybackFiles() async {
-    final playDir = await getPlaybackDir();
-    if (!await playDir.exists()) return 0;
     var count = 0;
-    await for (final entity in playDir.list(followLinks: false)) {
-      if (entity is File) {
-        _activePlaybackRoomByPath.remove(entity.path);
-        await _shredPath(entity.path);
-        count++;
+    final playDir = await getPlaybackDir();
+    if (await playDir.exists()) {
+      await for (final entity in playDir.list(followLinks: false)) {
+        if (entity is File) {
+          _activePlaybackRoomByPath.remove(entity.path);
+          await _shredPath(entity.path);
+          count++;
+        }
+      }
+    }
+
+    final cacheDir = await getCacheDir();
+    if (await cacheDir.exists()) {
+      final hasActiveKey =
+          _cacheKeySlotId != null &&
+          await AegisMemoryGuardService.instance.hasKey(_cacheKeySlotId!);
+      await for (final entity in cacheDir.list(followLinks: false)) {
+        if (entity is File) {
+          final fileName = entity.uri.pathSegments.isNotEmpty
+              ? entity.uri.pathSegments.last
+              : entity.path;
+          if (!fileName.endsWith('.aegis')) continue;
+          final mediaId = fileName.substring(
+            0,
+            fileName.length - '.aegis'.length,
+          );
+          if (!hasActiveKey || !_cachedRoomByMediaId.containsKey(mediaId)) {
+            await _shredPath(entity.path);
+            count++;
+          }
+        }
       }
     }
     return count;
