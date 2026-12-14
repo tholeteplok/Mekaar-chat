@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/icons.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
@@ -146,8 +147,13 @@ void main() {
           expect(find.byIcon(c.expectedDirectionIcon), findsOneWidget);
           expect(find.byIcon(c.expectedTypeIcon), findsOneWidget);
 
-          final statusText = tester.widget<Text>(find.text(c.expectedStatus));
-          recordedColors[c.name] = statusText.style!.color!;
+          final badgeIcon = tester.widget<Icon>(
+            find.descendant(
+              of: find.byKey(const Key('call_history_direction_badge')),
+              matching: find.byType(Icon),
+            ),
+          );
+          recordedColors[c.name] = badgeIcon.color!;
         }
 
         expect(
@@ -224,7 +230,7 @@ void main() {
     });
 
     testWidgets(
-      'tanpa ekor pengirim pada seluruh tema ber-outline (Comic, Pixel, Mecha, Neuro)',
+      'mempertahankan bubble berparuh/ekor sesuai tema (bukan BubbleTailType.none) pada tema default dan tema ber-outline (Comic, Pixel, Neuro)',
       (tester) async {
         final call = buildCall(
           callerId: 'user-other',
@@ -234,16 +240,17 @@ void main() {
         );
 
         for (final preset in [
+          ChatThemePreset.mekaar,
           ChatThemePreset.comic,
           ChatThemePreset.pixel,
-          ChatThemePreset.mecha,
           ChatThemePreset.neuro,
         ]) {
+          late ChatBubbleSpec expectedSpec;
           await tester.pumpWidget(
             wrap(
               Builder(
                 builder: (context) {
-                  final spec = ChatPresetResolver.getBubbleSpec(
+                  expectedSpec = ChatPresetResolver.getBubbleSpec(
                     ChatThemePreference(preset: preset),
                     context,
                     isMe: false,
@@ -252,7 +259,7 @@ void main() {
                     call: call,
                     isMe: false,
                     currentUserId: 'user-me',
-                    bubbleSpec: spec,
+                    bubbleSpec: expectedSpec,
                   );
                 },
               ),
@@ -262,11 +269,8 @@ void main() {
           final container = tester.widget<ThemedBubbleContainer>(
             find.byType(ThemedBubbleContainer),
           );
-          expect(container.spec.tailType, BubbleTailType.none);
-          expect(
-            ThemedBubbleContainer.tailInsetFor(container.spec.tailType),
-            0.0,
-          );
+          expect(container.spec.tailType, expectedSpec.tailType);
+          expect(container.spec.tailType, isNot(BubbleTailType.none));
 
           final painter = ThemedBubblePainter(
             spec: container.spec,
@@ -274,6 +278,105 @@ void main() {
           );
           final path = painter.buildUnifiedPathForTest(const Size(240, 80));
           expect(path.getBounds(), const Rect.fromLTWH(0, 0, 240, 80));
+        }
+      },
+    );
+
+    testWidgets(
+      'kontras label arah dan ikon badge >= 4.5:1 di kedua sisi (pengirim bubble biru & penerima bubble putih)',
+      (tester) async {
+        final scenarios = <({bool isMe, String status, int duration})>[
+          (isMe: true, status: 'ended', duration: 90),
+          (isMe: true, status: 'missed', duration: 0),
+          (isMe: true, status: 'declined', duration: 0),
+          (isMe: false, status: 'ended', duration: 90),
+          (isMe: false, status: 'missed', duration: 0),
+          (isMe: false, status: 'declined', duration: 0),
+        ];
+
+        for (final s in scenarios) {
+          final call = buildCall(
+            callerId: s.isMe ? 'user-me' : 'user-other',
+            receiverId: s.isMe ? 'user-other' : 'user-me',
+            status: s.status,
+            durationSeconds: s.duration,
+          );
+
+          late ChatBubbleSpec spec;
+          late Color canvasBg;
+          await tester.pumpWidget(
+            wrap(
+              Builder(
+                builder: (context) {
+                  canvasBg = MekaarColors.backgroundOf(context);
+                  spec = ChatPresetResolver.getBubbleSpec(
+                    const ChatThemePreference(preset: ChatThemePreset.mekaar),
+                    context,
+                    isMe: s.isMe,
+                  );
+                  return CallHistoryBubble(
+                    call: call,
+                    isMe: s.isMe,
+                    currentUserId: 'user-me',
+                    bubbleSpec: spec,
+                  );
+                },
+              ),
+            ),
+          );
+
+          final innerCard = tester.widget<Container>(
+            find.byKey(const Key('call_history_inner_card')),
+          );
+          final cardOverlay = (innerCard.decoration as BoxDecoration).color!;
+          final compositedBubble = Color.alphaBlend(
+            spec.backgroundColor,
+            canvasBg,
+          );
+          final compositedCard = Color.alphaBlend(
+            cardOverlay,
+            compositedBubble,
+          );
+
+          final statusText = tester.widget<Text>(
+            find.text(call.getDisplayStatus(s.isMe)),
+          );
+          final labelContrast = MekaarColors.contrastRatio(
+            statusText.style!.color!,
+            compositedCard,
+          );
+          expect(
+            labelContrast,
+            greaterThanOrEqualTo(4.5),
+            reason:
+                'Kontras label kurang pada isMe=${s.isMe} status=${s.status}: $labelContrast',
+          );
+
+          final badgeContainer = tester.widget<Container>(
+            find.byKey(const Key('call_history_direction_badge')),
+          );
+          final badgeOverlay =
+              (badgeContainer.decoration as BoxDecoration).color!;
+          final compositedBadge = Color.alphaBlend(
+            badgeOverlay,
+            compositedCard,
+          );
+          final badgeIcon = tester.widget<Icon>(
+            find.descendant(
+              of: find.byKey(const Key('call_history_direction_badge')),
+              matching: find.byType(Icon),
+            ),
+          );
+          final badgeContrast = MekaarColors.contrastRatio(
+            badgeIcon.color!,
+            compositedBadge,
+          );
+          expect(
+            badgeContrast,
+            greaterThanOrEqualTo(4.5),
+            reason:
+                'Kontras ikon badge kurang pada isMe=${s.isMe} status=${s.status}: $badgeContrast',
+          );
         }
       },
     );

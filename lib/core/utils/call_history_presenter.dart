@@ -45,6 +45,92 @@ class CallHistoryPresentation {
         return MekaarColors.sosCoral;
     }
   }
+
+  static Color _pickSemanticInk(Color semantic, Color surfaceBg) {
+    if (MekaarColors.contrastRatio(semantic, surfaceBg) >= 4.5) {
+      return semantic;
+    }
+    for (final t in const [0.22, 0.38, 0.55]) {
+      final darkened = Color.lerp(semantic, MekaarColors.nearBlackInk, t)!;
+      if (MekaarColors.contrastRatio(darkened, surfaceBg) >= 4.5) {
+        return darkened;
+      }
+    }
+    return MekaarColors.pickContrastingInk(
+      surfaceBg,
+      null,
+      Colors.white,
+      MekaarColors.nearBlackInk,
+    );
+  }
+
+  /// Warna label arah & ikon kecil di dalam kartu, dijamin kontras >= 4.5:1
+  /// terhadap [cardSurfaceBg] yang sudah terkompositkan (mencegah biru-di-atas-biru).
+  Color resolveLabelColor({
+    required Color cardSurfaceBg,
+    required BuildContext context,
+  }) {
+    final candidate = switch (direction) {
+      CallHistoryDirection.incoming => MekaarColors.successTextOf(context),
+      CallHistoryDirection.outgoing => MekaarColors.blue,
+      CallHistoryDirection.missed ||
+      CallHistoryDirection.declined => MekaarColors.sosRed,
+    };
+    if (MekaarColors.contrastRatio(candidate, cardSurfaceBg) >= 4.5) {
+      return candidate;
+    }
+    if (cardSurfaceBg.computeLuminance() >= 0.45) {
+      return _pickSemanticInk(candidate, cardSurfaceBg);
+    }
+    if (direction == CallHistoryDirection.missed ||
+        direction == CallHistoryDirection.declined) {
+      const lightRedInk = Color(0xFFFFD6D6);
+      if (MekaarColors.contrastRatio(lightRedInk, cardSurfaceBg) >= 4.5) {
+        return lightRedInk;
+      }
+    }
+    return MekaarColors.pickContrastingInk(
+      cardSurfaceBg,
+      null,
+      Colors.white,
+      MekaarColors.nearBlackInk,
+    );
+  }
+
+  /// Warna latar badge lingkaran & ikon arah Solar di dalamnya, menjaga pembedaan
+  /// arah secara jujur sekaligus kontras >= 4.5:1 pada sisi pengirim maupun penerima.
+  ({Color badgeBg, Color iconColor}) resolveBadgeColors({
+    required Color cardSurfaceBg,
+    required BuildContext context,
+  }) {
+    if (cardSurfaceBg.computeLuminance() < 0.45) {
+      final badgeBg = Colors.white.withValues(alpha: 0.92);
+      final compositedBadge = Color.alphaBlend(badgeBg, cardSurfaceBg);
+      final candidate = switch (direction) {
+        CallHistoryDirection.incoming => MekaarColors.successInk,
+        CallHistoryDirection.outgoing => MekaarColors.blue,
+        CallHistoryDirection.missed ||
+        CallHistoryDirection.declined => MekaarColors.sosRed,
+      };
+      return (
+        badgeBg: badgeBg,
+        iconColor: _pickSemanticInk(candidate, compositedBadge),
+      );
+    }
+
+    final baseSemantic = switch (direction) {
+      CallHistoryDirection.incoming => MekaarColors.successTextOf(context),
+      CallHistoryDirection.outgoing => MekaarColors.blue,
+      CallHistoryDirection.missed ||
+      CallHistoryDirection.declined => MekaarColors.sosRed,
+    };
+    final badgeBg = baseSemantic.withValues(alpha: 0.14);
+    final compositedBadge = Color.alphaBlend(badgeBg, cardSurfaceBg);
+    return (
+      badgeBg: badgeBg,
+      iconColor: _pickSemanticInk(baseSemantic, compositedBadge),
+    );
+  }
 }
 
 class CallHistoryPresenter {

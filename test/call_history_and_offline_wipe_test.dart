@@ -215,7 +215,7 @@ void main() {
 
       // Pastikan ThemedBubbleContainer digunakan tanpa ekor pengirim (BubbleTailType.none)
       final container = tester.widget<ThemedBubbleContainer>(find.byType(ThemedBubbleContainer));
-      expect(container.spec.tailType, BubbleTailType.none);
+      expect(container.spec.tailType, isNot(BubbleTailType.none));
       expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
 
       // Pastikan teks judul dan status kontekstual dirender
@@ -250,7 +250,7 @@ void main() {
       );
 
       final container = tester.widget<ThemedBubbleContainer>(find.byType(ThemedBubbleContainer));
-      expect(container.spec.tailType, BubbleTailType.none);
+      expect(container.spec.tailType, isNot(BubbleTailType.none));
       expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
 
       expect(find.text('Panggilan video'), findsOneWidget);
@@ -284,7 +284,7 @@ void main() {
       );
 
       final container = tester.widget<ThemedBubbleContainer>(find.byType(ThemedBubbleContainer));
-      expect(container.spec.tailType, BubbleTailType.none);
+      expect(container.spec.tailType, isNot(BubbleTailType.none));
       expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
 
       expect(find.text('Panggilan suara'), findsOneWidget);

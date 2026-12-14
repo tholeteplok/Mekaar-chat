@@ -56,7 +56,6 @@ class CallHistoryBubble extends ConsumerWidget {
       call,
       isOutgoing: isOutgoing,
     );
-    final semanticColor = presentation.semanticColor(context);
 
     final chatPref =
         ref.watch(chatThemeProvider).valueOrNull ?? const ChatThemePreference();
@@ -69,23 +68,41 @@ class CallHistoryBubble extends ConsumerWidget {
         );
 
     final effectiveSpec = baseSpec.copyWith(
-      tailType: BubbleTailType.none,
       contentPadding: const EdgeInsets.all(6),
     );
 
     final cardBg = isOutgoing
-        ? Colors.black.withValues(alpha: 0.10)
+        ? Colors.black.withValues(alpha: 0.12)
         : (isDark
               ? Colors.white.withValues(alpha: 0.08)
               : Colors.black.withValues(alpha: 0.04));
 
-    final compositedBg = Color.alphaBlend(
+    final compositedBubbleBg = Color.alphaBlend(
       effectiveSpec.backgroundColor,
       MekaarColors.backgroundOf(context),
     );
+    final compositedCardBg = Color.alphaBlend(cardBg, compositedBubbleBg);
+    final labelColor = presentation.resolveLabelColor(
+      cardSurfaceBg: compositedCardBg,
+      context: context,
+    );
+    final badgeColors = presentation.resolveBadgeColors(
+      cardSurfaceBg: compositedCardBg,
+      context: context,
+    );
+    final titleColor =
+        MekaarColors.contrastRatio(effectiveSpec.textColor, compositedCardBg) >=
+                4.5
+            ? effectiveSpec.textColor
+            : MekaarColors.pickContrastingInk(
+                compositedCardBg,
+                null,
+                Colors.white,
+                MekaarColors.nearBlackInk,
+              );
     final metaColor = effectiveSpec.contentScrimColor != null
         ? effectiveSpec.textColor
-        : MekaarColors.metaInkFor(compositedBg);
+        : MekaarColors.metaInkFor(compositedBubbleBg);
 
     final timeStr = DateFormat('HH:mm').format(call.createdAt.toLocal());
     final canCallBack = !isVaulted && onCallBack != null;
@@ -129,14 +146,14 @@ class CallHistoryBubble extends ConsumerWidget {
             width: 40,
             height: 40,
             decoration: BoxDecoration(
-              color: semanticColor.withValues(alpha: 0.16),
+              color: badgeColors.badgeBg,
               shape: BoxShape.circle,
             ),
             child: Center(
               child: Icon(
                 presentation.directionIcon,
                 size: 20,
-                color: semanticColor,
+                color: badgeColors.iconColor,
               ),
             ),
           ),
@@ -153,7 +170,7 @@ class CallHistoryBubble extends ConsumerWidget {
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
-                    color: effectiveSpec.textColor,
+                    color: titleColor,
                     height: 1.25,
                     fontFamily: effectiveSpec.fontFamily,
                   ),
@@ -165,7 +182,7 @@ class CallHistoryBubble extends ConsumerWidget {
                     Icon(
                       presentation.typeIcon,
                       size: 13,
-                      color: semanticColor,
+                      color: labelColor,
                     ),
                     const SizedBox(width: 4),
                     Flexible(
@@ -176,7 +193,7 @@ class CallHistoryBubble extends ConsumerWidget {
                         style: TextStyle(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
-                          color: semanticColor,
+                          color: labelColor,
                           fontFamily: effectiveSpec.fontFamily,
                         ),
                       ),
