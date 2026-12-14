@@ -148,6 +148,24 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     }
   }
 
+  Future<bool> isAutoShowEligible() async {
+    final release = state.release;
+    if (release == null || state.verifiedCards.isEmpty) return false;
+    return _service.isAutoShowEligible(
+      releaseVersion: release.version,
+      space: _space,
+    );
+  }
+
+  Future<void> markAutoShown() async {
+    final release = state.release;
+    if (release == null) return;
+    await _service.markAutoShown(releaseVersion: release.version, space: _space);
+    if (mounted) {
+      state = state.copyWith(shouldAutoOpenOnce: false);
+    }
+  }
+
   Future<bool> consumeAutoShowIfEligible() async {
     final release = state.release;
     if (release == null || state.verifiedCards.isEmpty) return false;

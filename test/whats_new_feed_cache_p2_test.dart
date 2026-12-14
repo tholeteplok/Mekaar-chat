@@ -363,7 +363,7 @@ void main() {
           initialSpace: VaultSpace.master,
           initialLocked: false,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        await liveNotifier.refresh();
         expect(liveNotifier.state.verifiedCards.length, 2);
 
         // 3. Ganti ke Guest di tengah tampil -> kartu master_only langsung hilang
@@ -435,6 +435,151 @@ void main() {
           expect(result, isNull, reason: 'Seharusnya ditolak: $rejectedUrl');
         }
         expect(httpCalls, 0);
+      },
+    );
+
+    test(
+      'menegakkan batas maksimal 5 kartu per rilis (kartu ke-6 tidak tampil)',
+      () async {
+        final mediaBytes = Uint8List.fromList(utf8.encode('card-payload'));
+        final mediaHash = sha256Of(mediaBytes);
+
+        final mockHttp = MockClient(
+          (_) async => http.Response.bytes(mediaBytes, 200),
+        );
+        final service = WhatsNewFeedService(
+          httpClient: mockHttp,
+          cacheDirProvider: () async => tempDir,
+          catalogFetcher: (_) async => {
+            'release': {
+              'id': 'rel-6',
+              'version': '2.9.2',
+              'title_id': 'Enam Kartu',
+              'title_en': 'Six Cards',
+              'published_at': '2026-12-14T00:00:00Z',
+              'github_url': 'https://github.com/tholeteplok/Mekaar-chat',
+              'is_active': true,
+            },
+            'cards': List.generate(
+              6,
+              (i) => {
+                'id': 'card-${i + 1}',
+                'release_id': 'rel-6',
+                'sort_order': i + 1,
+                'audience': 'all',
+                'media_type': 'image',
+                'media_url': 'https://media.rhytmu.space/c${i + 1}.webp',
+                'sha256': mediaHash,
+                'bytes': mediaBytes.length,
+                'caption_id': 'Kartu ${i + 1}',
+                'caption_en': 'Card ${i + 1}',
+              },
+            ),
+          },
+        );
+
+        final catalog = await service.fetchCatalog(space: VaultSpace.master);
+        expect(catalog.release, isNotNull);
+        expect(catalog.release!.cards.length, 5);
+        expect(
+          catalog.release!.cards.map((c) => c.id).toList(),
+          ['card-1', 'card-2', 'card-3', 'card-4', 'card-5'],
+        );
+
+        final verified = await service.resolveVerifiedCards(
+          catalog.release!,
+          space: VaultSpace.master,
+        );
+        expect(verified.length, 5);
+        expect(verified.any((c) => c.id == 'card-6'), isFalse);
+      },
+    );
+
+    test(
+      'unduhan melebihi bytes katalog dibatalkan saat streaming sebelum verifikasi hash dan .part dibersihkan',
+      () async {
+        final expectedBytes = Uint8List.fromList(utf8.encode('12345')); // 5 bytes
+        final expectedHash = sha256Of(expectedBytes);
+        final oversizedBody = Uint8List.fromList(utf8.encode('1234567890')); // 10 bytes
+
+        final mockHttp = MockClient.streaming((request, bodyStream) async {
+          return http.StreamedResponse(
+            Stream<List<int>>.fromIterable([
+              oversizedBody.sublist(0, 4),
+              oversizedBody.sublist(4),
+            ]),
+            200,
+          );
+        });
+
+        final service = WhatsNewFeedService(
+          httpClient: mockHttp,
+          cacheDirProvider: () async => tempDir,
+        );
+
+        final result = await service.downloadAndVerifyMedia(
+          WhatsNewCard(
+            id: 'c-oversized',
+            releaseId: 'rel-1',
+            sortOrder: 1,
+            audience: WhatsNewAudience.all,
+            mediaType: WhatsNewMediaType.image,
+            mediaUrl: 'https://media.rhytmu.space/oversized.webp',
+            sha256: expectedHash,
+            bytes: expectedBytes.length,
+            captionId: 'Kebesaran',
+            captionEn: 'Oversized',
+          ),
+        );
+
+        expect(result, isNull);
+        expect(
+          tempDir.listSync().where((e) => e.path.endsWith('.part')),
+          isEmpty,
+        );
+        expect(
+          tempDir.listSync().where((e) => e.path.endsWith('.webp')),
+          isEmpty,
+        );
+      },
+    );
+
+    test(
+      'penanda auto-tampil hanya dikonsumsi setelah penampil terbuka; gagal buka -> dicoba lagi sesi berikutnya',
+      () async {
+        final service = WhatsNewFeedService(
+          cacheDirProvider: () async => tempDir,
+        );
+
+        // 1. Penampil gagal dibuka (mengembalikan false / crash sebelum tampil)
+        final firstAttempt = await service.runAutoShowOnce(
+          releaseVersion: '2.9.3',
+          space: VaultSpace.master,
+          openViewer: () async => false,
+        );
+        expect(firstAttempt, isFalse);
+        expect(
+          await service.isAutoShowEligible(
+            releaseVersion: '2.9.3',
+            space: VaultSpace.master,
+          ),
+          isTrue,
+        );
+
+        // 2. Sesi berikutnya penampil berhasil terbuka -> penanda baru terkonsumsi
+        final secondAttempt = await service.runAutoShowOnce(
+          releaseVersion: '2.9.3',
+          space: VaultSpace.master,
+          openViewer: () async => true,
+        );
+        expect(secondAttempt, isTrue);
+        expect(
+          await service.isAutoShowEligible(
+            releaseVersion: '2.9.3',
+            space: VaultSpace.master,
+          ),
+          isFalse,
+        );
       },
     );
   });

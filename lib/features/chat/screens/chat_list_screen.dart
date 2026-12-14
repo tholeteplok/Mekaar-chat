@@ -177,12 +177,21 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
             feedState.shouldAutoOpenOnce &&
             mounted &&
             !_isUpdateSheetOpen) {
-          final shouldShow = await ref
-              .read(whatsNewFeedProvider.notifier)
-              .consumeAutoShowIfEligible();
-          if (shouldShow && mounted && !_isUpdateSheetOpen) {
+          final feedNotifier = ref.read(whatsNewFeedProvider.notifier);
+          final eligible = await feedNotifier.isAutoShowEligible();
+          if (eligible && mounted && !_isUpdateSheetOpen) {
             _isUpdateSheetOpen = true;
-            await _openWhatsNewFeed();
+            var didPresent = false;
+            await WhatsNewFeedViewerSheet.show(
+              context,
+              onPresented: () {
+                didPresent = true;
+                unawaited(feedNotifier.markAutoShown());
+              },
+            );
+            if (didPresent && mounted) {
+              await feedNotifier.markOpened();
+            }
             return;
           }
         }

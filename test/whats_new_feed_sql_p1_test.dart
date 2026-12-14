@@ -74,6 +74,25 @@ void main() {
       expect(probe, contains('https://media.rhytmu.space/'));
       expect(probe, contains('service_role ditolak menyisipkan URL r2.dev'));
       expect(probe, contains('authenticated non-admin ditolak INSERT'));
+      expect(probe, contains('authenticated tanpa header mode default guest'));
+      expect(probe, contains('penyaring tampilan'));
+      expect(probe, isNot(contains('fail-closed per mode')));
+    });
+
+    test('migrasi 158 memperketat default guest, REVOKE DR-01 lengkap, dan komentar jujur', () {
+      final mig158 = File(
+        'supabase/migrations/158_harden_whats_new_feed_defaults_and_grants.sql',
+      );
+      expect(mig158.existsSync(), isTrue);
+      final sql = mig158.readAsStringSync();
+
+      expect(sql, contains("COALESCE(v_jwt_mode, v_header_mode, 'guest')"));
+      expect(sql, contains('REVOKE ALL ON TABLE public.whats_new_releases FROM PUBLIC, anon, authenticated'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.whats_new_cards FROM PUBLIC, anon, authenticated'));
+      expect(sql, contains('REVOKE ALL ON FUNCTION public.whats_new_effective_mode() FROM PUBLIC, anon, authenticated'));
+      expect(sql, contains('REVOKE ALL ON FUNCTION public.get_whats_new_feed(text) FROM PUBLIC, anon, authenticated'));
+      expect(sql, contains('PENYARING TAMPILAN'));
+      expect(sql, isNot(contains('fail-closed per mode')));
     });
   });
 }

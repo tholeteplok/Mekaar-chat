@@ -213,7 +213,7 @@ void main() {
         ),
       );
 
-      // Pastikan ThemedBubbleContainer digunakan tanpa ekor pengirim (BubbleTailType.none)
+      // Pastikan ThemedBubbleContainer tetap mempertahankan paruh/ekor bubble sesuai tema
       final container = tester.widget<ThemedBubbleContainer>(find.byType(ThemedBubbleContainer));
       expect(container.spec.tailType, isNot(BubbleTailType.none));
       expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);

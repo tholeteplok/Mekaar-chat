@@ -28,6 +28,7 @@ class WhatsNewFeedService {
       'whats_new_auto_shown_version_v1';
   static const String cacheSubdirName = 'whats_new_cache';
   static const String allowedMediaHost = 'media.rhytmu.space';
+  static const int maxCardsPerRelease = 5;
 
   static final RegExp _sha256Pattern = RegExp(r'^[0-9a-f]{64}$');
 
@@ -137,7 +138,8 @@ class WhatsNewFeedService {
       cards.add(card);
     }
     cards.sort((a, b) => a.sortOrder.compareTo(b.sortOrder));
-    return WhatsNewRelease.fromJson(releaseMap, cardsOverride: cards);
+    final capped = cards.take(maxCardsPerRelease).toList();
+    return WhatsNewRelease.fromJson(releaseMap, cardsOverride: capped);
   }
 
   Future<WhatsNewRelease?> _readCachedRelease({
@@ -153,13 +155,13 @@ class WhatsNewFeedService {
       final release = WhatsNewRelease.fromJson(
         Map<String, dynamic>.from(decoded),
       );
-      if (space == VaultSpace.guest) {
-        final filteredCards = release.cards
-            .where((c) => c.audience == WhatsNewAudience.all)
-            .toList();
-        return release.copyWith(cards: filteredCards);
-      }
-      return release;
+      final filteredCards =
+          (space == VaultSpace.guest
+                  ? release.cards.where((c) => c.audience == WhatsNewAudience.all)
+                  : release.cards)
+              .take(maxCardsPerRelease)
+              .toList();
+      return release.copyWith(cards: filteredCards);
     } catch (_) {
       return null;
     }
@@ -202,24 +204,49 @@ class WhatsNewFeedService {
 
     if (isCancelled?.call() == true) return null;
 
-    // 2. Unduh ke berkas sementara .part lalu verifikasi sebelum rename atomik
+    // 2. Unduh streaming ke berkas sementara .part dengan batas ukuran card.bytes
     final partFile = File('$targetPath.part');
     await _safeDelete(partFile);
+    IOSink? sink;
     try {
-      final response = await _httpClient.get(uri);
-      if (isCancelled?.call() == true) {
-        await _safeDelete(partFile);
-        return null;
-      }
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        await _safeDelete(partFile);
-        return null;
-      }
-      final downloadedBytes = response.bodyBytes;
-      await partFile.writeAsBytes(downloadedBytes, flush: true);
-
+      final request = http.Request('GET', uri);
+      final streamed = await _httpClient.send(request);
       if (isCancelled?.call() == true ||
-          !_matchesIntegrity(downloadedBytes, card.bytes, expectedHash)) {
+          streamed.statusCode < 200 ||
+          streamed.statusCode >= 300) {
+        await _safeDelete(partFile);
+        return null;
+      }
+      final declaredLen = streamed.contentLength;
+      if (declaredLen != null && declaredLen > card.bytes) {
+        await _safeDelete(partFile);
+        return null;
+      }
+
+      final activeSink = partFile.openWrite();
+      sink = activeSink;
+      var receivedBytes = 0;
+      await for (final chunk in streamed.stream) {
+        receivedBytes += chunk.length;
+        if (isCancelled?.call() == true || receivedBytes > card.bytes) {
+          await activeSink.close();
+          sink = null;
+          await _safeDelete(partFile);
+          return null;
+        }
+        activeSink.add(chunk);
+      }
+      await activeSink.flush();
+      await activeSink.close();
+      sink = null;
+
+      if (isCancelled?.call() == true || receivedBytes != card.bytes) {
+        await _safeDelete(partFile);
+        return null;
+      }
+
+      final downloadedBytes = await partFile.readAsBytes();
+      if (!_matchesIntegrity(downloadedBytes, card.bytes, expectedHash)) {
         await _safeDelete(partFile);
         return null;
       }
@@ -227,6 +254,9 @@ class WhatsNewFeedService {
       await partFile.rename(targetFile.path);
       return targetFile.path;
     } catch (_) {
+      try {
+        await sink?.close();
+      } catch (_) {}
       await _safeDelete(partFile);
       return null;
     }
@@ -256,6 +286,7 @@ class WhatsNewFeedService {
     if (space == VaultSpace.duress) return const [];
     final verified = <WhatsNewCard>[];
     for (final card in release.cards) {
+      if (verified.length >= maxCardsPerRelease) break;
       if (isCancelled?.call() == true) break;
       if (space == VaultSpace.guest &&
           card.audience != WhatsNewAudience.all) {
@@ -294,17 +325,53 @@ class WhatsNewFeedService {
     await prefs.setString(prefLastOpenedVersionKey, version);
   }
 
+  /// Mengecek apakah feed memenuhi syarat auto-tampil untuk [releaseVersion]
+  /// tanpa mengonsumsi penanda terlebih dahulu.
+  Future<bool> isAutoShowEligible({
+    required String releaseVersion,
+    required VaultSpace space,
+  }) async {
+    if (space != VaultSpace.master || releaseVersion.isEmpty) return false;
+    final prefs = await _getPrefs();
+    return prefs.getString(prefAutoShownVersionKey) != releaseVersion;
+  }
+
+  /// Mencatat penanda auto-tampil hanya setelah penampil benar-benar terbuka.
+  Future<void> markAutoShown({
+    required String releaseVersion,
+    required VaultSpace space,
+  }) async {
+    if (space != VaultSpace.master || releaseVersion.isEmpty) return;
+    final prefs = await _getPrefs();
+    await prefs.setString(prefAutoShownVersionKey, releaseVersion);
+  }
+
+  /// Menjalankan auto-tampil sekali: penanda hanya ditulis jika [openViewer]
+  /// berhasil dan mengembalikan `true` (bila gagal/crash sebelum tampil -> utuh).
+  Future<bool> runAutoShowOnce({
+    required String releaseVersion,
+    required VaultSpace space,
+    required Future<bool> Function() openViewer,
+  }) async {
+    if (!await isAutoShowEligible(releaseVersion: releaseVersion, space: space)) {
+      return false;
+    }
+    final presented = await openViewer();
+    if (!presented) return false;
+    await markAutoShown(releaseVersion: releaseVersion, space: space);
+    return true;
+  }
+
   /// Menentukan apakah feed harus auto-tampil sekali sesudah pembaruan terpasang.
   /// Hanya berlaku dan dikonsumsi di mode `Master` (tidak pernah di `Guest`/`Duress`).
   Future<bool> consumeAutoShowIfEligible({
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space != VaultSpace.master || releaseVersion.isEmpty) return false;
-    final prefs = await _getPrefs();
-    final shownVersion = prefs.getString(prefAutoShownVersionKey);
-    if (shownVersion == releaseVersion) return false;
-    await prefs.setString(prefAutoShownVersionKey, releaseVersion);
+    if (!await isAutoShowEligible(releaseVersion: releaseVersion, space: space)) {
+      return false;
+    }
+    await markAutoShown(releaseVersion: releaseVersion, space: space);
     return true;
   }
 }

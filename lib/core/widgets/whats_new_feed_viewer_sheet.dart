@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../data/models/whats_new_feed_model.dart';
 import '../../data/services/database_key_service.dart';
 import '../../data/services/video_playback_lifecycle_service.dart';
+import '../../data/services/whats_new_feed_service.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../../features/chat/providers/whats_new_feed_provider.dart';
 import '../constants/colors.dart';
@@ -27,12 +28,14 @@ class WhatsNewFeedViewerSheet extends ConsumerStatefulWidget {
   final MekaarVideoAdapterFactory? videoAdapterFactory;
   final VideoPlaybackLifecycleService? videoLifecycleService;
   final Future<bool> Function(Uri uri)? launchUrlOverride;
+  final VoidCallback? onPresented;
 
   const WhatsNewFeedViewerSheet({
     super.key,
     this.videoAdapterFactory,
     this.videoLifecycleService,
     this.launchUrlOverride,
+    this.onPresented,
   });
 
   static Future<void> show(
@@ -40,6 +43,7 @@ class WhatsNewFeedViewerSheet extends ConsumerStatefulWidget {
     MekaarVideoAdapterFactory? videoAdapterFactory,
     VideoPlaybackLifecycleService? videoLifecycleService,
     Future<bool> Function(Uri uri)? launchUrlOverride,
+    VoidCallback? onPresented,
   }) {
     return MekaarBottomSheet.show<void>(
       context: context,
@@ -51,6 +55,7 @@ class WhatsNewFeedViewerSheet extends ConsumerStatefulWidget {
         videoAdapterFactory: videoAdapterFactory,
         videoLifecycleService: videoLifecycleService,
         launchUrlOverride: launchUrlOverride,
+        onPresented: onPresented,
       ),
     );
   }
@@ -64,6 +69,7 @@ class _WhatsNewFeedViewerSheetState
     extends ConsumerState<WhatsNewFeedViewerSheet> {
   late final PageController _pageController;
   int _currentPage = 0;
+  bool _presentedNotified = false;
 
   @override
   void initState() {
@@ -140,6 +146,7 @@ class _WhatsNewFeedViewerSheetState
               authState.vaultSpace == VaultSpace.master ||
               c.audience == WhatsNewAudience.all,
         )
+        .take(WhatsNewFeedService.maxCardsPerRelease)
         .toList();
 
     if (cards.isEmpty) {
@@ -149,6 +156,15 @@ class _WhatsNewFeedViewerSheetState
         }
       });
       return const SizedBox.shrink();
+    }
+
+    if (!_presentedNotified) {
+      _presentedNotified = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          widget.onPresented?.call();
+        }
+      });
     }
 
     final safeIndex = _currentPage.clamp(0, cards.length - 1);

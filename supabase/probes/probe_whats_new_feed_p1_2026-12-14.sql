@@ -1,5 +1,7 @@
 -- Probe SQL P1 — Katalog Server Feed "Apa yang Baru" (2026-12-14)
--- Prasyarat: Migrasi 157_whats_new_feed_catalog_and_rls.sql sudah live di Supabase.
+-- Prasyarat: Migrasi 157 & 158 sudah live di Supabase.
+-- Catatan: Penyaringan mode (guest/master/duress) adalah penyaring tampilan;
+-- batas keamanan kerasnya adalah anon ditolak dan tulis hanya admin/service_role.
 -- Aman dijalankan berulang kali di Supabase SQL Editor (BEGIN ... ROLLBACK).
 
 BEGIN;
@@ -255,6 +257,37 @@ BEGIN
   EXECUTE 'RESET ROLE';
   INSERT INTO _probe_results (bagian, skenario, hasil, detail)
   VALUES ('P1', 'authenticated non-admin ditolak INSERT', CASE WHEN v_passed THEN 'PASS' ELSE 'FAIL' END, v_detail);
+
+  -- 5b. authenticated tanpa header mode -> default 'guest' (hanya melihat audience=all)
+  v_cards_count := -1;
+  v_master_only_count := -1;
+  v_detail := '';
+  BEGIN
+    PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
+    PERFORM set_config('request.jwt.claim.sub', v_non_admin_uid::text, true);
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_non_admin_uid, 'role', 'authenticated')::text, true);
+    PERFORM set_config('request.headers', '', true);
+    EXECUTE 'SET LOCAL ROLE authenticated';
+
+    SELECT count(*) INTO v_cards_count
+    FROM public.whats_new_cards
+    WHERE release_id = v_release_id;
+
+    SELECT count(*) INTO v_master_only_count
+    FROM public.whats_new_cards
+    WHERE release_id = v_release_id AND audience = 'master_only';
+  EXCEPTION WHEN OTHERS THEN
+    v_detail := SQLERRM;
+  END;
+  EXECUTE 'RESET ROLE';
+
+  IF v_detail = '' AND v_cards_count = 1 AND v_master_only_count = 0 THEN
+    INSERT INTO _probe_results (bagian, skenario, hasil, detail)
+    VALUES ('P1', 'authenticated tanpa header mode default guest (hanya audience=all)', 'PASS', 'cards=1, master_only=0');
+  ELSE
+    INSERT INTO _probe_results (bagian, skenario, hasil, detail)
+    VALUES ('P1', 'authenticated tanpa header mode default guest (hanya audience=all)', 'FAIL', COALESCE(NULLIF(v_detail, ''), 'cards=' || v_cards_count || ', master_only=' || v_master_only_count));
+  END IF;
 
   -- 6. authenticated admin dapat tulis (jika profil admin tersedia)
   IF v_admin_uid IS NOT NULL THEN
