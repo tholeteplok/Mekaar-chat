@@ -1600,13 +1600,14 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
         .map((c) => c.contactUserId)
         .toSet();
 
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
     final hasSearch = _searchQuery.trim().isNotEmpty;
     final showWhatsNewRow =
-        !hasSearch &&
         authState.vaultSpace != VaultSpace.duress &&
-        feedState.hasVisibleFeed;
+        feedState.hasVisibleFeed &&
+        matchesWhatsNewSearchQuery(query: _searchQuery, isEnglish: isEn);
 
-    if (filtered.isEmpty) {
+    if (filtered.isEmpty && (!hasSearch || !showWhatsNewRow)) {
       final MikaIllustrationType emptyIllustration = hasSearch
           ? MikaIllustrationType.emptySearch
           : MikaIllustrationType.emptyChat;

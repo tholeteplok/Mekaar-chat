@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mekaar_chat/core/constants/icons.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/routes/app_routes.dart';
 import 'package:mekaar_chat/core/widgets/custom_app_bar.dart';
@@ -31,6 +32,56 @@ class _StubAuthNotifier extends AuthNotifier {
   void setSpace(AuthUnlockMode mode) {
     state = state.copyWith(unlockMode: mode);
   }
+}
+
+class _FakeInlineAdapter implements WhatsNewInlinePlaybackAdapter {
+  bool _initialized = false;
+  bool isPlaying = false;
+  double volume = 1.0;
+  bool looping = false;
+
+  @override
+  bool get isInitialized => _initialized;
+
+  @override
+  Duration get duration => const Duration(seconds: 12);
+
+  @override
+  Size get size => const Size(1440, 960);
+
+  @override
+  Future<void> initialize() async {
+    _initialized = true;
+  }
+
+  @override
+  Future<void> setVolume(double v) async {
+    volume = v;
+  }
+
+  @override
+  Future<void> setLooping(bool l) async {
+    looping = l;
+  }
+
+  @override
+  Future<void> play() async {
+    isPlaying = true;
+  }
+
+  @override
+  Future<void> pause() async {
+    isPlaying = false;
+  }
+
+  @override
+  Future<void> dispose() async {
+    isPlaying = false;
+  }
+
+  @override
+  Widget buildView(BuildContext context) =>
+      const ColoredBox(color: Colors.black);
 }
 
 void main() {
@@ -321,5 +372,162 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.byType(WhatsNewTimelineScreen), findsNothing);
+  });
+
+  group('Mini player gerbang visibilitas, lifecycle, koordinator tunggal & ikon Solar', () {
+    testWidgets('gulir keluar jeda, kunci/background jeda, ikon jeda Solar, kurangi-animasi tidak autoplay', (tester) async {
+      final adapters = <_FakeInlineAdapter>[];
+      final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+      final scrollController = ScrollController();
+
+      Future<void> pumpPlayer({
+        required bool playbackAllowed,
+        required bool disableAnimations,
+        Object? modeScopeKey,
+      }) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            locale: const Locale('id'),
+            supportedLocales: const [Locale('id'), Locale('en')],
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            home: MediaQuery(
+              data: MediaQueryData(
+                size: const Size(400, 800),
+                disableAnimations: disableAnimations,
+              ),
+              child: Scaffold(
+                body: ListView(
+                  controller: scrollController,
+                  children: [
+                    SizedBox(
+                      height: 240,
+                      child: WhatsNewInlineVideoPlayer(
+                        file: imageFile,
+                        playbackAllowed: playbackAllowed,
+                        modeScopeKey: modeScopeKey,
+                        coordinator: coordinator,
+                        adapterFactory: (_) {
+                          final a = _FakeInlineAdapter();
+                          adapters.add(a);
+                          return a;
+                        },
+                        onOpenFullscreen: () {},
+                      ),
+                    ),
+                    const SizedBox(height: 1200),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      }
+
+      // 1. Reduce motion -> tidak autoplay
+      await pumpPlayer(
+        playbackAllowed: true,
+        disableAnimations: true,
+        modeScopeKey: 'master',
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+      expect(adapters.last.isPlaying, isFalse);
+
+      // 2. Normal -> autoplay aktif & memakai ikon jeda Solar (MekaarIcons.pauseBold)
+      await pumpPlayer(
+        playbackAllowed: true,
+        disableAnimations: false,
+        modeScopeKey: 'master',
+      );
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+      expect(adapters.single.isPlaying, isTrue);
+      expect(adapters.single.volume, 0.0);
+      expect(adapters.single.looping, isTrue);
+      expect(find.byIcon(MekaarIcons.pauseBold), findsOneWidget);
+
+      // 3. Gulir keluar layar (>50% di luar viewport) -> otomatis jeda
+      scrollController.jumpTo(180);
+      await tester.pump();
+      await tester.pump();
+      expect(adapters.single.isPlaying, isFalse);
+
+      // Gulir kembali masuk -> lanjut berputar
+      scrollController.jumpTo(0);
+      await tester.pump();
+      await tester.pump();
+      expect(adapters.single.isPlaying, isTrue);
+
+      // 4. Aplikasi dilatarbelakangkan -> otomatis jeda
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      expect(adapters.single.isPlaying, isFalse);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      expect(adapters.single.isPlaying, isTrue);
+
+      // 5. Kunci aplikasi (playbackAllowed = false) -> otomatis jeda
+      await pumpPlayer(
+        playbackAllowed: false,
+        disableAnimations: false,
+        modeScopeKey: 'master',
+      );
+      await tester.pump();
+      expect(adapters.single.isPlaying, isFalse);
+
+      scrollController.dispose();
+    });
+
+    testWidgets('dua kartu video di viewport -> hanya satu pemutar aktif pada satu waktu', (tester) async {
+      final adapters = <_FakeInlineAdapter>[];
+      final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                SizedBox(
+                  height: 200,
+                  child: WhatsNewInlineVideoPlayer(
+                    file: imageFile,
+                    coordinator: coordinator,
+                    adapterFactory: (_) {
+                      final a = _FakeInlineAdapter();
+                      adapters.add(a);
+                      return a;
+                    },
+                    onOpenFullscreen: () {},
+                  ),
+                ),
+                SizedBox(
+                  height: 200,
+                  child: WhatsNewInlineVideoPlayer(
+                    file: imageFile,
+                    coordinator: coordinator,
+                    adapterFactory: (_) {
+                      final a = _FakeInlineAdapter();
+                      adapters.add(a);
+                      return a;
+                    },
+                    onOpenFullscreen: () {},
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+      expect(adapters.length, 2);
+      final activeCount = adapters.where((a) => a.isPlaying).length;
+      expect(activeCount, 1);
+    });
   });
 }

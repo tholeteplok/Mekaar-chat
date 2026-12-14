@@ -118,6 +118,17 @@ void main() {
       expect(merged[1], isA<WhatsNewContactEntry>());
       expect((merged[2] as ChatRoomEntry).room['id'], 'room-normal');
     });
+
+    test('pencarian daftar chat mencocokkan nama aktif + alias lintas bahasa', () {
+      expect(matchesWhatsNewSearchQuery(query: '', isEnglish: false), isTrue);
+      expect(matchesWhatsNewSearchQuery(query: 'apa yang baru', isEnglish: false), isTrue);
+      expect(matchesWhatsNewSearchQuery(query: 'baru', isEnglish: false), isTrue);
+      expect(matchesWhatsNewSearchQuery(query: "what's new", isEnglish: false), isTrue);
+      expect(matchesWhatsNewSearchQuery(query: 'whats new', isEnglish: false), isTrue);
+      expect(matchesWhatsNewSearchQuery(query: 'apa yang', isEnglish: true), isTrue);
+      expect(matchesWhatsNewSearchQuery(query: 'budi', isEnglish: false), isFalse);
+      expect(matchesWhatsNewSearchQuery(query: 'budi', isEnglish: true), isFalse);
+    });
   });
 
   group('Akumulasi riwayat lokal, badge & mode (Opsi 2)', () {

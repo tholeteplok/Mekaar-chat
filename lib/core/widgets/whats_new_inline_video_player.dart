@@ -10,19 +10,129 @@ import '../constants/icons.dart';
 import '../constants/typography.dart';
 import 'video/mekaar_video_player_controller.dart';
 
+/// Koordinator tunggal agar hanya satu [WhatsNewInlineVideoPlayer] yang aktif
+/// memutar video pada satu waktu.
+class WhatsNewInlineVideoCoordinator {
+  WhatsNewInlineVideoCoordinator._();
+  static final WhatsNewInlineVideoCoordinator instance =
+      WhatsNewInlineVideoCoordinator._();
+
+  factory WhatsNewInlineVideoCoordinator.isolated() =>
+      WhatsNewInlineVideoCoordinator._();
+
+  Object? _activeToken;
+  VoidCallback? _activePauseCallback;
+
+  Object? get activeToken => _activeToken;
+
+  void requestActive(Object token, VoidCallback onPreempted) {
+    if (_activeToken != null && !identical(_activeToken, token)) {
+      final prevPause = _activePauseCallback;
+      _activeToken = null;
+      _activePauseCallback = null;
+      prevPause?.call();
+    }
+    _activeToken = token;
+    _activePauseCallback = onPreempted;
+  }
+
+  void release(Object token) {
+    if (identical(_activeToken, token)) {
+      _activeToken = null;
+      _activePauseCallback = null;
+    }
+  }
+}
+
+/// Abstraksi adapter pemutaran inline agar widget test dapat memverifikasi
+/// `play()`/`pause()` secara deterministik tanpa plugin platform.
+abstract class WhatsNewInlinePlaybackAdapter {
+  bool get isInitialized;
+  Duration get duration;
+  Size get size;
+
+  Future<void> initialize();
+  Future<void> setVolume(double volume);
+  Future<void> setLooping(bool looping);
+  Future<void> play();
+  Future<void> pause();
+  Future<void> dispose();
+  Widget buildView(BuildContext context);
+}
+
+typedef WhatsNewInlineAdapterFactory =
+    WhatsNewInlinePlaybackAdapter Function(File file);
+
+class _VideoPlayerInlineAdapter implements WhatsNewInlinePlaybackAdapter {
+  final VideoPlayerController _controller;
+
+  _VideoPlayerInlineAdapter(File file)
+      : _controller = VideoPlayerController.file(file);
+
+  @override
+  bool get isInitialized => _controller.value.isInitialized;
+
+  @override
+  Duration get duration => _controller.value.duration;
+
+  @override
+  Size get size => _controller.value.size;
+
+  @override
+  Future<void> initialize() => _controller.initialize();
+
+  @override
+  Future<void> setVolume(double volume) => _controller.setVolume(volume);
+
+  @override
+  Future<void> setLooping(bool looping) => _controller.setLooping(looping);
+
+  @override
+  Future<void> play() => _controller.play();
+
+  @override
+  Future<void> pause() => _controller.pause();
+
+  @override
+  Future<void> dispose() => _controller.dispose();
+
+  @override
+  Widget buildView(BuildContext context) {
+    final s = size;
+    if (!isInitialized || s.width <= 0 || s.height <= 0) {
+      return const SizedBox.shrink();
+    }
+    return FittedBox(
+      fit: BoxFit.cover,
+      clipBehavior: Clip.hardEdge,
+      child: SizedBox(
+        width: s.width,
+        height: s.height,
+        child: VideoPlayer(_controller),
+      ),
+    );
+  }
+}
+
 /// Pemutar video mini inline bergaya WhatsApp untuk kartu Feed "Apa yang Baru".
 ///
 /// - Otomatis memutar video dalam keadaan bisu (`volume: 0`) dan berulang
-///   (`looping: true`) di dalam bingkai kartu 4:3, kecuali jika pengguna
-///   mengaktifkan kurangi animasi (`MediaQuery.disableAnimationsOf`).
-/// - Menyediakan lencana durasi di sudut kiri bawah, tombol jeda/putar mini di
-///   sudut kanan bawah, serta mengetuk area video membuka pemutar layar penuh.
+///   (`looping: true`) **hanya** saat kartu terlihat di viewport (>= 50%),
+///   aplikasi aktif (`resumed`), [playbackAllowed] bernilai `true`, dan
+///   `MediaQuery.disableAnimationsOf` bernilai `false`.
+/// - Menjamin hanya 1 pemutar mini aktif pada satu waktu melalui
+///   [WhatsNewInlineVideoCoordinator].
+/// - Menggunakan ikon jeda Solar kanonis ([MekaarIcons.pauseBold]).
 class WhatsNewInlineVideoPlayer extends StatefulWidget {
   final File file;
   final FutureOr<void> Function() onOpenFullscreen;
   final Key? tapKey;
   final bool autoPlay;
+  final bool playbackAllowed;
+  final Object? modeScopeKey;
   final String? semanticLabel;
+  final WhatsNewInlineAdapterFactory? adapterFactory;
+  final WhatsNewInlineVideoCoordinator? coordinator;
 
   const WhatsNewInlineVideoPlayer({
     super.key,
@@ -30,7 +140,11 @@ class WhatsNewInlineVideoPlayer extends StatefulWidget {
     required this.onOpenFullscreen,
     this.tapKey,
     this.autoPlay = true,
+    this.playbackAllowed = true,
+    this.modeScopeKey,
     this.semanticLabel,
+    this.adapterFactory,
+    this.coordinator,
   });
 
   @override
@@ -38,72 +152,179 @@ class WhatsNewInlineVideoPlayer extends StatefulWidget {
       _WhatsNewInlineVideoPlayerState();
 }
 
-class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer> {
-  VideoPlayerController? _controller;
+class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
+    with WidgetsBindingObserver {
+  WhatsNewInlinePlaybackAdapter? _adapter;
+  ScrollPosition? _scrollPosition;
   bool _isInitialized = false;
   bool _isPlaying = false;
+  bool _userPaused = false;
+  bool _isVisible = true;
+  bool _appResumed = true;
+  bool _reduceMotion = false;
   bool _hasStartedInit = false;
+  bool _visibilityCheckScheduled = false;
+
+  WhatsNewInlineVideoCoordinator get _coordinator =>
+      widget.coordinator ?? WhatsNewInlineVideoCoordinator.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null) {
+      _appResumed = lifecycle == AppLifecycleState.resumed;
+    }
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final nextReduceMotion = MediaQuery.disableAnimationsOf(context);
+    final reduceMotionChanged = _reduceMotion != nextReduceMotion;
+    _reduceMotion = nextReduceMotion;
+    final nextScroll = Scrollable.maybeOf(context)?.position;
+    if (!identical(_scrollPosition, nextScroll)) {
+      _scrollPosition?.removeListener(_onScrollChanged);
+      _scrollPosition = nextScroll;
+      _scrollPosition?.addListener(_onScrollChanged);
+    }
     if (!_hasStartedInit) {
       _hasStartedInit = true;
-      _initController();
+      _initAdapter();
+    } else if (reduceMotionChanged) {
+      unawaited(_syncPlayback());
     }
+    _scheduleVisibilityCheck();
   }
 
   @override
   void didUpdateWidget(covariant WhatsNewInlineVideoPlayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.file.path != widget.file.path) {
-      _disposeController();
-      _initController();
+      _disposeAdapter();
+      _userPaused = false;
+      _initAdapter();
+      return;
+    }
+    if (oldWidget.modeScopeKey != widget.modeScopeKey) {
+      _userPaused = false;
+      unawaited(_pauseInternal(releaseCoordinator: true));
+    }
+    if (!widget.playbackAllowed && _isPlaying) {
+      unawaited(_pauseInternal(releaseCoordinator: true));
+    } else {
+      _scheduleVisibilityCheck();
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final nextResumed = state == AppLifecycleState.resumed;
+    if (_appResumed != nextResumed) {
+      _appResumed = nextResumed;
+      unawaited(_syncPlayback());
     }
   }
 
   @override
   void dispose() {
-    _disposeController();
+    WidgetsBinding.instance.removeObserver(this);
+    _scrollPosition?.removeListener(_onScrollChanged);
+    _scrollPosition = null;
+    _coordinator.release(this);
+    _disposeAdapter();
     super.dispose();
   }
 
-  void _disposeController() {
-    final c = _controller;
-    _controller = null;
-    _isInitialized = false;
-    _isPlaying = false;
-    c?.dispose();
+  void _onScrollChanged() {
+    _evaluateVisibility();
+    _scheduleVisibilityCheck();
   }
 
-  Future<void> _initController() async {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+  void _scheduleVisibilityCheck() {
+    if (_visibilityCheckScheduled) return;
+    _visibilityCheckScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _visibilityCheckScheduled = false;
+      if (mounted) {
+        _evaluateVisibility();
+      }
+    });
+  }
+
+  void _evaluateVisibility() {
+    if (!mounted) return;
+    final renderObj = context.findRenderObject();
+    if (renderObj is! RenderBox || !renderObj.attached || !renderObj.hasSize) {
+      return;
+    }
+    final size = renderObj.size;
+    if (size.height <= 0 || size.width <= 0) return;
+
+    Rect viewportRect;
+    final scrollableBox = Scrollable.maybeOf(context)?.context.findRenderObject();
+    if (scrollableBox is RenderBox &&
+        scrollableBox.attached &&
+        scrollableBox.hasSize) {
+      final scrollOrigin = scrollableBox.localToGlobal(Offset.zero);
+      viewportRect = scrollOrigin & scrollableBox.size;
+    } else {
+      final mediaSize = MediaQuery.sizeOf(context);
+      viewportRect = Offset.zero & mediaSize;
+    }
+
+    final itemOrigin = renderObj.localToGlobal(Offset.zero);
+    final itemRect = itemOrigin & size;
+    final intersection = itemRect.intersect(viewportRect);
+    final visibleHeight =
+        intersection.height > 0 && intersection.width > 0
+            ? intersection.height
+            : 0.0;
+    final visibleFraction = (visibleHeight / size.height).clamp(0.0, 1.0);
+    final nextVisible = visibleFraction >= 0.5;
+
+    if (nextVisible != _isVisible) {
+      _isVisible = nextVisible;
+      unawaited(_syncPlayback());
+    }
+  }
+
+  void _disposeAdapter() {
+    final adapter = _adapter;
+    _adapter = null;
+    _isInitialized = false;
+    _isPlaying = false;
+    if (adapter != null) {
+      unawaited(adapter.dispose());
+    }
+  }
+
+  Future<void> _initAdapter() async {
     try {
       if (!await widget.file.exists()) return;
-      final controller = VideoPlayerController.file(widget.file);
-      await controller.initialize();
+      final adapter = widget.adapterFactory != null
+          ? widget.adapterFactory!(widget.file)
+          : _VideoPlayerInlineAdapter(widget.file);
+      await adapter.initialize();
       if (!mounted) {
-        await controller.dispose();
+        await adapter.dispose();
         return;
       }
-      await controller.setVolume(0.0);
-      await controller.setLooping(true);
-      var playing = false;
-      if (widget.autoPlay && !reduceMotion) {
-        await controller.play();
-        playing = true;
-      }
+      await adapter.setVolume(0.0);
+      await adapter.setLooping(true);
       if (!mounted) {
-        await controller.dispose();
+        await adapter.dispose();
         return;
       }
       setState(() {
-        _controller = controller;
+        _adapter = adapter;
         _isInitialized = true;
-        _isPlaying = playing;
       });
+      _evaluateVisibility();
+      await _syncPlayback();
     } catch (_) {
-      // Lingkungan headless/widget test atau codec tidak tersedia -> tampilkan fallback rapi
       if (mounted) {
         setState(() {
           _isInitialized = false;
@@ -113,33 +334,78 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer> {
     }
   }
 
+  bool get _shouldPlay =>
+      _isInitialized &&
+      widget.autoPlay &&
+      !_userPaused &&
+      !_reduceMotion &&
+      widget.playbackAllowed &&
+      _appResumed &&
+      _isVisible;
+
+  Future<void> _syncPlayback() async {
+    if (!mounted) return;
+    if (_shouldPlay) {
+      if (!_isPlaying) {
+        final adapter = _adapter;
+        if (adapter == null) return;
+        _coordinator.requestActive(this, _onPreemptedByOtherPlayer);
+        _isPlaying = true;
+        await adapter.play();
+        if (!mounted || !identical(_coordinator.activeToken, this)) {
+          await adapter.pause();
+          if (mounted) setState(() => _isPlaying = false);
+          return;
+        }
+        if (mounted) {
+          setState(() {});
+        }
+      }
+    } else if (_isPlaying) {
+      await _pauseInternal(releaseCoordinator: true);
+    }
+  }
+
+  void _onPreemptedByOtherPlayer() {
+    if (!mounted) return;
+    unawaited(_pauseInternal(releaseCoordinator: false));
+  }
+
+  Future<void> _pauseInternal({required bool releaseCoordinator}) async {
+    if (releaseCoordinator) {
+      _coordinator.release(this);
+    }
+    final adapter = _adapter;
+    final wasPlaying = _isPlaying;
+    _isPlaying = false;
+    if (adapter != null && _isInitialized) {
+      await adapter.pause();
+    }
+    if (mounted && wasPlaying) {
+      setState(() {});
+    }
+  }
+
   Future<void> _toggleInlinePlayPause() async {
-    final c = _controller;
-    if (c == null || !_isInitialized) return;
+    if (!_isInitialized || !widget.playbackAllowed) return;
     if (_isPlaying) {
-      await c.pause();
-      if (mounted) setState(() => _isPlaying = false);
+      _userPaused = true;
+      await _pauseInternal(releaseCoordinator: true);
     } else {
-      await c.play();
-      if (mounted) setState(() => _isPlaying = true);
+      _userPaused = false;
+      await _syncPlayback();
     }
   }
 
   Future<void> _handleOpenFullscreen() async {
-    final c = _controller;
     final wasPlaying = _isPlaying;
-    if (c != null && _isInitialized && wasPlaying) {
-      await c.pause();
-      if (mounted) setState(() => _isPlaying = false);
+    if (wasPlaying) {
+      await _pauseInternal(releaseCoordinator: true);
     }
     await widget.onOpenFullscreen();
-    if (mounted &&
-        c != null &&
-        _isInitialized &&
-        wasPlaying &&
-        !MediaQuery.disableAnimationsOf(context)) {
-      await c.play();
-      if (mounted) setState(() => _isPlaying = true);
+    if (mounted && wasPlaying) {
+      _evaluateVisibility();
+      await _syncPlayback();
     }
   }
 
@@ -147,16 +413,13 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer> {
   Widget build(BuildContext context) {
     final primary = MekaarColors.primaryOf(context);
     final isEn = Localizations.localeOf(context).languageCode == 'en';
-    final controller = _controller;
-    final duration = (_isInitialized && controller != null)
-        ? controller.value.duration
+    final adapter = _adapter;
+    final duration = (_isInitialized && adapter != null)
+        ? adapter.duration
         : Duration.zero;
     final badgeText = duration > Duration.zero
         ? formatVideoDuration(duration)
         : 'Video';
-    final videoSize = (_isInitialized && controller != null)
-        ? controller.value.size
-        : Size.zero;
 
     return Semantics(
       button: true,
@@ -165,19 +428,8 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer> {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          if (_isInitialized &&
-              controller != null &&
-              videoSize.width > 0 &&
-              videoSize.height > 0)
-            FittedBox(
-              fit: BoxFit.cover,
-              clipBehavior: Clip.hardEdge,
-              child: SizedBox(
-                width: videoSize.width,
-                height: videoSize.height,
-                child: VideoPlayer(controller),
-              ),
-            )
+          if (_isInitialized && adapter != null)
+            adapter.buildView(context)
           else
             ColoredBox(
               color: MekaarColors.surface2Of(context),
@@ -285,7 +537,7 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer> {
                     child: Padding(
                       padding: const EdgeInsets.all(6),
                       child: Icon(
-                        _isPlaying ? Icons.pause_rounded : MekaarIcons.playBold,
+                        _isPlaying ? MekaarIcons.pauseBold : MekaarIcons.playBold,
                         size: 18,
                         color: Colors.white,
                       ),

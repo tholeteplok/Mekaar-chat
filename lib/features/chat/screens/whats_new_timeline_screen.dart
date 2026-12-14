@@ -32,8 +32,15 @@ import '../providers/whats_new_feed_provider.dart';
 ///   saat beralih ke `Guest`.
 class WhatsNewTimelineScreen extends ConsumerStatefulWidget {
   final MekaarVideoAdapterFactory? videoAdapterFactory;
+  final WhatsNewInlineAdapterFactory? inlineVideoAdapterFactory;
+  final WhatsNewInlineVideoCoordinator? inlineVideoCoordinator;
 
-  const WhatsNewTimelineScreen({super.key, this.videoAdapterFactory});
+  const WhatsNewTimelineScreen({
+    super.key,
+    this.videoAdapterFactory,
+    this.inlineVideoAdapterFactory,
+    this.inlineVideoCoordinator,
+  });
 
   @override
   ConsumerState<WhatsNewTimelineScreen> createState() =>
@@ -294,9 +301,16 @@ class _WhatsNewTimelineScreenState
                 Icon(MekaarIcons.play, size: 40, color: primary),
           );
         case WhatsNewMediaType.video:
+          final authState = ref.read(authProvider);
           mediaContent = WhatsNewInlineVideoPlayer(
             file: File(path),
             tapKey: Key('whats_new_timeline_video_${card.id}'),
+            playbackAllowed:
+                !authState.isPinLocked &&
+                authState.vaultSpace != VaultSpace.duress,
+            modeScopeKey: authState.vaultSpace,
+            adapterFactory: widget.inlineVideoAdapterFactory,
+            coordinator: widget.inlineVideoCoordinator,
             onOpenFullscreen: () => _openInternalVideo(card, isEn: isEn),
           );
       }

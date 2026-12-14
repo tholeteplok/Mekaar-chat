@@ -79,3 +79,20 @@ List<ChatListEntry> mergeChatRoomsWithWhatsNew({
 
   return [...pinnedEntries, ...unpinnedEntries];
 }
+
+/// Menentukan apakah baris kontak resmi "Apa yang Baru" / "What's New"
+/// cocok dengan [query] pencarian daftar chat.
+///
+/// Mencocokkan nama aktif sesuai bahasa maupun alias lintas bahasa
+/// (`"apa yang baru"`, `"what's new"`, `"whats new"`).
+bool matchesWhatsNewSearchQuery({
+  required String query,
+  required bool isEnglish,
+}) {
+  final normalized = query.trim().toLowerCase();
+  if (normalized.isEmpty) return true;
+  final activeName = isEnglish ? "what's new" : 'apa yang baru';
+  if (activeName.contains(normalized)) return true;
+  const aliases = <String>['apa yang baru', "what's new", 'whats new'];
+  return aliases.any((alias) => alias.contains(normalized));
+}

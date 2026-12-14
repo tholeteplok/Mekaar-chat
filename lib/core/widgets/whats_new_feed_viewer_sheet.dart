@@ -370,9 +370,14 @@ class _WhatsNewFeedViewerSheetState
                 Icon(MekaarIcons.play, size: 40, color: primary),
           );
         case WhatsNewMediaType.video:
+          final authState = ref.read(authProvider);
           content = WhatsNewInlineVideoPlayer(
             file: File(path),
             tapKey: Key('whats_new_video_play_${card.id}'),
+            playbackAllowed:
+                !authState.isPinLocked &&
+                authState.vaultSpace != VaultSpace.duress,
+            modeScopeKey: authState.vaultSpace,
             onOpenFullscreen: () => _openInternalVideo(card),
           );
       }
