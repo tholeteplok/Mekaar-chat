@@ -1,0 +1,163 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../data/models/whats_new_feed_model.dart';
+import '../../../data/services/database_key_service.dart';
+import '../../../data/services/whats_new_feed_service.dart';
+import '../../auth/providers/auth_provider.dart';
+
+final whatsNewFeedServiceProvider = Provider<WhatsNewFeedService>((ref) {
+  return WhatsNewFeedService();
+});
+
+final whatsNewFeedProvider =
+    StateNotifierProvider<WhatsNewFeedNotifier, WhatsNewFeedState>((ref) {
+  final service = ref.watch(whatsNewFeedServiceProvider);
+  final authState = ref.watch(authProvider);
+  return WhatsNewFeedNotifier(
+    service: service,
+    initialSpace: authState.vaultSpace,
+    initialLocked: authState.isPinLocked,
+  );
+});
+
+class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
+  final WhatsNewFeedService _service;
+  VaultSpace _space;
+  bool _isLocked;
+  int _generation = 0;
+
+  WhatsNewFeedNotifier({
+    required WhatsNewFeedService service,
+    required VaultSpace initialSpace,
+    required bool initialLocked,
+  }) : _service = service,
+       _space = initialSpace,
+       _isLocked = initialLocked,
+       super(WhatsNewFeedState.empty) {
+    if (!_isLocked && _space != VaultSpace.duress) {
+      refresh();
+    }
+  }
+
+  VaultSpace get currentSpace => _space;
+  bool get isLocked => _isLocked;
+
+  /// Dipanggil saat kunci aplikasi atau perpindahan mode (`master`/`guest`/`duress`) terjadi.
+  /// - Saat terkunci atau `duress`: membatalkan unduhan aktif (`_generation++`) dan mengosongkan state.
+  /// - Saat beralih ke `guest`: langsung menyaring kartu `master_only` dari state aktif
+  ///   serta mematikan `shouldAutoOpenOnce` tanpa mengonsumsi penanda Master.
+  void handleLifecycleOrModeChange({
+    required VaultSpace space,
+    required bool isLocked,
+  }) {
+    final prevSpace = _space;
+    final prevLocked = _isLocked;
+    _space = space;
+    _isLocked = isLocked;
+
+    if (isLocked || space == VaultSpace.duress) {
+      _generation++;
+      if (state != WhatsNewFeedState.empty) {
+        state = WhatsNewFeedState.empty;
+      }
+      return;
+    }
+
+    if (space == VaultSpace.guest && state.release != null) {
+      _generation++;
+      final guestCards = state.verifiedCards
+          .where((c) => c.audience == WhatsNewAudience.all)
+          .toList();
+      final filteredRelease = state.release!.copyWith(
+        cards: state.release!.cards
+            .where((c) => c.audience == WhatsNewAudience.all)
+            .toList(),
+      );
+      state = state.copyWith(
+        release: filteredRelease,
+        verifiedCards: guestCards,
+        shouldAutoOpenOnce: false,
+        isLoading: false,
+      );
+      return;
+    }
+
+    if (prevLocked != isLocked || prevSpace != space) {
+      refresh();
+    }
+  }
+
+  Future<void> refresh() async {
+    if (_isLocked || _space == VaultSpace.duress) {
+      _generation++;
+      state = WhatsNewFeedState.empty;
+      return;
+    }
+
+    final myGen = ++_generation;
+    final targetSpace = _space;
+    state = state.copyWith(isLoading: true);
+
+    final catalogResult = await _service.fetchCatalog(space: targetSpace);
+    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+      return;
+    }
+
+    final release = catalogResult.release;
+    if (release == null) {
+      state = WhatsNewFeedState.empty;
+      return;
+    }
+
+    final verifiedCards = await _service.resolveVerifiedCards(
+      release,
+      space: targetSpace,
+      isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
+    );
+    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+      return;
+    }
+
+    final unread = await _service.hasUnreadForRelease(
+      releaseVersion: release.version,
+      space: targetSpace,
+    );
+    if (!mounted || myGen != _generation) return;
+
+    state = WhatsNewFeedState(
+      release: release,
+      verifiedCards: verifiedCards,
+      hasUnreadBadge: unread,
+      isLoading: false,
+      isOfflineFallback: catalogResult.isOfflineFallback,
+      shouldAutoOpenOnce:
+          targetSpace == VaultSpace.master && unread && verifiedCards.isNotEmpty,
+    );
+  }
+
+  Future<void> markOpened() async {
+    final release = state.release;
+    if (release == null) return;
+    await _service.markReleaseOpened(version: release.version, space: _space);
+    if (!mounted) return;
+    if (_space == VaultSpace.master) {
+      state = state.copyWith(
+        hasUnreadBadge: false,
+        shouldAutoOpenOnce: false,
+      );
+    }
+  }
+
+  Future<bool> consumeAutoShowIfEligible() async {
+    final release = state.release;
+    if (release == null || state.verifiedCards.isEmpty) return false;
+    final allowed = await _service.consumeAutoShowIfEligible(
+      releaseVersion: release.version,
+      space: _space,
+    );
+    if (allowed && mounted) {
+      state = state.copyWith(shouldAutoOpenOnce: false);
+    }
+    return allowed;
+  }
+}
