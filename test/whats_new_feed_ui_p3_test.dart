@@ -144,8 +144,8 @@ void main() {
             'media_url': 'https://media.rhytmu.space/1.webp',
             'sha256': crypto.sha256.convert(imgBytes).toString(),
             'bytes': imgBytes.length,
-            'caption_id': 'Kartu Gambar Umum',
-            'caption_en': 'Public Image Card',
+            'caption_id': 'Kartu Gambar Umum\nIsi penjelasan kartu pertama',
+            'caption_en': 'Public Image Card\nFirst card details',
           },
           {
             'id': 'c-lottie',
@@ -296,6 +296,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
 
         expect(find.text('Kartu Gambar Umum'), findsOneWidget);
+        expect(find.text('Isi penjelasan kartu pertama'), findsOneWidget);
         expect(find.text('Kartu Lottie Master'), findsNothing);
 
         // Tutup viewer, ganti mode ke Duress -> baris & feed hilang total
@@ -372,6 +373,7 @@ void main() {
         await tester.pump();
 
         expect(find.text('Kartu Gambar Umum'), findsOneWidget);
+        expect(find.text('Isi penjelasan kartu pertama'), findsOneWidget);
         expect(
           tester.getSize(find.byKey(const Key('whats_new_next_button'))).height,
           greaterThanOrEqualTo(48),

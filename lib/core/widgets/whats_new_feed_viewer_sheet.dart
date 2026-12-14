@@ -240,12 +240,7 @@ class _WhatsNewFeedViewerSheetState
                     children: [
                       _buildMediaStage(context, card, primary),
                       const SizedBox(height: 14),
-                      Text(
-                        card.captionId,
-                        style: MekaarTypography.bodyMD.copyWith(
-                          color: MekaarColors.textPrimaryOf(context),
-                        ),
-                      ),
+                      ..._buildCaptionWidgets(context, card.captionId),
                     ],
                   ),
                 );
@@ -415,15 +410,54 @@ class _WhatsNewFeedViewerSheetState
       }
     }
 
-    return Container(
-      height: 220,
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(MekaarRadius.lg),
-        border: Border.all(color: border),
+    return ConstrainedBox(
+      constraints: const BoxConstraints(maxHeight: 240),
+      child: AspectRatio(
+        aspectRatio: 4 / 3,
+        child: Container(
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(MekaarRadius.lg),
+            border: Border.all(color: border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Center(child: content),
+        ),
       ),
-      clipBehavior: Clip.antiAlias,
-      child: Center(child: content),
     );
+  }
+
+  List<Widget> _buildCaptionWidgets(BuildContext context, String rawCaption) {
+    final trimmed = rawCaption.trim();
+    final newlineIdx = trimmed.indexOf('\n');
+    if (newlineIdx <= 0) {
+      return [
+        Text(
+          trimmed,
+          style: MekaarTypography.bodyMD.copyWith(
+            color: MekaarColors.textPrimaryOf(context),
+          ),
+        ),
+      ];
+    }
+    final headline = trimmed.substring(0, newlineIdx).trim();
+    final body = trimmed.substring(newlineIdx + 1).trim();
+    return [
+      Text(
+        headline,
+        style: MekaarTypography.headingSM.copyWith(
+          color: MekaarColors.textPrimaryOf(context),
+        ),
+      ),
+      if (body.isNotEmpty) ...[
+        const SizedBox(height: 6),
+        Text(
+          body,
+          style: MekaarTypography.bodyMD.copyWith(
+            color: MekaarColors.textSecondaryOf(context),
+          ),
+        ),
+      ],
+    ];
   }
 }
