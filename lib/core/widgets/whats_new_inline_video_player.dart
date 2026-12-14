@@ -423,8 +423,10 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
 
     return Semantics(
       button: true,
+      excludeSemantics: true,
       label: widget.semanticLabel ??
           (isEn ? 'Play video in fullscreen' : 'Putar video layar penuh'),
+      onTap: _handleOpenFullscreen,
       child: Stack(
         fit: StackFit.expand,
         children: [

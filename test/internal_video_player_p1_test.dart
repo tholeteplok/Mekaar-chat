@@ -228,7 +228,11 @@ void main() {
         r'if \(isVideo\) \{([\s\S]*?)\} else \{',
       ).firstMatch(groupDetails);
       expect(mediaGridMatch, isNotNull);
-      expect(mediaGridMatch!.group(1), contains('MekaarVideoPlayerScreen.open'));
+      expect(
+        mediaGridMatch!.group(1),
+        contains('_openGroupVideoWithLifecycle'),
+      );
+      expect(groupDetails, contains('MekaarVideoPlayerScreen.open'));
       expect(mediaGridMatch.group(1), isNot(contains('openFileWithChooser')));
 
       final fileBubble = File('lib/core/widgets/bubbles/file_bubble_card.dart').readAsStringSync();

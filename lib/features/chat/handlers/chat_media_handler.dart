@@ -20,6 +20,7 @@ import '../../../data/models/location_payload.dart';
 import '../../../data/services/location_service.dart';
 import '../../../data/services/media_compressor.dart';
 import '../../../data/services/media_upload_service.dart';
+import '../../../data/services/supabase_service.dart';
 import '../../settings/providers/chat_theme_provider.dart';
 import '../providers/chat_provider.dart';
 import '../widgets/document_send_preview_sheet.dart';
@@ -320,7 +321,9 @@ class ChatMediaHandler {
   }) async {
     final tempId = 'temp_media_${DateTime.now().microsecondsSinceEpoch}';
     final cancelToken = MediaUploadCancelToken();
-    final currentUserId = Supabase.instance.client.auth.currentUser?.id ?? '';
+    final currentUserId = SupabaseService.isInitialized
+        ? (Supabase.instance.client.auth.currentUser?.id ?? '')
+        : '';
     final nowUtc = DateTime.now().toUtc();
     final isDeferredVideoCompression =
         type == MessageType.video && !preSanitized;
