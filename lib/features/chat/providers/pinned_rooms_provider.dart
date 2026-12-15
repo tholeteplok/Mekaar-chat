@@ -146,6 +146,5 @@ final pinnedRoomsProvider =
       final userId = ref.watch(
         authProvider.select((s) => s.user?.id ?? 'anonymous'),
       );
-      final isGuest = ref.watch(authProvider.select((s) => s.isGuestActive));
-      return PinnedRoomsNotifier(userId: userId, isGuest: isGuest);
+      return PinnedRoomsNotifier(userId: userId, isGuest: false);
     });

@@ -548,25 +548,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           onPressed: () async {
             Navigator.pop(context);
             final count = selectedRooms.length;
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              for (final room in selectedRooms) {
-                final rId = _roomIdOf(room);
-                final isGroup = _isGroupRoom(room);
-                final otherUserId =
-                    (room['otherUserId'] ?? room['other_user_id']) as String?;
-                await VaultIsolationHelper.silentVaultTarget(
-                  ref,
-                  roomId: rId,
-                  contactUserId: isGroup ? null : otherUserId,
-                );
-              }
-              if (!mounted) return;
-              _exitSelectionMode();
-              MekaarSnackbar.success(context, '$count obrolan dihapus.');
-              return;
-            }
-
             final actions = ref.read(chatActionsProvider);
             SharedPreferences? prefs;
             try {
@@ -944,23 +925,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           onPressed: () async {
             Navigator.pop(context);
             final roomId = _roomIdOf(room);
-            final isGroup = _isGroupRoom(room);
-            final otherUserId =
-                (room['otherUserId'] ?? room['other_user_id']) as String?;
-
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              // Silent Vaulting di mode tamu: sembunyikan obrolan ke vault master tanpa menghapus data asli
-              await VaultIsolationHelper.silentVaultTarget(
-                ref,
-                roomId: roomId,
-                contactUserId: isGroup ? null : otherUserId,
-              );
-              if (mounted) {
-                MekaarSnackbar.success(context, 'Obrolan berhasil dihapus.');
-              }
-              return;
-            }
 
             unawaited(ref.read(pinnedRoomsProvider.notifier).unpin(roomId));
             await ref.read(chatActionsProvider).deleteChat(roomId);

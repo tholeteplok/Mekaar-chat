@@ -416,21 +416,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
           onPressed: () async {
             Navigator.pop(context);
             final count = selectedContacts.length;
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              for (final contact in selectedContacts) {
-                await VaultIsolationHelper.silentVaultTarget(
-                  ref,
-                  roomId: contact.roomId,
-                  contactUserId: contact.contactUserId,
-                );
-              }
-              if (!mounted) return;
-              _exitSelectionMode();
-              MekaarSnackbar.success(context, '$count kontak berhasil dihapus.');
-              return;
-            }
-
             final notifier = ref.read(userContactsProvider.notifier);
             for (final contact in selectedContacts) {
               await notifier.deleteContact(contact.contactUserId);
@@ -1543,29 +1528,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
           ),
           onPressed: () async {
             Navigator.pop(context);
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              // Silent Vaulting di mode tamu: sembunyikan ke vault master tanpa menghapus data asli
-              await ref
-                  .read(hiddenContactUserIdsProvider.notifier)
-                  .toggleHide(contact.contactUserId);
-              await ref
-                  .read(userContactsProvider.notifier)
-                  .updateVaultStatus(contact.contactUserId, true, vaultSlot: 1);
-              if (contact.roomId != null && contact.roomId!.isNotEmpty) {
-                await ref
-                    .read(hiddenRoomIdsProvider.notifier)
-                    .toggleHide(contact.roomId!);
-              }
-              if (context.mounted) {
-                MekaarSnackbar.success(
-                  context,
-                  'Kontak dan obrolan berhasil dihapus.',
-                );
-              }
-              return;
-            }
-
             await ref
                 .read(userContactsProvider.notifier)
                 .deleteContact(contact.contactUserId);

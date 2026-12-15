@@ -33,7 +33,6 @@ import '../../../data/models/message_model.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/file_export_service.dart';
-import '../../../data/services/local_message_database.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
@@ -119,8 +118,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     if (!mounted ||
         encVer < 1 ||
         ownerId == null ||
-        ownerId.isEmpty ||
-        LocalMessageDatabase.instance.isDecoy) {
+        ownerId.isEmpty) {
       return;
     }
 
