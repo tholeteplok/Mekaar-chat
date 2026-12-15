@@ -27,14 +27,6 @@ class PrivateVaultDialogs {
     required String contactName,
     String? roomId,
   }) async {
-    final authState = ref.read(authProvider);
-    if (authState.isDecoyActive) {
-      if (context.mounted) {
-        MekaarSnackbar.info(context, 'Tindakan ini tidak tersedia.');
-      }
-      return null;
-    }
-
     if (!context.mounted) return null;
 
     final isHiddenNow =
@@ -136,14 +128,6 @@ class PrivateVaultDialogs {
         contactName: chatName,
         roomId: roomId,
       );
-      return;
-    }
-
-    final authState = ref.read(authProvider);
-    if (authState.isDecoyActive) {
-      if (context.mounted) {
-        MekaarSnackbar.info(context, 'Tindakan ini tidak tersedia.');
-      }
       return;
     }
 

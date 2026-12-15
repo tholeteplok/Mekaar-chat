@@ -531,16 +531,15 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                         ? null
                         : () => _openCreateGroupFromSelection(selectedContacts),
                   ),
-                  if (!authState.isDecoyActive)
-                    MekaarSelectionAction(
-                      key: const ValueKey('contact_bulk_vault_btn'),
-                      icon: SolarIconsOutline.shieldKeyhole,
-                      label: 'Sembunyikan ke Vault',
-                      tooltip: 'Sembunyikan ke Private Vault',
-                      onPressed: selectedContacts.isEmpty
-                          ? null
-                          : () => _confirmBulkVaultContacts(selectedContacts),
-                    ),
+                  MekaarSelectionAction(
+                    key: const ValueKey('contact_bulk_vault_btn'),
+                    icon: SolarIconsOutline.shieldKeyhole,
+                    label: 'Sembunyikan ke Vault',
+                    tooltip: 'Sembunyikan ke Private Vault',
+                    onPressed: selectedContacts.isEmpty
+                        ? null
+                        : () => _confirmBulkVaultContacts(selectedContacts),
+                  ),
                 ],
               )
             else
@@ -1495,29 +1494,28 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                   _openGroupDetails(group);
                 },
               ),
-              if (!ref.read(authProvider).isDecoyActive)
-                ListTile(
-                  leading: Icon(
-                    isHidden
-                        ? SolarIconsOutline.eye
-                        : SolarIconsOutline.shieldKeyhole,
-                    color: MekaarColors.guardianTeal,
-                  ),
-                  title: Text(
-                    isHidden
-                        ? 'Keluarkan dari Private Vault'
-                        : 'Sembunyikan ke Private Vault',
-                  ),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    PrivateVaultDialogs.toggleRoomHiddenWithAuth(
-                      context,
-                      ref,
-                      roomId: roomId,
-                      chatName: name,
-                    );
-                  },
+              ListTile(
+                leading: Icon(
+                  isHidden
+                      ? SolarIconsOutline.eye
+                      : SolarIconsOutline.shieldKeyhole,
+                  color: MekaarColors.guardianTeal,
                 ),
+                title: Text(
+                  isHidden
+                      ? 'Keluarkan dari Private Vault'
+                      : 'Sembunyikan ke Private Vault',
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  PrivateVaultDialogs.toggleRoomHiddenWithAuth(
+                    context,
+                    ref,
+                    roomId: roomId,
+                    chatName: name,
+                  );
+                },
+              ),
               const SizedBox(height: 8),
             ],
           ),
@@ -2153,30 +2151,29 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                   _enterSelectionMode(contact.contactUserId);
                 },
               ),
-              if (!ref.read(authProvider).isDecoyActive)
-                ListTile(
-                  leading: Icon(
-                    isHidden
-                        ? SolarIconsOutline.eye
-                        : SolarIconsOutline.shieldKeyhole,
-                    color: MekaarColors.guardianTeal,
-                  ),
-                  title: Text(
-                    isHidden
-                        ? 'Keluarkan dari Private Vault'
-                        : 'Sembunyikan ke Private Vault',
-                  ),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    PrivateVaultDialogs.toggleContactHiddenWithAuth(
-                      context,
-                      ref,
-                      contactUserId: contact.contactUserId,
-                      contactName: name,
-                      roomId: contact.roomId,
-                    );
-                  },
+              ListTile(
+                leading: Icon(
+                  isHidden
+                      ? SolarIconsOutline.eye
+                      : SolarIconsOutline.shieldKeyhole,
+                  color: MekaarColors.guardianTeal,
                 ),
+                title: Text(
+                  isHidden
+                      ? 'Keluarkan dari Private Vault'
+                      : 'Sembunyikan ke Private Vault',
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  PrivateVaultDialogs.toggleContactHiddenWithAuth(
+                    context,
+                    ref,
+                    contactUserId: contact.contactUserId,
+                    contactName: name,
+                    roomId: contact.roomId,
+                  );
+                },
+              ),
               ListTile(
                 leading: const Icon(
                   SolarIconsOutline.userCross,

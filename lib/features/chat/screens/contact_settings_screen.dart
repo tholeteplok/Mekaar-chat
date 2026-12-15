@@ -401,7 +401,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     BuildContext context,
     WidgetRef ref,
   ) {
-    final isDecoy = ref.watch(authProvider).isDecoyActive;
     final contacts = ref.watch(userContactsProvider).valueOrNull ?? const [];
     final isContact = contacts.any((c) => c.contactUserId == widget.otherUserId);
 
@@ -426,9 +425,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
         label: 'Video',
         onTap: () => _initiateCall('video'),
       ),
-      if (!isContact || !isDecoy)
-        if (isContact)
-          MekaarDetailActionItem(
+      if (isContact)
+        MekaarDetailActionItem(
             icon: isHidden ? SolarIconsOutline.eye : SolarIconsOutline.eyeClosed,
             label: isHidden ? 'Tampilkan' : 'Sembunyikan',
             isActive: isHidden,
