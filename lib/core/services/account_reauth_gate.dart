@@ -9,12 +9,14 @@ class AccountReauthResult {
   final bool verified;
   final bool cancelled;
   final String? password;
+  final String? googleIdToken;
   final String? errorMessage;
 
   const AccountReauthResult({
     required this.verified,
     this.cancelled = false,
     this.password,
+    this.googleIdToken,
     this.errorMessage,
   });
 }
@@ -69,7 +71,7 @@ class AccountReauthGate {
             errorMessage: 'Verifikasi akun Google dibatalkan.',
           );
         }
-        return const AccountReauthResult(verified: true);
+        return AccountReauthResult(verified: true, googleIdToken: token);
       } catch (e) {
         return AccountReauthResult(
           verified: false,

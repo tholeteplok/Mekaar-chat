@@ -37,7 +37,11 @@ class TwoFaNotifier extends StateNotifier<bool> {
     if (!verified) {
       throw Exception('Password salah. Verifikasi gagal.');
     }
+    await disableAfterReauth();
+  }
 
+  /// Matikan 2FA setelah gerbang reautentikasi akun (kata sandi / Google) lolos.
+  Future<void> disableAfterReauth() async {
     final updated = await _repo.disableTwoFa();
     state = updated.twoFaEnabled;
     final current = _ref.read(authProvider).profile;

@@ -9,6 +9,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/account_reauth_gate.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
@@ -290,65 +291,35 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     }
 
     final authNotifier = ref.read(authProvider.notifier);
-    if (authNotifier.isGoogleOnlyAccount) {
-      final confirmGoogle = await MekaarDialog.showConfirmation<bool>(
-        context: context,
-        title: MekaarCopy.deleteAccountGoogleTitle,
-        message: MekaarCopy.deleteAccountGoogleMessage,
-        isDestructive: true,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: MekaarColors.sosDeep,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text(MekaarCopy.deleteAccountGoogleAction),
-          ),
-        ],
-      );
+    final reauth = await AccountReauthGate.verify(
+      context,
+      ref,
+      title: authNotifier.isGoogleOnlyAccount
+          ? MekaarCopy.deleteAccountGoogleTitle
+          : MekaarCopy.deleteAccountPasswordTitle,
+      passwordMessage: MekaarCopy.deleteAccountPasswordMessage,
+      googleMessage: MekaarCopy.deleteAccountGoogleMessage,
+      confirmLabel: authNotifier.isGoogleOnlyAccount
+          ? MekaarCopy.deleteAccountGoogleAction
+          : MekaarCopy.deleteAccountPasswordAction,
+    );
 
-      if (confirmGoogle != true || !mounted) return;
-
-      try {
-        final googleIdToken = await authNotifier.reauthenticateWithGoogle();
-        if (googleIdToken == null || googleIdToken.isEmpty || !mounted) {
-          return;
-        }
-        final nav = Navigator.of(context);
-        await authNotifier.deleteAccountWithVerification(
-          googleIdToken: googleIdToken,
-        );
-        nav.pushNamedAndRemoveUntil(AppRoutes.login, (route) => false);
-      } catch (e) {
-        if (mounted) {
-          MekaarSnackbar.error(
-            context,
-            'Gagal menghapus akun: ${ErrorResolver.resolve(e)}',
-          );
-        }
+    if (!reauth.verified || !mounted) {
+      if (!reauth.cancelled && mounted && reauth.errorMessage != null) {
+        MekaarSnackbar.error(context, reauth.errorMessage!);
       }
       return;
     }
 
-    final password = await MekaarDialog.showPasswordPrompt(
-      context: context,
-      title: MekaarCopy.deleteAccountPasswordTitle,
-      message: MekaarCopy.deleteAccountPasswordMessage,
-      hintText: MekaarCopy.deleteAccountPasswordHint,
-      confirmLabel: MekaarCopy.deleteAccountPasswordAction,
-      isDestructive: true,
-    );
-
-    if (password == null || password.isEmpty || !mounted) return;
-
     try {
       final nav = Navigator.of(context);
-      await authNotifier.deleteAccount(password: password);
+      if (reauth.googleIdToken != null && reauth.googleIdToken!.isNotEmpty) {
+        await authNotifier.deleteAccountWithVerification(
+          googleIdToken: reauth.googleIdToken,
+        );
+      } else if (reauth.password != null && reauth.password!.isNotEmpty) {
+        await authNotifier.deleteAccount(password: reauth.password!);
+      }
       nav.pushNamedAndRemoveUntil(AppRoutes.login, (route) => false);
     } catch (e) {
       if (mounted) {

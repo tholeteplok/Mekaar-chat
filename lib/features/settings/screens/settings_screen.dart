@@ -1473,24 +1473,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _handleTwoFactor(BuildContext context, WidgetRef ref) async {
     final enabled = ref.read(twoFaProvider);
     if (enabled) {
-      final password = await showDialog<String>(
-        context: context,
-        builder: (_) => const _DisableTwoFactorDialog(),
+      final reauth = await AccountReauthGate.verify(
+        context,
+        ref,
+        title: 'Matikan Verifikasi 2 Langkah?',
+        passwordMessage:
+            'Masukkan kata sandi akun untuk menonaktifkan Verifikasi 2 Langkah.',
+        googleMessage:
+            'Verifikasi ulang akun Google Anda untuk menonaktifkan Verifikasi 2 Langkah.',
+        confirmLabel: 'Matikan 2FA',
       );
+      if (!reauth.verified) {
+        if (!reauth.cancelled && context.mounted && reauth.errorMessage != null) {
+          MekaarSnackbar.error(context, reauth.errorMessage!);
+        }
+        return;
+      }
 
-      if (password != null && password.isNotEmpty && context.mounted) {
-        try {
-          await ref.read(twoFaProvider.notifier).disable(password);
-          if (context.mounted) {
-            MekaarSnackbar.success(context, 'Verifikasi 2 Langkah dimatikan.');
-          }
-        } catch (e) {
-          if (context.mounted) {
-            MekaarSnackbar.error(
-              context,
-              'Gagal: ${e.toString().replaceAll('Exception: ', '')}',
-            );
-          }
+      try {
+        await ref.read(twoFaProvider.notifier).disableAfterReauth();
+        if (context.mounted) {
+          MekaarSnackbar.success(context, 'Verifikasi 2 Langkah dimatikan.');
+        }
+      } catch (e) {
+        if (context.mounted) {
+          MekaarSnackbar.error(
+            context,
+            'Gagal: ${e.toString().replaceAll('Exception: ', '')}',
+          );
         }
       }
     } else {
@@ -1719,65 +1729,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         );
       },
-    );
-  }
-}
-
-class _DisableTwoFactorDialog extends StatefulWidget {
-  const _DisableTwoFactorDialog();
-
-  @override
-  State<_DisableTwoFactorDialog> createState() =>
-      _DisableTwoFactorDialogState();
-}
-
-class _DisableTwoFactorDialogState extends State<_DisableTwoFactorDialog> {
-  final TextEditingController _passwordController = TextEditingController();
-
-  @override
-  void dispose() {
-    _passwordController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: MekaarColors.surface2Of(context),
-      title: Text(
-        MekaarCopy.twoStepDisableDialogTitle,
-        style: MekaarTypography.headingSM,
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Masukkan password Anda untuk mengonfirmasi penonaktifan 2FA.',
-            style: MekaarTypography.bodySM,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _passwordController,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'Password',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, null),
-          child: const Text('Batal'),
-        ),
-        ElevatedButton(
-          onPressed: () =>
-              Navigator.pop(context, _passwordController.text.trim()),
-          child: const Text('Konfirmasi'),
-        ),
-      ],
     );
   }
 }
