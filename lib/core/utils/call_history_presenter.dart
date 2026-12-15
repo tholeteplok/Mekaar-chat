@@ -255,4 +255,54 @@ class CallHistoryPresenter {
         );
     }
   }
+
+  /// Ikon arah panggilan Solar kanonik untuk preview daftar obrolan.
+  static IconData directionIconFor(CallHistoryDirection direction) {
+    switch (direction) {
+      case CallHistoryDirection.incoming:
+        return MekaarIcons.callIncoming;
+      case CallHistoryDirection.outgoing:
+        return MekaarIcons.callOutgoing;
+      case CallHistoryDirection.missed:
+        return MekaarIcons.callMissed;
+      case CallHistoryDirection.declined:
+        return MekaarIcons.callDeclined;
+    }
+  }
+
+  /// Format teks ringkas riwayat panggilan untuk preview daftar obrolan (Chat List).
+  static String formatChatListPreview(
+    CallModel call, {
+    required bool isOutgoing,
+  }) {
+    final p = resolve(call, isOutgoing: isOutgoing);
+    if (p.isConnected) {
+      return call.durationSeconds > 0
+          ? '${p.typeLabel} • ${call.formattedDuration}'
+          : p.typeLabel;
+    }
+    switch (p.direction) {
+      case CallHistoryDirection.missed:
+        return call.isVideo
+            ? 'Panggilan video tak terjawab'
+            : 'Panggilan suara tak terjawab';
+      case CallHistoryDirection.declined:
+        return '${p.typeLabel} • Ditolak';
+      case CallHistoryDirection.incoming:
+        return '${p.typeLabel} masuk';
+      case CallHistoryDirection.outgoing:
+        switch (call.status) {
+          case 'busy':
+            return '${p.typeLabel} • Sibuk';
+          case 'failed':
+            return '${p.typeLabel} • Gagal';
+          case 'calling':
+            return '${p.typeLabel} • Memanggil...';
+          case 'ringing':
+            return '${p.typeLabel} • Berdering...';
+          default:
+            return '${p.typeLabel} • Tidak dijawab';
+        }
+    }
+  }
 }

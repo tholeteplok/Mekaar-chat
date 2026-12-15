@@ -325,6 +325,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     if (widget.roomId.isEmpty) return;
     try {
       ref.invalidate(chatCallsProvider(widget.roomId));
+      unawaited(ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false));
     } catch (_) {}
   }
 

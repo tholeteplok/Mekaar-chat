@@ -6,6 +6,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/utils/call_history_presenter.dart';
 import '../../../core/utils/message_preview_resolver.dart';
 import '../../../core/widgets/bubbles/read_receipt_icon.dart';
 import '../../../core/widgets/mekaar_selection_indicator.dart';
@@ -128,7 +129,15 @@ class ChatListTile extends StatelessWidget {
                 ? DateTime.tryParse(rawOtherLastRead)?.toLocal()
                 : null);
 
-        final receiptStatus = (!hasDraft && hasMessages && isMe)
+        final isCallPreview = !isStealth && (room['lastMessageIsCall'] == true);
+        final rawCallDir = room['lastMessageCallDirection'] as String?;
+        final CallHistoryDirection? callDirection = rawCallDir == null
+            ? null
+            : CallHistoryDirection.values
+                .where((d) => d.name == rawCallDir)
+                .firstOrNull;
+
+        final receiptStatus = (!isCallPreview && !hasDraft && hasMessages && isMe)
             ? resolveChatListReceiptStatus(
                 isMe: isMe,
                 isGroup: isGroup,
@@ -194,7 +203,46 @@ class ChatListTile extends StatelessWidget {
                 ? MekaarColors.textPrimaryOf(context)
                 : MekaarColors.textSecondaryOf(context),
           );
-          if (receiptStatus != null) {
+          if (isCallPreview) {
+            final effectiveDirection =
+                callDirection ?? CallHistoryDirection.outgoing;
+            final isAlertCall =
+                effectiveDirection == CallHistoryDirection.missed ||
+                effectiveDirection == CallHistoryDirection.declined;
+            final Color iconColor;
+            if (isAlertCall) {
+              iconColor = MekaarColors.errorTextOf(context);
+            } else if (effectiveDirection == CallHistoryDirection.incoming) {
+              iconColor = MekaarColors.successTextOf(context);
+            } else {
+              iconColor = MekaarColors.textMutedOf(context);
+            }
+            final callTextStyle = isAlertCall
+                ? previewTextStyle.copyWith(
+                    color: MekaarColors.errorTextOf(context),
+                  )
+                : previewTextStyle;
+            previewWidget = Row(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.only(right: 5),
+                  child: Icon(
+                    CallHistoryPresenter.directionIconFor(effectiveDirection),
+                    size: 15,
+                    color: iconColor,
+                  ),
+                ),
+                Expanded(
+                  child: Text(
+                    displayLastMsg,
+                    style: callTextStyle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            );
+          } else if (receiptStatus != null) {
             previewWidget = Row(
               children: [
                 Padding(
