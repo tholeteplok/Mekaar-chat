@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -49,7 +50,9 @@ class _GuardianTrackingScreenState
     final result = <Map<String, dynamic>>[];
 
     try {
-      final sessions = await repo.getActiveSessionsForMe();
+      final rawSessions = await repo.getActiveSessionsForMe();
+      final sessions =
+          ref.read(sessionVisibilityGateProvider).filterSosSessions(rawSessions);
       for (final session in sessions) {
         final sessionId = session['id'] as String;
         Map<String, dynamic>? ping;
