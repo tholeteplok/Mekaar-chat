@@ -80,6 +80,81 @@ class AuthRepository {
 
   /// Memaksa pengambilan ID Token Google segar tanpa menukar sesi Supabase aktif
   /// untuk re-autentikasi penghapusan akun (T-E1-4).
+  /// Verifikasi bahwa ID Token Google segar berasal dari akun Google yang sama
+  /// dengan user Supabase aktif (mencocokkan Google `sub`/identity ID dan email)
+  /// tanpa pernah memanggil `signInWithIdToken` atau menukar sesi.
+  static void verifyGoogleIdTokenMatchesUser({
+    required String idToken,
+    required User? activeUser,
+  }) {
+    if (activeUser == null) {
+      throw StateError('Tidak ada sesi akun aktif untuk verifikasi Google.');
+    }
+    final parts = idToken.split('.');
+    if (parts.length != 3) {
+      throw StateError('Token Google tidak valid.');
+    }
+    final Map<String, dynamic> payload;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = utf8.decode(base64Url.decode(normalized));
+      final json = jsonDecode(decoded);
+      if (json is! Map<String, dynamic>) {
+        throw const FormatException('Payload JWT bukan objek JSON.');
+      }
+      payload = json;
+    } catch (_) {
+      throw StateError('Token Google tidak dapat dibaca.');
+    }
+
+    final tokenSub = payload['sub']?.toString().trim() ?? '';
+    final tokenEmail = payload['email']?.toString().trim().toLowerCase() ?? '';
+    if (tokenSub.isEmpty) {
+      throw StateError('Token Google tidak memiliki identitas akun (sub).');
+    }
+
+    final googleIdentities = (activeUser.identities ?? const <UserIdentity>[])
+        .where((id) => id.provider == 'google')
+        .toList();
+
+    if (googleIdentities.isNotEmpty) {
+      final expectedSubs = <String>{};
+      for (final identity in googleIdentities) {
+        if (identity.id.trim().isNotEmpty) {
+          expectedSubs.add(identity.id.trim());
+        }
+        final dataSub = identity.identityData?['sub']?.toString().trim();
+        if (dataSub != null && dataSub.isNotEmpty) {
+          expectedSubs.add(dataSub);
+        }
+        final providerId =
+            identity.identityData?['provider_id']?.toString().trim();
+        if (providerId != null && providerId.isNotEmpty) {
+          expectedSubs.add(providerId);
+        }
+      }
+      if (expectedSubs.isNotEmpty && !expectedSubs.contains(tokenSub)) {
+        throw StateError(
+          'Akun Google yang dipilih tidak cocok dengan akun aktif.',
+        );
+      }
+    }
+
+    final activeEmail = activeUser.email?.trim().toLowerCase() ?? '';
+    if (activeEmail.isNotEmpty &&
+        tokenEmail.isNotEmpty &&
+        tokenEmail != activeEmail) {
+      throw StateError(
+        'Akun Google yang dipilih tidak cocok dengan akun aktif.',
+      );
+    }
+    if (googleIdentities.isEmpty && activeEmail.isEmpty) {
+      throw StateError(
+        'Akun aktif tidak memiliki identitas Google atau email yang dapat dicocokkan.',
+      );
+    }
+  }
+
   Future<String?> reauthenticateWithGoogle() async {
     final googleSignIn = GoogleSignIn(serverClientId: _googleWebClientId);
     try {
@@ -96,6 +171,10 @@ class AuthRepository {
         'Gagal memperoleh ID Token Google segar untuk verifikasi ulang.',
       );
     }
+    verifyGoogleIdTokenMatchesUser(
+      idToken: idToken,
+      activeUser: _supabaseService.client.auth.currentUser,
+    );
     return idToken;
   }
 
