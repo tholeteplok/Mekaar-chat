@@ -339,6 +339,67 @@ class LocalVaultDatabase {
     }
   }
 
+  /// Memeriksa apakah berkas database brankas untuk [space] sudah ada di disk.
+  Future<bool> hasVaultDbOnDisk({
+    required VaultSpace space,
+    String? userId,
+    String? databasesDirPath,
+  }) async {
+    final resolvedUserId = _resolveEffectiveUserId(userId);
+    final dbPath = await _resolveDbDir(databasesDirPath);
+    final fileName = scopedDbFileName(space, resolvedUserId);
+    return File('$dbPath/$fileName').exists();
+  }
+
+  /// Merekey brankas berkas baik saat sudah terbuka maupun saat masih terkunci
+  /// (membuka sementara memakai [oldPin], lalu memanggil [rekeyOpenVault]).
+  Future<bool> rekeyVaultWithOldPin({
+    required VaultSpace space,
+    required String oldPin,
+    required String newPin,
+    String? userId,
+    String? databasesDirPath,
+  }) async {
+    if (_db != null && _db!.isOpen && _activeSpace == space) {
+      return rekeyOpenVault(space: space, newPin: newPin);
+    }
+
+    final exists = await hasVaultDbOnDisk(
+      space: space,
+      userId: userId,
+      databasesDirPath: databasesDirPath,
+    );
+    if (!exists) return true;
+
+    try {
+      final oldKey = await DatabaseKeyService.instance.deriveVaultKey(
+        oldPin,
+        space: space,
+        userId: userId,
+      );
+      DatabaseKeyService.instance.setActiveVaultKey(oldKey, space: space);
+      await openVault(
+        key: oldKey,
+        space: space,
+        pin: oldPin,
+        userId: userId,
+      );
+      final rekeyed = await rekeyOpenVault(space: space, newPin: newPin);
+      if (!rekeyed) {
+        await close();
+        await DatabaseKeyService.instance.lockVault();
+      }
+      return rekeyed;
+    } catch (e) {
+      _logger.e('Gagal membuka & merekey brankas terkunci ($space): $e');
+      try {
+        await close();
+        await DatabaseKeyService.instance.lockVault();
+      } catch (_) {}
+      return false;
+    }
+  }
+
   Future<Database> get database async {
     if (_db != null && _db!.isOpen) return _db!;
 

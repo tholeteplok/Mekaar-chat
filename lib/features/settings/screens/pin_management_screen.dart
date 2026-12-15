@@ -28,21 +28,24 @@ class PinManagementScreen extends ConsumerStatefulWidget {
 class _PinManagementScreenState extends ConsumerState<PinManagementScreen> {
   Future<void> _handleChangeActiveAppPin() async {
     HapticService.trigger(MekaarHapticIntent.selection);
-    final verified = await MekaarPinVerificationSheet.verify(
+    final verifiedPin = await MekaarPinVerificationSheet.verifyAndReturnPin(
       context,
       title: 'Verifikasi PIN Saat Ini',
       subtitle: 'Masukkan 6 digit PIN Anda yang aktif untuk melanjutkan',
+      allowDuress: false,
+      allowDecoy: false,
       bindToActiveSession: true,
     );
-    if (!verified || !mounted) return;
+    if (verifiedPin == null || !mounted) return;
 
     final success = await MekaarChangePinSheet.show(
       context,
       title: 'Ganti PIN Aplikasi',
       getErrorMessage: () => ref.read(authProvider).error,
       onConfirmPin: (newPin) async {
-        final updated =
-            await ref.read(authProvider.notifier).updateActivePin(newPin);
+        final updated = await ref
+            .read(authProvider.notifier)
+            .updateActivePin(newPin, currentPin: verifiedPin);
         if (!updated && mounted) {
           final err = ref.read(authProvider).error;
           if (err != null && err.isNotEmpty) {
