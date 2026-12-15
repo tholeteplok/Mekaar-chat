@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/services/pin_verifier_service.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/e2ee_service.dart';
@@ -734,97 +735,67 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  /// Mengubah PIN secara cerdas dan natural (mendukung Honeypot Decoy Swap):
-  /// - Jika PIN saat ini cocok dengan Master PIN: perbarui Master PIN + rekey Brankas Master.
-  /// - Jika PIN saat ini cocok dengan Decoy/Guest PIN: perbarui Decoy PIN (Honeypot) + rekey Brankas Tamu.
-  /// Mengembalikan true bila salah satu PIN berhasil diperbarui.
-  Future<bool> changePinNaturally({
-    required String currentPin,
-    required String newPin,
-  }) async {
-    state = state.copyWith(isLoading: true, error: null);
-    try {
-      final isMaster = await _authRepository.validatePIN(currentPin);
-      if (isMaster) {
-        await setupPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.master,
-            newPin: newPin,
-          );
-        } catch (_) {}
-        try {
-          if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
-            await DatabaseKeyService.instance
-                .storePinlessMasterVaultUnlock(newPin);
-          }
-        } catch (_) {}
-        return true;
-      }
-
-      final isDecoy = await _authRepository.validateDecoyPIN(currentPin);
-      if (isDecoy) {
-        final collidesMaster = await _authRepository.validatePIN(newPin);
-        if (collidesMaster) {
-          state = state.copyWith(
-            isLoading: false,
-            error: 'PIN ini tidak dapat digunakan',
-          );
-          return false;
-        }
-        // Honeypot Decoy Swap: perbarui PIN Tamu secara nyata tanpa menyentuh Master PIN
-        await _authRepository.setDecoyPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.guest,
-            newPin: newPin,
-          );
-        } catch (_) {}
-        state = state.copyWith(isLoading: false);
-        return true;
-      }
-
-      state = state.copyWith(isLoading: false, error: 'PIN saat ini salah.');
-      return false;
-    } catch (e) {
-      state = state.copyWith(isLoading: false, error: _translateError(e));
+  /// Memperbarui PIN untuk mode sesi aktif saat ini via [LocalPinVerifierService]:
+  /// - Memvalidasi PIN lemah, sama dengan PIN lama, dan kolisi lintas sesi dengan
+  ///   satu pesan generik ("PIN ini tidak dapat digunakan") + lockout bersama.
+  /// - Merekey DB & berkas `.aegis` brankas sesi aktif secara atomik; jika rekey gagal,
+  ///   ganti PIN dibatalkan agar tidak meninggalkan brankas yatim.
+  Future<bool> updateActivePin(String newPin) async {
+    if (state.isPinLocked) {
+      state = state.copyWith(
+        isLoading: false,
+        error:
+            'Terlalu banyak percobaan salah. Terkunci ${state.remainingLockMinutes} menit.',
+      );
       return false;
     }
-  }
 
-  /// Memperbarui PIN untuk mode sesi aktif saat ini:
-  /// - Di Mode Master: perbarui Master PIN + rekey Brankas Master.
-  /// - Di Mode Tamu / Decoy: perbarui Decoy PIN (Honeypot) + cegah kolisi + rekey Brankas Tamu.
-  /// - Di Mode Duress: ditolak secara aman tanpa menimpa PIN Tamu maupun PIN Utama.
-  Future<bool> updateActivePin(String newPin) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
-      if (state.isGuestActive) {
-        final collidesMaster = await _authRepository.validatePIN(newPin);
-        if (collidesMaster) {
+      final isGuest = state.isGuestActive;
+      final verifier = LocalPinVerifierService(_authRepository);
+      final check = await verifier.validateNewPinForActiveSession(
+        newPin: newPin,
+        isGuestSession: isGuest,
+      );
+
+      if (!check.accepted) {
+        state = state.copyWith(
+          isLoading: false,
+          error: check.errorMessage ?? PinPolicyValidator.genericRejectedMessage,
+          pinAttempts: check.attempts,
+          pinLockedUntil: check.lockedUntil,
+        );
+        return false;
+      }
+
+      // Rekey brankas sesi aktif sebelum menulis hash PIN baru; gagal rekey = batal.
+      final activeSpace = isGuest ? VaultSpace.guest : VaultSpace.master;
+      if (LocalVaultDatabase.instance.isUnlocked &&
+          LocalVaultDatabase.instance.activeSpace == activeSpace) {
+        final rekeyed = await LocalVaultDatabase.instance.rekeyOpenVault(
+          space: activeSpace,
+          newPin: newPin,
+        );
+        if (!rekeyed) {
           state = state.copyWith(
             isLoading: false,
-            error: 'PIN ini tidak dapat digunakan',
+            error: 'Gagal memperbarui kunci brankas. Perubahan PIN dibatalkan.',
           );
           return false;
         }
-        // Honeypot Decoy Swap: perbarui PIN Tamu secara nyata
+      }
+
+      if (isGuest) {
         await _authRepository.setDecoyPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.guest,
-            newPin: newPin,
-          );
-        } catch (_) {}
       } else {
-        // Mode Master: perbarui PIN Master
-        await setupPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.master,
-            newPin: newPin,
-          );
-        } catch (_) {}
+        await _authRepository.setPIN(newPin);
+        final e2ee = E2eeService.instance;
+        if (!e2ee.needsRestore) {
+          try {
+            await e2ee.backupWithPin(newPin);
+          } catch (_) {}
+        }
         try {
           if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
             await DatabaseKeyService.instance
@@ -832,7 +803,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
           }
         } catch (_) {}
       }
-      state = state.copyWith(isLoading: false);
+
+      await _authRepository.clearPinLockout();
+      state = state.copyWith(
+        isLoading: false,
+        pinAttempts: 0,
+        pinLockedUntil: null,
+        error: null,
+      );
       return true;
     } catch (e) {
       state = state.copyWith(isLoading: false, error: _translateError(e));

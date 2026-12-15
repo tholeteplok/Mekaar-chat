@@ -222,8 +222,12 @@ class LocalVaultDatabase {
     }
   }
 
-  /// Melakukan re-keying database brankas dan berkas `.aegis` yang sedang terbuka
-  /// ketika PIN pemilik jalur tersebut diubah (misalnya Honeypot Decoy Swap di Guest Mode).
+  /// Melakukan re-keying database brankas dan berkas `.aegis` secara atomik
+  /// ketika PIN pemilik jalur tersebut diubah.
+  ///
+  /// Seluruh berkas `.aegis` di-staging ke `.rekey` terlebih dahulu; jika salah satu
+  /// gagal, semua file `.rekey` dibersihkan, kunci baru di-zeroize, dan DB/berkas
+  /// asli tetap utuh tanpa menjadi yatim (`return false`).
   Future<bool> rekeyOpenVault({
     required VaultSpace space,
     required String newPin,
@@ -238,58 +242,101 @@ class LocalVaultDatabase {
       space: space,
     );
 
-    await _db!.execute("PRAGMA rekey = '${derived.key}';");
+    final stagedMoves = <({String rekeyPath, String originalPath})>[];
 
-    if (oldSlotId != null && derived.slotId != null && oldSlotId != derived.slotId) {
-      final rows = await _db!.query(_tableName);
-      for (final row in rows) {
-        final item = VaultItem.fromMap(row);
-        if (!item.localPath.endsWith('.aegis')) continue;
-        final encFile = File(item.localPath);
-        if (!await encFile.exists()) continue;
-
-        File? tempPlain;
-        final rekeyPath = '${item.localPath}.rekey';
+    Future<void> cleanupStagingAndNewSlot() async {
+      for (final staged in stagedMoves) {
         try {
-          tempPlain = await AegisStreamCipherService.instance.decryptToTempFile(
-            encryptedPath: item.localPath,
-            keySlotId: oldSlotId,
-            fileExtension: item.fileName.split('.').last,
-          );
-          await AegisStreamCipherService.instance.encryptFileStream(
-            srcPath: tempPlain.path,
-            dstPath: rekeyPath,
-            keySlotId: derived.slotId!,
-          );
-          await File(rekeyPath).rename(item.localPath);
-        } catch (e) {
-          _logger.w('Gagal re-enkripsi berkas brankas ${item.fileName}: $e');
-          try {
-            await DatabaseKeyService.instance.shredFile(File(rekeyPath));
-          } catch (_) {}
-        } finally {
-          if (tempPlain != null) {
-            try {
-              await DatabaseKeyService.instance.shredFile(tempPlain);
-            } catch (_) {}
-          }
-        }
+          await DatabaseKeyService.instance.shredFile(File(staged.rekeyPath));
+        } catch (_) {}
+      }
+      if (derived.slotId != null && derived.slotId != oldSlotId) {
+        try {
+          await AegisMemoryGuardService.instance.zeroizeKey(derived.slotId!);
+        } catch (_) {}
       }
     }
 
-    DatabaseKeyService.instance.setActiveVaultKey(
-      derived.key,
-      space: space,
-      slotId: derived.slotId,
-    );
+    try {
+      final rows = await _db!.query(_tableName);
+      final aegisItems = <VaultItem>[];
+      for (final row in rows) {
+        final item = VaultItem.fromMap(row);
+        if (!item.localPath.endsWith('.aegis')) continue;
+        if (await File(item.localPath).exists()) {
+          aegisItems.add(item);
+        }
+      }
 
-    if (oldSlotId != null && derived.slotId != null && oldSlotId != derived.slotId) {
-      try {
-        await AegisMemoryGuardService.instance.zeroizeKey(oldSlotId);
-      } catch (_) {}
+      if (aegisItems.isNotEmpty) {
+        if (oldSlotId == null || derived.slotId == null) {
+          await cleanupStagingAndNewSlot();
+          return false;
+        }
+        if (oldSlotId != derived.slotId) {
+          for (final item in aegisItems) {
+            File? tempPlain;
+            final rekeyPath = '${item.localPath}.rekey';
+            try {
+              tempPlain =
+                  await AegisStreamCipherService.instance.decryptToTempFile(
+                encryptedPath: item.localPath,
+                keySlotId: oldSlotId,
+                fileExtension: item.fileName.split('.').last,
+              );
+              await AegisStreamCipherService.instance.encryptFileStream(
+                srcPath: tempPlain.path,
+                dstPath: rekeyPath,
+                keySlotId: derived.slotId!,
+              );
+              stagedMoves.add((rekeyPath: rekeyPath, originalPath: item.localPath));
+            } catch (e) {
+              _logger.w(
+                'Rekey brankas dibatalkan karena gagal re-enkripsi ${item.fileName}: $e',
+              );
+              try {
+                await DatabaseKeyService.instance.shredFile(File(rekeyPath));
+              } catch (_) {}
+              await cleanupStagingAndNewSlot();
+              return false;
+            } finally {
+              if (tempPlain != null) {
+                try {
+                  await DatabaseKeyService.instance.shredFile(tempPlain);
+                } catch (_) {}
+              }
+            }
+          }
+        }
+      }
+
+      // Semua berkas .rekey sudah siap — baru rekey SQLCipher DB dan swap berkas.
+      await _db!.execute("PRAGMA rekey = '${derived.key}';");
+
+      for (final staged in stagedMoves) {
+        await File(staged.rekeyPath).rename(staged.originalPath);
+      }
+
+      DatabaseKeyService.instance.setActiveVaultKey(
+        derived.key,
+        space: space,
+        slotId: derived.slotId,
+      );
+
+      if (oldSlotId != null &&
+          derived.slotId != null &&
+          oldSlotId != derived.slotId) {
+        try {
+          await AegisMemoryGuardService.instance.zeroizeKey(oldSlotId);
+        } catch (_) {}
+      }
+
+      return true;
+    } catch (e) {
+      _logger.e('Rekey brankas gagal secara keseluruhan: $e');
+      await cleanupStagingAndNewSlot();
+      return false;
     }
-
-    return true;
   }
 
   Future<Database> get database async {

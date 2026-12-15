@@ -39,6 +39,7 @@ class _PinManagementScreenState extends ConsumerState<PinManagementScreen> {
     final success = await MekaarChangePinSheet.show(
       context,
       title: 'Ganti PIN Aplikasi',
+      getErrorMessage: () => ref.read(authProvider).error,
       onConfirmPin: (newPin) async {
         final updated =
             await ref.read(authProvider.notifier).updateActivePin(newPin);

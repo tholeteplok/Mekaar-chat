@@ -1,3 +1,5 @@
+import '../../data/repositories/auth_repository.dart';
+
 /// Kontrak & layanan validasi kebijakan PIN serta verifikasi PIN terpisah dari UI.
 ///
 /// D-15: Antarmuka [PinVerifierPort] dirancang sekali agar implementasi verifikasi,
@@ -8,6 +10,8 @@ class PinPolicyValidator {
 
   static const String genericRejectedMessage = 'PIN ini tidak dapat digunakan';
   static const int pinLength = 6;
+  static const int maxFailedAttempts = 5;
+  static const Duration lockoutDuration = Duration(minutes: 30);
 
   /// Mengembalikan `true` jika [pin] tergolong lemah dan harus ditolak:
   /// - bukan 6 digit angka
@@ -85,15 +89,21 @@ class PinVerificationResult {
   final bool accepted;
   final String? errorMessage;
   final PinChangeRejectionReason? rejectionReason;
+  final int attempts;
+  final DateTime? lockedUntil;
 
-  const PinVerificationResult.accepted()
-      : accepted = true,
+  const PinVerificationResult.accepted({
+    this.attempts = 0,
+    this.lockedUntil,
+  })  : accepted = true,
         errorMessage = null,
         rejectionReason = null;
 
   const PinVerificationResult.rejected({
     required this.errorMessage,
     this.rejectionReason,
+    this.attempts = 0,
+    this.lockedUntil,
   }) : accepted = false;
 }
 
@@ -108,4 +118,106 @@ abstract class PinVerifierPort {
     required String newPin,
     required bool isGuestSession,
   });
+}
+
+/// Implementasi Dart lokal untuk [PinVerifierPort].
+/// Seluruh penolakan kebijakan (lemah, sama dengan lama, kolisi lintas sesi)
+/// mengembalikan satu pesan generik [PinPolicyValidator.genericRejectedMessage]
+/// dan masuk ke penghitung lockout bersama gagal buka kunci.
+class LocalPinVerifierService implements PinVerifierPort {
+  final AuthRepository _authRepository;
+
+  LocalPinVerifierService(this._authRepository);
+
+  Future<({int attempts, DateTime? lockedUntil})> _recordSharedRejection() async {
+    final current = await _authRepository.getPinLockout();
+    final prevAttempts = (current['attempts'] as int?) ?? 0;
+    final newAttempts = prevAttempts + 1;
+    DateTime? lockedUntil;
+    if (newAttempts >= PinPolicyValidator.maxFailedAttempts) {
+      final serverTime = await _authRepository.getServerTime();
+      lockedUntil = serverTime.add(PinPolicyValidator.lockoutDuration);
+    }
+    await _authRepository.savePinLockout(newAttempts, lockedUntil);
+    return (attempts: newAttempts, lockedUntil: lockedUntil);
+  }
+
+  @override
+  Future<PinVerificationResult> validateNewPinForActiveSession({
+    required String newPin,
+    required bool isGuestSession,
+  }) async {
+    final lockout = await _authRepository.getPinLockout();
+    final lockedUntil = lockout['lockedUntil'] as DateTime?;
+    final currentAttempts = (lockout['attempts'] as int?) ?? 0;
+    final nowUtc = DateTime.now().toUtc();
+    if (lockedUntil != null && lockedUntil.toUtc().isAfter(nowUtc)) {
+      final mins = lockedUntil.toUtc().difference(nowUtc).inMinutes.clamp(1, 30);
+      return PinVerificationResult.rejected(
+        errorMessage:
+            'Terlalu banyak percobaan salah. Terkunci $mins menit.',
+        rejectionReason: PinChangeRejectionReason.lockedOut,
+        attempts: currentAttempts,
+        lockedUntil: lockedUntil,
+      );
+    }
+
+    if (PinPolicyValidator.isWeakPin(newPin)) {
+      final recorded = await _recordSharedRejection();
+      return PinVerificationResult.rejected(
+        errorMessage: PinPolicyValidator.genericRejectedMessage,
+        rejectionReason: PinChangeRejectionReason.weakPin,
+        attempts: recorded.attempts,
+        lockedUntil: recorded.lockedUntil,
+      );
+    }
+
+    final sameAsOld = isGuestSession
+        ? await _authRepository.validateDecoyPIN(newPin)
+        : await _authRepository.validatePIN(newPin);
+    if (sameAsOld) {
+      final recorded = await _recordSharedRejection();
+      return PinVerificationResult.rejected(
+        errorMessage: PinPolicyValidator.genericRejectedMessage,
+        rejectionReason: PinChangeRejectionReason.sameAsOldPin,
+        attempts: recorded.attempts,
+        lockedUntil: recorded.lockedUntil,
+      );
+    }
+
+    final collidesOther = isGuestSession
+        ? await _authRepository.validatePIN(newPin)
+        : await _authRepository.validateDecoyPIN(newPin);
+    if (collidesOther) {
+      final recorded = await _recordSharedRejection();
+      return PinVerificationResult.rejected(
+        errorMessage: PinPolicyValidator.genericRejectedMessage,
+        rejectionReason: PinChangeRejectionReason.collidesWithOtherSession,
+        attempts: recorded.attempts,
+        lockedUntil: recorded.lockedUntil,
+      );
+    }
+
+    return const PinVerificationResult.accepted();
+  }
+
+  @override
+  Future<bool> updateActiveSessionPin({
+    required String newPin,
+    required bool isGuestSession,
+  }) async {
+    final check = await validateNewPinForActiveSession(
+      newPin: newPin,
+      isGuestSession: isGuestSession,
+    );
+    if (!check.accepted) return false;
+
+    if (isGuestSession) {
+      await _authRepository.setDecoyPIN(newPin);
+    } else {
+      await _authRepository.setPIN(newPin);
+    }
+    await _authRepository.clearPinLockout();
+    return true;
+  }
 }

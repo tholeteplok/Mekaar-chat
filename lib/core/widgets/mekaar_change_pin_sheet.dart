@@ -3,6 +3,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../constants/colors.dart';
 import '../constants/typography.dart';
 import '../services/haptic_service.dart';
+import '../services/pin_verifier_service.dart';
 import 'mekaar_bottom_sheet.dart';
 import 'mekaar_pin_dots_indicator.dart';
 import 'mekaar_pin_keypad.dart';
@@ -11,17 +12,20 @@ import 'mekaar_pin_keypad.dart';
 /// Alur: Masukkan PIN Baru (6 digit) -> Konfirmasi PIN Baru (6 digit).
 class MekaarChangePinSheet extends StatefulWidget {
   final Future<bool> Function(String newPin) onConfirmPin;
+  final String? Function()? getErrorMessage;
   final String title;
 
   const MekaarChangePinSheet({
     super.key,
     required this.onConfirmPin,
+    this.getErrorMessage,
     this.title = 'Ganti PIN',
   });
 
   static Future<bool> show(
     BuildContext context, {
     required Future<bool> Function(String newPin) onConfirmPin,
+    String? Function()? getErrorMessage,
     String title = 'Ganti PIN',
   }) async {
     final result = await MekaarBottomSheet.show<bool>(
@@ -29,6 +33,7 @@ class MekaarChangePinSheet extends StatefulWidget {
       isScrollControlled: true,
       builder: (_) => MekaarChangePinSheet(
         onConfirmPin: onConfirmPin,
+        getErrorMessage: getErrorMessage,
         title: title,
       ),
     );
@@ -94,9 +99,12 @@ class _MekaarChangePinSheetState extends State<MekaarChangePinSheet> {
           if (success) {
             Navigator.pop(context, true);
           } else {
+            final msg = widget.getErrorMessage?.call();
             setState(() {
               _isSubmitting = false;
-              _errorMessage = 'Gagal memperbarui PIN. Coba lagi.';
+              _errorMessage = (msg != null && msg.isNotEmpty)
+                  ? msg
+                  : PinPolicyValidator.genericRejectedMessage;
               _pin = '';
               _firstPin = '';
               _isConfirming = false;
