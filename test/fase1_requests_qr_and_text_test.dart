@@ -10,6 +10,7 @@ import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/call_invitation_listener.dart';
 import 'package:mekaar_chat/features/chat/screens/contact_qr_scan_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/new_chat_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/send_chat_invite_dialog.dart';
@@ -355,5 +356,65 @@ void main() {
         );
       },
     );
+  });
+
+  group('Tugas 10 — Missed-Call Vault di Guest', () {
+    test('missed_call_vault_tanpa_banner_di_guest', () {
+      const guestGate = SessionVisibilityGate(
+        isGuest: true,
+        isDuress: false,
+        vaultedUserIds: {'u-vault'},
+        vaultedRoomIds: {'r-vault'},
+      );
+      const masterGate = SessionVisibilityGate(
+        isGuest: false,
+        isDuress: false,
+        vaultedUserIds: {'u-vault'},
+        vaultedRoomIds: {'r-vault'},
+      );
+      const duressGate = SessionVisibilityGate(
+        isGuest: true,
+        isDuress: true,
+        vaultedUserIds: {'u-vault'},
+        vaultedRoomIds: {'r-vault'},
+      );
+
+      // Guest + kontak/room vault -> dibungkam tanpa banner
+      expect(
+        CallInvitationListener.shouldSuppressMissedCallNotification(
+          gate: guestGate,
+          roomId: 'r-vault',
+          callerId: 'u-vault',
+        ),
+        isTrue,
+      );
+      // Guest + kontak terlihat -> tidak dibungkam
+      expect(
+        CallInvitationListener.shouldSuppressMissedCallNotification(
+          gate: guestGate,
+          roomId: 'r-visible',
+          callerId: 'u-visible',
+        ),
+        isFalse,
+      );
+      // Master + kontak vault -> tetap mengikuti kebijakan penyamaran Master
+      expect(
+        CallInvitationListener.shouldSuppressMissedCallNotification(
+          gate: masterGate,
+          roomId: 'r-vault',
+          callerId: 'u-vault',
+        ),
+        isFalse,
+      );
+      // Duress -> selalu dibungkam
+      expect(
+        CallInvitationListener.shouldSuppressMissedCallNotification(
+          gate: duressGate,
+          roomId: 'r-visible',
+          callerId: 'u-visible',
+        ),
+        isTrue,
+      );
+    });
   });
 }

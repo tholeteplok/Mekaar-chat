@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/navigation/app_navigator.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/local_message_database.dart';
@@ -24,6 +25,20 @@ class CallInvitationListener {
   bool _disposed = false;
 
   CallInvitationListener(this._ref);
+
+  /// Menentukan apakah banner missed-call harus dibungkam di sesi aktif:
+  /// - Guest / Duress: bungkam total bila kontak/room termasuk vault.
+  /// - Master: tetap lanjut ke kebijakan penyamaran vault yang berjalan.
+  @visibleForTesting
+  static bool shouldSuppressMissedCallNotification({
+    required SessionVisibilityGate gate,
+    required String? roomId,
+    required String? callerId,
+  }) {
+    if (gate.isDuress) return true;
+    if (!gate.isGuest) return false;
+    return gate.isRoomHiddenInSession(roomId: roomId, otherUserId: callerId);
+  }
 
   /// Dipanggil oleh `AppRealtimeListener` saat ada INSERT di tabel calls.
   void handleInsertCall(PostgresChangePayload payload) {
@@ -83,6 +98,15 @@ class CallInvitationListener {
         final dedupKey = 'missed_$callId';
         if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
           NotificationDedupService.markNotified(dedupKey);
+
+          final gate = _ref.read(sessionVisibilityGateProvider);
+          if (shouldSuppressMissedCallNotification(
+            gate: gate,
+            roomId: roomId,
+            callerId: callerId,
+          )) {
+            return;
+          }
 
           final chatRepo = _ref.read(chatRepositoryProvider);
           String callerName = 'Seseorang';
@@ -342,6 +366,15 @@ class CallInvitationListener {
         final dedupKey = 'missed_$callId';
         if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
           NotificationDedupService.markNotified(dedupKey);
+
+          final gate = _ref.read(sessionVisibilityGateProvider);
+          if (shouldSuppressMissedCallNotification(
+            gate: gate,
+            roomId: roomId,
+            callerId: callerId,
+          )) {
+            continue;
+          }
 
           final chatRepo = _ref.read(chatRepositoryProvider);
           String callerName = 'Seseorang';
