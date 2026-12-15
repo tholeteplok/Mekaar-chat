@@ -40,9 +40,9 @@ class ContactRepository {
   String? get currentUserId => _supabaseService.currentUserId;
   PrivateContactRepository get privateContactRepo => _privateContactRepo;
 
-  /// Mengambil daftar kontak langsung dari `user_contacts_view` tanpa menelan error.
-  /// Hanya menandai `verifiedFromViewWithVaultColumn = true` apabila query view
-  /// sukses dan (kosong atau baris memuat kolom `is_vaulted`).
+  /// Mengambil daftar kontak langsung dari `user_contacts_view` dengan daftar
+  /// kolom eksplisit yang menyebut `is_vaulted` dan `vault_slot`, tanpa menelan error.
+  /// Query sukses membuktikan kedua kolom ada di view (termasuk saat hasil kosong).
   Future<ContactHarvestFetchResult> fetchContactsStrictForHarvest() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) {
@@ -51,15 +51,14 @@ class ContactRepository {
 
     final response = await _supabaseService.client
         .from('user_contacts_view')
-        .select()
+        .select(
+          'id, user_id, contact_user_id, alias_name, is_vaulted, vault_slot, '
+          'created_at, username, full_name, display_name, avatar_url, bio, is_guardian',
+        )
         .eq('user_id', userId)
         .order('created_at', ascending: false);
 
     final List<dynamic> data = response as List<dynamic>;
-    final hasVaultColumn = data.isEmpty ||
-        data.any(
-          (row) => row is Map && row.containsKey('is_vaulted'),
-        );
     final items = data
         .map(
           (item) => ContactItem.fromJson(
@@ -71,7 +70,7 @@ class ContactRepository {
 
     return ContactHarvestFetchResult(
       items: items,
-      verifiedFromViewWithVaultColumn: hasVaultColumn,
+      verifiedFromViewWithVaultColumn: true,
     );
   }
 

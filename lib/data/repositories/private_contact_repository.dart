@@ -21,7 +21,10 @@ class PrivateContactRepository {
   static const String _hiddenRoomsKey = 'mekaar_private_vault_hidden_rooms';
   static const String _hiddenContactsKey = 'mekaar_private_vault_hidden_contacts';
   static const String _contactSlotsKey = 'mekaar_private_vault_contact_slots_v1';
-  static const String _isVaultedHarvestedPrefix = 'mekaar_is_vaulted_harvested_v1_';
+  static const String legacyVaultedHarvestedPrefixV1 =
+      'mekaar_is_vaulted_harvested_v1_';
+  static const String _isVaultedHarvestedPrefix =
+      'mekaar_is_vaulted_harvested_v2_';
   static const String _slotNamePrefix = 'mekaar_vault_slot_name_';
   static const String _activeSlotsKey = 'mekaar_vault_active_slots_list';
   static const String _failedAttemptsKey = 'mekaar_vault_failed_attempts';
