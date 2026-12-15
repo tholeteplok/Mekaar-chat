@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/colors.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/models/message_model.dart';
@@ -36,7 +37,8 @@ class ChatForwardSheet {
     }
 
     final rooms = ref.read(chatRoomsProvider).valueOrNull ?? [];
-    final targets = rooms.where((r) => r['id'] != currentRoomId).toList();
+    final visibleRooms = ref.read(sessionVisibilityGateProvider).filterRooms(rooms);
+    final targets = visibleRooms.where((r) => r['id'] != currentRoomId).toList();
     final hasTargets = targets.isNotEmpty;
 
     await MekaarBottomSheet.show(

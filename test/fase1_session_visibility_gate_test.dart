@@ -1,9 +1,30 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
 import 'package:mekaar_chat/data/models/chat_request_model.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
+import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/models/trip_model.dart';
+import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/services/supabase_service.dart';
+import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
+import 'package:mekaar_chat/features/chat/widgets/chat_forward_sheet.dart';
+
+class _StubChatRoomsNotifier extends ChatRoomsNotifier {
+  final List<Map<String, dynamic>> _rooms;
+  _StubChatRoomsNotifier(this._rooms)
+      : super(ChatRepository(SupabaseService())) {
+    state = AsyncValue.data(_rooms);
+  }
+
+  @override
+  Future<void> refreshRooms({bool forceLoading = false, bool silent = true}) async {
+    state = AsyncValue.data(_rooms);
+  }
+}
 
 void main() {
   final now = DateTime.parse('2026-12-15T10:00:00Z');
@@ -168,6 +189,104 @@ void main() {
         guestGate.filterRecipientIds(['user-normal', 'user-vault']),
         ['user-normal'],
       );
+    });
+  });
+
+  group('Tugas 2 — Sheet Teruskan', () {
+    testWidgets('teruskan_tidak_menampilkan_kontak_vault_di_guest', (
+      tester,
+    ) async {
+      final rooms = [
+        {
+          'id': 'room-current',
+          'name': 'Aktif',
+          'avatar': 'A',
+          'otherUserId': 'user-a',
+          'isGroup': false,
+        },
+        {
+          'id': 'room-visible',
+          'name': 'Budi Terlihat',
+          'avatar': 'B',
+          'otherUserId': 'user-visible',
+          'isGroup': false,
+        },
+        {
+          'id': 'room-vault',
+          'name': 'Rahasia Vault',
+          'avatar': 'R',
+          'otherUserId': 'user-vault',
+          'isGroup': false,
+        },
+      ];
+      final msg = Message(
+        id: 'm1',
+        roomId: 'room-current',
+        senderId: 'me',
+        content: 'Halo',
+        type: MessageType.text,
+        createdAt: now,
+        updatedAt: now,
+      );
+
+      Future<void> openSheet(SessionVisibilityGate gate) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sessionVisibilityGateProvider.overrideWithValue(gate),
+              chatRoomsProvider.overrideWith(
+                (_) => _StubChatRoomsNotifier(rooms),
+              ),
+            ],
+            child: MaterialApp(
+              theme: MekaarTheme.lightTheme(),
+              home: Scaffold(
+                body: Consumer(
+                  builder: (context, ref, _) => ElevatedButton(
+                    onPressed: () => ChatForwardSheet.show(
+                      context,
+                      ref: ref,
+                      currentRoomId: 'room-current',
+                      messages: [msg],
+                    ),
+                    child: const Text('Buka'),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Buka'));
+        await tester.pumpAndSettle();
+      }
+
+      // Guest: kontak vault tersaring
+      await openSheet(
+        const SessionVisibilityGate(
+          isGuest: true,
+          isDuress: false,
+          vaultedUserIds: {'user-vault'},
+          vaultedRoomIds: {'room-vault'},
+        ),
+      );
+      expect(find.text('Budi Terlihat'), findsOneWidget);
+      expect(find.text('Rahasia Vault'), findsNothing);
+
+      // Tutup bottom sheet sebelum membuka sesi Master
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+
+      // Master: semua target tampil
+      await openSheet(
+        const SessionVisibilityGate(
+          isGuest: false,
+          isDuress: false,
+          vaultedUserIds: {'user-vault'},
+          vaultedRoomIds: {'room-vault'},
+        ),
+      );
+      expect(find.text('Budi Terlihat'), findsOneWidget);
+      expect(find.text('Rahasia Vault'), findsOneWidget);
     });
   });
 }
