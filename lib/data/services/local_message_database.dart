@@ -818,31 +818,33 @@ class LocalMessageDatabase {
   }
 
   /// Mengambil semua ID pesan lokal beserta `created_at` (UTC) untuk suatu [roomId]
-  /// sebelum penanda reset server/pengosongan lokal berjalan.
+  /// secara ketat sebelum penanda reset server/pengosongan lokal berjalan.
   Future<List<({String id, DateTime createdAt})>> getMessageRefsForRoom(
     String roomId,
   ) async {
-    try {
-      final db = await database;
-      final rows = await db.query(
-        _tableName,
-        columns: ['id', 'created_at'],
-        where: 'room_id = ?',
-        whereArgs: [roomId],
-      );
-      final refs = <({String id, DateTime createdAt})>[];
-      for (final r in rows) {
-        final id = (r['id'] ?? '').toString();
-        if (id.isEmpty) continue;
-        final rawTs = (r['created_at'] ?? '').toString();
-        final parsed = DateTime.tryParse(rawTs)?.toUtc() ??
-            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
-        refs.add((id: id, createdAt: parsed));
+    final db = await database;
+    final rows = await db.query(
+      _tableName,
+      columns: ['id', 'created_at'],
+      where: 'room_id = ?',
+      whereArgs: [roomId],
+    );
+    final refs = <({String id, DateTime createdAt})>[];
+    for (final r in rows) {
+      final id = (r['id'] ?? '').toString();
+      if (id.isEmpty) {
+        throw StateError('Baris pesan lokal pada $roomId tidak memiliki id.');
       }
-      return refs;
-    } catch (_) {
-      return const <({String id, DateTime createdAt})>[];
+      final rawTs = (r['created_at'] ?? '').toString();
+      final parsed = DateTime.tryParse(rawTs)?.toUtc();
+      if (parsed == null) {
+        throw StateError(
+          'Timestamp pesan lokal $id pada $roomId tidak valid: $rawTs',
+        );
+      }
+      refs.add((id: id, createdAt: parsed));
     }
+    return refs;
   }
 
   /// Mengambil semua ID pesan lokal untuk suatu [roomId] (mis. pembersihan penanda view-once).
@@ -864,23 +866,21 @@ class LocalMessageDatabase {
     }
   }
 
-  /// Membersihkan ringkasan cache room bila tidak ada pesan lokal lebih baru
-  /// daripada [cutoffUtc] (melindungi pesan baru yang tiba sesudah penanda).
+  /// Membersihkan ringkasan cache room secara ketat bila tidak ada pesan lokal
+  /// lebih baru daripada [cutoffUtc] (melindungi pesan baru yang tiba sesudah penanda).
   Future<void> clearRoomCacheSummaryUpTo(
     String roomId,
     DateTime cutoffUtc,
   ) async {
-    try {
-      final db = await database;
-      final newer = await db.query(
-        _tableName,
-        columns: ['id'],
-        where: 'room_id = ? AND created_at > ?',
-        whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
-        limit: 1,
-      );
-      if (newer.isNotEmpty) return;
-    } catch (_) {}
+    final db = await database;
+    final newer = await db.query(
+      _tableName,
+      columns: ['id'],
+      where: 'room_id = ? AND created_at > ?',
+      whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
+      limit: 1,
+    );
+    if (newer.isNotEmpty) return;
     await clearRoomCacheSummary(roomId);
   }
 
@@ -1054,6 +1054,19 @@ class LocalMessageDatabase {
       _logger.w('Gagal membaca draf pesan lokal: $e');
       return null;
     }
+  }
+
+  /// Menghapus draf pesan lokal room yang `updated_at <= cutoffUtc` (milidetik epoch)
+  /// secara ketat. Draf yang lebih baru dari [cutoffUtc] dipertahankan.
+  Future<void> deleteDraftUpTo(String roomId, DateTime cutoffUtc) async {
+    if (roomId.trim().isEmpty) return;
+    final db = await database;
+    final cutoffMs = cutoffUtc.toUtc().millisecondsSinceEpoch;
+    await db.delete(
+      _draftsTableName,
+      where: 'room_id = ? AND updated_at <= ?',
+      whereArgs: [roomId, cutoffMs],
+    );
   }
 
   /// Menghapus draf pesan untuk room tertentu dari database SQLCipher lokal
@@ -1493,42 +1506,36 @@ class LocalMessageDatabase {
     }
   }
 
-  /// Menghapus pesan di suatu room yang `created_at <= cutoffUtc` (inklusif),
-  /// mempertahankan pesan baru yang datang sesudah stempel penanda server.
+  /// Menghapus pesan di suatu room yang `created_at <= cutoffUtc` (inklusif)
+  /// secara ketat, mempertahankan pesan baru yang datang sesudah stempel penanda server.
   Future<void> deleteRoomMessagesUpTo(
     String roomId,
     DateTime cutoffUtc,
   ) async {
-    try {
-      final db = await database;
-      final cutoffIso = cutoffUtc.toUtc().toIso8601String();
-      await db.transaction((txn) async {
-        if (_ftsAvailable) {
-          try {
-            final rows = await txn.query(
-              _tableName,
-              columns: ['id'],
-              where: 'room_id = ? AND created_at <= ?',
-              whereArgs: [roomId, cutoffIso],
-            );
-            final ids = rows
-                .map((r) => r['id'] as String?)
-                .whereType<String>()
-                .toList();
-            if (ids.isNotEmpty) {
-              await _deleteFtsByMessageIds(txn, ids);
-            }
-          } catch (_) {}
-        }
-        await txn.delete(
+    final db = await database;
+    final cutoffIso = cutoffUtc.toUtc().toIso8601String();
+    await db.transaction((txn) async {
+      if (_ftsAvailable) {
+        final rows = await txn.query(
           _tableName,
+          columns: ['id'],
           where: 'room_id = ? AND created_at <= ?',
           whereArgs: [roomId, cutoffIso],
         );
-      });
-    } catch (e) {
-      _logger.w('Gagal membersihkan riwayat room <= $cutoffUtc ($roomId): $e');
-    }
+        final ids = rows
+            .map((r) => r['id'] as String?)
+            .whereType<String>()
+            .toList();
+        if (ids.isNotEmpty) {
+          await _deleteFtsByMessageIds(txn, ids);
+        }
+      }
+      await txn.delete(
+        _tableName,
+        where: 'room_id = ? AND created_at <= ?',
+        whereArgs: [roomId, cutoffIso],
+      );
+    });
   }
 
   /// Menghapus semua pesan di room lokal yang created_at <= targetTime
@@ -1956,9 +1963,16 @@ class LocalMessageDatabase {
     }
   }
 
-  /// Menghapus panggilan di room tertentu yang terjadi sebelum/sama dengan [cutoffUtc].
-  Future<void> deleteRoomCallsUpTo(String roomId, DateTime cutoffUtc) =>
-      deleteCallsBefore(roomId, cutoffUtc);
+  /// Menghapus panggilan di room tertentu yang terjadi sebelum/sama dengan [cutoffUtc]
+  /// secara ketat (tanpa menelan error).
+  Future<void> deleteRoomCallsUpTo(String roomId, DateTime cutoffUtc) async {
+    final db = await database;
+    await db.delete(
+      _callsTableName,
+      where: 'room_id = ? AND created_at <= ?',
+      whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
+    );
+  }
 
   /// Menghapus panggilan di room tertentu yang terjadi sebelum stempel waktu tertentu (history_cleared_at)
   Future<void> deleteCallsBefore(String roomId, DateTime beforeUtc) async {

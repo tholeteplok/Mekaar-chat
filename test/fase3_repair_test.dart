@@ -262,7 +262,7 @@ void main() {
         },
         clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
         deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
-        deleteLocalDraft: (roomId) async {},
+        deleteLocalDraft: (roomId, cutoffUtc) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
@@ -331,7 +331,7 @@ void main() {
         deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {},
         clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
         deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
-        deleteLocalDraft: (roomId) async {},
+        deleteLocalDraft: (roomId, cutoffUtc) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
@@ -462,7 +462,7 @@ void main() {
         },
         clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
         deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
-        deleteLocalDraft: (roomId) async {},
+        deleteLocalDraft: (roomId, cutoffUtc) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
@@ -591,7 +591,7 @@ void main() {
         },
         clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
         deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
-        deleteLocalDraft: (roomId) async {},
+        deleteLocalDraft: (roomId, cutoffUtc) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
@@ -711,7 +711,7 @@ void main() {
         },
         clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
         deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
-        deleteLocalDraft: (roomId) async {},
+        deleteLocalDraft: (roomId, cutoffUtc) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
@@ -874,7 +874,7 @@ void main() {
         deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {
           clearedCalls.add(roomId);
         },
-        deleteLocalDraft: (roomId) async {
+        deleteLocalDraft: (roomId, cutoffUtc) async {
           clearedDrafts.add(roomId);
         },
         removeViewOnceMarkers: (ids) async {

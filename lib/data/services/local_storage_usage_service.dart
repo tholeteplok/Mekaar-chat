@@ -415,12 +415,19 @@ class LocalStorageUsageService {
     return rest.substring(0, dotIndex);
   }
 
-  /// Membersihkan berkas cache `decrypted_<messageId>.*` secara tersaring untuk
-  /// Reset Sesi:
-  /// - [targetMessageIds]: dihapus (milik room lingkup non-hold `<= clearedAt`).
-  /// - [protectedMessageIds]: dipertahankan (milik room ber-hold, vault, atau pesan `> clearedAt`).
-  /// - Cache tak terpetakan (ID tidak ada di kedua himpunan): dihapus HANYA bila
-  ///   [deleteUnmappedCache] bernilai `true` (reset master tanpa room ber-hold).
+  static String _sanitizeVideoId(String raw) =>
+      raw.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+
+  static final RegExp _videoPlaybackRegex = RegExp(
+    r'^(reg|vo|vault|play)_(.+)_([0-9a-fA-F-]{36})\.mp4$',
+  );
+
+  /// Membersihkan berkas cache `decrypted_<messageId>.*`, `mekaar_video_cache/<id>.aegis`,
+  /// dan `mekaar_video_playback/{reg,vo,vault,play}_<id>_<uuid>.mp4` secara tersaring
+  /// dan ketat untuk Reset Sesi:
+  /// - [protectedMessageIds] selalu menang atas [targetMessageIds].
+  /// - Cache tak terpetakan dihapus HANYA bila [deleteUnmappedCache] bernilai `true`.
+  /// - Kegagalan hapus atau list direktori melempar [StateError]/exception.
   Future<int> purgeScopedDecryptedMedia({
     required Set<String> targetMessageIds,
     required Set<String> protectedMessageIds,
@@ -428,6 +435,25 @@ class LocalStorageUsageService {
     String? accountId,
     DateTime? now,
   }) async {
+    final sanitizedTargetIds =
+        targetMessageIds.map(_sanitizeVideoId).toSet();
+    final sanitizedProtectedIds =
+        protectedMessageIds.map(_sanitizeVideoId).toSet();
+
+    bool shouldDeleteRawId(String? msgId) {
+      if (msgId != null && protectedMessageIds.contains(msgId)) return false;
+      if (msgId != null && targetMessageIds.contains(msgId)) return true;
+      return deleteUnmappedCache;
+    }
+
+    bool shouldDeleteSanitizedId(String? safeId) {
+      if (safeId != null && sanitizedProtectedIds.contains(safeId)) {
+        return false;
+      }
+      if (safeId != null && sanitizedTargetIds.contains(safeId)) return true;
+      return deleteUnmappedCache;
+    }
+
     var deletedCount = 0;
     try {
       final dir = await _tempDirProvider();
@@ -435,24 +461,61 @@ class LocalStorageUsageService {
         await for (final entity in dir.list(followLinks: false)) {
           if (!_isMediaCacheFile(entity)) continue;
           final msgId = extractMessageIdFromCacheFileName(_fileNameOf(entity));
-          final bool shouldDelete;
-          if (msgId != null && targetMessageIds.contains(msgId)) {
-            shouldDelete = true;
-          } else if (msgId != null && protectedMessageIds.contains(msgId)) {
-            shouldDelete = false;
-          } else {
-            shouldDelete = deleteUnmappedCache;
+          if (!shouldDeleteRawId(msgId)) continue;
+          if (!await _shredOrDeleteFile(entity as File)) {
+            throw StateError(
+              'Gagal memusnahkan berkas cache media: ${entity.path}',
+            );
           }
-          if (!shouldDelete) continue;
-          if (await _shredOrDeleteFile(entity as File)) {
+          deletedCount++;
+        }
+
+        final videoCacheDir = Directory(
+          '${dir.path}${Platform.pathSeparator}mekaar_video_cache',
+        );
+        if (await videoCacheDir.exists()) {
+          await for (final entity in videoCacheDir.list(followLinks: false)) {
+            if (entity is! File) continue;
+            final name = _fileNameOf(entity);
+            if (!name.endsWith('.aegis')) continue;
+            final safeId = name.substring(0, name.length - '.aegis'.length);
+            if (!shouldDeleteSanitizedId(safeId.isEmpty ? null : safeId)) {
+              continue;
+            }
+            if (!await _shredOrDeleteFile(entity)) {
+              throw StateError(
+                'Gagal memusnahkan berkas cache video: ${entity.path}',
+              );
+            }
+            deletedCount++;
+          }
+        }
+
+        final videoPlaybackDir = Directory(
+          '${dir.path}${Platform.pathSeparator}mekaar_video_playback',
+        );
+        if (await videoPlaybackDir.exists()) {
+          await for (final entity
+              in videoPlaybackDir.list(followLinks: false)) {
+            if (entity is! File) continue;
+            final name = _fileNameOf(entity);
+            final match = _videoPlaybackRegex.firstMatch(name);
+            final safeId = match?.group(2);
+            if (!shouldDeleteSanitizedId(safeId)) continue;
+            if (!await _shredOrDeleteFile(entity)) {
+              throw StateError(
+                'Gagal memusnahkan berkas putar video: ${entity.path}',
+              );
+            }
             deletedCount++;
           }
         }
       }
-    } catch (_) {}
+    } finally {
+      clearDecryptedMediaMemoryCache();
+    }
 
     if (deletedCount > 0) {
-      clearDecryptedMediaMemoryCache();
       await _recordLastCleanedAt(accountId: accountId, at: now);
     }
     return deletedCount;

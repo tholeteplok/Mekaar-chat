@@ -83,7 +83,7 @@ class SessionResetPorts {
       clearLocalRoomCacheSummaryUpTo;
   final Future<void> Function(String roomId, DateTime cutoffUtc)
       deleteLocalRoomCallsUpTo;
-  final Future<void> Function(String roomId) deleteLocalDraft;
+  final Future<void> Function(String roomId, DateTime cutoffUtc) deleteLocalDraft;
   final Future<void> Function(Iterable<String> messageIds) removeViewOnceMarkers;
   final Future<void> Function(String roomId) cancelRoomNotification;
   final void Function(Set<String> roomIds) removePendingRoutes;
@@ -210,9 +210,8 @@ class SessionResetService {
           LocalMessageDatabase.instance.clearRoomCacheSummaryUpTo,
       deleteLocalRoomCallsUpTo:
           LocalMessageDatabase.instance.deleteRoomCallsUpTo,
-      deleteLocalDraft: (roomId) async {
-        draftsNotifier.deleteDraft(roomId);
-        await LocalMessageDatabase.instance.deleteDraft(roomId);
+      deleteLocalDraft: (roomId, cutoffUtc) async {
+        await draftsNotifier.deleteDraftUpTo(roomId, cutoffUtc);
       },
       removeViewOnceMarkers: ViewOnceStore.removeViewedIds,
       cancelRoomNotification: NotificationService.cancelMessageNotification,
@@ -468,7 +467,7 @@ class SessionResetService {
       await ports.deleteLocalRoomMessagesUpTo(room.roomId, cutoffUtc);
       await ports.clearLocalRoomCacheSummaryUpTo(room.roomId, cutoffUtc);
       await ports.deleteLocalRoomCallsUpTo(room.roomId, cutoffUtc);
-      await ports.deleteLocalDraft(room.roomId);
+      await ports.deleteLocalDraft(room.roomId, cutoffUtc);
       await ports.cancelRoomNotification(room.roomId);
       clearedRoomIds.add(room.roomId);
       clearedCount++;
