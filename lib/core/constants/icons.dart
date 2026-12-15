@@ -165,6 +165,19 @@ class MekaarIcons {
             : null,
       );
 
+  /// Indikator sinyal lemah — SVG resmi Solar Signal (Bold)
+  static const String signalSvgAsset = 'assets/icon/signal.svg';
+
+  static Widget weakSignalWidget({double size = 14, Color? color}) =>
+      SvgPicture.asset(
+        signalSvgAsset,
+        width: size,
+        height: size,
+        colorFilter: color != null
+            ? ColorFilter.mode(color, BlendMode.srcIn)
+            : null,
+      );
+
   /// Rute audio loudspeaker (corong + gelombang suara, standar WhatsApp/Telegram/Signal, Bold)
   static const audioSpeaker = SolarIconsBold.volumeLoud;
 

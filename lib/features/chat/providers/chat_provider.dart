@@ -390,6 +390,9 @@ class ChatRoomsNotifier
     final senderId = isFromOtherUser ? 'other' : (myId ?? 'me');
     updatedRoom['lastMessageSenderId'] = senderId;
     updatedRoom['lastMessageIsSending'] = isSending;
+    updatedRoom['lastMessageIsCall'] = false;
+    updatedRoom.remove('lastMessageCallDirection');
+    updatedRoom.remove('lastMessageCallIsVideo');
 
     final newList = List<Map<String, dynamic>>.from(currentList);
     newList.removeAt(index);

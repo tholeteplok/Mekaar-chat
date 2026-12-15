@@ -70,6 +70,7 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay>
     ref.read(activeCallOverlayProvider.notifier).endSession();
     if (roomId.isNotEmpty) {
       ref.invalidate(chatCallsProvider(roomId));
+      unawaited(ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false));
     }
   }
 

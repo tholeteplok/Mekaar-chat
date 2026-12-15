@@ -5,10 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import '../../core/utils/call_history_presenter.dart';
 import '../../core/utils/error_resolver.dart';
 import '../../core/utils/message_preview_resolver.dart';
 import '../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../services/supabase_service.dart';
+import '../models/call_model.dart';
 import '../models/message_model.dart';
 import '../models/group_sender_key_models.dart';
 import '../models/room_participant_preferences.dart';
@@ -21,6 +23,7 @@ import '../services/aegis_shredder_service.dart';
 import '../services/media_compressor.dart';
 import '../services/media_upload_service.dart';
 import '../services/push_notification_service.dart';
+import 'call_repository.dart';
 import 'reconnect_policy.dart';
 
 /// Hasil eksekusi penghapusan riwayat room (`burn_on_exit` / `scheduled_wipe`) (P2-2).
@@ -699,6 +702,8 @@ class ChatRepository {
       } catch (_) {}
     }
 
+    await _overlayLatestCallPreviews(roomsList, userId);
+
     roomsList.sort((a, b) {
       final aTime = a['timestamp'] as DateTime?;
       final bTime = b['timestamp'] as DateTime?;
@@ -971,6 +976,8 @@ class ChatRepository {
     final results = await Future.wait(roomFutures);
     final roomsList = results.whereType<Map<String, dynamic>>().toList();
 
+    await _overlayLatestCallPreviews(roomsList, userId);
+
     // Sort by last message time, placing rooms with no messages at the bottom
     roomsList.sort((a, b) {
       final aTime = a['timestamp'] as DateTime?;
@@ -982,6 +989,126 @@ class ChatRepository {
     });
     unawaited(LocalMessageDatabase.instance.saveRoomsCache(roomsList));
     return roomsList;
+  }
+
+  /// Menggabungkan preview riwayat panggilan terbaru ke dalam daftar room non-grup
+  /// jika panggilan lebih mutakhir daripada pesan terakhir (atau room belum punya pesan).
+  @visibleForTesting
+  static void applyLatestCallsToRooms({
+    required List<Map<String, dynamic>> rooms,
+    required Map<String, CallModel> latestCallsByRoom,
+    required String currentUserId,
+    Map<String, Set<String>> hiddenCallIdsByRoom = const {},
+  }) {
+    if (rooms.isEmpty || latestCallsByRoom.isEmpty) return;
+
+    for (final room in rooms) {
+      if (room['isGroup'] == true) continue;
+      final roomId = room['id'] as String? ?? '';
+      if (roomId.isEmpty) continue;
+
+      final call = latestCallsByRoom[roomId];
+      if (call == null) continue;
+      if (hiddenCallIdsByRoom[roomId]?.contains(call.id) == true) continue;
+
+      final rawTs = room['timestamp'];
+      final DateTime? existingTime = rawTs is DateTime
+          ? rawTs
+          : (rawTs is String ? DateTime.tryParse(rawTs) : null);
+
+      if (existingTime == null ||
+          call.createdAt.toUtc().isAfter(existingTime.toUtc())) {
+        final isOutgoing = call.callerId == currentUserId;
+        final presentation = CallHistoryPresenter.resolve(
+          call,
+          isOutgoing: isOutgoing,
+        );
+        room['lastMessage'] = CallHistoryPresenter.formatChatListPreview(
+          call,
+          isOutgoing: isOutgoing,
+        );
+        room['timestamp'] = call.createdAt.toLocal();
+        room['lastMessageIsCall'] = true;
+        room['lastMessageCallDirection'] = presentation.direction.name;
+        room['lastMessageCallIsVideo'] = call.isVideo;
+        room['lastMessageSenderId'] = null;
+        room['lastMessageIsSending'] = false;
+      }
+    }
+
+    rooms.sort((a, b) {
+      final aTime = a['timestamp'] as DateTime?;
+      final bTime = b['timestamp'] as DateTime?;
+      if (aTime == null && bTime == null) return 0;
+      if (aTime == null) return 1;
+      if (bTime == null) return -1;
+      return bTime.compareTo(aTime);
+    });
+  }
+
+  Future<void> _overlayLatestCallPreviews(
+    List<Map<String, dynamic>> roomsList,
+    String userId,
+  ) async {
+    final directRoomIds = <String>[];
+    final Map<String, Set<String>> hiddenByRoom = {};
+    for (final room in roomsList) {
+      if (room['isGroup'] == true) continue;
+      final roomId = room['id'] as String? ?? '';
+      if (roomId.isEmpty) continue;
+      directRoomIds.add(roomId);
+      final hidden = CallRepository.getCachedHiddenCallIds(roomId);
+      if (hidden.isNotEmpty) {
+        hiddenByRoom[roomId] = hidden;
+      }
+    }
+    if (directRoomIds.isEmpty) return;
+
+    final Map<String, CallModel> merged = {};
+    try {
+      final localCalls = await LocalMessageDatabase.instance
+          .getLatestCallsForRooms(
+            directRoomIds,
+            hiddenCallIdsByRoom: hiddenByRoom,
+          );
+      merged.addAll(localCalls);
+    } catch (_) {}
+
+    try {
+      final rows = await _supabaseService.client
+          .from('calls')
+          .select(
+            'id, room_id, caller_id, receiver_id, call_type, status, started_at, ended_at, duration_seconds, created_at, updated_at',
+          )
+          .inFilter('room_id', directRoomIds)
+          .order('created_at', ascending: false)
+          .limit(directRoomIds.length * 3)
+          .timeout(const Duration(seconds: 4));
+
+      for (final row in (rows as List)) {
+        if (row is! Map<String, dynamic>) continue;
+        final call = CallModel.fromJson(row);
+        if (call.roomId.isEmpty || call.id.isEmpty) continue;
+        if (hiddenByRoom[call.roomId]?.contains(call.id) == true) continue;
+
+        final existing = merged[call.roomId];
+        if (existing == null ||
+            existing.id == call.id ||
+            call.createdAt.toUtc().isAfter(existing.createdAt.toUtc())) {
+          merged[call.roomId] = call;
+        }
+      }
+    } catch (_) {
+      // Best-effort: tetap gunakan cache panggilan lokal bila offline/timeout
+    }
+
+    if (merged.isEmpty) return;
+    applyLatestCallsToRooms(
+      rooms: roomsList,
+      latestCallsByRoom: merged,
+      currentUserId: userId,
+      hiddenCallIdsByRoom: hiddenByRoom,
+    );
   }
 
   /// Menyelesaikan cuplikan pesan terakhir untuk ditampilkan di daftar chat.

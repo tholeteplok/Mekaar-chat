@@ -18,6 +18,7 @@ import '../avatar.dart';
 import '../comic_theme_widgets.dart';
 import 'bubble_media_helper.dart';
 import 'full_screen_image_viewer.dart';
+import 'media_sending_overlay.dart';
 import 'read_receipt_icon.dart';
 import 'themed_bubble_container.dart';
 
@@ -509,14 +510,29 @@ class MediaAlbumBubble extends ConsumerWidget {
           ],
         );
       }
+      if (msg.isSending && (extraCount == null || extraCount <= 0)) {
+        img = Stack(
+          fit: StackFit.expand,
+          children: [
+            img,
+            const Center(
+              child: MediaSendingOverlay(
+                statusText: 'Mengirim foto...',
+                compact: true,
+              ),
+            ),
+          ],
+        );
+      }
       final tileCaption = (payload?.caption ?? parseMediaPayload(msg).caption).trim();
+      final baseLabel = extraCount != null && extraCount > 0
+          ? 'Foto ${index + 1} dari ${messages.length}, dan $extraCount foto lainnya'
+          : 'Foto ${index + 1} dari ${messages.length}${tileCaption.isNotEmpty ? ': $tileCaption' : ''}';
       return Semantics(
         button: true,
         image: true,
         excludeSemantics: true,
-        label: extraCount != null && extraCount > 0
-            ? 'Foto ${index + 1} dari ${messages.length}, dan $extraCount foto lainnya'
-            : 'Foto ${index + 1} dari ${messages.length}${tileCaption.isNotEmpty ? ': $tileCaption' : ''}',
+        label: msg.isSending ? 'Sedang mengirim foto, $baseLabel' : baseLabel,
         onTap: isSelectionMode
             ? onSelectionTap
             : () => _openAlbumViewer(context, index, allowHero),

@@ -18,6 +18,7 @@ import '../mekaar_snackbar.dart';
 import '../video/mekaar_video_player_controller.dart';
 import '../video/mekaar_video_player_screen.dart';
 import 'bubble_media_helper.dart';
+import 'media_sending_overlay.dart';
 import 'read_receipt_icon.dart';
 import 'themed_bubble_container.dart';
 import 'view_once_store.dart';
@@ -393,47 +394,9 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
           // 4. Tombol Play / Bubble Gelap + Spinner + Label Status Jujur
           Center(
             child: isPreparing
-                ? Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 52,
-                        height: 52,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Colors.black.withValues(alpha: 0.72),
-                        ),
-                        padding: const EdgeInsets.all(14),
-                        child: const CircularProgressIndicator(
-                          strokeWidth: 2.5,
-                          valueColor: AlwaysStoppedAnimation<Color>(
-                            Colors.white,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Text(
-                          statusText,
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            fontFamily: widget.fontFamily,
-                          ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
+                ? MediaSendingOverlay(
+                    statusText: statusText,
+                    fontFamily: widget.fontFamily,
                   )
                 : Container(
                     width: 52,

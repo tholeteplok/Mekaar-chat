@@ -28,6 +28,7 @@ import '../../auth/providers/auto_lock_provider.dart';
 import '../providers/screen_protection_provider.dart';
 import '../providers/call_state_provider.dart';
 import '../providers/chat_provider.dart';
+import '../utils/call_connection_quality_evaluator.dart';
 import '../utils/call_audio_output_helper.dart';
 import '../widgets/call_e2ee_badge.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -252,6 +253,11 @@ class _CallScreenState extends ConsumerState<CallScreen>
   bool _statusIsError = false;
   bool _isReconnecting = false;
   bool _remoteMicMuted = false;
+  bool _isWeakConnection = false;
+  Timer? _statsPollTimer;
+  int _statsPollGeneration = 0;
+  final CallConnectionQualityEvaluator _qualityEvaluator =
+      CallConnectionQualityEvaluator();
   bool _controlsVisible = true;
   Offset? _selfViewOffset;
   bool _isDraggingSelfView = false;
@@ -319,6 +325,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     if (widget.roomId.isEmpty) return;
     try {
       ref.invalidate(chatCallsProvider(widget.roomId));
+      unawaited(ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false));
     } catch (_) {}
   }
 
@@ -498,6 +505,55 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
       setState(() {});
     });
+  }
+
+  void _startStatsPolling() {
+    if (!_isVideoCall || !_isConnected || _isEnding || _isDisposed || !_isVideoOn) {
+      return;
+    }
+    _statsPollTimer?.cancel();
+    final myGen = ++_statsPollGeneration;
+    _statsPollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (!mounted ||
+          _isEnding ||
+          _isDisposed ||
+          !_isVideoCall ||
+          !_isVideoOn ||
+          myGen != _statsPollGeneration) {
+        _stopStatsPolling();
+        return;
+      }
+      final reports = await _signaling?.getPeerStats();
+      if (!mounted ||
+          _isEnding ||
+          _isDisposed ||
+          !_isVideoCall ||
+          !_isVideoOn ||
+          myGen != _statsPollGeneration) {
+        return;
+      }
+      if (reports == null || reports.isEmpty) return;
+      final sample = CallConnectionQualityEvaluator.extractVideoInboundSample(
+        reports,
+      );
+      if (sample == null) return;
+      final nextWeak = _qualityEvaluator.evaluate(sample);
+      if (mounted && nextWeak != _isWeakConnection) {
+        setState(() => _isWeakConnection = nextWeak);
+      }
+    });
+  }
+
+  void _stopStatsPolling() {
+    _statsPollGeneration++;
+    _statsPollTimer?.cancel();
+    _statsPollTimer = null;
+    _qualityEvaluator.reset();
+    if (mounted && _isWeakConnection) {
+      setState(() => _isWeakConnection = false);
+    } else {
+      _isWeakConnection = false;
+    }
   }
 
   /// Timer handshake calling: jika penerima belum mengirimkan sinyal berdering (ACK)
@@ -913,6 +969,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _connectedAt ??= DateTime.now();
         _callTimeoutTimer?.cancel();
         _startDurationTimer();
+        _startStatsPolling();
         if (_myUserId != null && _myUserId!.isNotEmpty) {
           unawaited(signaling.sendMediaState(_myUserId!, micMuted: _isMuted));
         }
@@ -1267,6 +1324,11 @@ class _CallScreenState extends ConsumerState<CallScreen>
     }
     if (mounted) {
       setState(() => _isVideoOn = enabled);
+      if (enabled && _isConnected) {
+        _startStatsPolling();
+      } else if (!enabled) {
+        _stopStatsPolling();
+      }
       HapticService.trigger(MekaarHapticIntent.selection);
     }
   }
@@ -1306,6 +1368,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _callingHandshakeTimer?.cancel();
     _callTimeoutTimer?.cancel();
     _durationTimer?.cancel();
+    _stopStatsPolling();
     if (_currentCallId != null) {
       try {
         if (_connectedAt != null || _isConnected) {
@@ -1356,6 +1419,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _callingHandshakeTimer?.cancel();
     _callTimeoutTimer?.cancel();
     _durationTimer?.cancel();
+    _stopStatsPolling();
     _cleanUp();
     _invalidateRoomCallHistory();
     if (mounted) {
@@ -1430,6 +1494,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       callId: _currentCallId ?? widget.callId,
     );
     final signaling = _signaling;
+    _stopStatsPolling();
     if (signaling != null) {
       signaling.onLocalStream = null;
       signaling.onRemoteStream = null;
@@ -1482,6 +1547,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _isDisposed = true;
+    _statsPollTimer?.cancel();
+    _statsPollTimer = null;
+    _statsPollGeneration++;
     _cleanUp();
     if (_localRendererInitialized) {
       _localRenderer.dispose();
@@ -1774,6 +1842,18 @@ class _CallScreenState extends ConsumerState<CallScreen>
                   child: Center(
                     child: CallRemoteMutedChip(chatName: widget.chatName),
                   ),
+                ),
+              ),
+
+            // Chip indikator "Koneksi lemah" khusus panggilan video (frosted glass)
+            if (_isVideoCall && _isWeakConnection)
+              Positioned(
+                top: (_isReconnecting ? 106 : 64) +
+                    (_hasRemoteVideoTrack && _remoteMicMuted ? 42 : 0),
+                left: 20,
+                right: 20,
+                child: const SafeArea(
+                  child: Center(child: CallWeakConnectionChip()),
                 ),
               ),
 
@@ -2615,6 +2695,57 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
                   size: iconSize,
                 ),
               ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Chip frosted glass indikator "Koneksi lemah" khusus panggilan video.
+class CallWeakConnectionChip extends StatelessWidget {
+  const CallWeakConnectionChip({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    const message = 'Koneksi lemah';
+    return Semantics(
+      liveRegion: true,
+      excludeSemantics: true,
+      label: message,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(MekaarRadius.pill),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+          child: Container(
+            key: const Key('call_weak_connection_chip'),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.62),
+              borderRadius: BorderRadius.circular(MekaarRadius.pill),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.16),
+                width: 1,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MekaarIcons.weakSignalWidget(size: 14, color: Colors.white),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    message,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MekaarTypography.caption.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),

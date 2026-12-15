@@ -845,6 +845,9 @@ class LocalMessageDatabase {
       if (lastMessageIsSending != null) {
         decoded['lastMessageIsSending'] = lastMessageIsSending;
       }
+      decoded['lastMessageIsCall'] = false;
+      decoded.remove('lastMessageCallDirection');
+      decoded.remove('lastMessageCallIsVideo');
 
       final updates = <String, dynamic>{
         'raw_json': jsonEncode(decoded),
@@ -1800,6 +1803,37 @@ class LocalMessageDatabase {
     } catch (e) {
       _logger.w('Gagal mengambil calls untuk room $roomId: $e');
       return [];
+    }
+  }
+
+  /// Mengambil panggilan terbaru per room untuk preview daftar obrolan (offline-first).
+  Future<Map<String, CallModel>> getLatestCallsForRooms(
+    List<String> roomIds, {
+    Map<String, Set<String>>? hiddenCallIdsByRoom,
+  }) async {
+    if (roomIds.isEmpty) return {};
+    try {
+      final db = await database;
+      final placeholders = List.filled(roomIds.length, '?').join(',');
+      final rows = await db.query(
+        _callsTableName,
+        where: 'room_id IN ($placeholders)',
+        whereArgs: roomIds,
+        orderBy: 'created_at DESC',
+      );
+      final Map<String, CallModel> latest = {};
+      for (final r in rows) {
+        final call = CallModel.fromJson(r);
+        if (call.roomId.isEmpty) continue;
+        if (hiddenCallIdsByRoom?[call.roomId]?.contains(call.id) == true) {
+          continue;
+        }
+        latest.putIfAbsent(call.roomId, () => call);
+      }
+      return latest;
+    } catch (e) {
+      _logger.w('Gagal mengambil latest calls untuk rooms: $e');
+      return {};
     }
   }
 

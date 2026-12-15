@@ -242,8 +242,8 @@ void main() {
       // Hanya 1 liveRegion utama untuk status panggilan (bukan 2 yang memicu pengumuman ganda)
       expect(callSrc, contains("key: const ValueKey('call_status_live_region')"));
       final liveRegionCount = RegExp(r'liveRegion\s*:\s*true').allMatches(callSrc).length;
-      // 1 untuk call_status_live_region + 1 untuk CallRemoteMutedChip yang terpisah
-      expect(liveRegionCount, equals(2));
+      // 1 untuk call_status_live_region + 1 untuk CallRemoteMutedChip + 1 untuk CallWeakConnectionChip
+      expect(liveRegionCount, equals(3));
 
       // Kontrak kontrol error tidak lagi memakai sosRed low-contrast di atas latar gelap CallScreen
       expect(callSrc.contains('MekaarColors.sosRed'), isFalse);

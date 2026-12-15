@@ -19,6 +19,7 @@ import '../animations.dart';
 import '../comic_theme_widgets.dart';
 import '../mekaar_snackbar.dart';
 import 'bubble_media_helper.dart';
+import 'media_sending_overlay.dart';
 import 'full_screen_image_viewer.dart';
 import 'read_receipt_icon.dart';
 import 'themed_bubble_container.dart';
@@ -246,19 +247,21 @@ class ImageBubble extends ConsumerWidget {
               borderRadius: borderRadius,
             ),
             child: Center(
-              child: Container(
-                width: 32,
-                height: 32,
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.2),
-                  shape: BoxShape.circle,
-                ),
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: MekaarColors.accentOf(context),
-                ),
-              ),
+              child: message.isSending
+                  ? const MediaSendingOverlay(statusText: 'Mengirim foto...')
+                  : Container(
+                      width: 32,
+                      height: 32,
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
+                      ),
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: MekaarColors.accentOf(context),
+                      ),
+                    ),
             ),
           );
         }
@@ -508,6 +511,12 @@ class ImageBubble extends ConsumerWidget {
     final previewStack = Stack(
       children: [
         imageFileWidget,
+        if (message.isSending)
+          const Positioned.fill(
+            child: Center(
+              child: MediaSendingOverlay(statusText: 'Mengirim foto...'),
+            ),
+          ),
         if (isSelected)
           Positioned.fill(
             child: Container(
@@ -557,7 +566,11 @@ class ImageBubble extends ConsumerWidget {
       button: true,
       image: true,
       excludeSemantics: true,
-      label: hasCaption ? 'Foto: $caption' : 'Foto obrolan',
+      label: message.isSending
+          ? (hasCaption
+                ? 'Sedang mengirim foto: $caption'
+                : 'Sedang mengirim foto')
+          : (hasCaption ? 'Foto: $caption' : 'Foto obrolan'),
       onTap: () => _openViewer(context, file, heroTag: heroTag),
       child: MekaarFocusable(
         borderRadius: borderRadius,
