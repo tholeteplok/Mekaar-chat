@@ -35,11 +35,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/chat_provider.dart';
 import '../providers/pinned_rooms_provider.dart';
 import '../providers/private_vault_provider.dart';
-import '../providers/vault_provider.dart';
 import '../providers/whats_new_feed_provider.dart';
 import '../utils/chat_list_whats_new_ordering.dart';
 import '../../../data/services/database_key_service.dart';
-import '../../../data/services/local_vault_database.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
 import '../../../data/models/contact_model.dart';
 import '../../../data/repositories/contact_repository.dart';
@@ -1206,37 +1204,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                                   HapticService.trigger(
                                     MekaarHapticIntent.selection,
                                   );
-                                  final authState = ref.read(authProvider);
-                                  final isVaultPinEnabled =
-                                      ref.read(vaultPinLockEnabledProvider);
-                                  final canBypassPin = !isVaultPinEnabled &&
-                                      authState.vaultSpace ==
-                                          VaultSpace.master &&
-                                      !authState.isDecoyActive &&
-                                      !authState.isDuressActive;
-
-                                  if (canBypassPin) {
-                                    final unlockedKey = await DatabaseKeyService
-                                        .instance
-                                        .unlockMasterVaultFromKeystore();
-                                    if (unlockedKey != null) {
-                                      try {
-                                        await LocalVaultDatabase.instance
-                                            .openVault(
-                                          key: unlockedKey,
-                                          space: VaultSpace.master,
-                                        );
-                                        if (context.mounted) {
-                                          Navigator.pushNamed(
-                                            context,
-                                            AppRoutes.vault,
-                                          );
-                                        }
-                                        return;
-                                      } catch (_) {}
-                                    }
-                                  }
-
                                   if (!context.mounted) return;
                                   final verified =
                                       await MekaarPinVerificationSheet.verify(

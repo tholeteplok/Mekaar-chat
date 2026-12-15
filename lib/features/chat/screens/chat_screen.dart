@@ -11,7 +11,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/mekaar_clipboard_service.dart';
 import '../../../core/utils/chat_text_formatter.dart';
@@ -480,8 +479,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           });
           if (_resolvedOtherUserId != null) {
             _controller.startPresenceHeartbeat();
-            if (!LocalMessageDatabase.instance.isDecoy &&
-                widget.chatId != 'room_welcome_mekaar') {
+            if (widget.chatId != 'room_welcome_mekaar') {
               unawaited(
                 ref
                     .read(chatRepositoryProvider)
@@ -562,8 +560,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             _resolvedAvatarUrl = avatarUrl;
           });
           _controller.startPresenceHeartbeat();
-          if (!LocalMessageDatabase.instance.isDecoy &&
-              widget.chatId != 'room_welcome_mekaar') {
+          if (widget.chatId != 'room_welcome_mekaar') {
             unawaited(
               ref
                   .read(chatRepositoryProvider)
@@ -876,7 +873,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _loadGroupParticipants();
     }
     if (!_effectiveIsGroup &&
-        !LocalMessageDatabase.instance.isDecoy &&
         widget.chatId != 'room_welcome_mekaar') {
       final targetUserId = _effectiveOtherUserId ?? widget.otherUserId;
       if (targetUserId != null) {
@@ -890,10 +886,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _checkPeerKeyTrust() async {
-    if (!mounted ||
-        _effectiveIsGroup ||
-        LocalMessageDatabase.instance.isDecoy ||
-        GuestSessionGuard.isRestrictedSession(ref)) {
+    if (!mounted || _effectiveIsGroup) {
       return;
     }
     final peerId = _effectiveOtherUserId ?? widget.otherUserId;
@@ -956,10 +949,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     required Map<String, String> participantNames,
     required String? currentUserId,
   }) async {
-    if (!mounted ||
-        !_effectiveIsGroup ||
-        LocalMessageDatabase.instance.isDecoy ||
-        GuestSessionGuard.isRestrictedSession(ref)) {
+    if (!mounted || !_effectiveIsGroup) {
       return;
     }
     final ownerId = currentUserId ?? ref.read(authProvider).user?.id ?? '';
@@ -2567,7 +2557,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                             }
                           }
                         : (_effectiveOtherUserId != null &&
-                                  !LocalMessageDatabase.instance.isDecoy &&
                                   widget.chatId != 'room_welcome_mekaar'
                               ? () => _pushNamedWithoutActiveRoom(
                                   AppRoutes.contactSettings,
@@ -2607,7 +2596,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                             }
                           }
                         } else if (_effectiveOtherUserId != null &&
-                            !LocalMessageDatabase.instance.isDecoy &&
                             widget.chatId != 'room_welcome_mekaar') {
                           _pushNamedWithoutActiveRoom(
                             AppRoutes.contactSettings,

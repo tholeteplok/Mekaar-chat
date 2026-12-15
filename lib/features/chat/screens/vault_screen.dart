@@ -420,17 +420,18 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
 
       final verifiedPin = await MekaarPinVerificationSheet.verifyAndReturnPin(
         context,
-        title: 'Verifikasi PIN Utama',
+        title: 'Verifikasi PIN',
         subtitle:
-            'Masukkan 6 digit PIN Utama untuk mematikan kunci Brankas Berkas',
-        allowDuress: false,
-        allowDecoy: false,
+            'Masukkan 6 digit PIN Anda untuk mematikan kunci Brankas Berkas',
+        bindToActiveSession: true,
       );
       if (verifiedPin == null || !mounted) return;
 
-      await DatabaseKeyService.instance.storePinlessMasterVaultUnlock(
-        verifiedPin,
-      );
+      if (!ref.read(authProvider).isGuestActive) {
+        await DatabaseKeyService.instance.storePinlessMasterVaultUnlock(
+          verifiedPin,
+        );
+      }
       await ref.read(vaultPinLockEnabledProvider.notifier).setEnabled(false);
       if (mounted) {
         MekaarSnackbar.warning(
@@ -443,15 +444,16 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
 
     final verified = await MekaarPinVerificationSheet.verify(
       context,
-      title: 'Verifikasi PIN Utama',
+      title: 'Verifikasi PIN',
       subtitle:
-          'Masukkan 6 digit PIN Utama untuk mengaktifkan kembali kunci Brankas Berkas',
-      allowDuress: false,
-      allowDecoy: false,
+          'Masukkan 6 digit PIN Anda untuk mengaktifkan kembali kunci Brankas Berkas',
+      bindToActiveSession: true,
     );
     if (!verified || !mounted) return;
 
-    await DatabaseKeyService.instance.clearPinlessMasterVaultUnlock();
+    if (!ref.read(authProvider).isGuestActive) {
+      await DatabaseKeyService.instance.clearPinlessMasterVaultUnlock();
+    }
     await ref.read(vaultPinLockEnabledProvider.notifier).setEnabled(true);
     if (mounted) {
       MekaarSnackbar.success(
@@ -467,8 +469,7 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
     final vaultItemsState = ref.watch(vaultItemsProvider);
     final vaultPinLockEnabled = ref.watch(vaultPinLockEnabledProvider);
     final authState = ref.watch(authProvider);
-    final showPinLockSwitch =
-        !authState.isDecoyActive && !authState.isDuressActive;
+    final showPinLockSwitch = !authState.isDuressActive;
 
     return MekaarScaffold(
       appBar: MekaarTopBar(
@@ -529,7 +530,7 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
               ),
             ),
 
-          // Switch On/Off Kunci PIN Brankas Berkas (khusus sesi Master)
+          // Switch On/Off Kunci PIN Brankas Berkas (tampil kedua sesi)
           if (showPinLockSwitch && !_isSearchActive)
             Padding(
               padding: const EdgeInsets.fromLTRB(
@@ -544,7 +545,7 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
                   controlKey: const ValueKey('vault_pin_lock_switch'),
                   title: 'Kunci PIN Brankas',
                   subtitle: vaultPinLockEnabled
-                      ? 'Wajib PIN Master setiap membuka brankas'
+                      ? 'Wajib PIN setiap membuka brankas'
                       : 'Brankas terbuka langsung tanpa PIN',
                   value: vaultPinLockEnabled,
                   onChanged: _handleVaultPinLockToggle,

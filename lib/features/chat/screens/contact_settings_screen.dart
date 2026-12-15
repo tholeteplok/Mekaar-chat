@@ -15,7 +15,6 @@ import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
 import '../../../core/widgets/mekaar_detail_pull_avatar_header.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/error_resolver.dart';
@@ -125,8 +124,7 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     PeerKeyEvaluation? keyTrustEvaluation;
     if (fingerprint.isNotEmpty &&
         ownerUserId.isNotEmpty &&
-        widget.otherUserId.isNotEmpty &&
-        !GuestSessionGuard.isRestrictedSession(ref)) {
+        widget.otherUserId.isNotEmpty) {
       keyTrustEvaluation = await E2eeKeyTrustService.instance
           .evaluatePeerFingerprint(
             ownerUserId: ownerUserId,

@@ -15,7 +15,6 @@ import '../../../core/widgets/mekaar_glass_blur_container.dart';
 import '../../../data/models/chat_theme_model.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/repositories/forwarding_protection_repository.dart';
-import '../../../data/services/local_message_database.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../settings/providers/chat_theme_provider.dart';
 import '../providers/chat_provider.dart';
@@ -476,7 +475,6 @@ class ChatAppBar extends ConsumerWidget {
         final isOnline = _isCurrentlyOnline(lastSeen);
         final showCalls =
             !isGroup &&
-            !LocalMessageDatabase.instance.isDecoy &&
             chatId != 'room_welcome_mekaar';
 
         return CustomAppBar(
