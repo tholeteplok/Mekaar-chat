@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:latlong2/latlong.dart';
@@ -290,7 +291,9 @@ class _AddTripScreenState extends ConsumerState<AddTripScreen> {
         radiusMeters: _radiusMeters,
       );
 
-      final guardians = _selectedGuardianIds
+      final gate = ref.read(sessionVisibilityGateProvider);
+      final guardians = gate
+          .filterRecipientIds(_selectedGuardianIds)
           .map((id) => TripGuardianPermission(id: '', guardianId: id))
           .toList();
 
@@ -940,7 +943,10 @@ class _AddTripScreenState extends ConsumerState<AddTripScreen> {
                     ),
                     const SizedBox(height: MekaarSpacing.xs),
                     guardiansAsync.when(
-                      data: (guardians) {
+                      data: (rawGuardians) {
+                        final guardians = ref
+                            .watch(sessionVisibilityGateProvider)
+                            .filterGuardians(rawGuardians);
                         if (guardians.isEmpty) {
                           return Text(
                             'Belum ada Guardian aktif. Tambahkan Guardian terlebih dahulu di menu Guardian.',

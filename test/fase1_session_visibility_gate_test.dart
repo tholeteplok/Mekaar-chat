@@ -7,18 +7,34 @@ import 'package:mekaar_chat/data/models/chat_request_model.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
+import 'package:mekaar_chat/data/models/saved_place_model.dart';
 import 'package:mekaar_chat/data/models/trip_model.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/repositories/guardian_repository.dart';
 import 'package:mekaar_chat/data/repositories/sos_repository.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/chat_requests_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_forward_sheet.dart';
+import 'package:mekaar_chat/features/guardian/providers/guardian_provider.dart';
 import 'package:mekaar_chat/features/guardian/screens/guardian_tracking_screen.dart';
 import 'package:mekaar_chat/features/guardian/widgets/active_trip_card.dart';
 import 'package:mekaar_chat/features/guardian/widgets/guardian_sos_alert_banner.dart';
+import 'package:mekaar_chat/features/guardian/widgets/quick_trip_sheet.dart';
 import 'package:mekaar_chat/features/settings/providers/trip_provider.dart';
 import 'package:mekaar_chat/features/sos/providers/sos_provider.dart';
+import 'package:mekaar_chat/features/sos/screens/sos_drill_screen.dart';
+
+class _StubGuardianNotifier extends GuardiansNotifier {
+  final List<Guardian> _initial;
+  _StubGuardianNotifier(this._initial, Ref ref)
+      : super(GuardianRepository(SupabaseService()), ref) {
+    state = _initial;
+  }
+
+  @override
+  Future<void> refreshGuardians() async {}
+}
 
 class _StubSosRepository extends SOSRepository {
   final List<Map<String, dynamic>> sessions;
@@ -454,6 +470,77 @@ void main() {
       expect(stubRepo.fetchedPingSessionIds, ['sos-visible']);
       expect(find.text('Andi Terlihat'), findsOneWidget);
       expect(find.text('Vault Tersembunyi'), findsNothing);
+    });
+  });
+
+  group('Tugas 5 — QuickTrip & Latihan SOS', () {
+    testWidgets('quicktrip_penerima_vault_tersaring_di_guest', (tester) async {
+      final guardians = [
+        Guardian(
+          id: 'g-vault',
+          ownerId: 'me',
+          guardianId: 'user-vault',
+          name: 'Guardian Rahasia',
+          email: 'vault@example.com',
+          permissions: const {'gps': true},
+          storageOption: 'stream_only',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now,
+        ),
+        Guardian(
+          id: 'g-visible',
+          ownerId: 'me',
+          guardianId: 'user-normal',
+          name: 'Guardian Terlihat',
+          email: 'normal@example.com',
+          permissions: const {'gps': true},
+          storageOption: 'stream_only',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sessionVisibilityGateProvider.overrideWithValue(
+              const SessionVisibilityGate(
+                isGuest: true,
+                isDuress: false,
+                vaultedUserIds: {'user-vault'},
+                vaultedRoomIds: {'room-vault'},
+              ),
+            ),
+            guardianProvider.overrideWith(
+              (ref) => _StubGuardianNotifier(guardians, ref),
+            ),
+            activeTripTodayProvider.overrideWith((_) => null),
+            savedPlacesProvider.overrideWith(
+              (_) async => <String, SavedPlace>{},
+            ),
+          ],
+          child: MaterialApp(
+            theme: MekaarTheme.lightTheme(),
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: Column(
+                  children: const [
+                    QuickTripSheet(),
+                    SizedBox(height: 400, child: SosDrillScreen()),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.textContaining('Guardian Terlihat'), findsWidgets);
+      expect(find.textContaining('Guardian Rahasia'), findsNothing);
     });
   });
 }

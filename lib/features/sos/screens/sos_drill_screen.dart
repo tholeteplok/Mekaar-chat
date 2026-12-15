@@ -11,6 +11,7 @@ import '../../../core/constants/motion.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/sos_button.dart';
 import '../../guardian/providers/guardian_provider.dart';
@@ -181,7 +182,9 @@ class _SosDrillScreenState extends ConsumerState<SosDrillScreen> {
       );
     }
 
-    final guardians = ref.watch(guardianProvider);
+    final guardians = ref
+        .watch(sessionVisibilityGateProvider)
+        .filterGuardians(ref.watch(guardianProvider));
     final targetGuardianName = guardians.isNotEmpty
         ? guardians.first.name
         : 'Wali Siaga';

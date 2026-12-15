@@ -8,6 +8,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
@@ -63,7 +64,8 @@ class _QuickTripSheetState extends ConsumerState<QuickTripSheet> {
     }
 
     final placesAsync = ref.watch(savedPlacesProvider);
-    final guardians = ref.watch(guardianProvider);
+    final gate = ref.watch(sessionVisibilityGateProvider);
+    final guardians = gate.filterGuardians(ref.watch(guardianProvider));
 
     // Inisialisasi default 1x saat data siap
     if (!_initializedDefaults) {
@@ -539,7 +541,9 @@ class _QuickTripSheetState extends ConsumerState<QuickTripSheet> {
         radiusMeters: 150,
       );
 
-      final tripGuardians = _selectedGuardianIds
+      final gate = ref.read(sessionVisibilityGateProvider);
+      final tripGuardians = gate
+          .filterRecipientIds(_selectedGuardianIds)
           .map(
             (gId) => TripGuardianPermission(
               id: '',
