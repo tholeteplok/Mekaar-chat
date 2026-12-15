@@ -253,11 +253,9 @@ class WhatsNewFeedState {
   bool get hasVisibleFeed => release != null && verifiedCards.isNotEmpty;
 
   /// Mengembalikan daftar rilis yang layak tampil sesuai [space] (urut terlama -> terbaru).
-  /// - `duress`: selalu kosong.
   /// - `guest`: hanya kartu `audience == all`; rilis tanpa kartu tersisa dihilangkan.
   /// - `master`: semua rilis dengan minimal 1 kartu terverifikasi.
   List<WhatsNewRelease> visibleReleasesFor(VaultSpace space) {
-    if (space == VaultSpace.duress) return const [];
     final source = historyReleases.isNotEmpty
         ? historyReleases
         : (hasVisibleFeed

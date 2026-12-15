@@ -4,7 +4,6 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../data/models/guardian_model.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../../guardian/providers/guardian_provider.dart';
 import '../providers/sos_provider.dart';
 
@@ -41,8 +40,7 @@ Future<void> triggerSosFromQuickButton({
   if (_isCheckingQuickSosTrigger) return;
   _isCheckingQuickSosTrigger = true;
   try {
-    final initialAuth = ref.read(authProvider);
-    if (!ref.read(sosFeatureEnabledProvider) || initialAuth.isDuressActive) {
+    if (!ref.read(sosFeatureEnabledProvider)) {
       return;
     }
 
@@ -52,8 +50,7 @@ Future<void> triggerSosFromQuickButton({
     }
     if (!isMounted() || !context.mounted) return;
 
-    final currentAuth = ref.read(authProvider);
-    if (!ref.read(sosFeatureEnabledProvider) || currentAuth.isDuressActive) {
+    if (!ref.read(sosFeatureEnabledProvider)) {
       return;
     }
 

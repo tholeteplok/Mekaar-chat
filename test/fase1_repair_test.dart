@@ -627,14 +627,14 @@ void main() {
           now: now,
         );
 
-        // 1. Duress: Masuk dan Terkirim sama-sama kosong
+        // 1. Guest: hanya non-vault
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
               authProvider.overrideWith(
                 (_) => _StubAuthNotifier(
                   AuthState(
-                    unlockMode: AuthUnlockMode.duress,
+                    unlockMode: AuthUnlockMode.decoy,
                     isPinSet: true,
                     user: testUser,
                   ),

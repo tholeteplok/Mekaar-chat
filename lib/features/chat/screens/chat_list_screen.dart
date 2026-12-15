@@ -948,8 +948,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   Widget build(BuildContext context) {
     super.build(context);
     final chatRoomsState = ref.watch(chatRoomsProvider);
-    final authState = ref.watch(authProvider);
-    final wasDuress = authState.lastUnlockWasDuress;
 
     final archivedUnreadCount = chatRoomsState.maybeWhen(
       data: (rooms) {
@@ -1123,9 +1121,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                         _searchController.clear();
                       });
                     },
-                    action: (wasDuress || authState.isDuressActive)
-                        ? null
-                        : Row(
+                    action: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               MekaarHeaderSearchButton(
@@ -1514,7 +1510,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   }
 
   Widget _buildChatList(List<Map<String, dynamic>> filtered) {
-    final authState = ref.watch(authProvider);
     final feedState = ref.watch(whatsNewFeedProvider);
     final pinnedRoomIds = ref.watch(pinnedRoomsProvider);
     final hiddenRoomIds = ref.watch(hiddenRoomIdsProvider);
@@ -1529,7 +1524,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     final isEn = Localizations.localeOf(context).languageCode == 'en';
     final hasSearch = _searchQuery.trim().isNotEmpty;
     final showWhatsNewRow =
-        authState.vaultSpace != VaultSpace.duress &&
         feedState.hasVisibleFeed &&
         matchesWhatsNewSearchQuery(query: _searchQuery, isEnglish: isEn);
 

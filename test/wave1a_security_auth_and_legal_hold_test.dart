@@ -28,32 +28,10 @@ class _RecordingAuthRepository extends Fake implements AuthRepository {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('HA-02: blokir PIN duress dan decoy pada jalur hapus akun', () {
+  group('HA-02: blokir PIN decoy pada jalur hapus akun', () {
     test(
-      'AuthNotifier.deleteAccount melempar exception saat unlockMode duress atau decoy dan tidak memanggil repository',
+      'AuthNotifier.deleteAccount melempar exception saat unlockMode decoy dan tidak memanggil repository',
       () async {
-        final repoDuress = _RecordingAuthRepository();
-        final notifierDuress = AuthNotifier(repoDuress);
-        await notifierDuress.initializationComplete;
-        notifierDuress.state = AuthState(
-          isLoading: false,
-          unlockMode: AuthUnlockMode.duress,
-          lastUnlockWasDuress: true,
-        );
-
-        await expectLater(
-          notifierDuress.deleteAccount(password: 'Pass123!'),
-          throwsA(
-            isA<StateError>().having(
-              (e) => e.message,
-              'message',
-              'Hapus akun hanya dari sesi master',
-            ),
-          ),
-        );
-        expect(repoDuress.deleteCalled, isFalse);
-        notifierDuress.dispose();
-
         final repoDecoy = _RecordingAuthRepository();
         final notifierDecoy = AuthNotifier(repoDecoy);
         await notifierDecoy.initializationComplete;

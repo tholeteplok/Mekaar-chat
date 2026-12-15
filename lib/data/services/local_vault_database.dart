@@ -48,13 +48,12 @@ class VaultWipeResult {
   bool get complete => failedPaths.isEmpty && !secretsWipeFailed;
 }
 
-/// Database SQLite lokal terenkripsi (SQLCipher AES-256) untuk Brankas Berkas 3-Jalur.
+/// Database SQLite lokal terenkripsi (SQLCipher AES-256) untuk Brankas Berkas 2-Jalur.
 ///
 /// Fitur Keamanan:
 /// 1. Terkunci matematis menggunakan KDF (Argon2id / PBKDF2 legacy) per jalur masuk:
 ///    - Master (`mekaar_vault.db`)
 ///    - Guest (`mekaar_vault_guest.db`)
-///    - Duress (`mekaar_vault_decoy.db`)
 /// 2. Database antar ruang terisolasi fisik dan kriptografis secara total.
 /// 3. Migrasi otomatis dari SQLite plaintext legacy khusus ruang Master disertai shredding.
 class LocalVaultDatabase {
@@ -133,13 +132,9 @@ class LocalVaultDatabase {
   /// ID akun pemilik brankas yang sedang dibuka.
   String? get activeUserId => _activeUserId;
 
-  /// Memeriksa apakah database yang terbuka saat ini adalah Decoy (Duress)
-  bool get isDuress => _activeSpace == VaultSpace.duress;
-
   /// Membuka brankas berkas menggunakan kunci enkripsi SQLCipher yang diturunkan dari PIN.
   Future<Database> openVault({
     required String key,
-    bool isDuress = false,
     VaultSpace? space,
     String? pin,
     String? userId,
@@ -150,10 +145,7 @@ class LocalVaultDatabase {
       _dbInitCompleter = null;
     }
 
-    final resolvedSpace = DatabaseKeyService.resolveVaultSpace(
-      space: space,
-      isDuress: isDuress,
-    );
+    final resolvedSpace = DatabaseKeyService.resolveVaultSpace(space: space);
     final resolvedUserId = _resolveEffectiveUserId(userId);
     _activeSpace = resolvedSpace;
     _activeUserId = resolvedUserId;
@@ -1043,6 +1035,49 @@ class LocalVaultDatabase {
       );
     }
     return result;
+  }
+
+  /// Memusnahkan berkas DB brankas duress (`mekaar_vault_decoy*.db`) dan folder
+  /// `vault_files/<uid>/duress` (beserta folder `vault_files/duress` unscoped) pada migrasi Fase 3.
+  Future<void> destroyLegacyDuressVaultFiles({
+    String? userId,
+    String? databasesDirPath,
+    String? appDocsDirPath,
+  }) async {
+    final safeUid = sanitizeUserId(_resolveEffectiveUserId(userId));
+    try {
+      final dbPath = await _resolveDbDir(databasesDirPath);
+      final baseNames = <String>[
+        'mekaar_vault_decoy.db',
+        if (safeUid != null) 'mekaar_vault_decoy_$safeUid.db',
+      ];
+      for (final base in baseNames) {
+        for (final suffix in const ['', '-wal', '-shm']) {
+          final file = File('$dbPath/$base$suffix');
+          if (await file.exists()) {
+            await file.delete();
+          }
+        }
+      }
+    } catch (e) {
+      _logger.w('Gagal memusnahkan DB brankas duress legacy: $e');
+    }
+
+    try {
+      final appDocs = await _resolveAppDocsDir(appDocsDirPath);
+      final dirs = <String>[
+        '$appDocs/vault_files/duress',
+        if (safeUid != null) '$appDocs/vault_files/$safeUid/duress',
+      ];
+      for (final dirPath in dirs) {
+        final dir = Directory(dirPath);
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+      }
+    } catch (e) {
+      _logger.w('Gagal memusnahkan folder brankas duress legacy: $e');
+    }
   }
 
   @visibleForTesting

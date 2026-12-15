@@ -11,11 +11,9 @@ import 'private_vault_provider.dart';
 
 /// Menentukan apakah alert SOS masuk harus dibungkam oleh mode sesi aktif (`SG-13`).
 bool shouldSuppressSosAlertForMode({
-  required bool isDuressActive,
   required bool isDecoyActive,
   required bool isVaultContact,
 }) {
-  if (isDuressActive) return true;
   if (isDecoyActive && isVaultContact) return true;
   return false;
 }
@@ -92,7 +90,6 @@ class SOSAlertListener {
         ? _ref.read(cloakedContactUserIdsProvider)
         : const <String>{};
     if (shouldSuppressSosAlertForMode(
-      isDuressActive: authState.isDuressActive,
       isDecoyActive: authState.isGuestActive,
       isVaultContact: cloakedIds.contains(userId),
     )) {
@@ -174,7 +171,6 @@ class SOSAlertListener {
   Future<void> checkActiveSOSOnResume() async {
     if (_disposed) return;
     final authState = _ref.read(authProvider);
-    if (authState.isDuressActive) return;
     final currentUserId = _ref.read(supabaseServiceProvider).currentUserId;
     if (currentUserId == null) return;
 
@@ -198,7 +194,6 @@ class SOSAlertListener {
         final userId = row['user_id'] as String?;
         if (sessionId == null || userId == null) continue;
         if (shouldSuppressSosAlertForMode(
-          isDuressActive: authState.isDuressActive,
           isDecoyActive: authState.isGuestActive,
           isVaultContact: cloakedIds.contains(userId),
         )) {

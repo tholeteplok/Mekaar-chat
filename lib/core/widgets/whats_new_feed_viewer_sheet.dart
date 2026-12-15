@@ -130,8 +130,8 @@ class _WhatsNewFeedViewerSheetState
     final authState = ref.watch(authProvider);
     final feedState = ref.watch(whatsNewFeedProvider);
 
-    // Interleaving pengaman: jika mode berubah ke Duress atau feed kosong saat terbuka, tutup sheet.
-    if (authState.vaultSpace == VaultSpace.duress || !feedState.hasVisibleFeed) {
+    // Interleaving pengaman: jika feed kosong saat terbuka, tutup sheet.
+    if (!feedState.hasVisibleFeed) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && Navigator.of(context).canPop()) {
           Navigator.of(context).pop();
@@ -374,9 +374,7 @@ class _WhatsNewFeedViewerSheetState
           content = WhatsNewInlineVideoPlayer(
             file: File(path),
             tapKey: Key('whats_new_video_play_${card.id}'),
-            playbackAllowed:
-                !authState.isPinLocked &&
-                authState.vaultSpace != VaultSpace.duress,
+            playbackAllowed: !authState.isPinLocked,
             modeScopeKey: authState.vaultSpace,
             onOpenFullscreen: () => _openInternalVideo(card),
           );

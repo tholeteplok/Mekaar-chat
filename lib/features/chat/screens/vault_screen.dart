@@ -468,8 +468,7 @@ class _VaultScreenState extends ConsumerState<VaultScreen>
     final selectedFilter = ref.watch(vaultFilterProvider);
     final vaultItemsState = ref.watch(vaultItemsProvider);
     final vaultPinLockEnabled = ref.watch(vaultPinLockEnabledProvider);
-    final authState = ref.watch(authProvider);
-    final showPinLockSwitch = !authState.isDuressActive;
+    const showPinLockSwitch = true;
 
     return MekaarScaffold(
       appBar: MekaarTopBar(

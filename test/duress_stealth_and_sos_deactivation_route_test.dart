@@ -16,14 +16,10 @@ import 'package:mekaar_chat/features/sos/screens/sos_active_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeAuthRepo extends Fake implements AuthRepository {
-  final bool isDuressStatus;
-  FakeAuthRepo({this.isDuressStatus = false});
+  FakeAuthRepo();
 
   @override
   Future<bool> validatePIN(String pin) async => pin == '123456';
-
-  @override
-  Future<bool> validateDuressPIN(String pin) async => pin == '999999';
 
   @override
   Future<bool> validateDecoyPIN(String pin) async => false;
@@ -32,13 +28,7 @@ class FakeAuthRepo extends Fake implements AuthRepository {
   Future<void> saveUnlockMode(String mode) async {}
 
   @override
-  Future<String> getUnlockMode() async => isDuressStatus ? 'duress' : 'master';
-
-  @override
-  Future<void> saveDuressUnlockStatus(bool status) async {}
-
-  @override
-  Future<bool> getDuressUnlockStatus() async => isDuressStatus;
+  Future<String> getUnlockMode() async => 'master';
 
   @override
   Future<void> clearPinLockout() async {}
@@ -63,7 +53,6 @@ class FakeAuthNotifier extends AuthNotifier {
   @override
   Future<bool> validatePIN(
     String pin, {
-    bool allowDuress = true,
     bool allowDecoy = true,
   }) async {
     return pin == '123456';
@@ -113,7 +102,7 @@ void main() {
             ),
             authProvider.overrideWith(
               (ref) => FakeAuthNotifier(
-                FakeAuthRepo(isDuressStatus: false),
+                FakeAuthRepo(),
                 AuthState(
                   user: null,
                   profile: Profile(
@@ -125,7 +114,6 @@ void main() {
                     updatedAt: DateTime.now(),
                   ),
                   isPinSet: true,
-                  lastUnlockWasDuress: false, // BUKAN DURESS
                 ),
               ),
             ),
@@ -147,54 +135,6 @@ void main() {
           reason: 'SOS normal harus menampilkan kanvas merah AppColors.sosDeep');
     });
 
-    testWidgets('MekaarCanvas: Saat Duress aktif, latar TIDAK BOLEH merah demi stealth & keselamatan',
-        (tester) async {
-      await tester.pumpWidget(
-        ProviderScope(
-          key: const ValueKey('duress_sos_scope'),
-          overrides: [
-            sosProvider.overrideWith(
-              (ref) => FakeSOSNotifier(
-                FakeSOSRepo(session: fakeSession),
-                SOSState(status: SOSStatus.active, activeSession: fakeSession),
-              ),
-            ),
-            authProvider.overrideWith(
-              (ref) => FakeAuthNotifier(
-                FakeAuthRepo(isDuressStatus: true),
-                AuthState(
-                  user: null,
-                  profile: Profile(
-                    id: 'user-1',
-                    username: 'user1',
-                    email: 'u@example.com',
-                    pinHash: 'hash',
-                    createdAt: DateTime.now(),
-                    updatedAt: DateTime.now(),
-                  ),
-                  isPinSet: true,
-                  lastUnlockWasDuress: true, // DURESS AKTIF (STEALTH)
-                ),
-              ),
-            ),
-          ],
-          child: const MaterialApp(
-            home: MekaarCanvas(
-              flat: true,
-              child: Text('Konten Normal'),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final stealthRedContainers = tester.widgetList<Container>(find.byType(Container)).where(
-            (c) => c.color == AppColors.sosDeep,
-          );
-      expect(stealthRedContainers, isEmpty,
-          reason: 'Saat duress aktif, kanvas merah dilarang muncul demi keselamatan fisik korban');
-    });
-
     testWidgets('SOSActiveScreen: Mematikan SOS pada root route beralih ke AppRoutes.home tanpa black screen',
         (tester) async {
       tester.view.physicalSize = const Size(800, 1200);
@@ -214,7 +154,7 @@ void main() {
       );
 
       final fakeSosRepo = FakeSOSRepo(session: fakeSessionEnd);
-      final fakeAuthRepo = FakeAuthRepo(isDuressStatus: false);
+      final fakeAuthRepo = FakeAuthRepo();
 
       await tester.pumpWidget(
         ProviderScope(
@@ -241,7 +181,6 @@ void main() {
                     updatedAt: DateTime.now(),
                   ),
                   isPinSet: true,
-                  lastUnlockWasDuress: false,
                 ),
               ),
             ),

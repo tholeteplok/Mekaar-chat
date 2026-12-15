@@ -261,14 +261,6 @@ void main() {
         isFalse,
       );
       expect(notifier.state.hasUnreadBadge, isFalse);
-
-      // Pindah ke Duress -> seluruh state kosong
-      notifier.handleLifecycleOrModeChange(
-        space: VaultSpace.duress,
-        isLocked: false,
-      );
-      expect(notifier.state.hasVisibleFeed, isFalse);
-      expect(notifier.state.visibleReleasesFor(VaultSpace.duress), isEmpty);
     });
   });
 }

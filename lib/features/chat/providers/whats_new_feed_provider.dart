@@ -35,7 +35,7 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
        _space = initialSpace,
        _isLocked = initialLocked,
        super(WhatsNewFeedState.empty) {
-    if (!_isLocked && _space != VaultSpace.duress) {
+    if (!_isLocked) {
       refresh();
     }
   }
@@ -56,7 +56,7 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     _space = space;
     _isLocked = isLocked;
 
-    if (isLocked || space == VaultSpace.duress) {
+    if (isLocked) {
       _generation++;
       if (state != WhatsNewFeedState.empty) {
         state = WhatsNewFeedState.empty;
@@ -90,7 +90,7 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
   }
 
   Future<void> refresh() async {
-    if (_isLocked || _space == VaultSpace.duress) {
+    if (_isLocked) {
       _generation++;
       state = WhatsNewFeedState.empty;
       return;
@@ -101,13 +101,13 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     state = state.copyWith(isLoading: true);
 
     final catalogResult = await _service.fetchCatalog(space: targetSpace);
-    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 
     final release = catalogResult.release;
     final installedVersion = await _service.getInstalledAppVersion();
-    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 
@@ -132,9 +132,9 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
             eligibleLatest,
             space: targetSpace,
             installedVersion: installedVersion,
-            isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
+            isCancelled: () => !mounted || myGen != _generation || _isLocked,
           );
-    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 
@@ -143,9 +143,9 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
       latestVerifiedCards: verifiedCards,
       space: targetSpace,
       installedVersion: installedVersion,
-      isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
+      isCancelled: () => !mounted || myGen != _generation || _isLocked,
     );
-    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 

@@ -66,7 +66,7 @@ class _StorageSettingsScreenState
     final snapshot = await _service.measureStorageOverview(
       isDecoyDatabase: authState.isDecoyActive,
       vaultSpace: authState.vaultSpace,
-      isDuressSession: authState.isDuressActive,
+      isDuressSession: false,
     );
     if (!mounted) return;
     setState(() {
@@ -110,7 +110,7 @@ class _StorageSettingsScreenState
     final updated = await _service.measureStorageOverview(
       isDecoyDatabase: authState.isDecoyActive,
       vaultSpace: authState.vaultSpace,
-      isDuressSession: authState.isDuressActive,
+      isDuressSession: false,
     );
     if (!mounted) return;
     setState(() {

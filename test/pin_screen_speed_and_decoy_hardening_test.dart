@@ -120,7 +120,7 @@ void main() {
       DatabaseKeyService.instance.lockVault();
       expect(DatabaseKeyService.instance.activeLegacyVaultKey, isNull);
 
-      final key = await DatabaseKeyService.instance.deriveVaultKey(pin, isDuress: false);
+      final key = await DatabaseKeyService.instance.deriveVaultKey(pin, space: VaultSpace.master);
 
       expect(key, isNotEmpty);
       expect(key.length, equals(64));
@@ -128,19 +128,16 @@ void main() {
       expect(DatabaseKeyService.instance.activeLegacyVaultKey, isNull);
 
       // Turunkan secara on-demand jika dibutuhkan untuk re-keying database lama
-      final legacyKey = await DatabaseKeyService.instance.deriveLegacyVaultKey(pin, isDuress: false);
+      final legacyKey = await DatabaseKeyService.instance.deriveLegacyVaultKey(pin, space: VaultSpace.master);
       expect(legacyKey, isNotEmpty);
       expect(DatabaseKeyService.instance.activeLegacyVaultKey, equals(legacyKey));
     });
 
-    test('validateDuressPIN langsung mengembalikan false tanpa query network jika tersimpan sentinel none', () async {
+    test('validateDecoyPIN mengembalikan false jika tidak ada hash tersimpan', () async {
       final fakeRepo = FakeAuthRepository();
-      fakeRepo.localDuressHash = 'none';
-
-      final result = await fakeRepo.validateDuressPIN('123456');
+      final result = await fakeRepo.validateDecoyPIN('123456');
 
       expect(result, isFalse);
-      // getProfile TIDAK dipanggil sama sekali
       expect(fakeRepo.getProfileCallCount, equals(0));
     });
   });

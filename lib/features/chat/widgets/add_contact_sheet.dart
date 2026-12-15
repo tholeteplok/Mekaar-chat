@@ -82,15 +82,8 @@ class _AddContactSheetContentState
     });
 
     try {
-      final Map<String, dynamic>? profile;
-      final isDuress = ref.read(authProvider).isDuressActive;
-
-      if (isDuress) {
-        await Future.delayed(const Duration(milliseconds: 600));
-        profile = null;
-      } else {
-        profile = await ref.read(chatRepositoryProvider).searchProfile(query);
-      }
+      final profile =
+          await ref.read(chatRepositoryProvider).searchProfile(query);
 
       if (!mounted) return;
 

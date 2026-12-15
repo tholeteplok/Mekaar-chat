@@ -26,7 +26,6 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
 enum AuthUnlockMode {
   master, // Master PIN (Akses Penuh)
   decoy, // Guest/Decoy PIN (Mode Bersih, Tanpa SOS)
-  duress, // Duress Emergency PIN (Mode Bersih, Silent SOS)
 }
 
 class AuthState {
@@ -38,7 +37,6 @@ class AuthState {
   final int pinAttempts;
   final DateTime? pinLockedUntil;
   final AuthUnlockMode unlockMode;
-  final bool lastUnlockWasDuress;
   final bool newDeviceLogin;
 
   /// True jika E2EE memerlukan restore (ada backup di server tapi kunci lokal belum ada).
@@ -54,23 +52,16 @@ class AuthState {
     this.pinAttempts = 0,
     this.pinLockedUntil,
     this.unlockMode = AuthUnlockMode.master,
-    this.lastUnlockWasDuress = false,
     this.newDeviceLogin = false,
     this.e2eeNeedsRestore = false,
   });
 
   bool get isGuestActive => unlockMode == AuthUnlockMode.decoy;
 
-  bool get isDuressActive =>
-      unlockMode == AuthUnlockMode.duress || lastUnlockWasDuress;
+  bool get isDecoyActive => isGuestActive;
 
-  bool get isDecoyActive => isGuestActive || isDuressActive;
-
-  VaultSpace get vaultSpace {
-    if (isDuressActive) return VaultSpace.duress;
-    if (isGuestActive) return VaultSpace.guest;
-    return VaultSpace.master;
-  }
+  VaultSpace get vaultSpace =>
+      isGuestActive ? VaultSpace.guest : VaultSpace.master;
 
   bool get needsUsername =>
       !isLoading && user != null && profile != null && !profile!.hasUsername;
@@ -95,17 +86,10 @@ class AuthState {
     int? pinAttempts,
     DateTime? pinLockedUntil,
     AuthUnlockMode? unlockMode,
-    bool? lastUnlockWasDuress,
     bool? newDeviceLogin,
     bool? e2eeNeedsRestore,
   }) {
-    final effectiveUnlockMode =
-        unlockMode ??
-        (lastUnlockWasDuress == true
-            ? AuthUnlockMode.duress
-            : (lastUnlockWasDuress == false && this.lastUnlockWasDuress
-                  ? AuthUnlockMode.master
-                  : this.unlockMode));
+    final effectiveUnlockMode = unlockMode ?? this.unlockMode;
 
     return AuthState(
       user: user ?? this.user,
@@ -116,7 +100,6 @@ class AuthState {
       pinAttempts: pinAttempts ?? this.pinAttempts,
       pinLockedUntil: pinLockedUntil ?? this.pinLockedUntil,
       unlockMode: effectiveUnlockMode,
-      lastUnlockWasDuress: effectiveUnlockMode == AuthUnlockMode.duress,
       newDeviceLogin: newDeviceLogin ?? this.newDeviceLogin,
       e2eeNeedsRestore: e2eeNeedsRestore ?? this.e2eeNeedsRestore,
     );
@@ -196,7 +179,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
         );
       }
 
-      // 2. Baca seluruh data lokal (lockout, unlockMode, isPinSet, cachedProfile) secara paralel (<50ms).
+      // 2. Pastikan slot duress legacy dibersihkan sebelum membaca mode unlock,
+      //    lalu baca seluruh data lokal secara paralel (<50ms).
+      if (session != null) {
+        await _authRepository.migrateAndDestroyDuressSlot(
+          userId: session.user.id,
+        );
+      }
+
       final results = await Future.wait([
         _authRepository.getPinLockout(),
         _authRepository.getUnlockMode(),
@@ -212,13 +202,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
       final isPinSet = results[2] as bool;
       final cachedProfile = results[3] as Profile?;
 
-      final unlockMode = unlockModeStr == 'duress'
-          ? AuthUnlockMode.duress
-          : (unlockModeStr == 'decoy'
-                ? AuthUnlockMode.decoy
-                : AuthUnlockMode.master);
+      final unlockMode = unlockModeStr == 'decoy'
+          ? AuthUnlockMode.decoy
+          : AuthUnlockMode.master;
       unawaited(
-        PushNotificationService.syncSessionUnlockMode(unlockModeStr ?? 'master'),
+        PushNotificationService.syncSessionUnlockMode(
+          unlockMode == AuthUnlockMode.decoy ? 'decoy' : 'master',
+        ),
       );
 
       state = state.copyWith(
@@ -267,7 +257,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(isLoading: true, error: null);
     try {
       final profile = await _authRepository.getProfile();
-      unawaited(_authRepository.cacheDuressPinStatus(profile?.duressPinHash));
       final isPinSet = await _authRepository.isPINSet();
       final lockout = await _authRepository.getPinLockout();
 
@@ -686,13 +675,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<void> setupPIN(String pin) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
-      final isDuress = await _authRepository.validateDuressPIN(pin);
-      if (isDuress) {
-        throw Exception('PIN utama tidak boleh sama dengan PIN Paksaan');
-      }
       final isDecoy = await _authRepository.validateDecoyPIN(pin);
       if (isDecoy) {
-        throw Exception('PIN utama tidak boleh sama dengan PIN Tamu');
+        throw Exception('PIN ini tidak dapat digunakan');
       }
 
       await _authRepository.setPIN(pin);
@@ -780,12 +765,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
       final isDecoy = await _authRepository.validateDecoyPIN(currentPin);
       if (isDecoy) {
         final collidesMaster = await _authRepository.validatePIN(newPin);
-        final collidesDuress = await _authRepository.validateDuressPIN(newPin);
-        if (collidesMaster || collidesDuress) {
+        if (collidesMaster) {
           state = state.copyWith(
             isLoading: false,
-            error:
-                'Kombinasi PIN ini tidak dapat digunakan. Pilih 6 digit lainnya.',
+            error: 'PIN ini tidak dapat digunakan',
           );
           return false;
         }
@@ -816,22 +799,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<bool> updateActivePin(String newPin) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
-      if (state.isDuressActive) {
-        state = state.copyWith(
-          isLoading: false,
-          error: 'Gagal memperbarui PIN. Coba lagi nanti.',
-        );
-        return false;
-      }
-
       if (state.isGuestActive) {
         final collidesMaster = await _authRepository.validatePIN(newPin);
-        final collidesDuress = await _authRepository.validateDuressPIN(newPin);
-        if (collidesMaster || collidesDuress) {
+        if (collidesMaster) {
           state = state.copyWith(
             isLoading: false,
-            error:
-                'Kombinasi PIN ini tidak dapat digunakan. Pilih 6 digit lainnya.',
+            error: 'PIN ini tidak dapat digunakan',
           );
           return false;
         }
@@ -875,9 +848,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(isLoading: true);
 
     final bool isValid;
-    if (state.isDuressActive) {
-      isValid = await _authRepository.validateDuressPIN(pin);
-    } else if (state.isGuestActive) {
+    if (state.isGuestActive) {
       isValid = await _authRepository.validateDecoyPIN(pin);
     } else {
       isValid = userId != null && userId.isNotEmpty
@@ -917,33 +888,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
   // 3. Master PIN: Buka mode master normal.
   Future<bool> validatePIN(
     String pin, {
-    bool allowDuress = true,
     bool allowDecoy = true,
   }) async {
     if (state.isPinLocked) return false;
 
     state = state.copyWith(isLoading: true);
 
-    // 1. Cek Duress PIN lebih dulu jika diizinkan — BUKAN dihitung sebagai gagal.
-    if (allowDuress) {
-      final isDuress = await _authRepository.validateDuressPIN(pin);
-      if (isDuress) {
-        await _authRepository.clearPinLockout();
-        await _authRepository.saveUnlockMode('duress');
-        unawaited(PushNotificationService.syncSessionUnlockMode('duress'));
-        // Hancurkan seluruh kunci privat & vault di RAM seketika (Duress Defense)
-        unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-        state = state.copyWith(
-          pinAttempts: 0,
-          pinLockedUntil: null,
-          isLoading: false,
-          unlockMode: AuthUnlockMode.duress,
-        );
-        return true;
-      }
-    }
-
-    // 2. Cek Decoy / Guest PIN jika diizinkan (Mode Tamu, tanpa SOS)
+    // 1. Cek Decoy / Guest PIN jika diizinkan (Mode Tamu, tanpa SOS)
     if (allowDecoy) {
       final isDecoy = await _authRepository.validateDecoyPIN(pin);
       if (isDecoy) {
@@ -1002,36 +953,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  // Setup Duress PIN (PIN Paksaan)
-  Future<void> setupDuressPIN(String pin) async {
-    final isMaster = await _authRepository.validatePIN(pin);
-    if (isMaster) {
-      throw Exception('PIN Paksaan tidak boleh sama dengan PIN utama');
-    }
-    final isDecoy = await _authRepository.validateDecoyPIN(pin);
-    if (isDecoy) {
-      throw Exception('PIN Paksaan tidak boleh sama dengan PIN Tamu');
-    }
-    await _authRepository.setDuressPIN(pin);
-  }
-
-  Future<void> disableDuressPIN() async {
-    await _authRepository.disableDuressPIN();
-  }
-
-  Future<bool> isDuressEnabled() async {
-    return _authRepository.isDuressEnabled();
-  }
-
   // Setup Decoy PIN (PIN Tamu / Decoy)
   Future<void> setupDecoyPIN(String pin) async {
     final isMaster = await _authRepository.validatePIN(pin);
     if (isMaster) {
-      throw Exception('PIN Tamu tidak boleh sama dengan PIN utama');
-    }
-    final isDuress = await _authRepository.validateDuressPIN(pin);
-    if (isDuress) {
-      throw Exception('PIN Tamu tidak boleh sama dengan PIN Paksaan');
+      throw Exception('PIN ini tidak dapat digunakan');
     }
     await _authRepository.setDecoyPIN(pin);
   }

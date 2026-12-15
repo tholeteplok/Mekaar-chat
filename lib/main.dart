@@ -127,7 +127,6 @@ Future<void> _initializeSecondaryServices() async {
               return;
             }
 
-            var isDuress = false;
             var isGuestOrDecoy = false;
             var isVaultLocked = false;
             var isCallActive = false;
@@ -135,9 +134,7 @@ Future<void> _initializeSecondaryServices() async {
             try {
               final container = ProviderScope.containerOf(context, listen: false);
               final authState = container.read(authProvider);
-              isDuress = authState.isDuressActive;
-              isGuestOrDecoy =
-                  authState.isGuestActive && !authState.isDuressActive;
+              isGuestOrDecoy = authState.isGuestActive;
               final autoLock = container.read(autoLockControllerProvider);
               isVaultLocked = autoLock.isAppLockedWithContainer(container);
               final callOverlay = container.read(activeCallOverlayProvider);
@@ -150,7 +147,7 @@ Future<void> _initializeSecondaryServices() async {
             }
 
             final decision = DeepLinkService.evaluateRecoveryNavigation(
-              isDuress: isDuress,
+              isDuress: false,
               isGuestOrDecoy: isGuestOrDecoy,
               isVaultLocked: isVaultLocked,
               isCallActive: isCallActive,
@@ -550,7 +547,7 @@ void handleNotificationRoute(
         container = ProviderScope.containerOf(context, listen: false);
         try {
           final authState = container.read(authProvider);
-          if (authState.isDecoyActive || authState.isDuressActive) {
+          if (authState.isDecoyActive) {
             isDecoyOrGuest = true;
           }
         } catch (_) {}

@@ -26,7 +26,6 @@ class LocalMessageDatabase {
   static const String _callsTableName = 'local_calls';
   static const String _draftsTableName = 'chat_drafts';
   static const String _masterDbFileName = 'mekaar_local_messages.db';
-  static const String _decoyDbFileName = 'mekaar_decoy.db';
   static const String _ftsTableName = 'local_messages_fts';
   static const String _ftsMapTableName = 'local_messages_fts_map';
   static const String _searchMetaTableName = 'search_index_meta';
@@ -42,23 +41,27 @@ class LocalMessageDatabase {
 
   Database? _db;
   Completer<Database>? _dbInitCompleter;
-  bool _isDecoy = false;
   final Map<String, DateTime> _localLastReadMemory = <String, DateTime>{};
 
-  /// Status apakah database yang aktif saat ini adalah mode Decoy
-  bool get isDecoy => _isDecoy;
+  /// Status mode decoy selalu false (slot duress/decoy DB telah dihapus pada Fase 3).
+  bool get isDecoy => false;
 
-  /// Beralih mode antara database master dan decoy.
-  /// Menutup database yang sedang terbuka bila mode berubah.
-  Future<void> switchMode({required bool isDecoy}) async {
-    if (_isDecoy == isDecoy && _db != null && _db!.isOpen) return;
+  /// No-op untuk kompatibilitas pemanggil lama; selalu menggunakan database pesan utama.
+  Future<void> switchMode({required bool isDecoy}) async {}
 
-    if (_db != null && _db!.isOpen) {
-      await _db!.close();
-      _db = null;
-      _dbInitCompleter = null;
+  /// Memusnahkan file database pesan decoy lama (`mekaar_decoy.db` + WAL/SHM) dari disk.
+  Future<void> destroyLegacyDecoyMessageDb() async {
+    try {
+      final dbPath = await getDatabasesPath();
+      for (final suffix in const ['', '-wal', '-shm']) {
+        final file = File('$dbPath/mekaar_decoy.db$suffix');
+        if (await file.exists()) {
+          await file.delete();
+        }
+      }
+    } catch (e) {
+      _logger.w('Gagal memusnahkan DB pesan decoy legacy: $e');
     }
-    _isDecoy = isDecoy;
   }
 
   Future<Database> get database async {
@@ -72,16 +75,11 @@ class LocalMessageDatabase {
     _dbInitCompleter = completer;
     try {
       final dbPath = await getDatabasesPath();
-      final fileName = _isDecoy ? _decoyDbFileName : _masterDbFileName;
-      final path = '$dbPath/$fileName';
-      final key = _isDecoy
-          ? await DatabaseKeyService.instance.getDecoyMessageDatabaseKey()
-          : await DatabaseKeyService.instance.getMessageDatabaseKey();
+      final path = '$dbPath/$_masterDbFileName';
+      final key = await DatabaseKeyService.instance.getMessageDatabaseKey();
 
-      if (!_isDecoy) {
-        // Cek dan migrasikan jika file lokal masih berupa database SQLite plaintext legacy
-        await _checkAndMigrateLegacyPlaintextDb(path, key);
-      }
+      // Cek dan migrasikan jika file lokal masih berupa database SQLite plaintext legacy
+      await _checkAndMigrateLegacyPlaintextDb(path, key);
 
       _db = await openDatabase(
         path,
@@ -103,9 +101,6 @@ class LocalMessageDatabase {
           await _createFtsMapTable(db);
           await _createCallsTable(db);
           await _createGroupSenderKeyTables(db);
-          if (_isDecoy) {
-            await _seedDecoyWelcomeMessage(db);
-          }
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
@@ -186,50 +181,6 @@ class LocalMessageDatabase {
       rethrow;
     } finally {
       _dbInitCompleter = null;
-    }
-  }
-
-  Future<void> _seedDecoyWelcomeMessage(Database db) async {
-    final now = DateTime.now().toIso8601String();
-    await db.insert(_tableName, {
-      'id': 'msg_welcome_decoy',
-      'room_id': 'room_welcome_mekaar',
-      'sender_id': 'mekaar_official',
-      'content':
-          'Selamat datang di Mekaar Chat! Pesan dan privasi Anda terlindungi dengan enkripsi end-to-end terstandar. Mulai percakapan aman Anda sekarang.',
-      'media_url': null,
-      'msg_type': 'text',
-      'is_view_once': 0,
-      'is_opened': 1,
-      'opened_at': now,
-      'reply_to_id': null,
-      'is_deleted': 0,
-      'is_silent_deleted': 0,
-      'auto_delete_at': null,
-      'edited_at': null,
-      'reactions': '{}',
-      'created_at': now,
-      'updated_at': now,
-      'is_encrypted': 0,
-    });
-    if (_ftsAvailable) {
-      try {
-        final ftsRowId = await db.insert(_ftsTableName, {
-          'body':
-              'Selamat datang di Mekaar Chat! Pesan dan privasi Anda terlindungi dengan enkripsi end-to-end terstandar. Mulai percakapan aman Anda sekarang.',
-          'msg_id': 'msg_welcome_decoy',
-          'room_id': 'room_welcome_mekaar',
-        });
-        await db.insert(
-          _ftsMapTableName,
-          {
-            'msg_id': 'msg_welcome_decoy',
-            'room_id': 'room_welcome_mekaar',
-            'fts_rowid': ftsRowId,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      } catch (_) {}
     }
   }
 
@@ -778,11 +729,6 @@ class LocalMessageDatabase {
 
   /// Mengambil snapshot daftar chat rooms dari SQLite lokal secara instan (0-5 ms, zero network)
   Future<List<Map<String, dynamic>>> getCachedRooms() async {
-    // Mode Decoy: kembalikan decoy rooms terisolasi
-    if (_isDecoy) {
-      return getDecoyRooms();
-    }
-
     try {
       final db = await database;
       final rows = await db.query(

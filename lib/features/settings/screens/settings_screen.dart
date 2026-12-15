@@ -426,10 +426,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   // SEKSI 6: Informasi
   // ─────────────────────────────────────────────────
   Widget _buildAboutSection(BuildContext context) {
-    final authState = ref.watch(authProvider);
     final feedState = ref.watch(whatsNewFeedProvider);
-    final showWhatsNew =
-        authState.vaultSpace != VaultSpace.duress && feedState.hasVisibleFeed;
+    final showWhatsNew = feedState.hasVisibleFeed;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1548,15 +1546,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         }
       }
     } else {
-      // 2. Aktivasi SOS -> Cek kelengkapan Guardian & Duress PIN
+      // 2. Aktivasi SOS -> Cek kelengkapan Guardian
       await ref.read(sosFeatureEnabledProvider.notifier).setEnabled(true);
 
       final hasGuardians =
           activeGuardiansOf(ref.read(guardianProvider)).isNotEmpty;
-      final isDuressSet =
-          await ref.read(authProvider.notifier).isDuressEnabled();
 
-      if (hasGuardians && isDuressSet) {
+      if (hasGuardians) {
         if (context.mounted) {
           MekaarSnackbar.success(
             context,
@@ -1571,7 +1567,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           context,
           ref,
           hasGuardians: hasGuardians,
-          isDuressSet: isDuressSet,
         );
       }
     }
@@ -1581,7 +1576,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     WidgetRef ref, {
     required bool hasGuardians,
-    required bool isDuressSet,
   }) {
     MekaarBottomSheet.show(
       context: context,
@@ -1695,86 +1689,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
               ),
-              Divider(
-                height: 16,
-                thickness: 0.8,
-                indent: 42,
-                color: MekaarColors.borderOf(context).withValues(alpha: 0.35),
-              ),
-
-              // Item 2: Duress PIN
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(
-                      SolarIconsBold.shieldKeyhole,
-                      color: isDuressSet
-                          ? MekaarColors.brandPrimary
-                          : MekaarColors.sosCoral,
-                      size: 28,
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            MekaarCopy.quickResetPinTitle,
-                            style: MekaarTypography.bodyMD.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            isDuressSet
-                                ? 'Kode telah aktif'
-                                : MekaarCopy.quickResetPinSubtitle,
-                            style: MekaarTypography.subtitle.copyWith(
-                              color: MekaarColors.textMutedOf(sheetContext),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (isDuressSet)
-                      const Icon(
-                        SolarIconsBold.checkCircle,
-                        color: MekaarColors.lime,
-                        size: 24,
-                      )
-                    else
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor:
-                              MekaarColors.surface2Of(sheetContext),
-                          foregroundColor:
-                              MekaarColors.textPrimaryOf(sheetContext),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(MekaarRadius.md),
-                            side: BorderSide(
-                              color: MekaarColors.borderOf(sheetContext),
-                            ),
-                          ),
-                        ),
-                        onPressed: () {
-                          Navigator.pop(sheetContext);
-                          Navigator.pushNamed(
-                            context,
-                            AppRoutes.pinManagement,
-                          );
-                        },
-                        child: const Text('Atur PIN'),
-                      ),
-                  ],
-                ),
-              ),
+              const SizedBox(height: 16),
 
               // Button Selesai
               SizedBox(

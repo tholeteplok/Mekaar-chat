@@ -135,7 +135,6 @@ class _MekaarPinVerificationSheetState
             )
           : await notifier.validatePIN(
               _pin,
-              allowDuress: widget.allowDuress,
               allowDecoy: widget.allowDecoy,
             );
 

@@ -2173,128 +2173,81 @@ class AuthRepository {
     return SuspendedPinGateDecision.blockVerificationError;
   }
 
-  // ── Duress PIN (PIN Paksaan) ──────────────────────────────
-  // PIN terpisah yang, bila dimasukkan saat dipaksa, membuka aplikasi
-  // normal namun diam-diam memicu SOS silent.
+  // ── Pembersihan Slot Duress (Fase 3) ───────────────────────
+  // Slot duress telah dihapus; fungsi ini membersihkan slot & artefak lama
+  // serta menandai pemberitahuan satu kali bila slot duress sebelumnya aktif.
 
-  Future<void> setDuressPIN(String pin) async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null) throw Exception('User not logged in');
+  static const String _kDuressNoticePrefix = 'duress_slot_removed_notice_v1_';
 
-    final pinHash = await _hashPIN(pin);
-
+  Future<bool> consumeDuressRemovedNotice({String? userId}) async {
+    final uid = userId ?? _supabaseService.currentUserId;
+    if (uid == null || uid.isEmpty) return false;
     try {
-      await _secureStorage
-          .write(key: _scopedKey('duress_pin_hash', userId), value: pinHash)
-          .timeout(const Duration(seconds: 1));
-    } catch (_) {}
-
-    // Hanya sinkronkan boolean duress_enabled (jangan pernah unggah duress_pin_hash ke server)
-    try {
-      await _supabaseService.client
-          .from('profiles')
-          .update({'duress_enabled': true})
-          .eq('id', userId);
-    } catch (_) {}
-  }
-
-  Future<bool> isDuressEnabled() async {
-    try {
-      final local = await _readScopedSecureKey('duress_pin_hash');
-      if (local == 'none' || local == 'disabled') return false;
-      if (local != null && local.isNotEmpty && local.contains(':')) {
-        return true;
+      final prefs = await SharedPreferences.getInstance();
+      final key = '$_kDuressNoticePrefix$uid';
+      final pending = prefs.getBool(key) ?? false;
+      if (pending) {
+        await prefs.remove(key);
       }
-    } catch (_) {}
-    return false;
-  }
-
-  /// Menjaga status lokal duress_pin_hash tanpa pernah menimpa hash Argon2id lokal yang valid (K-04 Fase 2).
-  Future<void> cacheDuressPinStatus(String? _) async {
-    try {
-      final existing = await _readScopedSecureKey('duress_pin_hash');
-      if (existing != null && existing.contains(':')) {
-        return;
-      }
-      if (existing == null || existing.isEmpty) {
-        await _secureStorage
-            .write(key: _scopedKey('duress_pin_hash'), value: 'none')
-            .timeout(const Duration(seconds: 1));
-      }
-    } catch (_) {}
-  }
-
-  // Mengembalikan true bila [pin] cocok dengan duress PIN lokal (K-04 Fase 2: no server fallback, hard-reject legacy SHA-256).
-  Future<bool> validateDuressPIN(String pin) async {
-    String? storedHash;
-    try {
-      storedHash = await _readScopedSecureKey('duress_pin_hash');
-    } catch (_) {}
-
-    if (storedHash == 'none' || storedHash == 'disabled') {
-      return false;
-    }
-
-    if (storedHash != null && storedHash.isNotEmpty && storedHash != 'none') {
-      if (!storedHash.contains(':')) {
-        return false;
-      }
-
-      final salt = _extractSalt(storedHash);
-      final enteredHash = await _hashPIN(pin, salt: salt);
-      return storedHash == enteredHash;
-    }
-
-    return false;
-  }
-
-  Future<void> saveDuressUnlockStatus(bool wasDuress) async {
-    try {
-      final scoped = _scopedKey('last_unlock_was_duress');
-      if (wasDuress) {
-        await _secureStorage.write(key: scoped, value: 'true');
-      } else {
-        await _secureStorage.delete(key: scoped);
-        final uid = _supabaseService.currentUserId;
-        if (uid != null && uid.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
-            await _secureStorage.delete(key: 'last_unlock_was_duress');
-          }
-        }
-      }
-    } catch (_) {}
-  }
-
-  Future<bool> getDuressUnlockStatus() async {
-    try {
-      final val = await _readScopedSecureKey('last_unlock_was_duress');
-      return val == 'true';
+      return pending;
     } catch (_) {
       return false;
     }
   }
 
-  Future<void> disableDuressPIN() async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null) return;
+  /// Menghapus slot duress lama beserta kunci DB decoy, berkas vault duress,
+  /// dan status unlock duress persisten agar sesi pasca-pembaruan tidak terkunci.
+  Future<bool> migrateAndDestroyDuressSlot({String? userId}) async {
+    final uid = userId ?? _supabaseService.currentUserId;
+    bool hadDuressPin = false;
+
     try {
-      await _secureStorage
-          .write(key: _scopedKey('duress_pin_hash', userId), value: 'none')
-          .timeout(const Duration(seconds: 1));
-      final prefs = await SharedPreferences.getInstance();
-      if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: userId)) {
-        await _secureStorage
-            .delete(key: 'duress_pin_hash')
-            .timeout(const Duration(seconds: 1));
+      final scopedDuress = await _readScopedSecureKey('duress_pin_hash', userId: uid);
+      if (scopedDuress != null &&
+          scopedDuress.isNotEmpty &&
+          scopedDuress != 'none' &&
+          scopedDuress != 'disabled' &&
+          scopedDuress.contains(':')) {
+        hadDuressPin = true;
+      }
+      if (uid != null && uid.isNotEmpty) {
+        await _secureStorage.delete(key: _scopedKey('duress_pin_hash', uid));
+        await _secureStorage.delete(key: _scopedKey('last_unlock_was_duress', uid));
+        final mode = await _readScopedSecureKey('last_unlock_mode', userId: uid);
+        if (mode == 'duress') {
+          await _secureStorage.write(
+            key: _scopedKey('last_unlock_mode', uid),
+            value: 'master',
+          );
+        }
+        final prefs = await SharedPreferences.getInstance();
+        if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
+          await _secureStorage.delete(key: 'duress_pin_hash');
+          await _secureStorage.delete(key: 'last_unlock_was_duress');
+        }
       }
     } catch (_) {}
-    try {
-      await _supabaseService.client
-          .from('profiles')
-          .update({'duress_enabled': false, 'duress_pin_hash': null})
-          .eq('id', userId);
-    } catch (_) {}
+
+    await DatabaseKeyService.instance.destroyLegacyDuressArtifacts(userId: uid);
+    await LocalMessageDatabase.instance.destroyLegacyDecoyMessageDb();
+    await LocalVaultDatabase.instance.destroyLegacyDuressVaultFiles(userId: uid);
+
+    if (uid != null && uid.isNotEmpty) {
+      if (hadDuressPin) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setBool('$_kDuressNoticePrefix$uid', true);
+        } catch (_) {}
+      }
+      try {
+        await _supabaseService.client
+            .from('profiles')
+            .update({'duress_enabled': false, 'duress_pin_hash': null})
+            .eq('id', uid);
+      } catch (_) {}
+    }
+
+    return hadDuressPin;
   }
 
   // ── Decoy PIN (PIN Tamu / Decoy) ──────────────────────────
@@ -2355,24 +2308,18 @@ class AuthRepository {
 
   // ── Unlock Mode Persistence ──────────────────────────────
   Future<void> saveUnlockMode(String mode) async {
+    final safeMode = mode == 'decoy' ? 'decoy' : 'master';
     try {
       await _secureStorage.write(
         key: _scopedKey('last_unlock_mode'),
-        value: mode,
+        value: safeMode,
       );
-      if (mode == 'duress') {
-        await _secureStorage.write(
-          key: _scopedKey('last_unlock_was_duress'),
-          value: 'true',
-        );
-      } else {
-        await _secureStorage.delete(key: _scopedKey('last_unlock_was_duress'));
-        final uid = _supabaseService.currentUserId;
-        if (uid != null && uid.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
-            await _secureStorage.delete(key: 'last_unlock_was_duress');
-          }
+      await _secureStorage.delete(key: _scopedKey('last_unlock_was_duress'));
+      final uid = _supabaseService.currentUserId;
+      if (uid != null && uid.isNotEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
+          await _secureStorage.delete(key: 'last_unlock_was_duress');
         }
       }
     } catch (_) {}
@@ -2381,9 +2328,7 @@ class AuthRepository {
   Future<String> getUnlockMode() async {
     try {
       final mode = await _readScopedSecureKey('last_unlock_mode');
-      if (mode != null && mode.isNotEmpty) return mode;
-      final duress = await _readScopedSecureKey('last_unlock_was_duress');
-      if (duress == 'true') return 'duress';
+      if (mode == 'decoy') return 'decoy';
       return 'master';
     } catch (_) {
       return 'master';

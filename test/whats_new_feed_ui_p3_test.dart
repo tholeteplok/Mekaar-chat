@@ -219,9 +219,7 @@ void main() {
               home: Consumer(
                 builder: (context, ref, _) {
                   final feed = ref.watch(whatsNewFeedProvider);
-                  final auth = ref.watch(authProvider);
-                  final showRow = auth.vaultSpace != VaultSpace.duress &&
-                      feed.hasVisibleFeed;
+                  final showRow = feed.hasVisibleFeed;
                   return Scaffold(
                     body: showRow
                         ? WhatsNewChatListTile(
@@ -290,8 +288,7 @@ void main() {
               home: Consumer(
                 builder: (context, ref, _) {
                   final feed = ref.watch(whatsNewFeedProvider);
-                  final auth = ref.watch(authProvider);
-                  if (auth.vaultSpace == VaultSpace.duress || !feed.hasVisibleFeed) {
+                  if (!feed.hasVisibleFeed) {
                     return const Scaffold(body: SizedBox.shrink());
                   }
                   return Scaffold(
@@ -322,18 +319,10 @@ void main() {
         expect(find.text('Isi penjelasan kartu pertama'), findsOneWidget);
         expect(find.text('Kartu Lottie Master'), findsNothing);
 
-        // Tutup viewer, ganti mode ke Duress -> baris & feed hilang total
+        // Tutup viewer
         await tester.tap(find.byKey(const Key('whats_new_close_button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-
-        authNotifier.setSpace(AuthUnlockMode.duress);
-        guestNotifier.handleLifecycleOrModeChange(
-          space: VaultSpace.duress,
-          isLocked: false,
-        );
-        await tester.pump();
-        expect(find.byKey(const Key('whats_new_chat_list_tile')), findsNothing);
       },
     );
 

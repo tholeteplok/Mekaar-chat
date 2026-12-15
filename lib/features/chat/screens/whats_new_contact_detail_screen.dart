@@ -8,8 +8,6 @@ import '../../../core/constants/typography.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
-import '../../../data/services/database_key_service.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../providers/whats_new_feed_provider.dart';
 
 /// Halaman detail kontak resmi "Apa yang Baru" / "What's New".
@@ -28,18 +26,8 @@ class WhatsNewContactDetailScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final authState = ref.watch(authProvider);
     final feedState = ref.watch(whatsNewFeedProvider);
     final isEn = Localizations.localeOf(context).languageCode == 'en';
-
-    if (authState.vaultSpace == VaultSpace.duress) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (context.mounted && Navigator.of(context).canPop()) {
-          Navigator.of(context).pop();
-        }
-      });
-      return const SizedBox.shrink();
-    }
 
     final displayName = isEn ? "What's New" : 'Apa yang Baru';
     final officialBadge = isEn ? 'Official Mekaar Account' : 'Akun Resmi Mekaar';

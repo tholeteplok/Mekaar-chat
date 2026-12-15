@@ -10,22 +10,19 @@ import 'package:logger/logger.dart';
 import 'aegis_memory_guard_service.dart';
 import 'supabase_service.dart';
 
-/// Isolasi 3 jalur ruang Brankas Berkas berbasis mode PIN yang sedang aktif.
+/// Isolasi 2 jalur ruang Brankas Berkas berbasis mode PIN yang sedang aktif.
 enum VaultSpace {
   master,
-  guest,
-  duress;
+  guest;
 
   String get dbFileName => switch (this) {
         VaultSpace.master => 'mekaar_vault.db',
         VaultSpace.guest => 'mekaar_vault_guest.db',
-        VaultSpace.duress => 'mekaar_vault_decoy.db',
       };
 
   String get folderName => switch (this) {
         VaultSpace.master => 'master',
         VaultSpace.guest => 'guest',
-        VaultSpace.duress => 'duress',
       };
 }
 
@@ -60,6 +57,7 @@ class DatabaseKeyService {
   static const String _masterVaultSaltStorageKey = 'sqlcipher_vault_master_salt_v2';
   static const String _guestVaultSaltStorageKey = 'sqlcipher_vault_guest_salt_v2';
   static const String _decoyVaultSaltStorageKey = 'sqlcipher_vault_decoy_salt_v2';
+  static const String _legacyDuressVaultSaltStorageKey = 'sqlcipher_vault_duress_salt_v2';
   static const String _pinlessMasterVaultPinKey = 'vault_pinless_master_unlock_v1';
   static const int _pbkdf2Iterations = 100000;
 
@@ -72,11 +70,8 @@ class DatabaseKeyService {
   /// Slot ID kunci aktif di memori Aegis Memory Guard (Rust heap terisolasi).
   BigInt? get activeVaultKeySlotId => _activeVaultKeySlotId;
 
-  static VaultSpace resolveVaultSpace({
-    VaultSpace? space,
-    bool isDuress = false,
-  }) =>
-      space ?? (isDuress ? VaultSpace.duress : VaultSpace.master);
+  static VaultSpace resolveVaultSpace({VaultSpace? space}) =>
+      space ?? VaultSpace.master;
 
   String? _resolveEffectiveUserId(String? explicitUserId) {
     final clean = explicitUserId?.trim();
@@ -97,7 +92,6 @@ class DatabaseKeyService {
     final base = switch (space) {
       VaultSpace.master => _masterVaultSaltStorageKey,
       VaultSpace.guest => _guestVaultSaltStorageKey,
-      VaultSpace.duress => _decoyVaultSaltStorageKey,
     };
     final safeUid = _sanitizeUid(_resolveEffectiveUserId(userId));
     return safeUid == null ? base : '${base}_$safeUid';
@@ -113,11 +107,10 @@ class DatabaseKeyService {
   /// Mendapatkan salt acak 32-byte unik per perangkat & per-UID dari Hardware Keystore.
   /// Mencegah serangan pre-computed rainbow table lintas perangkat & isolasi antar akun.
   Future<List<int>> getOrCreateVaultSalt({
-    bool isDuress = false,
     VaultSpace? space,
     String? userId,
   }) async {
-    final resolvedSpace = resolveVaultSpace(space: space, isDuress: isDuress);
+    final resolvedSpace = resolveVaultSpace(space: space);
     final storageKey = _saltStorageKeyFor(resolvedSpace, userId: userId);
     try {
       final existingB64 = await _secureStorage.read(key: storageKey);
@@ -169,27 +162,26 @@ class DatabaseKeyService {
     }
   }
 
-  /// Mendapatkan atau membuat kunci enkripsi acak 256-bit untuk database pesan decoy lokal.
-  /// Kunci disimpan di Hardware Keystore / Secure Storage secara terpisah dari database utama.
-  Future<String> getDecoyMessageDatabaseKey() async {
-    try {
-      final existingKey = await _secureStorage.read(key: _decoyMessageDbKeyStorageKey);
-      if (existingKey != null && existingKey.isNotEmpty) {
-        return existingKey;
+  /// Memusnahkan kunci DB pesan decoy serta salt brankas duress legacy agar tidak yatim.
+  Future<void> destroyLegacyDuressArtifacts({String? userId}) async {
+    final safeUid = _sanitizeUid(_resolveEffectiveUserId(userId));
+    final keysToDelete = <String>[
+      _decoyMessageDbKeyStorageKey,
+      _decoyVaultSaltStorageKey,
+      _legacyDuressVaultSaltStorageKey,
+      'legacy_quarantine__$_decoyVaultSaltStorageKey',
+      'legacy_quarantine__$_legacyDuressVaultSaltStorageKey',
+      if (safeUid != null) ...[
+        '${_decoyVaultSaltStorageKey}_$safeUid',
+        '${_legacyDuressVaultSaltStorageKey}_$safeUid',
+      ],
+    ];
+    for (final key in keysToDelete) {
+      try {
+        await _secureStorage.delete(key: key);
+      } catch (e) {
+        _logger.w('Gagal menghapus key duress legacy $key: $e');
       }
-
-      final random = Random.secure();
-      final bytes = List<int>.generate(32, (_) => random.nextInt(256));
-      final newKey = base64UrlEncode(bytes);
-
-      await _secureStorage.write(
-        key: _decoyMessageDbKeyStorageKey,
-        value: newKey,
-      );
-      return newKey;
-    } catch (e) {
-      _logger.e('Gagal memuat atau membuat kunci database pesan decoy: $e');
-      rethrow;
     }
   }
 
@@ -198,13 +190,12 @@ class DatabaseKeyService {
   /// Mendukung fallback ke legacy PBKDF2 (v1) untuk auto-migrasi database lama.
   Future<String> deriveVaultKey(
     String pin, {
-    bool isDuress = false,
     VaultSpace? space,
     bool forceLegacy = false,
     bool updateActiveSlot = true,
     String? userId,
   }) async {
-    final resolvedSpace = resolveVaultSpace(space: space, isDuress: isDuress);
+    final resolvedSpace = resolveVaultSpace(space: space);
     if (forceLegacy) {
       return deriveLegacyVaultKey(pin, space: resolvedSpace);
     }
@@ -280,10 +271,9 @@ class DatabaseKeyService {
   /// Menurunkan kunci legacy PBKDF2 (100.000 iterasi) secara on-demand khusus untuk migrasi database lama.
   Future<String> deriveLegacyVaultKey(
     String pin, {
-    bool isDuress = false,
     VaultSpace? space,
   }) async {
-    final resolvedSpace = resolveVaultSpace(space: space, isDuress: isDuress);
+    final resolvedSpace = resolveVaultSpace(space: space);
     final hexKey = await _deriveLegacyVaultKey(pin, space: resolvedSpace);
     _activeLegacyVaultKey = hexKey;
     return hexKey;
@@ -296,7 +286,6 @@ class DatabaseKeyService {
     final saltPrefix = switch (space) {
       VaultSpace.master => 'mekaar_vault_master_salt_',
       VaultSpace.guest => 'mekaar_vault_guest_salt_',
-      VaultSpace.duress => 'mekaar_vault_decoy_salt_',
     };
     final salt = utf8.encode('${saltPrefix}v1_secure');
     const iterations = _pbkdf2Iterations;
@@ -327,12 +316,11 @@ class DatabaseKeyService {
   /// Mengatur kunci aktif brankas di memori aplikasi setelah verifikasi PIN berhasil.
   void setActiveVaultKey(
     String key, {
-    bool isDuress = false,
     VaultSpace? space,
     BigInt? slotId,
   }) {
     _activeVaultKey = key;
-    _activeVaultSpace = resolveVaultSpace(space: space, isDuress: isDuress);
+    _activeVaultSpace = resolveVaultSpace(space: space);
     if (slotId != null) {
       _activeVaultKeySlotId = slotId;
     }
@@ -346,9 +334,6 @@ class DatabaseKeyService {
 
   /// Ruang brankas yang sedang aktif saat ini.
   VaultSpace get activeVaultSpace => _activeVaultSpace;
-
-  /// Mengetahui apakah brankas yang sedang aktif adalah Decoy (Duress).
-  bool get isVaultDuress => _activeVaultSpace == VaultSpace.duress;
 
   /// Mengetahui apakah brankas yang sedang aktif adalah Ruang Tamu (Guest).
   bool get isVaultGuest => _activeVaultSpace == VaultSpace.guest;

@@ -103,7 +103,7 @@ void main() {
       expect(authNotifier.state.isDecoyActive, isTrue);
 
       // 2. Simulasi percobaan verifikasi PIN yang salah di dalam aplikasi
-      final failedResult = await authNotifier.validatePIN('000000', allowDecoy: false, allowDuress: false);
+      final failedResult = await authNotifier.validatePIN('000000', allowDecoy: false);
       expect(failedResult, isFalse);
 
       // 3. Verifikasi: unlockMode WAJIB tetap decoy, BUKAN di-overwrite ke master!
@@ -111,33 +111,13 @@ void main() {
       expect(authNotifier.state.isDecoyActive, isTrue);
     });
 
-    test('Salah input PIN saat dalam sesi Duress TIDAK me-reset unlockMode ke master', () async {
-      // 1. Masuk via Duress PIN
-      final duressResult = await authNotifier.validatePIN('999999');
-      expect(duressResult, isTrue);
-      expect(authNotifier.state.unlockMode, equals(AuthUnlockMode.duress));
-      expect(authNotifier.state.isDecoyActive, isTrue);
-
-      // 2. Simulasi percobaan verifikasi PIN yang salah
-      final failedResult = await authNotifier.validatePIN('000000', allowDecoy: false, allowDuress: false);
-      expect(failedResult, isFalse);
-
-      // 3. Verifikasi: unlockMode WAJIB tetap duress!
-      expect(authNotifier.state.unlockMode, equals(AuthUnlockMode.duress));
-      expect(authNotifier.state.isDecoyActive, isTrue);
-    });
-
-    test('allowDecoy: false dan allowDuress: false MENOLAK PIN Tamu & Duress (Hanya PIN Master Sah)', () async {
+    test('allowDecoy: false MENOLAK PIN Tamu (Hanya PIN Master Sah)', () async {
       // PIN Tamu ditolak saat allowDecoy: false
-      final decoyTry = await authNotifier.validatePIN('888888', allowDecoy: false, allowDuress: false);
+      final decoyTry = await authNotifier.validatePIN('888888', allowDecoy: false);
       expect(decoyTry, isFalse);
 
-      // PIN Duress ditolak saat allowDuress: false
-      final duressTry = await authNotifier.validatePIN('999999', allowDecoy: false, allowDuress: false);
-      expect(duressTry, isFalse);
-
       // PIN Master diterima
-      final masterTry = await authNotifier.validatePIN('111111', allowDecoy: false, allowDuress: false);
+      final masterTry = await authNotifier.validatePIN('111111', allowDecoy: false);
       expect(masterTry, isTrue);
       expect(authNotifier.state.unlockMode, equals(AuthUnlockMode.master));
     });

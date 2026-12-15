@@ -15,7 +15,6 @@ import '../../../core/widgets/mekaar_sliding_segment_bar.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/sos_button.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../../sos/utils/sos_quick_trigger.dart';
 import '../providers/guardian_provider.dart';
@@ -63,8 +62,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final authState = ref.watch(authProvider);
-    final isDuress = authState.isDuressActive;
     final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
     final isSosActive = ref.watch(
       sosProvider.select((s) => s.status == SOSStatus.active),
@@ -78,7 +75,7 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
       isSosEnabled: isSosEnabled,
       guardians: myGuardians,
       isDecoy: false,
-      isDuress: isDuress,
+      isDuress: false,
     );
 
     return Scaffold(
@@ -89,9 +86,7 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
             MekaarTabHeader(
               key: const ValueKey('guardian_list_tab_header'),
               title: 'Guardian',
-              action: isDuress
-                  ? null
-                  : Row(
+              action: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (isSosEnabled && myGuardians.isNotEmpty)

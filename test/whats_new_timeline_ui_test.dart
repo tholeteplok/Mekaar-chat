@@ -371,15 +371,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Catatan Master'), findsNothing);
     expect(find.text('Pemutar Video Internal'), findsOneWidget);
-
-    // Pindah ke Duress -> timeline tertutup otomatis
-    authNotifier.setSpace(AuthUnlockMode.duress);
-    feedNotifier.handleLifecycleOrModeChange(
-      space: VaultSpace.duress,
-      isLocked: false,
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(WhatsNewTimelineScreen), findsNothing);
   });
 
   group('Mini player gerbang visibilitas, lifecycle, koordinator tunggal & ikon Solar', () {

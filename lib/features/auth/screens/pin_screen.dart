@@ -337,26 +337,23 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       });
 
       final stopwatch = Stopwatch()..start();
-      final isSosEnabled = ref.read(sosFeatureEnabledProvider);
-      final isValid =
-          await notifier.validatePIN(_pin, allowDuress: isSosEnabled);
+      final isValid = await notifier.validatePIN(_pin);
       if (isValid) {
         if (mounted) {
           final authState = ref.read(authProvider);
           final isDecoy = authState.isDecoyActive;
-          final isDuress = authState.isDuressActive;
 
           // Eksekusi paralel I/O lokal (mode DB, draf, rooms cache, preload & buka Vault, dan init vault key)
           await Future.wait([
             MasterSessionBootstrap.prepareSession(
               ref,
               isDecoy: isDecoy,
-              isDuress: isDuress,
+              isDuress: false,
               reloadLocalRooms: true,
-              triggerPurge: !isDuress,
+              triggerPurge: true,
             ),
 
-            // Inisialisasi kunci brankas 3-jalur (Argon2id v2 sesuai ruang Master/Guest/Duress)
+            // Inisialisasi kunci brankas 2-jalur (Argon2id v2 sesuai ruang Master/Guest)
             () async {
               try {
                 final vaultSpace = authState.vaultSpace;
@@ -377,21 +374,14 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             }(),
           ]);
 
-          if (authState.e2eeNeedsRestore && !isDuress) {
+          if (authState.e2eeNeedsRestore) {
             await _showE2eeRestoreDialog();
           }
 
           if (!mounted) return;
 
-          // HANYA Duress PIN yang memicu Silent SOS (Guest/Decoy PIN TIDAK memicu SOS)
-          if (isDuress) {
-            ref
-                .read(sosProvider.notifier)
-                .activateSOS(gps: true, mic: false, video: false);
-          }
-
           // Anti-Timing Attack Floor: Samarkan perbedaan waktu eksekusi
-          // antara Master, Decoy, dan Duress PIN (kontrol keamanan, tidak bergantung reduceMotion)
+          // antara Master dan Guest PIN (kontrol keamanan, tidak bergantung reduceMotion)
           final elapsed = stopwatch.elapsedMilliseconds;
           if (elapsed < 450) {
             await Future.delayed(Duration(milliseconds: 450 - elapsed));
@@ -402,9 +392,9 @@ class _PinScreenState extends ConsumerState<PinScreen> {
 
           final autoLock = ref.read(autoLockControllerProvider);
           autoLock.markAppUnlocked();
-          final isMasterAuth = !isDuress && !isDecoy;
+          final isMasterAuth = !isDecoy;
           final pendingRoutes = autoLock.consumePendingRoutes(
-            isMasterAuth: !isDuress,
+            isMasterAuth: isMasterAuth,
           );
           final hasPendingRecovery =
               DeepLinkService.consumePendingPasswordRecovery();
@@ -629,22 +619,19 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   if (_isSetupMode) {
                     return const SizedBox.shrink();
                   }
-                  final auth = ref.watch(authProvider);
                   final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
                   final myGuardians = ref.watch(guardianProvider);
                   final showSosFab = shouldShowSosFab(
                     isSosEnabled: isSosEnabled,
                     guardians: myGuardians,
                     isDecoy: false,
-                    isDuress: auth.isDuressActive,
+                    isDuress: false,
                   );
                   if (!showSosFab) {
                     return const SizedBox.shrink();
                   }
-                  final isDuress = auth.lastUnlockWasDuress;
                   final isSosActive =
-                      ref.watch(sosProvider).status == SOSStatus.active &&
-                      !isDuress;
+                      ref.watch(sosProvider).status == SOSStatus.active;
                   return Center(
                     child: MergeSemantics(
                       child: Row(

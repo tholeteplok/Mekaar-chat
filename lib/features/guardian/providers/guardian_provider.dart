@@ -196,7 +196,6 @@ final visibleWhoAddedMeProvider = Provider<List<Guardian>>((ref) {
 
 /// Provider jumlah undangan guardian masuk yang masih menunggu persetujuan (pending & !isExpired).
 final pendingIncomingGuardianCountProvider = Provider<int>((ref) {
-  if (ref.watch(authProvider).isDuressActive) return 0;
   final visibleWhoAddedMe = ref.watch(visibleWhoAddedMeProvider);
   return visibleWhoAddedMe
       .where((g) => g.status == 'pending' && !g.isExpired)

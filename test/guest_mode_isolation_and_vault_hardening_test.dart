@@ -124,18 +124,16 @@ void main() {
     DatabaseKeyService.instance.lockVault();
   });
 
-  group('T16 — Isolasi Brankas 3-Jalur (VaultSpace) & Mode-Bound PIN', () {
+  group('T16 — Isolasi Brankas 2-Jalur (VaultSpace) & Mode-Bound PIN', () {
     test('VaultSpace memiliki nama DB dan direktori fisik yang terpisah total', () {
       expect(VaultSpace.master.dbFileName, 'mekaar_vault.db');
       expect(VaultSpace.guest.dbFileName, 'mekaar_vault_guest.db');
-      expect(VaultSpace.duress.dbFileName, 'mekaar_vault_decoy.db');
 
       expect(VaultSpace.master.folderName, 'master');
       expect(VaultSpace.guest.folderName, 'guest');
-      expect(VaultSpace.duress.folderName, 'duress');
     });
 
-    test('deriveVaultKey menghasilkan 3 kunci berbeda untuk Master, Guest, dan Duress dengan PIN sama', () async {
+    test('deriveVaultKey menghasilkan 2 kunci berbeda untuk Master dan Guest dengan PIN sama', () async {
       const samePin = '123456';
       final keyService = DatabaseKeyService.instance;
 
@@ -147,17 +145,10 @@ void main() {
         samePin,
         space: VaultSpace.guest,
       );
-      final duressKey = await keyService.deriveVaultKey(
-        samePin,
-        space: VaultSpace.duress,
-      );
 
       expect(masterKey.length, 64);
       expect(guestKey.length, 64);
-      expect(duressKey.length, 64);
       expect(masterKey, isNot(equals(guestKey)));
-      expect(masterKey, isNot(equals(duressKey)));
-      expect(guestKey, isNot(equals(duressKey)));
 
       final legacyMaster = await keyService.deriveVaultKey(
         samePin,
@@ -169,12 +160,7 @@ void main() {
         space: VaultSpace.guest,
         forceLegacy: true,
       );
-      final legacyDuress = await keyService.deriveVaultKey(
-        samePin,
-        space: VaultSpace.duress,
-        forceLegacy: true,
-      );
-      expect({legacyMaster, legacyGuest, legacyDuress}.length, 3);
+      expect({legacyMaster, legacyGuest}.length, 2);
     });
 
     test('setActiveVaultKey melacak ruang aktif tanpa tertukar dan lockVault mereset ke master', () async {
@@ -183,13 +169,11 @@ void main() {
       keyService.setActiveVaultKey('guest-key', space: VaultSpace.guest);
       expect(keyService.activeVaultSpace, VaultSpace.guest);
       expect(keyService.isVaultGuest, isTrue);
-      expect(keyService.isVaultDuress, isFalse);
 
       await keyService.lockVault();
       expect(keyService.activeVaultKey, isNull);
       expect(keyService.activeVaultSpace, VaultSpace.master);
       expect(keyService.isVaultGuest, isFalse);
-      expect(keyService.isVaultDuress, isFalse);
     });
 
     test('verifyActiveSessionPin hanya menerima PIN sesi aktif tanpa eskalasi unlockMode', () async {
@@ -356,12 +340,6 @@ void main() {
       expect(guestMy.map((g) => g.guardianId).toList(), ['user-public']);
       expect(guestWho.map((g) => g.ownerId).toList(), ['user-public']);
       expect(guestContainer.read(pendingIncomingGuardianCountProvider), 1);
-
-      final duressContainer = buildGuardianContainer(AuthUnlockMode.duress);
-      addTearDown(duressContainer.dispose);
-      expect(duressContainer.read(visibleMyGuardiansProvider), isEmpty);
-      expect(duressContainer.read(visibleWhoAddedMeProvider), isEmpty);
-      expect(duressContainer.read(pendingIncomingGuardianCountProvider), 0);
     });
   });
 

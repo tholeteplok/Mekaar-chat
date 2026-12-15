@@ -394,17 +394,6 @@ class PasswordChangeAlertListener {
     return null;
   }
 
-  Future<bool> _isDuressActiveSafe() async {
-    try {
-      if (_getDuressStatusOverride != null) {
-        return await _getDuressStatusOverride();
-      }
-      return await _ref!.read(authRepositoryProvider).getDuressUnlockStatus();
-    } catch (_) {
-      return false;
-    }
-  }
-
   Future<void> _handleSuspensionDetected({
     required String? reason,
     required String? suspendedAt,
@@ -413,10 +402,9 @@ class PasswordChangeAlertListener {
     _suspensionLockInProgress = true;
     try {
       final activeSos = await _fetchActiveSosWithRetry();
-      final isDuress = await _isDuressActiveSafe();
       if (_disposed || _suspensionEnforced) return;
 
-      if (activeSos != null || isDuress) {
+      if (activeSos != null) {
         _pendingSuspensionReason = reason;
         _pendingSuspensionAt = suspendedAt;
         _scheduleSosRecheck();
@@ -441,9 +429,8 @@ class PasswordChangeAlertListener {
       _suspensionLockInProgress = true;
       try {
         final activeSos = await _fetchActiveSosWithRetry();
-        final isDuress = await _isDuressActiveSafe();
         if (_disposed || _suspensionEnforced) return;
-        if (activeSos == null && !isDuress) {
+        if (activeSos == null) {
           await _enforceSuspensionLockout(
             reason: _pendingSuspensionReason,
             suspendedAt: _pendingSuspensionAt,

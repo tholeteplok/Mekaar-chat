@@ -158,11 +158,10 @@ class SessionVisibilityGate {
   }
 }
 
-/// Provider tunggal gerbang visibilitas sesi aktif (Master / Guest / Duress).
+/// Provider tunggal gerbang visibilitas sesi aktif (Master / Guest).
 final sessionVisibilityGateProvider = Provider<SessionVisibilityGate>((ref) {
   final authState = ref.watch(authProvider);
-  final isDuress = authState.isDuressActive;
-  final isGuest = authState.isGuestActive || isDuress;
+  final isGuest = authState.isGuestActive;
 
   final contacts =
       ref.watch(userContactsProvider.select((a) => a.valueOrNull)) ??
@@ -194,7 +193,7 @@ final sessionVisibilityGateProvider = Provider<SessionVisibilityGate>((ref) {
 
   return SessionVisibilityGate(
     isGuest: isGuest,
-    isDuress: isDuress,
+    isDuress: false,
     vaultedUserIds: vaultedUserIds,
     vaultedRoomIds: vaultedRoomIds,
   );

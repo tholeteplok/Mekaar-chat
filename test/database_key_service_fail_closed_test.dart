@@ -12,7 +12,7 @@ void main() {
       FlutterSecureStorage.setMockInitialValues({});
       
       // Standard fetch succeeds with 32 bytes random salt
-      final salt = await DatabaseKeyService.instance.getOrCreateVaultSalt(isDuress: false);
+      final salt = await DatabaseKeyService.instance.getOrCreateVaultSalt(space: VaultSpace.master);
       expect(salt.length, equals(32));
       
       // Verification: Static salt prefixes 'mekaar_vault_master_salt_' and 'mekaar_vault_decoy_salt_'

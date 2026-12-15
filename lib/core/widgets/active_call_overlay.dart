@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../features/auth/providers/auth_provider.dart';
 import '../../features/auth/providers/auto_lock_provider.dart';
 import '../../features/chat/providers/call_state_provider.dart';
 import '../../features/chat/providers/chat_provider.dart';
@@ -122,16 +121,13 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay>
             return const SizedBox.shrink();
           }
 
-          final isDuress = entryRef.watch(
-            authProvider.select((s) => s.isDuressActive),
-          );
           final routeName = AppNavigator.currentRouteName;
           final isPinRoute =
               routeName == AppRoutes.pin || routeName == AppRoutes.splash;
           final isLockScreen =
               entryRef.read(autoLockControllerProvider).isLockScreenActive;
           final hideMiniOverlay =
-              currentState.isMinimized && (isDuress || isPinRoute || isLockScreen);
+              currentState.isMinimized && (isPinRoute || isLockScreen);
 
           return CallScreen(
             key: ValueKey<String>(activeSession.sessionKey),

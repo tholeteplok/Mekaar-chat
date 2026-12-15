@@ -433,8 +433,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final authState = ref.watch(authProvider);
-    final isDuress = authState.isDuressActive;
     final contactsAsync = ref.watch(userContactsProvider);
     final chatRoomsAsync = ref.watch(chatRoomsProvider);
     final isVaultUnlocked = ref.watch(privateVaultUnlockedProvider);
@@ -446,7 +444,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     final visibleContacts = contactsAsync.maybeWhen(
       data: (items) => _computeVisibleContacts(
         items,
-        isDuress: isDuress,
+        isDuress: false,
         unlockedSlots: unlockedSlots,
         hiddenContactUserIds: hiddenContactUserIds,
         isVaultUnlocked: isVaultUnlocked,
@@ -456,7 +454,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     final visibleGroups = chatRoomsAsync.maybeWhen(
       data: (rooms) => _computeVisibleGroups(
         rooms,
-        isDuress: isDuress,
+        isDuress: false,
         unlockedSlots: unlockedSlots,
         hiddenRoomIds: hiddenRoomIds,
         isVaultUnlocked: isVaultUnlocked,
@@ -571,9 +569,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                   _searchController.clear();
                 });
               },
-              action: isDuress
-                  ? null
-                  : Row(
+              action: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         MekaarHeaderSearchButton(

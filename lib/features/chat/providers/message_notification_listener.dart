@@ -427,13 +427,8 @@ class MessageNotificationListener {
       otherUserId: senderId,
     );
 
-    // Kebijakan Opsi 2 untuk Mode Duress vs Mode Tamu:
-    // - Mode Duress: senyap total 100% (pesan Vault & non-Vault dibungkam) agar tidak membongkar decoy kosong.
-    // - Mode Tamu (Decoy): bungkam pesan dari obrolan/kontak Vault, sementara chat non-Vault tetap normal.
+    // Mode Tamu (Decoy): bungkam pesan dari obrolan/kontak Vault, sementara chat non-Vault tetap normal.
     final authState = _ref.read(authProvider);
-    if (authState.isDuressActive) {
-      return;
-    }
     if (authState.isGuestActive && isCloaked) {
       return;
     }

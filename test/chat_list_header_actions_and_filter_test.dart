@@ -122,7 +122,7 @@ void main() {
 
   Widget createSubject({
     required List<Map<String, dynamic>> rooms,
-    bool isDuress = false,
+    bool isGuest = false,
   }) {
     return ProviderScope(
       overrides: [
@@ -134,8 +134,7 @@ void main() {
           final notifier = AuthNotifier(authRepo);
           notifier.state = AuthState(
             isPinSet: true,
-            unlockMode: isDuress ? AuthUnlockMode.duress : AuthUnlockMode.master,
-            lastUnlockWasDuress: isDuress,
+            unlockMode: isGuest ? AuthUnlockMode.decoy : AuthUnlockMode.master,
           );
           return notifier;
         }),
@@ -261,18 +260,16 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
     });
 
-    testWidgets('Mode Duress (PIN Paksaan) menyembunyikan kluster aksi header sepenuhnya', (tester) async {
+    testWidgets('Mode Guest tetap menampilkan kluster aksi header yang sama', (tester) async {
       await tester.pumpWidget(
-        createSubject(rooms: [fakeActiveRoom], isDuress: true),
+        createSubject(rooms: [fakeActiveRoom], isGuest: true),
       );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 200));
 
-      // Pada duress mode, action adalah null sehingga tidak ada tombol aksi di header
-      expect(find.byTooltip('Cari Obrolan'), findsNothing);
-      expect(find.byTooltip('Arsip Percakapan'), findsNothing);
-      expect(find.byTooltip('Brankas Berkas'), findsNothing);
-      expect(find.byTooltip('Menu Tambahan'), findsNothing);
+      expect(find.byTooltip('Cari Obrolan'), findsOneWidget);
+      expect(find.byTooltip('Arsip Percakapan'), findsOneWidget);
+      expect(find.byTooltip('Menu Tambahan'), findsOneWidget);
 
       // Flush pending update check timer dari ChatListScreen
       await tester.pump(const Duration(seconds: 2));

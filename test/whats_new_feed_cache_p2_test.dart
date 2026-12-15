@@ -392,14 +392,6 @@ void main() {
           ),
           isTrue,
         );
-
-        // 4. Ganti ke Duress -> seluruh feed langsung kosong
-        liveNotifier.handleLifecycleOrModeChange(
-          space: VaultSpace.duress,
-          isLocked: false,
-        );
-        expect(liveNotifier.state.release, isNull);
-        expect(liveNotifier.state.verifiedCards, isEmpty);
       },
     );
 

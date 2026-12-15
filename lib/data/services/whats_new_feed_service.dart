@@ -112,10 +112,6 @@ class WhatsNewFeedService {
   Future<({WhatsNewRelease? release, bool isOfflineFallback})> fetchCatalog({
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress) {
-      return (release: null, isOfflineFallback: false);
-    }
-
     try {
       final fetcher = _catalogFetcher;
       final raw = fetcher != null
@@ -156,7 +152,6 @@ class WhatsNewFeedService {
     Map<String, dynamic> payload, {
     required VaultSpace space,
   }) {
-    if (space == VaultSpace.duress) return null;
     final rawRelease = payload['release'];
     if (rawRelease is! Map) return null;
     final releaseMap = Map<String, dynamic>.from(rawRelease);
@@ -180,7 +175,6 @@ class WhatsNewFeedService {
   Future<WhatsNewRelease?> _readCachedRelease({
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress) return null;
     try {
       final prefs = await _getPrefs();
       final rawStr = prefs.getString(prefCachedCatalogKey);
@@ -319,7 +313,6 @@ class WhatsNewFeedService {
     String? installedVersion,
     bool Function()? isCancelled,
   }) async {
-    if (space == VaultSpace.duress) return const [];
     if (installedVersion != null &&
         !isReleaseEligibleForVersion(release, installedVersion)) {
       return const [];
@@ -396,7 +389,7 @@ class WhatsNewFeedService {
     String? installedVersion,
     bool Function()? isCancelled,
   }) async {
-    if (space == VaultSpace.duress || isCancelled?.call() == true) {
+    if (isCancelled?.call() == true) {
       return const [];
     }
 
@@ -471,19 +464,19 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress || releaseVersion.isEmpty) return false;
+    if (releaseVersion.isEmpty) return false;
     final prefs = await _getPrefs();
     final opened = prefs.getString(prefLastOpenedVersionKey);
     return opened != releaseVersion;
   }
 
   /// Mencatat bahwa pengguna sudah membuka feed [version] (berbagi state akun
-  /// di mode `Master` dan `Guest`, tidak di `Duress`).
+  /// di mode `Master` dan `Guest`).
   Future<void> markReleaseOpened({
     required String version,
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress || version.isEmpty) return;
+    if (version.isEmpty) return;
     final prefs = await _getPrefs();
     await prefs.setString(prefLastOpenedVersionKey, version);
   }
@@ -494,7 +487,7 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress || releaseVersion.isEmpty) return false;
+    if (releaseVersion.isEmpty) return false;
     final prefs = await _getPrefs();
     return prefs.getString(prefAutoShownVersionKey) != releaseVersion;
   }
@@ -504,7 +497,7 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress || releaseVersion.isEmpty) return;
+    if (releaseVersion.isEmpty) return;
     final prefs = await _getPrefs();
     await prefs.setString(prefAutoShownVersionKey, releaseVersion);
   }
