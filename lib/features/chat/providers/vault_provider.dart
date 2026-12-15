@@ -3,7 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/models/vault_item.dart';
@@ -28,8 +27,7 @@ final vaultFilterProvider = StateProvider<VaultFileType?>((ref) => null);
 
 /// Mengelola status kunci PIN pada layar Brankas Berkas (default: aktif),
 /// terscope penuh per-UID (T-E3-3).
-class VaultPinLockNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
+class VaultPinLockNotifier extends StateNotifier<bool> {
   static const String prefKey = 'mekaar_vault_pin_lock_enabled';
 
   static String scopedPrefKey(String? userId) {
@@ -40,7 +38,12 @@ class VaultPinLockNotifier extends StateNotifier<bool>
 
   final SharedPreferences? _prefs;
   final String? _userId;
+  bool Function()? _isPerSessionOnly;
   late final Future<void> initialized;
+
+  void attachPerSessionGuard(bool Function() guard) {
+    _isPerSessionOnly = guard;
+  }
 
   VaultPinLockNotifier([this._prefs, String? userId])
       : _userId = userId,
@@ -66,7 +69,7 @@ class VaultPinLockNotifier extends StateNotifier<bool>
 
   Future<void> setEnabled(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
+    if (_isPerSessionOnly?.call() ?? false) return;
     final prefs = _prefs ?? await SharedPreferences.getInstance();
     await prefs.setBool(scopedPrefKey(_userId), enabled);
   }
@@ -76,7 +79,7 @@ final vaultPinLockEnabledProvider =
     StateNotifierProvider<VaultPinLockNotifier, bool>((ref) {
   final userId = ref.watch(authProvider.select((s) => s.user?.id));
   return VaultPinLockNotifier(null, userId)
-    ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+    ..attachPerSessionGuard(() => ref.read(authProvider).isDecoyActive);
 });
 
 final vaultItemsProvider =

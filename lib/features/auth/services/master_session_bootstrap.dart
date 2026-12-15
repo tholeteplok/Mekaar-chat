@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/services/guest_session_guard.dart';
 import '../../../data/repositories/private_contact_repository.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
@@ -96,9 +95,6 @@ class MasterSessionBootstrap {
             for (final rid in hiddenRooms) {
               unawaited(NotificationService.cancelMessageNotification(rid));
             }
-          }
-          if (!isDecoy) {
-            unawaited(GuestSessionGuard.restoreMasterPreferences(ref));
           }
         } catch (_) {}
       }(),

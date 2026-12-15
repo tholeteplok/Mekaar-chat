@@ -2,7 +2,6 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/e2ee_service.dart';
@@ -1216,8 +1215,7 @@ final pinLockEnabledProvider =
 
 // Default proteksi untuk room baru. Enforcement layar aktif dikelola oleh
 // ScreenProtectionController berdasarkan room/surface yang sedang terbuka.
-class ScreenshotBlockNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
+class ScreenshotBlockNotifier extends StateNotifier<bool> {
   ScreenshotBlockNotifier() : super(false) {
     _load();
   }
@@ -1234,7 +1232,6 @@ class ScreenshotBlockNotifier extends StateNotifier<bool>
 
   Future<void> toggle(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('is_screenshot_blocked', enabled);
@@ -1244,21 +1241,17 @@ class ScreenshotBlockNotifier extends StateNotifier<bool>
 
 final screenshotBlockProvider =
     StateNotifierProvider<ScreenshotBlockNotifier, bool>((ref) {
-      return ScreenshotBlockNotifier()
-        ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+      return ScreenshotBlockNotifier();
     });
 
 // Notification Masking (blind spot #2): sembunyikan konten SOS/Alarm di layar
 // kunci HP korban agar pelaku tidak curiga. Default AKTIF (fitur keamanan).
-class NotificationMaskingNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
-  bool _persistedValue = true;
-
+class NotificationMaskingNotifier extends StateNotifier<bool> {
   NotificationMaskingNotifier() : super(true) {
     _load();
   }
 
-  bool get enforcedValue => isEphemeralSession ? _persistedValue : state;
+  bool get enforcedValue => state;
 
   Future<void> reload() => _load();
 
@@ -1266,15 +1259,12 @@ class NotificationMaskingNotifier extends StateNotifier<bool>
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getBool('is_notification_masked') ?? true;
-      _persistedValue = saved;
       if (mounted) state = saved;
     } catch (_) {}
   }
 
   Future<void> setEnabled(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
-    _persistedValue = enabled;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('is_notification_masked', enabled);
@@ -1284,20 +1274,16 @@ class NotificationMaskingNotifier extends StateNotifier<bool>
 
 final notificationMaskingProvider =
     StateNotifierProvider<NotificationMaskingNotifier, bool>((ref) {
-      return NotificationMaskingNotifier()
-        ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+      return NotificationMaskingNotifier();
     });
 
 // Allow Guardian Alarm (user permission to let guardian trigger sirens): Default AKTIF (true).
-class AllowGuardianAlarmNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
-  bool _persistedValue = true;
-
+class AllowGuardianAlarmNotifier extends StateNotifier<bool> {
   AllowGuardianAlarmNotifier() : super(true) {
     _load();
   }
 
-  bool get enforcedValue => isEphemeralSession ? _persistedValue : state;
+  bool get enforcedValue => state;
 
   Future<void> reload() => _load();
 
@@ -1305,15 +1291,12 @@ class AllowGuardianAlarmNotifier extends StateNotifier<bool>
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getBool('allow_guardian_alarm') ?? true;
-      _persistedValue = saved;
       if (mounted) state = saved;
     } catch (_) {}
   }
 
   Future<void> setEnabled(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
-    _persistedValue = enabled;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('allow_guardian_alarm', enabled);
@@ -1323,6 +1306,5 @@ class AllowGuardianAlarmNotifier extends StateNotifier<bool>
 
 final allowGuardianAlarmProvider =
     StateNotifierProvider<AllowGuardianAlarmNotifier, bool>((ref) {
-      return AllowGuardianAlarmNotifier()
-        ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+      return AllowGuardianAlarmNotifier();
     });

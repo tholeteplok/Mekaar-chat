@@ -5,7 +5,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/notification_service.dart';
 import '../../chat/providers/private_vault_provider.dart';
@@ -68,17 +67,14 @@ enum AutoLockTimeout {
 }
 
 /// Notifier untuk mengelola preferensi Auto-Lock Timeout pengguna.
-class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout>
-    with EphemeralSettingGuard {
+class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout> {
   static const String prefKey = 'mekaar_auto_lock_timeout';
   static const String customDurationSecondsKey =
       'mekaar_auto_lock_custom_seconds';
   static const Duration defaultCustomDuration = Duration(minutes: 5);
 
   final SharedPreferences? _prefs;
-  AutoLockTimeout _persistedTimeout = AutoLockTimeout.thirtySeconds;
   Duration _customDuration = defaultCustomDuration;
-  Duration _persistedCustomDuration = defaultCustomDuration;
   final ValueNotifier<Duration> customDurationListenable =
       ValueNotifier<Duration>(defaultCustomDuration);
   late final Future<void> initialized;
@@ -90,9 +86,7 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout>
       final loadedCustom = (savedSeconds != null && savedSeconds >= 5)
           ? Duration(seconds: savedSeconds)
           : defaultCustomDuration;
-      _persistedTimeout = saved;
       _customDuration = loadedCustom;
-      _persistedCustomDuration = loadedCustom;
       customDurationListenable.value = loadedCustom;
       state = saved;
       initialized = Future.value();
@@ -101,16 +95,14 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout>
     }
   }
 
-  /// Timeout sebenarnya milik pemilik (tetap ditegakkan meski Guest mengubah tampilan RAM).
-  AutoLockTimeout get enforcedTimeout =>
-      isEphemeralSession ? _persistedTimeout : state;
+  /// Timeout efektif yang ditegakkan (tampilan == penegakan).
+  AutoLockTimeout get enforcedTimeout => state;
 
-  /// Durasi kustom yang aktif untuk tampilan UI (termasuk saat sesi tamu).
+  /// Durasi kustom yang aktif untuk tampilan UI.
   Duration get customDuration => _customDuration;
 
-  /// Durasi kustom sebenarnya milik pemilik.
-  Duration get enforcedCustomDuration =>
-      isEphemeralSession ? _persistedCustomDuration : _customDuration;
+  /// Durasi kustom efektif yang ditegakkan (tampilan == penegakan).
+  Duration get enforcedCustomDuration => _customDuration;
 
   /// Durasi efektif yang ditegakkan oleh AutoLockController.
   Duration? get enforcedDuration {
@@ -129,8 +121,6 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout>
     final loadedCustom = (savedSeconds != null && savedSeconds >= 5)
         ? Duration(seconds: savedSeconds)
         : defaultCustomDuration;
-    _persistedTimeout = loaded;
-    _persistedCustomDuration = loadedCustom;
     _customDuration = loadedCustom;
     if (mounted) {
       customDurationListenable.value = loadedCustom;
@@ -140,8 +130,6 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout>
 
   Future<void> setTimeout(AutoLockTimeout timeout) async {
     state = timeout;
-    if (isEphemeralSession) return;
-    _persistedTimeout = timeout;
     final prefs = _prefs ?? await SharedPreferences.getInstance();
     await prefs.setString(prefKey, timeout.keyName);
   }
@@ -152,9 +140,6 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout>
     _customDuration = sanitized;
     customDurationListenable.value = sanitized;
     state = AutoLockTimeout.custom;
-    if (isEphemeralSession) return;
-    _persistedTimeout = AutoLockTimeout.custom;
-    _persistedCustomDuration = sanitized;
     final prefs = _prefs ?? await SharedPreferences.getInstance();
     await prefs.setString(prefKey, AutoLockTimeout.custom.keyName);
     await prefs.setInt(customDurationSecondsKey, clampedSeconds);
@@ -170,8 +155,7 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout>
 /// Provider preferensi AutoLockTimeout.
 final autoLockTimeoutProvider =
     StateNotifierProvider<AutoLockTimeoutNotifier, AutoLockTimeout>((ref) {
-  return AutoLockTimeoutNotifier()
-    ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+  return AutoLockTimeoutNotifier();
 });
 
 /// Controller terpusat untuk memantau lifecycle background dan mengeksekusi Auto-Lock.
@@ -366,7 +350,6 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
-    unawaited(GuestSessionGuard.restoreMasterPreferences(container));
 
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {
@@ -391,7 +374,6 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
-    unawaited(GuestSessionGuard.restoreMasterPreferences(ref));
 
     // 2. Arahkan navigator ke PinScreen
     final nav = AppNavigator.navigatorKey.currentState;
