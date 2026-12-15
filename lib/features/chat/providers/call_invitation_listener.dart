@@ -6,7 +6,6 @@ import '../../../core/navigation/app_navigator.dart';
 import '../../../core/services/session_visibility_gate.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../../data/repositories/call_repository.dart';
-import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
 import 'chat_provider.dart';
@@ -25,6 +24,21 @@ class CallInvitationListener {
   bool _disposed = false;
 
   CallInvitationListener(this._ref);
+
+  /// Menentukan apakah panggilan masuk harus dibungkam di sesi aktif:
+  /// - Duress: bungkam total.
+  /// - Guest: bungkam senyap bila kontak/room termasuk vault; berdering normal untuk kontak terlihat.
+  /// - Master: tidak dibungkam.
+  @visibleForTesting
+  static bool shouldSuppressIncomingCall({
+    required SessionVisibilityGate gate,
+    required String? roomId,
+    required String? callerId,
+  }) {
+    if (gate.isDuress) return true;
+    if (!gate.isGuest) return false;
+    return gate.isRoomHiddenInSession(roomId: roomId, otherUserId: callerId);
+  }
 
   /// Menentukan apakah banner missed-call harus dibungkam di sesi aktif:
   /// - Guest / Duress: bungkam total bila kontak/room termasuk vault.
@@ -145,20 +159,22 @@ class CallInvitationListener {
   Future<void> processIncomingCallRecord(Map<String, dynamic> newRow) async {
     if (_disposed) return;
 
-    // Zero-Leak Decoy: Bungkam panggilan masuk jika ponsel sedang dalam mode Decoy/Tamu/Duress
-    final authState = _ref.read(authProvider);
-    final isDecoy = authState.isDecoyActive || LocalMessageDatabase.instance.isDecoy;
-    if (isDecoy) {
-      _log.i('[CALL_INVITE] Mode Decoy aktif: panggilan masuk dibungkam demi stealth & privasi.');
-      return;
-    }
-
+    final gate = _ref.read(sessionVisibilityGateProvider);
     final callId = newRow['id'] as String?;
     final roomId = newRow['room_id'] as String?;
     final callerId = newRow['caller_id'] as String?;
     final receiverId = newRow['receiver_id'] as String?;
     final callType = newRow['call_type'] as String? ?? 'voice';
     final status = newRow['status'] as String?;
+
+    if (shouldSuppressIncomingCall(
+      gate: gate,
+      roomId: roomId,
+      callerId: callerId,
+    )) {
+      _log.i('[CALL_INVITE] Panggilan masuk dibungkam oleh gerbang visibilitas sesi.');
+      return;
+    }
 
     final currentUserId = _ref.read(supabaseServiceProvider).currentUserId;
     _log.i(

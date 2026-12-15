@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:logger/logger.dart';
 import 'package:mekaar_chat/core/navigation/app_navigator.dart';
 import 'package:mekaar_chat/core/routes/app_routes.dart';
+import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/data/services/alarm_service.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
@@ -400,6 +401,19 @@ void handleNotificationRoute(
           otherUserId ??= room['otherUserId'] as String?;
           isGuardian = room['isGuardian'] as bool? ?? isGuardian;
           isGroup = room['isGroup'] as bool? ?? isGroup;
+        }
+      } catch (_) {}
+
+      try {
+        final container = ProviderScope.containerOf(context, listen: false);
+        final gate = container.read(sessionVisibilityGateProvider);
+        if (gate.isRoomHiddenInSession(
+          roomId: roomId,
+          otherUserId: otherUserId,
+          isGroup: isGroup,
+        )) {
+          // Rute notifikasi kontak vault di guest mendarat ke daftar chat tanpa penjelasan.
+          return;
         }
       } catch (_) {}
 

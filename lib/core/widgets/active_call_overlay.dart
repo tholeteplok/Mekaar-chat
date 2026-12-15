@@ -122,8 +122,8 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay>
             return const SizedBox.shrink();
           }
 
-          final isDecoy = entryRef.watch(
-            authProvider.select((s) => s.isDecoyActive),
+          final isDuress = entryRef.watch(
+            authProvider.select((s) => s.isDuressActive),
           );
           final routeName = AppNavigator.currentRouteName;
           final isPinRoute =
@@ -131,7 +131,7 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay>
           final isLockScreen =
               entryRef.read(autoLockControllerProvider).isLockScreenActive;
           final hideMiniOverlay =
-              currentState.isMinimized && (isDecoy || isPinRoute || isLockScreen);
+              currentState.isMinimized && (isDuress || isPinRoute || isLockScreen);
 
           return CallScreen(
             key: ValueKey<String>(activeSession.sessionKey),

@@ -329,7 +329,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           autoLock.markAppUnlocked();
           final isMasterAuth = !isDuress && !isDecoy;
           final pendingRoutes = autoLock.consumePendingRoutes(
-            isMasterAuth: isMasterAuth,
+            isMasterAuth: !isDuress,
           );
           final hasPendingRecovery =
               DeepLinkService.consumePendingPasswordRecovery();
