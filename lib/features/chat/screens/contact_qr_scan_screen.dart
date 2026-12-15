@@ -7,6 +7,9 @@ import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/pseudo_pending_request_store.dart';
+import '../../../core/services/session_visibility_gate.dart';
+import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../providers/chat_provider.dart';
@@ -19,6 +22,50 @@ import '../widgets/private_vault_dialogs.dart';
 
 class ContactQrScanScreen extends ConsumerStatefulWidget {
   const ContactQrScanScreen({super.key});
+
+  /// Menangani hasil pindai QR di sesi Guest ketika [targetUserId] adalah kontak vault:
+  /// membuat pending semu persisten (bukan dialog buka vault & bukan status `accepted`),
+  /// lalu mengembalikan `true` agar alur QR reguler berhenti.
+  @visibleForTesting
+  static Future<bool> tryHandleHiddenVaultScan(
+    BuildContext context,
+    WidgetRef ref, {
+    required String targetUserId,
+    required String targetUsername,
+    String? targetAvatarUrl,
+    PseudoPendingRequestStore? store,
+  }) async {
+    final gate = ref.read(sessionVisibilityGateProvider);
+    if (!gate.isUserHiddenInSession(targetUserId)) return false;
+
+    final senderId = ref.read(authProvider).user?.id ?? 'me';
+    final effectiveStore = store ?? PseudoPendingRequestStore.instance;
+    try {
+      await effectiveStore.createPseudoPending(
+        senderId: senderId,
+        receiverId: targetUserId,
+        invitationNote: 'Terhubung melalui QR Code',
+        viaQrCode: true,
+        receiverUsername: targetUsername,
+        receiverAvatarUrl: targetAvatarUrl,
+      );
+      if (context.mounted) {
+        MekaarSnackbar.success(
+          context,
+          'Permintaan chat terkirim ke @$targetUsername. Menunggu persetujuan.',
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        MekaarSnackbar.error(
+          context,
+          'Gagal mengirim undangan: ${ErrorResolver.resolve(e)}',
+        );
+      }
+      rethrow;
+    }
+    return true;
+  }
 
   @override
   ConsumerState<ContactQrScanScreen> createState() => _ContactQrScanScreenState();
@@ -88,6 +135,26 @@ class _ContactQrScanScreenState extends ConsumerState<ContactQrScanScreen> {
       if (isBlocked) {
         _showError('Pengguna ini telah Anda blokir.');
         _resumeScanner();
+        return;
+      }
+
+      // 2b. Sesi Guest + kontak vault: buat pending semu persisten tanpa dialog buka vault
+      final targetUsername = profile['username'] as String? ?? 'User';
+      try {
+        final handledAsPseudo =
+            await ContactQrScanScreen.tryHandleHiddenVaultScan(
+              context,
+              ref,
+              targetUserId: userId,
+              targetUsername: targetUsername,
+              targetAvatarUrl: profile['avatar_url'] as String?,
+            );
+        if (handledAsPseudo) {
+          if (mounted) Navigator.pop(context);
+          return;
+        }
+      } catch (_) {
+        if (mounted) _resumeScanner();
         return;
       }
 

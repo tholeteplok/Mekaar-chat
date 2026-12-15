@@ -10,6 +10,7 @@ import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/contact_qr_scan_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/new_chat_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/send_chat_invite_dialog.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -261,6 +262,97 @@ void main() {
           isFalse,
         );
         expect(await store.listActive(now: atExpiry), isEmpty);
+      },
+    );
+  });
+
+  group('Tugas 9 — QR Kontak Vault di Guest', () {
+    testWidgets(
+      'qr_vault_pending_semu_bukan_dialog_atau_accepted',
+      (tester) async {
+        final store = PseudoPendingRequestStore();
+        bool? firstHandled;
+        Object? secondError;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sessionVisibilityGateProvider.overrideWithValue(
+                const SessionVisibilityGate(
+                  isGuest: true,
+                  isDuress: false,
+                  vaultedUserIds: {'u-vault'},
+                  vaultedRoomIds: {},
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: MekaarTheme.lightTheme(),
+              home: Scaffold(
+                body: Consumer(
+                  builder: (context, ref, _) => Column(
+                    children: [
+                      ElevatedButton(
+                        onPressed: () async {
+                          firstHandled =
+                              await ContactQrScanScreen.tryHandleHiddenVaultScan(
+                                context,
+                                ref,
+                                targetUserId: 'u-vault',
+                                targetUsername: 'rahasia_vault',
+                                store: store,
+                              );
+                        },
+                        child: const Text('Scan1'),
+                      ),
+                      ElevatedButton(
+                        onPressed: () async {
+                          try {
+                            await ContactQrScanScreen.tryHandleHiddenVaultScan(
+                              context,
+                              ref,
+                              targetUserId: 'u-vault',
+                              targetUsername: 'rahasia_vault',
+                              store: store,
+                            );
+                          } catch (e) {
+                            secondError = e;
+                          }
+                        },
+                        child: const Text('Scan2'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('Scan1'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(firstHandled, isTrue);
+        expect(find.text('Buka Kontak Tersembunyi'), findsNothing);
+        expect(
+          find.textContaining('Permintaan chat terkirim ke @rahasia_vault'),
+          findsOneWidget,
+        );
+        final active = await store.listActive();
+        expect(active, hasLength(1));
+        expect(active.first.status, 'pending');
+        expect(active.first.isAccepted, isFalse);
+
+        // Interleaving: QR dipindai lagi saat pending semu masih aktif -> ditolak dengan pesan sama
+        await tester.tap(find.text('Scan2'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        expect(
+          secondError.toString(),
+          contains(PseudoPendingRequestStore.duplicatePendingError),
+        );
       },
     );
   });
