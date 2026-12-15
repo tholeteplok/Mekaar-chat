@@ -222,7 +222,7 @@ class SessionResetService {
         required Set<String> protectedMessageIds,
         required bool deleteUnmappedCache,
       }) =>
-          LocalStorageUsageService().clearMediaCacheForReset(
+          LocalStorageUsageService().purgeScopedDecryptedMedia(
         targetMessageIds: targetMessageIds,
         protectedMessageIds: protectedMessageIds,
         deleteUnmappedCache: deleteUnmappedCache,

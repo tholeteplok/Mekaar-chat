@@ -12,6 +12,7 @@ import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
+import 'package:mekaar_chat/data/services/local_storage_usage_service.dart';
 import 'package:mekaar_chat/data/services/local_vault_database.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
@@ -126,12 +127,14 @@ class _SpyAutoLockController extends Fake implements AutoLockController {
 }
 
 class _FakeContactRepo extends Fake implements ContactRepository {
-  final ContactHarvestFetchResult resultToReturn;
+  final Future<ContactHarvestFetchResult> Function() onStrictFetch;
+  final Future<List<ContactItem>> Function()? onGetContacts;
   final PrivateContactRepository _privateRepo;
   final String _uid;
 
   _FakeContactRepo({
-    required this.resultToReturn,
+    required this.onStrictFetch,
+    this.onGetContacts,
     required PrivateContactRepository privateRepo,
     String uid = 'u1',
   })  : _privateRepo = privateRepo,
@@ -144,16 +147,28 @@ class _FakeContactRepo extends Fake implements ContactRepository {
   String? get currentUserId => _uid;
 
   @override
-  Future<ContactHarvestFetchResult> fetchContactsStrictForHarvest() async =>
-      resultToReturn;
+  Future<ContactHarvestFetchResult> fetchContactsStrictForHarvest() =>
+      onStrictFetch();
 
   @override
-  Future<List<ContactItem>> getContacts() async => resultToReturn.items;
+  Future<List<ContactItem>> getContacts() async {
+    if (onGetContacts != null) return await onGetContacts!();
+    final res = await onStrictFetch();
+    return res.items;
+  }
 }
 
-String _buildJwt({required String sub, String? email}) {
+String _buildJwt({
+  required String sub,
+  String? email,
+  int? expEpochSeconds,
+}) {
   final header = base64Url.encode(utf8.encode(jsonEncode({'alg': 'RS256'})));
-  final payloadMap = <String, dynamic>{'sub': sub};
+  final payloadMap = <String, dynamic>{
+    'sub': sub,
+    'exp': expEpochSeconds ??
+        DateTime.parse('2026-12-16T10:00:00Z').millisecondsSinceEpoch ~/ 1000,
+  };
   if (email != null) {
     payloadMap['email'] = email;
   }
@@ -177,6 +192,14 @@ User _buildSupabaseUser({
   );
 }
 
+VaultWipeResult _okWipe(String userId) => VaultWipeResult(
+      userId: userId,
+      deletedDbFiles: 1,
+      deletedVaultFiles: 0,
+      failedPaths: const [],
+      secretsWipeFailed: false,
+    );
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -194,7 +217,7 @@ void main() {
     }
   });
 
-  group('5 Tes Regresi Bernama Fase 3', () {
+  group('Regresi Bernama Fase 3 (Asal + Lanjutan)', () {
     test('reset_tidak_hidup_lagi_sesudah_sinkron_100_pesan', () async {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       const gate = SessionVisibilityGate(
@@ -203,44 +226,51 @@ void main() {
         vaultedUserIds: {},
         vaultedRoomIds: {},
       );
+      final serverMarker = DateTime.parse('2026-12-16T02:00:00Z');
       final clearedAtByRoom = <String, DateTime>{};
-      final localMessages = <String, List<Map<String, dynamic>>>{
+      final localMessages = <String, List<({String id, DateTime createdAt})>>{
         'room-1': List.generate(
           100,
-          (i) => {
-            'id': 'msg-$i',
-            'created_at': DateTime.utc(2026, 12, 16, 1, i ~/ 60, i % 60)
-                .toIso8601String(),
-          },
+          (i) => (
+            id: 'msg-$i',
+            createdAt: DateTime.utc(2026, 12, 16, 1, i ~/ 60, i % 60),
+          ),
         ),
       };
       final callOrder = <String>[];
 
       final ports = SessionResetPorts(
-        fetchAllRoomScopes: () async => [
-          const ResetRoomScope(
+        fetchAllRoomScopes: () async => const [
+          ResetRoomScope(
             roomId: 'room-1',
             isGroup: false,
             otherUserId: 'peer-1',
           ),
         ],
-        clearServerHistoryStrict: (roomId) async {
+        markServerRoomReset: (roomId) async {
           callOrder.add('server:$roomId');
-          clearedAtByRoom[roomId] = DateTime.parse('2026-12-16T02:00:00Z');
+          clearedAtByRoom[roomId] = serverMarker;
+          return RoomResetMarkerResult.cleared(serverMarker);
         },
-        getLocalMessageIdsForRoom: (roomId) async =>
-            (localMessages[roomId] ?? []).map((m) => m['id'] as String).toList(),
-        deleteLocalRoomMessages: (roomId) async {
+        getLocalMessageRefsForRoom: (roomId) async =>
+            List.of(localMessages[roomId] ?? const []),
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {
           callOrder.add('localMsg:$roomId');
-          localMessages[roomId] = [];
+          localMessages[roomId] = (localMessages[roomId] ?? const [])
+              .where((m) => m.createdAt.isAfter(cutoffUtc))
+              .toList();
         },
-        clearLocalRoomCacheSummary: (roomId) async {},
-        deleteLocalRoomCalls: (roomId) async {},
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
         deleteLocalDraft: (roomId) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
-        clearMediaCache: (accountId) async {},
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {},
         clearPseudoPendingRequests: (accountId) async {},
         backupE2eeWithPin: (pin) async {},
         wipeVaultSpace: ({
@@ -249,13 +279,7 @@ void main() {
           String? databasesDirPath,
           String? appDocsDirPath,
         }) async =>
-            VaultWipeResult(
-          userId: userId,
-          deletedDbFiles: 1,
-          deletedVaultFiles: 0,
-          failedPaths: const [],
-          secretsWipeFailed: false,
-        ),
+            _okWipe(userId),
       );
 
       final result = await SessionResetService.instance.executeResetWithPorts(
@@ -273,8 +297,6 @@ void main() {
       expect(callOrder.indexOf('server:room-1'),
           lessThan(callOrder.indexOf('localMsg:room-1')));
 
-      // Simulasi sinkron ulang 100 pesan dari server pasca-reset:
-      // hanya pesan setelah history_cleared_at yang boleh hidup.
       final server100 = List.generate(
         100,
         (i) => {
@@ -289,16 +311,6 @@ void main() {
               (m) => DateTime.parse(m['created_at'] as String).isAfter(marker))
           .toList();
       expect(resynced, isEmpty);
-
-      // Pesan baru sesudah marker tetap tampil.
-      final newMsg = {
-        'id': 'msg-new',
-        'created_at': DateTime.parse('2026-12-16T02:05:00Z').toIso8601String(),
-      };
-      expect(
-        DateTime.parse(newMsg['created_at']!).isAfter(marker),
-        isTrue,
-      );
     });
 
     test('reset_master_pin_lama_tidak_membuka_backup_e2ee', () async {
@@ -313,16 +325,21 @@ void main() {
 
       final ports = SessionResetPorts(
         fetchAllRoomScopes: () async => const [],
-        clearServerHistoryStrict: (roomId) async {},
-        getLocalMessageIdsForRoom: (roomId) async => const [],
-        deleteLocalRoomMessages: (roomId) async {},
-        clearLocalRoomCacheSummary: (roomId) async {},
-        deleteLocalRoomCalls: (roomId) async {},
+        markServerRoomReset: (roomId) async =>
+            RoomResetMarkerResult.cleared(DateTime.parse('2026-12-16T02:00:00Z')),
+        getLocalMessageRefsForRoom: (roomId) async => const [],
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {},
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
         deleteLocalDraft: (roomId) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
-        clearMediaCache: (accountId) async {},
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {},
         clearPseudoPendingRequests: (accountId) async {},
         backupE2eeWithPin: (pin) async {
           backedUpPin = pin;
@@ -333,13 +350,7 @@ void main() {
           String? databasesDirPath,
           String? appDocsDirPath,
         }) async =>
-            VaultWipeResult(
-          userId: userId,
-          deletedDbFiles: 1,
-          deletedVaultFiles: 0,
-          failedPaths: const [],
-          secretsWipeFailed: false,
-        ),
+            _okWipe(userId),
       );
 
       final result = await SessionResetService.instance.executeResetWithPorts(
@@ -396,7 +407,6 @@ void main() {
       await tester.tap(find.text('Trigger'));
       await tester.pumpAndSettle();
 
-      // Masukkan kata sandi salah
       await tester.enterText(find.byType(TextField), 'wrong-password');
       await tester.tap(find.text('Lanjutkan'));
       await tester.pumpAndSettle();
@@ -414,7 +424,6 @@ void main() {
         vaultedRoomIds: {},
       );
 
-      // Buat berkas vault master dan guest di disk.
       final masterVaultFile = File('${tempDir.path}/mekaar_vault_user-1.db');
       final guestVaultFile =
           File('${tempDir.path}/mekaar_vault_guest_user-1.db');
@@ -424,6 +433,9 @@ void main() {
       final clearedRooms = <String>[];
       final clearedLocalMessages = <String>[];
       final wipedSpaces = <VaultSpace>[];
+      final markerTime = DateTime.parse('2026-12-16T02:00:00Z');
+      late Set<String> capturedProtectedIds;
+      late bool capturedDeleteUnmapped;
 
       final ports = SessionResetPorts(
         fetchAllRoomScopes: () async => const [
@@ -438,20 +450,30 @@ void main() {
             otherUserId: 'peer-vault',
           ),
         ],
-        clearServerHistoryStrict: (roomId) async {
+        markServerRoomReset: (roomId) async {
           clearedRooms.add(roomId);
+          return RoomResetMarkerResult.cleared(markerTime);
         },
-        getLocalMessageIdsForRoom: (roomId) async => ['m-$roomId'],
-        deleteLocalRoomMessages: (roomId) async {
+        getLocalMessageRefsForRoom: (roomId) async => [
+          (id: 'm-$roomId', createdAt: DateTime.parse('2026-12-16T01:00:00Z')),
+        ],
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {
           clearedLocalMessages.add(roomId);
         },
-        clearLocalRoomCacheSummary: (roomId) async {},
-        deleteLocalRoomCalls: (roomId) async {},
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
         deleteLocalDraft: (roomId) async {},
         removeViewOnceMarkers: (ids) async {},
         cancelRoomNotification: (roomId) async {},
         removePendingRoutes: (ids) {},
-        clearMediaCache: (accountId) async {},
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {
+          capturedProtectedIds = protectedMessageIds;
+          capturedDeleteUnmapped = deleteUnmappedCache;
+        },
         clearPseudoPendingRequests: (accountId) async {},
         backupE2eeWithPin: (pin) async {},
         wipeVaultSpace: ({
@@ -485,6 +507,8 @@ void main() {
       expect(clearedRooms, ['room-visible']);
       expect(clearedLocalMessages, ['room-visible']);
       expect(clearedRooms, isNot(contains('room-vault')));
+      expect(capturedProtectedIds, contains('m-room-vault'));
+      expect(capturedDeleteUnmapped, isFalse);
       expect(wipedSpaces, [VaultSpace.guest]);
       expect(await guestVaultFile.exists(), isFalse);
       expect(await masterVaultFile.exists(), isTrue);
@@ -515,12 +539,10 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Tombol jalan keluar selalu tersedia
       final exitButton =
           find.byKey(const ValueKey('guest_pin_gate_lock_exit_button'));
       expect(exitButton, findsOneWidget);
 
-      // Penolakan PIN lemah (123456) lewat keypad masuk lockout bersama lewat verifier
       for (final digit in ['1', '2', '3', '4', '5', '6']) {
         await tester.tap(find.text(digit).first);
         await tester.pump();
@@ -528,18 +550,287 @@ void main() {
       await tester.pumpAndSettle();
       expect(authRepo.attempts, greaterThan(0));
 
-      // Menekan jalan keluar mengunci aplikasi tanpa menetapkan PIN kedua
       await tester.tap(exitButton);
       await tester.pumpAndSettle();
       expect(spyAutoLock.lockApplicationCalled, isTrue);
       expect(await authRepo.isDecoyEnabled(), isFalse);
     });
+
+    test('reset_penanda_gagal_room_ke_n_pin_baru_tetap_berlaku', () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      const gate = SessionVisibilityGate(
+        isGuest: false,
+        isDuress: false,
+        vaultedUserIds: {},
+        vaultedRoomIds: {},
+      );
+      final markerTime = DateTime.parse('2026-12-16T03:00:00Z');
+      var failMode = 'fail_room1';
+      final clearedLocal = <String>[];
+      var backupCalls = 0;
+
+      final ports = SessionResetPorts(
+        fetchAllRoomScopes: () async => const [
+          ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
+          ResetRoomScope(roomId: 'room-2', isGroup: true),
+        ],
+        markServerRoomReset: (roomId) async {
+          if (failMode == 'fail_room1' && roomId == 'room-1') {
+            throw Exception('timeout room-1');
+          }
+          if (failMode == 'fail_room2' && roomId == 'room-2') {
+            throw Exception('timeout room-2');
+          }
+          return RoomResetMarkerResult.cleared(markerTime);
+        },
+        getLocalMessageRefsForRoom: (roomId) async => [
+          (id: 'm-$roomId', createdAt: DateTime.parse('2026-12-16T02:00:00Z')),
+        ],
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {
+          clearedLocal.add(roomId);
+        },
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalDraft: (roomId) async {},
+        removeViewOnceMarkers: (ids) async {},
+        cancelRoomNotification: (roomId) async {},
+        removePendingRoutes: (ids) {},
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {},
+        clearPseudoPendingRequests: (accountId) async {},
+        backupE2eeWithPin: (pin) async {
+          backupCalls++;
+        },
+        wipeVaultSpace: ({
+          required VaultSpace space,
+          required String userId,
+          String? databasesDirPath,
+          String? appDocsDirPath,
+        }) async =>
+            _okWipe(userId),
+      );
+
+      // 1. Gagal sebelum penanda pertama -> PIN lama & isi tetap utuh
+      final failBeforeFirst =
+          await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: false,
+        newPin: '852963',
+        authRepo: authRepo,
+        gate: gate,
+        ports: ports,
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+      expect(failBeforeFirst.completed, isFalse);
+      expect(failBeforeFirst.pinCommitted, isFalse);
+      expect(await authRepo.validatePIN('135790'), isTrue);
+      expect(backupCalls, 0);
+      expect(clearedLocal, isEmpty);
+
+      // 2. Gagal pada room ke-2 sesudah room-1 berhasil -> PIN baru tetap berlaku
+      failMode = 'fail_room2';
+      final failRoom2 = await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: false,
+        newPin: '852963',
+        authRepo: authRepo,
+        gate: gate,
+        ports: ports,
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+      expect(failRoom2.completed, isFalse);
+      expect(failRoom2.pinCommitted, isTrue);
+      expect(failRoom2.failedAtRoomId, 'room-2');
+      expect(failRoom2.errorMessage, contains('PIN baru tetap berlaku'));
+      expect(await authRepo.validatePIN('852963'), isTrue);
+      expect(backupCalls, 1);
+      expect(
+        await SessionResetService.instance
+            .getPendingResetSpace(userId: 'user-1'),
+        VaultSpace.master,
+      );
+
+      // 3. Ulangan idempoten tanpa mengganti PIN lagi -> tuntas
+      failMode = 'ok';
+      final resumed = await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: false,
+        resumePendingReset: true,
+        authRepo: authRepo,
+        gate: gate,
+        ports: ports,
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+      expect(resumed.completed, isTrue);
+      expect(resumed.pinCommitted, isTrue);
+      expect(backupCalls, 1);
+      expect(clearedLocal, ['room-1', 'room-2']);
+      expect(
+        await SessionResetService.instance
+            .getPendingResetSpace(userId: 'user-1'),
+        isNull,
+      );
+    });
+
+    test('pesan_masuk_sesudah_penanda_tetap_tampil_sesudah_sinkron', () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      const gate = SessionVisibilityGate(
+        isGuest: true,
+        isDuress: false,
+        vaultedUserIds: {},
+        vaultedRoomIds: {},
+      );
+      final markerTime = DateTime.parse('2026-12-16T03:00:00Z');
+      final localMsgs = <({String id, DateTime createdAt})>[
+        (id: 'pre-msg', createdAt: DateTime.parse('2026-12-16T02:55:00Z')),
+      ];
+      late Set<String> capturedTargetIds;
+      late Set<String> capturedProtectedIds;
+
+      final ports = SessionResetPorts(
+        fetchAllRoomScopes: () async => const [
+          ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
+        ],
+        markServerRoomReset: (roomId) async {
+          // Pesan masuk baru tepat sesudah waktu penanda server
+          localMsgs.add((
+            id: 'post-msg',
+            createdAt: DateTime.parse('2026-12-16T03:00:02Z'),
+          ));
+          return RoomResetMarkerResult.cleared(markerTime);
+        },
+        getLocalMessageRefsForRoom: (roomId) async => List.of(localMsgs),
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {
+          localMsgs.removeWhere((m) => !m.createdAt.isAfter(cutoffUtc));
+        },
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalDraft: (roomId) async {},
+        removeViewOnceMarkers: (ids) async {},
+        cancelRoomNotification: (roomId) async {},
+        removePendingRoutes: (ids) {},
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {
+          capturedTargetIds = targetMessageIds;
+          capturedProtectedIds = protectedMessageIds;
+        },
+        clearPseudoPendingRequests: (accountId) async {},
+        backupE2eeWithPin: (pin) async {},
+        wipeVaultSpace: ({
+          required VaultSpace space,
+          required String userId,
+          String? databasesDirPath,
+          String? appDocsDirPath,
+        }) async =>
+            _okWipe(userId),
+      );
+
+      final res = await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: true,
+        newPin: '852963',
+        authRepo: authRepo,
+        gate: gate,
+        ports: ports,
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+
+      expect(res.completed, isTrue);
+      expect(localMsgs.map((m) => m.id).toList(), ['post-msg']);
+      expect(capturedTargetIds, contains('pre-msg'));
+      expect(capturedProtectedIds, isNot(contains('pre-msg')));
+    });
+
+    test('panen_penanda_versi_lama_berjalan_ulang', () async {
+      // Seed penanda v1 lama + kontak lokal yang sudah ada
+      FlutterSecureStorage.setMockInitialValues({
+        '${PrivateContactRepository.legacyVaultedHarvestedPrefixV1}u1': 'true',
+        'mekaar_private_vault_hidden_contacts': jsonEncode(['p-local']),
+      });
+      final privateRepo = PrivateContactRepository();
+
+      // 1. Gagal jaringan tidak menandai v2
+      final failRepo = _FakeContactRepo(
+        privateRepo: privateRepo,
+        onStrictFetch: () async => throw Exception('offline'),
+        onGetContacts: () async => const [],
+      );
+      final cFail = ProviderContainer(
+        overrides: [
+          contactRepositoryProvider.overrideWithValue(failRepo),
+          privateContactRepositoryProvider.overrideWithValue(privateRepo),
+        ],
+      );
+      addTearDown(cFail.dispose);
+      await cFail.read(userContactsProvider.notifier).refreshContacts();
+      expect(await privateRepo.isVaultedHarvested('u1'), isFalse);
+
+      // 2. Penanda v1 memicu panen ulang, union-merge tanpa hapus p-local, panen vault_slot, dan tulis v2
+      final okRepo = _FakeContactRepo(
+        privateRepo: privateRepo,
+        onStrictFetch: () async => ContactHarvestFetchResult(
+          items: [
+            ContactItem(
+              id: 'c2',
+              contactUserId: 'p-cloud',
+              username: 'cloud',
+              createdAt: DateTime.utc(2026, 12, 16),
+              isVaulted: true,
+              vaultSlot: 2,
+            ),
+          ],
+          verifiedFromViewWithVaultColumn: true,
+        ),
+      );
+      final cOk = ProviderContainer(
+        overrides: [
+          contactRepositoryProvider.overrideWithValue(okRepo),
+          privateContactRepositoryProvider.overrideWithValue(privateRepo),
+        ],
+      );
+      addTearDown(cOk.dispose);
+      await cOk.read(userContactsProvider.notifier).refreshContacts();
+      expect(await privateRepo.isVaultedHarvested('u1'), isTrue);
+      expect(await privateRepo.isContactHidden('p-local'), isTrue);
+      expect(await privateRepo.isContactHidden('p-cloud'), isTrue);
+      final slots = await privateRepo.getContactVaultSlots();
+      expect(slots['p-cloud'], 2);
+
+      // 3. Hasil kosong sah dari query eksplisit menandai v2 selesai
+      FlutterSecureStorage.setMockInitialValues({});
+      final privateEmpty = PrivateContactRepository();
+      final emptyRepo = _FakeContactRepo(
+        privateRepo: privateEmpty,
+        onStrictFetch: () async => const ContactHarvestFetchResult(
+          items: [],
+          verifiedFromViewWithVaultColumn: true,
+        ),
+      );
+      final cEmpty = ProviderContainer(
+        overrides: [
+          contactRepositoryProvider.overrideWithValue(emptyRepo),
+          privateContactRepositoryProvider.overrideWithValue(privateEmpty),
+        ],
+      );
+      addTearDown(cEmpty.dispose);
+      await cEmpty.read(userContactsProvider.notifier).refreshContacts();
+      expect(await privateEmpty.isVaultedHarvested('u1'), isTrue);
+    });
   });
 
-  group('Matriks SessionResetService Butir 1-20, Legal Hold, & Interleaving',
-      () {
+  group('Matriks SessionResetService Butir 1-20 & Cache Media Tugas 2', () {
     test(
-        'Matriks butir 1-11 dikosongkan, 12-20 dipertahankan, room legal hold utuh, dan failure room ke-N idempotent',
+        'Matriks butir 1-11 dikosongkan, 12-20 dipertahankan, room legal hold server utuh',
         () async {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       const gate = SessionVisibilityGate(
@@ -548,8 +839,7 @@ void main() {
         vaultedUserIds: {},
         vaultedRoomIds: {},
       );
-
-      final clearedServerRooms = <String>[];
+      final markerTime = DateTime.parse('2026-12-16T03:00:00Z');
       final clearedLocalMessages = <String>[];
       final clearedSummaries = <String>[];
       final clearedCalls = <String>[];
@@ -557,33 +847,31 @@ void main() {
       final removedViewOnceIds = <String>[];
       final cancelledNotifRooms = <String>[];
       final removedPendingRoutes = <String>{};
-      var mediaCleared = false;
       var pseudoCleared = false;
       var contactsAndGroupsTouched = false;
-      var failRoom2Once = true;
 
       final ports = SessionResetPorts(
         fetchAllRoomScopes: () async => const [
           ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
           ResetRoomScope(roomId: 'room-2', isGroup: true),
-          ResetRoomScope(
-              roomId: 'room-hold', isGroup: false, isLegalHeld: true),
+          ResetRoomScope(roomId: 'room-hold', isGroup: false),
         ],
-        clearServerHistoryStrict: (roomId) async {
-          clearedServerRooms.add(roomId);
-          if (roomId == 'room-2' && failRoom2Once) {
-            failRoom2Once = false;
-            throw Exception('Network timeout on room-2');
+        markServerRoomReset: (roomId) async {
+          if (roomId == 'room-hold') {
+            return const RoomResetMarkerResult.held();
           }
+          return RoomResetMarkerResult.cleared(markerTime);
         },
-        getLocalMessageIdsForRoom: (roomId) async => ['vo-$roomId'],
-        deleteLocalRoomMessages: (roomId) async {
+        getLocalMessageRefsForRoom: (roomId) async => [
+          (id: 'vo-$roomId', createdAt: DateTime.parse('2026-12-16T02:00:00Z')),
+        ],
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {
           clearedLocalMessages.add(roomId);
         },
-        clearLocalRoomCacheSummary: (roomId) async {
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {
           clearedSummaries.add(roomId);
         },
-        deleteLocalRoomCalls: (roomId) async {
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {
           clearedCalls.add(roomId);
         },
         deleteLocalDraft: (roomId) async {
@@ -598,8 +886,14 @@ void main() {
         removePendingRoutes: (ids) {
           removedPendingRoutes.addAll(ids);
         },
-        clearMediaCache: (accountId) async {
-          mediaCleared = true;
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {
+          expect(targetMessageIds, {'vo-room-1', 'vo-room-2'});
+          expect(protectedMessageIds, {'vo-room-hold'});
+          expect(deleteUnmappedCache, isFalse);
         },
         clearPseudoPendingRequests: (accountId) async {
           pseudoCleared = true;
@@ -611,17 +905,10 @@ void main() {
           String? databasesDirPath,
           String? appDocsDirPath,
         }) async =>
-            VaultWipeResult(
-          userId: userId,
-          deletedDbFiles: 1,
-          deletedVaultFiles: 0,
-          failedPaths: const [],
-          secretsWipeFailed: false,
-        ),
+            _okWipe(userId),
       );
 
-      // Run 1: gagal di room-2 -> abort sebelum lokal & PIN diganti
-      final failedRun = await SessionResetService.instance.executeResetWithPorts(
+      final okRun = await SessionResetService.instance.executeResetWithPorts(
         userId: 'user-1',
         isGuestSession: false,
         newPin: '852963',
@@ -631,27 +918,11 @@ void main() {
         databasesDirPath: tempDir.path,
         appDocsDirPath: tempDir.path,
       );
-      expect(failedRun.completed, isFalse);
-      expect(failedRun.failedAtRoomId, 'room-2');
-      expect(clearedLocalMessages, isEmpty);
-      expect(await authRepo.validatePIN('852963'), isTrue);
 
-      // Run 2: retry idempotent berhasil, room-hold dilewati, butir 1-11 bersih
-      final okRun = await SessionResetService.instance.executeResetWithPorts(
-        userId: 'user-1',
-        isGuestSession: false,
-        newPin: '741852',
-        authRepo: authRepo,
-        gate: gate,
-        ports: ports,
-        databasesDirPath: tempDir.path,
-        appDocsDirPath: tempDir.path,
-      );
       expect(okRun.completed, isTrue);
       expect(okRun.clearedRoomCount, 2);
       expect(okRun.legalHoldSkippedCount, 1);
       expect(okRun.hasLegalHoldExclusions, isTrue);
-
       expect(clearedLocalMessages, ['room-1', 'room-2']);
       expect(clearedSummaries, ['room-1', 'room-2']);
       expect(clearedCalls, ['room-1', 'room-2']);
@@ -659,180 +930,127 @@ void main() {
       expect(removedViewOnceIds, ['vo-room-1', 'vo-room-2']);
       expect(cancelledNotifRooms, ['room-1', 'room-2']);
       expect(removedPendingRoutes, {'room-1', 'room-2'});
-      expect(mediaCleared, isTrue);
       expect(pseudoCleared, isTrue);
-      // Butir 12-20 (kontak, grup, guardian, trust, real chat_requests, dll) tidak disentuh
       expect(contactsAndGroupsTouched, isFalse);
       expect(clearedLocalMessages, isNot(contains('room-hold')));
     });
 
     test(
-        'Interleaving: pesan masuk di tengah pengosongan lokal tidak menghidupkan pesan pra-reset saat sinkron',
+        'Matriks purgeScopedDecryptedMedia: Guest vs Master x hold/tidak x cache terpetakan/tak terpetakan',
         () async {
-      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
-      const gate = SessionVisibilityGate(
-        isGuest: true,
-        isDuress: false,
-        vaultedUserIds: {},
-        vaultedRoomIds: {},
-      );
-      final markerAt = DateTime.parse('2026-12-16T03:00:00Z');
-      final localRows = <Map<String, dynamic>>[
-        {'id': 'pre-1', 'created_at': '2026-12-16T02:50:00Z'},
-      ];
-
-      final ports = SessionResetPorts(
-        fetchAllRoomScopes: () async => const [
-          ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
-        ],
-        clearServerHistoryStrict: (roomId) async {},
-        getLocalMessageIdsForRoom: (roomId) async =>
-            localRows.map((e) => e['id'] as String).toList(),
-        deleteLocalRoomMessages: (roomId) async {
-          localRows.clear();
-          // Pesan masuk baru tiba saat pengosongan lokal berjalan
-          localRows.add({
-            'id': 'post-mid-1',
-            'created_at': '2026-12-16T03:00:05Z',
-          });
+      final storage = LocalStorageUsageService(
+        tempDirProvider: () async => tempDir,
+        shredFile: (p) async {
+          final f = File(p);
+          if (await f.exists()) await f.delete();
+          return true;
         },
-        clearLocalRoomCacheSummary: (roomId) async {},
-        deleteLocalRoomCalls: (roomId) async {},
-        deleteLocalDraft: (roomId) async {},
-        removeViewOnceMarkers: (ids) async {},
-        cancelRoomNotification: (roomId) async {},
-        removePendingRoutes: (ids) {},
-        clearMediaCache: (accountId) async {},
-        clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {},
-        wipeVaultSpace: ({
-          required VaultSpace space,
-          required String userId,
-          String? databasesDirPath,
-          String? appDocsDirPath,
-        }) async =>
-            VaultWipeResult(
-          userId: userId,
-          deletedDbFiles: 1,
-          deletedVaultFiles: 0,
-          failedPaths: const [],
-          secretsWipeFailed: false,
-        ),
       );
 
-      final result = await SessionResetService.instance.executeResetWithPorts(
-        userId: 'user-1',
-        isGuestSession: true,
-        newPin: '852963',
-        authRepo: authRepo,
-        gate: gate,
-        ports: ports,
-        databasesDirPath: tempDir.path,
-        appDocsDirPath: tempDir.path,
-      );
+      Future<void> seedCacheFiles() async {
+        await File('${tempDir.path}/decrypted_msg-clear.jpg').writeAsString('a');
+        await File('${tempDir.path}/decrypted_msg-held.mp4').writeAsString('b');
+        await File('${tempDir.path}/decrypted_unmapped.jpg').writeAsString('c');
+      }
 
-      expect(result.completed, isTrue);
-      final visible = localRows
-          .where((m) =>
-              DateTime.parse(m['created_at'] as String).isAfter(markerAt))
-          .map((m) => m['id'])
-          .toList();
-      expect(visible, ['post-mid-1']);
+      // 1. Guest / Master dengan hold -> tak terpetakan & held tetap ada
+      await seedCacheFiles();
+      await storage.purgeScopedDecryptedMedia(
+        targetMessageIds: {'msg-clear'},
+        protectedMessageIds: {'msg-held'},
+        deleteUnmappedCache: false,
+      );
+      expect(await File('${tempDir.path}/decrypted_msg-clear.jpg').exists(),
+          isFalse);
+      expect(
+          await File('${tempDir.path}/decrypted_msg-held.mp4').exists(), isTrue);
+      expect(await File('${tempDir.path}/decrypted_unmapped.jpg').exists(),
+          isTrue);
+
+      // 2. Master tanpa hold -> tak terpetakan ikut terhapus, held/post-cutoff tetap ada
+      await seedCacheFiles();
+      await storage.purgeScopedDecryptedMedia(
+        targetMessageIds: {'msg-clear'},
+        protectedMessageIds: {'msg-held'},
+        deleteUnmappedCache: true,
+      );
+      expect(await File('${tempDir.path}/decrypted_msg-clear.jpg').exists(),
+          isFalse);
+      expect(
+          await File('${tempDir.path}/decrypted_msg-held.mp4').exists(), isTrue);
+      expect(await File('${tempDir.path}/decrypted_unmapped.jpg').exists(),
+          isFalse);
     });
   });
 
-  group('Tugas 3, 4, 5 — Panen, Rekey Vault, & Reauth Google', () {
-    test(
-        'Tugas 3: Panen gagal jaringan/fallback tidak menandai selesai; sukses menandai sekali',
-        () async {
-      final privateRepo = PrivateContactRepository();
-      final failRepo = _FakeContactRepo(
-        privateRepo: privateRepo,
-        resultToReturn: ContactHarvestFetchResult(
-          items: [
-            ContactItem(
-              id: 'c1',
-              contactUserId: 'p1',
-              username: 'peer1',
-              createdAt: DateTime.utc(2026, 12, 16),
-              isVaulted: false,
-            ),
-          ],
-          verifiedFromViewWithVaultColumn: false,
-        ),
-      );
-
-      final containerFail = ProviderContainer(
-        overrides: [
-          contactRepositoryProvider.overrideWithValue(failRepo),
-          privateContactRepositoryProvider.overrideWithValue(privateRepo),
-        ],
-      );
-      addTearDown(containerFail.dispose);
-
-      await containerFail.read(userContactsProvider.notifier).refreshContacts();
-      expect(await privateRepo.isVaultedHarvested('u1'), isFalse);
-
-      final okRepo = _FakeContactRepo(
-        privateRepo: privateRepo,
-        resultToReturn: ContactHarvestFetchResult(
-          items: [
-            ContactItem(
-              id: 'c1',
-              contactUserId: 'p1',
-              username: 'peer1',
-              createdAt: DateTime.utc(2026, 12, 16),
-              isVaulted: true,
-            ),
-          ],
-          verifiedFromViewWithVaultColumn: true,
-        ),
-      );
-      final containerOk = ProviderContainer(
-        overrides: [
-          contactRepositoryProvider.overrideWithValue(okRepo),
-          privateContactRepositoryProvider.overrideWithValue(privateRepo),
-        ],
-      );
-      addTearDown(containerOk.dispose);
-
-      await containerOk.read(userContactsProvider.notifier).refreshContacts();
-      expect(await privateRepo.isVaultedHarvested('u1'), isTrue);
-      expect(await privateRepo.isContactHidden('p1'), isTrue);
-    });
-
-    test(
-        'Tugas 4: Ganti PIN memvalidasi backup E2EE gagal membatalkan ganti PIN master & deteksi vault terkunci di disk',
+  group('Tugas 5 & 6 — Ganti PIN Atomik & Reauth Google sub + exp 4 Gerbang',
+      () {
+    test('Tugas 5: Rekey gagal membatalkan sebelum backup & PIN lama tetap berlaku',
         () async {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       final notifier = AuthNotifier(authRepo);
+      var backupCalled = false;
 
       final ok = await notifier.updateActivePin(
         '852963',
         currentPin: '135790',
-        backupWithPinOverride: (_) async => throw Exception('Backup E2EE down'),
+        hasVaultOnDiskOverride: true,
+        rekeyVaultOverride: ({
+          required space,
+          required oldPin,
+          required newPin,
+        }) async =>
+            false,
+        backupWithPinOverride: (_) async {
+          backupCalled = true;
+        },
       );
+
       expect(ok, isFalse);
+      expect(backupCalled, isFalse);
       expect(await authRepo.validatePIN('135790'), isTrue);
       expect(await authRepo.validatePIN('852963'), isFalse);
-
-      // Verifikasi hasVaultDbOnDisk mendeteksi berkas vault terkunci di disk
-      final lockedVaultFile = File('${tempDir.path}/mekaar_vault_u-vault.db');
-      await lockedVaultFile.writeAsString('encrypted-sqlite');
-      expect(
-        await LocalVaultDatabase.instance.hasVaultDbOnDisk(
-          userId: 'u-vault',
-          space: VaultSpace.master,
-          databasesDirPath: tempDir.path,
-        ),
-        isTrue,
-      );
     });
 
     test(
-        'Tugas 5: verifyGoogleIdTokenMatchesUser menolak akun Google lain dan menerima akun aktif',
+        'Tugas 5: Backup E2EE gagal setelah rekey me-rollback vault ke PIN lama & PIN lama tetap berlaku',
+        () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      final notifier = AuthNotifier(authRepo);
+      String? rolledBackToOldPin;
+
+      final ok = await notifier.updateActivePin(
+        '852963',
+        currentPin: '135790',
+        hasVaultOnDiskOverride: true,
+        rekeyVaultOverride: ({
+          required space,
+          required oldPin,
+          required newPin,
+        }) async =>
+            true,
+        rollbackVaultOverride: ({
+          required space,
+          required newPin,
+          required oldPin,
+        }) async {
+          rolledBackToOldPin = oldPin;
+          return true;
+        },
+        backupWithPinOverride: (_) async => throw Exception('Backup E2EE down'),
+      );
+
+      expect(ok, isFalse);
+      expect(rolledBackToOldPin, '135790');
+      expect(await authRepo.validatePIN('135790'), isTrue);
+      expect(await authRepo.validatePIN('852963'), isFalse);
+    });
+
+    test(
+        'Tugas 6: verifyGoogleIdTokenMatchesUser mewajibkan identity Google + sub cocok + exp belum kedaluwarsa',
         () {
-      final activeUser = _buildSupabaseUser(
+      final now = DateTime.parse('2026-12-16T06:00:00Z');
+      final googleUser = _buildSupabaseUser(
         id: 'supa-user-1',
         email: 'user@example.com',
         identities: [
@@ -850,30 +1068,73 @@ void main() {
           ),
         ],
       );
+      final emailOnlyUser = _buildSupabaseUser(
+        id: 'supa-user-2',
+        email: 'user@example.com',
+        identities: const [],
+      );
 
-      final matchingToken =
-          _buildJwt(sub: 'google-sub-123', email: 'user@example.com');
+      final validToken = _buildJwt(
+        sub: 'google-sub-123',
+        email: 'user@example.com',
+        expEpochSeconds:
+            now.add(const Duration(minutes: 5)).millisecondsSinceEpoch ~/ 1000,
+      );
       expect(
         () => AuthRepository.verifyGoogleIdTokenMatchesUser(
-          idToken: matchingToken,
-          activeUser: activeUser,
+          idToken: validToken,
+          activeUser: googleUser,
+          nowUtc: now,
         ),
         returnsNormally,
       );
 
-      final wrongToken =
-          _buildJwt(sub: 'google-sub-999', email: 'other@example.com');
+      // Token akun Google lain ditolak
+      final wrongSubToken = _buildJwt(
+        sub: 'google-sub-999',
+        email: 'other@example.com',
+        expEpochSeconds:
+            now.add(const Duration(minutes: 5)).millisecondsSinceEpoch ~/ 1000,
+      );
       expect(
         () => AuthRepository.verifyGoogleIdTokenMatchesUser(
-          idToken: wrongToken,
-          activeUser: activeUser,
+          idToken: wrongSubToken,
+          activeUser: googleUser,
+          nowUtc: now,
+        ),
+        throwsStateError,
+      );
+
+      // Akun tanpa identity Google (kecocokan email saja) ditolak
+      expect(
+        () => AuthRepository.verifyGoogleIdTokenMatchesUser(
+          idToken: validToken,
+          activeUser: emailOnlyUser,
+          nowUtc: now,
+        ),
+        throwsStateError,
+      );
+
+      // Token kedaluwarsa (exp <= now) ditolak
+      final expiredToken = _buildJwt(
+        sub: 'google-sub-123',
+        email: 'user@example.com',
+        expEpochSeconds:
+            now.subtract(const Duration(seconds: 1)).millisecondsSinceEpoch ~/
+                1000,
+      );
+      expect(
+        () => AuthRepository.verifyGoogleIdTokenMatchesUser(
+          idToken: expiredToken,
+          activeUser: googleUser,
+          nowUtc: now,
         ),
         throwsStateError,
       );
     });
 
     testWidgets(
-        'Tugas 5: Reauth akun Google lain ditolak di ketiga gerbang (Reset Sesi, Matikan 2FA, Putus Perangkat)',
+        'Tugas 6: Reauth akun Google lain / kedaluwarsa ditolak di keempat gerbang tanpa menambah lockout PIN',
         (tester) async {
       final authRepo = _FakeAuthRepo()
         ..emailPasswordAccount = false
@@ -888,6 +1149,7 @@ void main() {
         'Reset Sesi',
         'Matikan 2FA',
         'Putus Perangkat',
+        'Hapus Akun',
       ];
 
       for (final title in gateTitles) {
@@ -925,6 +1187,8 @@ void main() {
 
         expect(result.verified, isFalse, reason: '$title harus menolak');
         expect(result.errorMessage, contains('tidak cocok'));
+        expect(authRepo.attempts, 0,
+            reason: '$title tidak boleh menambah lockout PIN');
       }
     });
   });

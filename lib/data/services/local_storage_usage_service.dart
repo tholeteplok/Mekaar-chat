@@ -421,7 +421,7 @@ class LocalStorageUsageService {
   /// - [protectedMessageIds]: dipertahankan (milik room ber-hold, vault, atau pesan `> clearedAt`).
   /// - Cache tak terpetakan (ID tidak ada di kedua himpunan): dihapus HANYA bila
   ///   [deleteUnmappedCache] bernilai `true` (reset master tanpa room ber-hold).
-  Future<int> clearMediaCacheForReset({
+  Future<int> purgeScopedDecryptedMedia({
     required Set<String> targetMessageIds,
     required Set<String> protectedMessageIds,
     required bool deleteUnmappedCache,
