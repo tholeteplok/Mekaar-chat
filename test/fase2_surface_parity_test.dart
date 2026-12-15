@@ -8,20 +8,33 @@ import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
+import 'package:mekaar_chat/data/models/vault_item.dart';
 import 'package:mekaar_chat/data/models/whats_new_feed_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/block_repository.dart';
+import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/device_repository.dart';
+import 'package:mekaar_chat/data/repositories/guardian_repository.dart';
 import 'package:mekaar_chat/data/repositories/nearby_repository.dart';
 import 'package:mekaar_chat/data/repositories/sos_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
+import 'package:mekaar_chat/data/services/local_vault_database.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/data/services/whats_new_feed_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_invitation_listener.dart';
+import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/nearby_friends_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/pinned_rooms_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/vault_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/contact_list_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/contact_settings_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/vault_screen.dart';
+import 'package:mekaar_chat/features/chat/widgets/chat_app_bar.dart';
+import 'package:mekaar_chat/features/guardian/providers/guardian_provider.dart';
+import 'package:mekaar_chat/features/guardian/screens/guardian_list_screen.dart';
 import 'package:mekaar_chat/features/settings/providers/block_provider.dart';
 import 'package:mekaar_chat/features/settings/providers/connected_devices_provider.dart';
 import 'package:mekaar_chat/features/settings/screens/pin_management_screen.dart';
@@ -91,6 +104,55 @@ class _StubNearbyFriendsNotifier extends NearbyFriendsNotifier {
       ) {
     state = const NearbyFriendsState();
   }
+}
+
+class _StubContactsNotifier extends ContactsNotifier {
+  _StubContactsNotifier(List<ContactItem> initial, Ref ref)
+    : super(ContactRepository(SupabaseService()), ref) {
+    state = AsyncValue.data(initial);
+  }
+
+  @override
+  Future<void> refreshContacts({bool forceLoading = false}) async {}
+}
+
+class _StubChatRoomsNotifier extends ChatRoomsNotifier {
+  _StubChatRoomsNotifier(List<Map<String, dynamic>> initial, Ref ref)
+    : super(ChatRepository(SupabaseService()), ref) {
+    state = AsyncValue.data(initial);
+  }
+
+  @override
+  Future<void> refreshRooms({bool forceLoading = false}) async {}
+}
+
+class _StubGuardianNotifier extends GuardiansNotifier {
+  _StubGuardianNotifier(List<Guardian> initial, Ref ref)
+    : super(GuardianRepository(SupabaseService()), ref) {
+    state = initial;
+  }
+
+  @override
+  Future<void> refreshGuardians() async {}
+}
+
+class _StubWhoAddedMeNotifier extends WhoAddedMeNotifier {
+  _StubWhoAddedMeNotifier(List<Guardian> initial, Ref ref)
+    : super(GuardianRepository(SupabaseService()), ref) {
+    state = initial;
+  }
+
+  @override
+  Future<void> refresh() async {}
+}
+
+class _StubVaultNotifier extends VaultNotifier {
+  _StubVaultNotifier() : super(VaultRepository(LocalVaultDatabase.instance), null) {
+    state = const AsyncValue.data(<VaultItem>[]);
+  }
+
+  @override
+  Future<void> loadItems({String? query}) async {}
 }
 
 class _FakeWhatsNewFeedService extends WhatsNewFeedService {
@@ -324,6 +386,413 @@ void main() {
         ).readAsStringSync();
         expect(aboutSrc, isNot(contains('Duress PIN')));
         expect(aboutSrc, isNot(contains('slot 1..3')));
+      },
+    );
+
+    testWidgets(
+      'matriks_profil_master_vs_guest_identik',
+      (tester) async {
+        final expectedLabels = <bool, List<String>>{};
+        for (final isGuest in [false, true]) {
+          await tester.pumpWidget(
+            ProviderScope(
+              overrides: [
+                authProvider.overrideWith(
+                  (_) => _StubAuthNotifier(
+                    AuthState(
+                      unlockMode: isGuest
+                          ? AuthUnlockMode.decoy
+                          : AuthUnlockMode.master,
+                      isPinSet: true,
+                    ),
+                  ),
+                ),
+              ],
+              child: MaterialApp(
+                theme: MekaarTheme.lightTheme(),
+                home: const ProfileScreen(),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+
+          expect(
+            find.byKey(const ValueKey('profile_delete_account_tile'), skipOffstage: false),
+            findsOneWidget,
+          );
+          expect(
+            find.text(MekaarCopy.deleteAccountTitle, skipOffstage: false),
+            findsOneWidget,
+          );
+          final navCount =
+              find.byType(ListTile, skipOffstage: false).evaluate().length;
+          expectedLabels[isGuest] = ['$navCount'];
+        }
+        expect(expectedLabels[true], equals(expectedLabels[false]));
+      },
+    );
+
+    testWidgets(
+      'matriks_detail_kontak_dan_header_1on1_master_vs_guest_identik',
+      (tester) async {
+        final visibleContact = ContactItem(
+          id: 'c1',
+          contactUserId: 'u-visible',
+          username: 'andi_visible',
+          displayName: 'Andi',
+          isVaulted: false,
+          createdAt: now,
+        );
+
+        for (final isGuest in [false, true]) {
+          // 1. Detail Kontak
+          await tester.pumpWidget(
+            ProviderScope(
+              key: UniqueKey(),
+              overrides: [
+                authProvider.overrideWith(
+                  (_) => _StubAuthNotifier(
+                    AuthState(
+                      unlockMode: isGuest
+                          ? AuthUnlockMode.decoy
+                          : AuthUnlockMode.master,
+                      isPinSet: true,
+                    ),
+                  ),
+                ),
+                userContactsProvider.overrideWith(
+                  (ref) => _StubContactsNotifier([visibleContact], ref),
+                ),
+              ],
+              child: MaterialApp(
+                theme: MekaarTheme.lightTheme(),
+                home: const ContactSettingsScreen(
+                  roomId: 'r-visible',
+                  chatName: 'Andi',
+                  chatAvatar: 'A',
+                  otherUserId: 'u-visible',
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+
+          expect(find.text('Obrolan'), findsOneWidget);
+          expect(find.text('Panggilan'), findsOneWidget);
+          expect(find.text('Video'), findsOneWidget);
+          expect(find.text('Sembunyikan'), findsOneWidget);
+
+          // 2. Header 1:1 (ChatAppBar)
+          final searchCtrl = TextEditingController();
+          final searchNode = FocusNode();
+          final lastSeen = ValueNotifier<DateTime?>(null);
+          addTearDown(() {
+            searchCtrl.dispose();
+            searchNode.dispose();
+            lastSeen.dispose();
+          });
+
+          await tester.pumpWidget(
+            ProviderScope(
+              key: UniqueKey(),
+              overrides: [
+                authProvider.overrideWith(
+                  (_) => _StubAuthNotifier(
+                    AuthState(
+                      unlockMode: isGuest
+                          ? AuthUnlockMode.decoy
+                          : AuthUnlockMode.master,
+                      isPinSet: true,
+                    ),
+                  ),
+                ),
+              ],
+              child: MaterialApp(
+                theme: MekaarTheme.lightTheme(),
+                home: Scaffold(
+                  appBar: PreferredSize(
+                    preferredSize: const Size.fromHeight(64),
+                    child: ChatAppBar(
+                      chatId: 'r-visible',
+                      chatName: 'Andi',
+                      avatarInitial: 'A',
+                      isGuardian: false,
+                      isGroup: false,
+                      otherUserId: 'u-visible',
+                      otherLastSeenNotifier: lastSeen,
+                      isMuted: false,
+                      isSelectionMode: false,
+                      totalSelectedCount: 0,
+                      selectedMessageIds: const {},
+                      selectedCallIds: const {},
+                      rawMessages: const [],
+                      onClearSelection: () {},
+                      onReplySelectedMessage: () {},
+                      onEditSelectedMessage: (_) {},
+                      onCopySelectedMessages: () {},
+                      onForwardSelectedMessages: () {},
+                      onDownloadSelectedFiles: (_) {},
+                      onSaveSelectedToVault: (_) {},
+                      onDeleteSelectedMessages: (_) {},
+                      isSearching: false,
+                      searchQuery: '',
+                      searchController: searchCtrl,
+                      inChatSearchFocusNode: searchNode,
+                      onCloseSearch: () {},
+                      onSearchChanged: (_) {},
+                      onClearSearchQuery: () {},
+                      onAvatarTap: () {},
+                      onInitiateCall: (_) {},
+                      onMenuActionSelected: (_) {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          expect(find.byTooltip('Panggilan Suara'), findsOneWidget);
+          expect(find.byTooltip('Panggilan Video'), findsOneWidget);
+        }
+      },
+    );
+
+    testWidgets(
+      'matriks_menu_tekan_lama_kontak_grup_dan_header_seleksi_identik',
+      (tester) async {
+        final visibleContact = ContactItem(
+          id: 'c1',
+          contactUserId: 'u-visible',
+          username: 'andi_visible',
+          displayName: 'Andi Terlihat',
+          roomId: 'r-visible',
+          isVaulted: false,
+          createdAt: now,
+        );
+        final visibleGroup = <String, dynamic>{
+          'id': 'g-visible',
+          'name': 'Grup Terlihat',
+          'isGroup': true,
+          'is_group': true,
+        };
+
+        for (final isGuest in [false, true]) {
+          await tester.pumpWidget(
+            ProviderScope(
+              key: UniqueKey(),
+              overrides: [
+                authProvider.overrideWith(
+                  (_) => _StubAuthNotifier(
+                    AuthState(
+                      unlockMode: isGuest
+                          ? AuthUnlockMode.decoy
+                          : AuthUnlockMode.master,
+                      isPinSet: true,
+                    ),
+                  ),
+                ),
+                sessionVisibilityGateProvider.overrideWithValue(
+                  SessionVisibilityGate(
+                    isGuest: isGuest,
+                    isDuress: false,
+                    vaultedUserIds: const {},
+                    vaultedRoomIds: const {},
+                  ),
+                ),
+                userContactsProvider.overrideWith(
+                  (ref) => _StubContactsNotifier([visibleContact], ref),
+                ),
+                chatRoomsProvider.overrideWith(
+                  (ref) => _StubChatRoomsNotifier([visibleGroup], ref),
+                ),
+                nearbyFriendsProvider.overrideWith(
+                  (_) => _StubNearbyFriendsNotifier(),
+                ),
+              ],
+              child: MaterialApp(
+                theme: MekaarTheme.lightTheme(),
+                home: const ContactListScreen(),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+
+          // 1. Tekan-lama kontak -> menu identik
+          await tester.longPress(find.text('Andi Terlihat'));
+          await tester.pumpAndSettle();
+          expect(find.text('Pilih Beberapa'), findsOneWidget);
+          expect(find.text('Sembunyikan ke Private Vault'), findsOneWidget);
+
+          // 2. Masuk mode seleksi -> header seleksi identik
+          await tester.tap(find.text('Pilih Beberapa'));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('contact_bulk_create_group_btn')),
+            findsOneWidget,
+          );
+          expect(
+            find.byKey(const ValueKey('contact_bulk_vault_btn')),
+            findsOneWidget,
+          );
+
+          // 3. Re-pump untuk tab Grup -> tekan-lama grup -> menu identik
+          await tester.pumpWidget(
+            ProviderScope(
+              key: UniqueKey(),
+              overrides: [
+                authProvider.overrideWith(
+                  (_) => _StubAuthNotifier(
+                    AuthState(
+                      unlockMode: isGuest
+                          ? AuthUnlockMode.decoy
+                          : AuthUnlockMode.master,
+                      isPinSet: true,
+                    ),
+                  ),
+                ),
+                sessionVisibilityGateProvider.overrideWithValue(
+                  SessionVisibilityGate(
+                    isGuest: isGuest,
+                    isDuress: false,
+                    vaultedUserIds: const {},
+                    vaultedRoomIds: const {},
+                  ),
+                ),
+                userContactsProvider.overrideWith(
+                  (ref) => _StubContactsNotifier([visibleContact], ref),
+                ),
+                chatRoomsProvider.overrideWith(
+                  (ref) => _StubChatRoomsNotifier([visibleGroup], ref),
+                ),
+                nearbyFriendsProvider.overrideWith(
+                  (_) => _StubNearbyFriendsNotifier(),
+                ),
+              ],
+              child: MaterialApp(
+                theme: MekaarTheme.lightTheme(),
+                home: const ContactListScreen(),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 200));
+
+          await tester.tap(find.text('Grup'));
+          await tester.pumpAndSettle();
+          await tester.longPress(find.text('Grup Terlihat'));
+          await tester.pumpAndSettle();
+          expect(find.text('Info & Anggota Grup'), findsOneWidget);
+          expect(find.text('Sembunyikan ke Private Vault'), findsOneWidget);
+        }
+      },
+    );
+
+    testWidgets(
+      'matriks_header_guardian_dan_brankas_berkas_master_vs_guest_identik',
+      (tester) async {
+        final visibleGuardian = Guardian(
+          id: 'g1',
+          ownerId: 'me',
+          guardianId: 'u-guardian',
+          name: 'Wali Terlihat',
+          email: 'wali@example.com',
+          permissions: const {'gps': true, 'mic': true, 'video': true},
+          storageOption: 'stream_only',
+          status: 'active',
+          createdAt: now,
+          updatedAt: now,
+        );
+
+        for (final isGuest in [false, true]) {
+          // 1. Header Daftar Guardian + FAB SOS
+          await tester.pumpWidget(
+            ProviderScope(
+              key: UniqueKey(),
+              overrides: [
+                authProvider.overrideWith(
+                  (_) => _StubAuthNotifier(
+                    AuthState(
+                      unlockMode: isGuest
+                          ? AuthUnlockMode.decoy
+                          : AuthUnlockMode.master,
+                      isPinSet: true,
+                    ),
+                  ),
+                ),
+                guardianProvider.overrideWith(
+                  (ref) => _StubGuardianNotifier([visibleGuardian], ref),
+                ),
+                whoAddedMeProvider.overrideWith(
+                  (ref) => _StubWhoAddedMeNotifier(const [], ref),
+                ),
+                sessionVisibilityGateProvider.overrideWithValue(
+                  SessionVisibilityGate(
+                    isGuest: isGuest,
+                    isDuress: false,
+                    vaultedUserIds: const {},
+                    vaultedRoomIds: const {},
+                  ),
+                ),
+              ],
+              child: MaterialApp(
+                theme: MekaarTheme.lightTheme(),
+                home: const GuardianListScreen(),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+
+          expect(
+            find.byKey(const ValueKey('guardian_list_tab_header')),
+            findsOneWidget,
+          );
+          expect(find.byTooltip('Tambah Guardian Baru'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('guardian_sos_fab')),
+            findsOneWidget,
+          );
+
+          // 2. Brankas Berkas (VaultScreen)
+          await tester.pumpWidget(
+            ProviderScope(
+              key: UniqueKey(),
+              overrides: [
+                authProvider.overrideWith(
+                  (_) => _StubAuthNotifier(
+                    AuthState(
+                      unlockMode: isGuest
+                          ? AuthUnlockMode.decoy
+                          : AuthUnlockMode.master,
+                      isPinSet: true,
+                    ),
+                  ),
+                ),
+                vaultItemsProvider.overrideWith((_) => _StubVaultNotifier()),
+                vaultPinLockEnabledProvider.overrideWith(
+                  (_) => VaultPinLockNotifier()..state = true,
+                ),
+              ],
+              child: MaterialApp(
+                theme: MekaarTheme.lightTheme(),
+                home: const VaultScreen(),
+              ),
+            ),
+          );
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 100));
+
+          expect(
+            find.byKey(const ValueKey('vault_pin_lock_switch')),
+            findsOneWidget,
+          );
+          expect(find.text('Kunci PIN Brankas'), findsOneWidget);
+          expect(find.text('Wajib PIN setiap membuka brankas'), findsOneWidget);
+        }
       },
     );
   });
