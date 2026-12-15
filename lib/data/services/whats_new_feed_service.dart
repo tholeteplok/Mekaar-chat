@@ -477,13 +477,13 @@ class WhatsNewFeedService {
     return opened != releaseVersion;
   }
 
-  /// Mencatat bahwa pengguna sudah membuka feed [version].
-  /// Penanda **tidak** terkonsumsi oleh mode `Guest` atau `Duress`.
+  /// Mencatat bahwa pengguna sudah membuka feed [version] (berbagi state akun
+  /// di mode `Master` dan `Guest`, tidak di `Duress`).
   Future<void> markReleaseOpened({
     required String version,
     required VaultSpace space,
   }) async {
-    if (space != VaultSpace.master || version.isEmpty) return;
+    if (space == VaultSpace.duress || version.isEmpty) return;
     final prefs = await _getPrefs();
     await prefs.setString(prefLastOpenedVersionKey, version);
   }
@@ -494,7 +494,7 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space != VaultSpace.master || releaseVersion.isEmpty) return false;
+    if (space == VaultSpace.duress || releaseVersion.isEmpty) return false;
     final prefs = await _getPrefs();
     return prefs.getString(prefAutoShownVersionKey) != releaseVersion;
   }
@@ -504,7 +504,7 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space != VaultSpace.master || releaseVersion.isEmpty) return;
+    if (space == VaultSpace.duress || releaseVersion.isEmpty) return;
     final prefs = await _getPrefs();
     await prefs.setString(prefAutoShownVersionKey, releaseVersion);
   }
@@ -526,7 +526,7 @@ class WhatsNewFeedService {
   }
 
   /// Menentukan apakah feed harus auto-tampil sekali sesudah pembaruan terpasang.
-  /// Hanya berlaku dan dikonsumsi di mode `Master` (tidak pernah di `Guest`/`Duress`).
+  /// Berlaku untuk akun di mode `Master` dan `Guest` (tidak di `Duress`).
   Future<bool> consumeAutoShowIfEligible({
     required String releaseVersion,
     required VaultSpace space,

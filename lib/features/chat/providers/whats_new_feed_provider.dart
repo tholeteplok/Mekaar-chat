@@ -79,8 +79,6 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
         release: filteredRelease,
         verifiedCards: guestCards,
         historyReleases: guestHistory,
-        hasUnreadBadge: false,
-        shouldAutoOpenOnce: false,
         isLoading: false,
       );
       return;
@@ -162,12 +160,10 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
         ? verifiedCards
         : activeRelease.cards;
 
-    final unread = targetSpace == VaultSpace.master
-        ? await _service.hasUnreadForRelease(
-            releaseVersion: activeRelease.version,
-            space: targetSpace,
-          )
-        : false;
+    final unread = await _service.hasUnreadForRelease(
+      releaseVersion: activeRelease.version,
+      space: targetSpace,
+    );
     if (!mounted || myGen != _generation) return;
 
     state = WhatsNewFeedState(
@@ -177,8 +173,7 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
       hasUnreadBadge: unread,
       isLoading: false,
       isOfflineFallback: catalogResult.isOfflineFallback,
-      shouldAutoOpenOnce:
-          targetSpace == VaultSpace.master && unread && activeCards.isNotEmpty,
+      shouldAutoOpenOnce: unread && activeCards.isNotEmpty,
     );
   }
 
@@ -187,12 +182,10 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     if (release == null) return;
     await _service.markReleaseOpened(version: release.version, space: _space);
     if (!mounted) return;
-    if (_space == VaultSpace.master) {
-      state = state.copyWith(
-        hasUnreadBadge: false,
-        shouldAutoOpenOnce: false,
-      );
-    }
+    state = state.copyWith(
+      hasUnreadBadge: false,
+      shouldAutoOpenOnce: false,
+    );
   }
 
   Future<bool> isAutoShowEligible() async {
