@@ -28,7 +28,6 @@ void main() {
       'lib/features/settings/screens/blocked_list_screen.dart',
       'lib/features/settings/screens/chat_theme_settings_screen.dart',
       'lib/features/settings/screens/connected_devices_screen.dart',
-      'lib/features/settings/screens/decoy_pin_screen.dart',
       'lib/features/settings/screens/duress_pin_screen.dart',
       'lib/features/settings/screens/pin_management_screen.dart',
       'lib/features/settings/screens/profile_screen.dart',

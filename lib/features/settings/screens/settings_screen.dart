@@ -464,7 +464,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   // ─────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    final isDecoy = ref.watch(authProvider).isDecoyActive;
     final trimmedQuery = _searchQuery.trim();
 
     return Scaffold(
@@ -525,7 +524,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   }
                 },
                 child: trimmedQuery.isNotEmpty
-                    ? _buildSearchResults(context, ref, trimmedQuery, isDecoy)
+                    ? _buildSearchResults(context, ref, trimmedQuery)
                     : SingleChildScrollView(
                         physics: const BouncingScrollPhysics(
                           parent: AlwaysScrollableScrollPhysics(),
@@ -570,7 +569,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     WidgetRef ref,
     String query,
-    bool isDecoy,
   ) {
     final q = query.toLowerCase();
     final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
@@ -578,7 +576,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       String title,
       String? subtitle,
       String keywords,
-      bool hiddenInDecoy,
       IconData icon,
       Color? iconColor,
       VoidCallback onTap,
@@ -587,7 +584,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.lastSeenTitle,
         subtitle: ref.watch(lastSeenPrivacyProvider).label,
         keywords: 'privasi online status terakhir dilihat',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.user,
         iconColor: null,
         onTap: () => _showLastSeenSheet(context, ref),
@@ -596,7 +592,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.avatarPrivacyTitle,
         subtitle: ref.watch(avatarPrivacyProvider).label,
         keywords: 'privasi foto profil avatar gambar',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.userCircle,
         iconColor: null,
         onTap: () => _showAudiencePrivacySheet(
@@ -611,7 +606,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.bioPrivacyTitle,
         subtitle: ref.watch(bioPrivacyProvider).label,
         keywords: 'privasi bio status info profil',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.documentText,
         iconColor: null,
         onTap: () => _showAudiencePrivacySheet(
@@ -626,7 +620,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.defaultDisappearingTitle,
         subtitle: MekaarCopy.defaultDisappearingSubtitle,
         keywords: 'timer pesan menghilang default otomatis hapus',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.stopwatch,
         iconColor: null,
         onTap: () => _showDefaultDisappearingSheet(context, ref),
@@ -635,7 +628,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.readReceiptsTitle,
         subtitle: null,
         keywords: 'centang biru bukti baca privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.checkCircle,
         iconColor: null,
         onTap: () => ref
@@ -646,7 +638,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.chatInvitationsTitle,
         subtitle: null,
         keywords: 'undangan permintaan chat kontak privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.userCheck,
         iconColor: null,
         onTap: () => _showChatInvitationModeSheet(context, ref),
@@ -655,7 +646,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.nearbyFriendsTitle,
         subtitle: null,
         keywords: 'teman sekitar radar lokasi privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.radar2,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => _showNearbyFriendsPrivacySheet(context, ref),
@@ -664,7 +654,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.blockedListTitle,
         subtitle: null,
         keywords: 'daftar blokir kontak privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.userBlock,
         iconColor: MekaarColors.sosCoral,
         onTap: () => Navigator.pushNamed(context, AppRoutes.blockedList),
@@ -675,7 +664,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ? MekaarCopy.relayCallsSubtitle
             : MekaarCopy.relayCallsUnavailableSubtitle,
         keywords: 'panggilan relay turn ip leak privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.shieldNetwork,
         iconColor: MekaarColors.info,
         onTap: () {
@@ -690,7 +678,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.pinManagementTitle,
         subtitle: MekaarCopy.pinManagementSubtitle,
         keywords: 'pin keamanan brankas sandi',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.lockKeyhole,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.pinManagement),
@@ -699,7 +686,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.autoLockTitle,
         subtitle: null,
         keywords: 'kunci otomatis timeout keamanan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.clockCircle,
         iconColor: null,
         onTap: () => SettingsScreen.showAutoLockBottomSheet(context, ref),
@@ -708,7 +694,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.twoStepVerificationTitle,
         subtitle: null,
         keywords: '2fa dua langkah otp keamanan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.shieldKeyhole,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => _handleTwoFactor(context, ref),
@@ -717,7 +702,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.connectedDevicesTitle,
         subtitle: MekaarCopy.connectedDevicesSubtitle,
         keywords: 'perangkat tertaut sesi keamanan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.smartphone,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.connectedDevices),
@@ -726,7 +710,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.blockScreenshotsTitle,
         subtitle: MekaarCopy.blockScreenshotsSubtitle,
         keywords: 'screenshot tangkapan layar keamanan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.monitorCamera,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => ref
@@ -737,7 +720,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.sosFeatureTitle,
         subtitle: MekaarCopy.sosFeatureSubtitle,
         keywords: 'sos darurat guardian keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.shieldWarning,
         iconColor: MekaarColors.sosCoral,
         onTap: () => _handleSosToggle(context, ref, !isSosEnabled),
@@ -746,7 +728,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.sosLogsTitle,
         subtitle: MekaarCopy.sosLogsSubtitle,
         keywords: 'riwayat sos log keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.billList,
         iconColor: MekaarColors.sosRed,
         onTap: () => Navigator.pushNamed(context, AppRoutes.logs),
@@ -755,7 +736,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.sosDrillTitle,
         subtitle: MekaarCopy.sosDrillSubtitle,
         keywords: 'latihan drill sos keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.playCircle,
         iconColor: MekaarColors.warnAmber,
         onTap: () => Navigator.pushNamed(context, AppRoutes.sosDrill),
@@ -764,7 +744,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.tripsTitle,
         subtitle: MekaarCopy.tripsSubtitle,
         keywords: 'perjalanan check in keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.mapPoint,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => Navigator.pushNamed(context, AppRoutes.tripList),
@@ -773,7 +752,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.notificationSoundsTitle,
         subtitle: MekaarCopy.notificationSoundsSubtitle,
         keywords: 'nada notifikasi suara dering',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.bell,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.soundPicker),
@@ -782,7 +760,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.stealthChatPreviewTitle,
         subtitle: MekaarCopy.stealthChatPreviewSubtitle,
         keywords: 'samarkan cuplikan stealth notifikasi',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.eyeClosed,
         iconColor: MekaarColors.purpleLight,
         onTap: () => ref
@@ -793,7 +770,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.themeSettingsTitle,
         subtitle: null,
         keywords: 'tema mode gelap terang tampilan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.palette2,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.themeSettings),
@@ -802,7 +778,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.chatThemeTitle,
         subtitle: MekaarCopy.chatThemeSubtitle,
         keywords: 'tema ruang obrolan wallpaper font tampilan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.palette,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.chatThemeSettings),
@@ -811,7 +786,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.storageAndDataTitle,
         subtitle: MekaarCopy.storageAndDataSubtitle,
         keywords: 'penyimpanan data cache media retensi bersih',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.ssdRound,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.storageSettings),
@@ -820,7 +794,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.aboutTitle,
         subtitle: MekaarCopy.aboutSubtitle,
         keywords: 'tentang informasi versi lisensi',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.infoCircle,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.about),

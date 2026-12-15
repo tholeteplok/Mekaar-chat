@@ -6,7 +6,7 @@ import '../../features/auth/providers/auth_provider.dart';
 class GuestSessionGuard {
   const GuestSessionGuard._();
 
-  /// Mengembalikan `true` bila sesi aktif saat ini adalah Mode Tamu atau Mode Darurat.
+  /// Mengembalikan `true` bila sesi aktif saat ini menggunakan ruang sekunder.
   static bool isRestrictedSession(WidgetRef ref) =>
       ref.read(authProvider).isDecoyActive;
 }
