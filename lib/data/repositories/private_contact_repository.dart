@@ -20,6 +20,8 @@ class PrivateContactRepository {
   static const String _saltKey = 'mekaar_private_vault_salt';
   static const String _hiddenRoomsKey = 'mekaar_private_vault_hidden_rooms';
   static const String _hiddenContactsKey = 'mekaar_private_vault_hidden_contacts';
+  static const String _contactSlotsKey = 'mekaar_private_vault_contact_slots_v1';
+  static const String _isVaultedHarvestedPrefix = 'mekaar_is_vaulted_harvested_v1_';
   static const String _slotNamePrefix = 'mekaar_vault_slot_name_';
   static const String _activeSlotsKey = 'mekaar_vault_active_slots_list';
   static const String _failedAttemptsKey = 'mekaar_vault_failed_attempts';
@@ -578,6 +580,107 @@ class PrivateContactRepository {
         unawaited(syncToNativeVault());
       }
     } catch (_) {}
+  }
+
+  /// Mengambil peta `contactUserId -> vaultSlot` (1..3) dari penyimpanan aman lokal.
+  Future<Map<String, int>> getContactVaultSlots() async {
+    try {
+      final raw = await _secureStorage.read(key: _contactSlotsKey);
+      if (raw == null || raw.isEmpty) return <String, int>{};
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, int>{};
+      final result = <String, int>{};
+      decoded.forEach((k, v) {
+        final key = k.toString();
+        final slot = v is int ? v : int.tryParse(v.toString()) ?? 1;
+        result[key] = slot.clamp(1, 3);
+      });
+      return result;
+    } catch (_) {
+      return <String, int>{};
+    }
+  }
+
+  Future<void> setContactVaultSlot(String contactUserId, int slot) async {
+    final slots = await getContactVaultSlots();
+    slots[contactUserId] = slot.clamp(1, 3);
+    await _secureStorage.write(key: _contactSlotsKey, value: jsonEncode(slots));
+  }
+
+  Future<void> removeContactVaultSlot(String contactUserId) async {
+    final slots = await getContactVaultSlots();
+    if (slots.remove(contactUserId) != null) {
+      await _secureStorage.write(key: _contactSlotsKey, value: jsonEncode(slots));
+    }
+  }
+
+  Future<bool> isVaultedHarvested(String userId) async {
+    if (userId.isEmpty) return false;
+    try {
+      final val = await _secureStorage.read(key: '$_isVaultedHarvestedPrefix$userId');
+      return val == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> markVaultedHarvested(String userId) async {
+    if (userId.isEmpty) return;
+    await _secureStorage.write(
+      key: '$_isVaultedHarvestedPrefix$userId',
+      value: 'true',
+    );
+  }
+
+  /// Memanen bendera `is_vaulted` & `vault_slot` dari server ke penyimpanan aman
+  /// lokal secara idempoten (union-merge: tidak pernah menghapus entri lokal).
+  /// Penanda selesai hanya ditulis setelah seluruh entri tersimpan aman.
+  Future<Set<String>> harvestCloudVaultFlags({
+    required String userId,
+    required List<({String contactUserId, bool isVaulted, int vaultSlot})>
+        cloudEntries,
+  }) async {
+    if (userId.isEmpty) return const <String>{};
+    final currentHidden = await getHiddenContactUserIds();
+    final currentSlots = await getContactVaultSlots();
+    final newlyHarvested = <String>{};
+
+    bool hiddenChanged = false;
+    bool slotsChanged = false;
+
+    for (final entry in cloudEntries) {
+      if (!entry.isVaulted) continue;
+      if (!currentHidden.contains(entry.contactUserId)) {
+        currentHidden.add(entry.contactUserId);
+        newlyHarvested.add(entry.contactUserId);
+        hiddenChanged = true;
+      }
+      final clampedSlot = entry.vaultSlot.clamp(1, 3);
+      if (currentSlots[entry.contactUserId] != clampedSlot) {
+        currentSlots[entry.contactUserId] = clampedSlot;
+        slotsChanged = true;
+      }
+    }
+
+    if (hiddenChanged) {
+      _cachedHiddenContactUserIds = Set<String>.from(currentHidden);
+      await _secureStorage.write(
+        key: _hiddenContactsKey,
+        value: jsonEncode(currentHidden.toList()),
+      );
+    }
+    if (slotsChanged) {
+      await _secureStorage.write(
+        key: _contactSlotsKey,
+        value: jsonEncode(currentSlots),
+      );
+    }
+
+    await markVaultedHarvested(userId);
+    if (hiddenChanged) {
+      unawaited(syncToNativeVault());
+    }
+    return newlyHarvested;
   }
 
   /// Sinkronisasi daftar vault ke layer native Android untuk penyamaran push 0ms.
