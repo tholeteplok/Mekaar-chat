@@ -10,6 +10,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
+import 'package:mekaar_chat/core/widgets/whats_new_feed_viewer_sheet.dart';
 import 'package:mekaar_chat/core/utils/app_version_utils.dart';
 import 'package:mekaar_chat/core/utils/whats_new_card_filter.dart';
 import 'package:mekaar_chat/data/models/whats_new_feed_model.dart';
@@ -364,6 +365,178 @@ void main() {
         notifier.dispose();
       },
     );
+
+    test(
+      'whats_new_rilis_tergerbang_jatuh_ke_riwayat_layak: katalog lebih baru & katalog hanya GitHub jatuh ke riwayat layak',
+      () async {
+        // Varian A: katalog 2.13.0 tergerbang, riwayat cache memuat 2.11.0 layak (sudah pernah dibuka)
+        final oldBytes = Uint8List.fromList(utf8.encode('old-2-11-0-fallback'));
+        final newBytes = Uint8List.fromList(utf8.encode('new-2-13-0-gated'));
+        var currentInstalledVersion = '2.12.0';
+        final requestedUrls = <String>[];
+
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          WhatsNewFeedService.prefLastOpenedVersionKey,
+          '2.11.0',
+        );
+        await prefs.setString(
+          WhatsNewFeedService.prefCachedHistoryKey,
+          jsonEncode([
+            WhatsNewRelease(
+              id: 'rel-2.11.0',
+              version: '2.11.0',
+              titleId: 'Rilis Lama Layak',
+              titleEn: 'Eligible Old Release',
+              githubUrl:
+                  'https://github.com/tholeteplok/Mekaar_chat/releases/tag/v2.11.0',
+              publishedAt: DateTime.parse('2026-12-10T10:00:00Z'),
+              isActive: true,
+              cards: [
+                WhatsNewCard(
+                  id: 'c-old',
+                  releaseId: 'rel-2.11.0',
+                  sortOrder: 1,
+                  audience: WhatsNewAudience.all,
+                  mediaType: WhatsNewMediaType.image,
+                  mediaUrl: 'https://media.rhytmu.space/releases/v2.11.0/c.jpg',
+                  sha256: sha256Of(oldBytes),
+                  bytes: oldBytes.length,
+                  captionId: 'Fitur lama layak\nIsi lama.',
+                  captionEn: 'Eligible old feature\nOld body.',
+                ),
+              ],
+            ).toJson(),
+          ]),
+        );
+
+        final serviceA = WhatsNewFeedService(
+          httpClient: MockClient((req) async {
+            requestedUrls.add(req.url.toString());
+            if (req.url.toString().contains('v2.11.0')) {
+              return http.Response.bytes(oldBytes, 200);
+            }
+            return http.Response.bytes(newBytes, 200);
+          }),
+          cacheDirProvider: () async => tempDir,
+          appVersionProvider: () async => currentInstalledVersion,
+          catalogFetcher: (_) async => buildPayload(
+            version: '2.13.0',
+            bytes: newBytes,
+            publishedAtIso: '2026-12-20T10:00:00Z',
+          ),
+        );
+
+        final notifierA = WhatsNewFeedNotifier(
+          service: serviceA,
+          initialSpace: VaultSpace.master,
+          initialLocked: false,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        expect(notifierA.state.release?.version, '2.11.0');
+        expect(
+          notifierA.state.release?.publishedAt.toUtc(),
+          DateTime.parse('2026-12-10T10:00:00Z'),
+        );
+        expect(notifierA.state.verifiedCards.map((c) => c.id).toList(), ['c-old']);
+        expect(
+          notifierA.state.historyReleases.map((r) => r.version).toList(),
+          ['2.11.0'],
+        );
+        expect(notifierA.state.hasUnreadBadge, isFalse);
+        expect(notifierA.state.shouldAutoOpenOnce, isFalse);
+        expect(requestedUrls.any((u) => u.contains('v2.13.0')), isFalse);
+        expect(
+          prefs.getString(WhatsNewFeedService.prefLastOpenedVersionKey),
+          '2.11.0',
+        );
+        expect(
+          prefs.getString(WhatsNewFeedService.prefAutoShownVersionKey),
+          isNull,
+        );
+
+        // Simulasikan update ke 2.13.0 -> rilis 2.13.0 tampil dengan badge & auto-tampil
+        currentInstalledVersion = '2.13.0';
+        await notifierA.refresh();
+
+        expect(notifierA.state.release?.version, '2.13.0');
+        expect(notifierA.state.hasUnreadBadge, isTrue);
+        expect(notifierA.state.shouldAutoOpenOnce, isTrue);
+        expect(
+          notifierA.state.historyReleases.map((r) => r.version).toList(),
+          ['2.11.0', '2.13.0'],
+        );
+        notifierA.dispose();
+
+        // Varian B: katalog 2.12.0 hanya berisi kartu GitHub -> jatuh ke riwayat layak 2.11.0 belum dibuka
+        await prefs.remove(WhatsNewFeedService.prefLastOpenedVersionKey);
+        await prefs.setString(
+          WhatsNewFeedService.prefCachedHistoryKey,
+          jsonEncode([
+            WhatsNewRelease(
+              id: 'rel-2.11.0',
+              version: '2.11.0',
+              titleId: 'Rilis Lama Layak',
+              titleEn: 'Eligible Old Release',
+              githubUrl:
+                  'https://github.com/tholeteplok/Mekaar_chat/releases/tag/v2.11.0',
+              publishedAt: DateTime.parse('2026-12-10T10:00:00Z'),
+              isActive: true,
+              cards: [
+                WhatsNewCard(
+                  id: 'c-old',
+                  releaseId: 'rel-2.11.0',
+                  sortOrder: 1,
+                  audience: WhatsNewAudience.all,
+                  mediaType: WhatsNewMediaType.image,
+                  mediaUrl: 'https://media.rhytmu.space/releases/v2.11.0/c.jpg',
+                  sha256: sha256Of(oldBytes),
+                  bytes: oldBytes.length,
+                  captionId: 'Fitur lama layak\nIsi lama.',
+                  captionEn: 'Eligible old feature\nOld body.',
+                ),
+              ],
+            ).toJson(),
+          ]),
+        );
+
+        final ghOnlyBytes = Uint8List.fromList(utf8.encode('gh-only-2-12-0'));
+        final requestedUrlsB = <String>[];
+        final serviceB = WhatsNewFeedService(
+          httpClient: MockClient((req) async {
+            requestedUrlsB.add(req.url.toString());
+            if (req.url.toString().contains('v2.11.0')) {
+              return http.Response.bytes(oldBytes, 200);
+            }
+            return http.Response.bytes(ghOnlyBytes, 200);
+          }),
+          cacheDirProvider: () async => tempDir,
+          appVersionProvider: () async => '2.12.0',
+          catalogFetcher: (_) async => buildPayload(
+            version: '2.12.0',
+            bytes: ghOnlyBytes,
+            cardId: 'gh-only',
+            captionId: 'Catatan lengkap di GitHub\nHanya kartu GitHub.',
+            captionEn: 'Full release notes on GitHub\nOnly GitHub card.',
+          ),
+        );
+
+        final notifierB = WhatsNewFeedNotifier(
+          service: serviceB,
+          initialSpace: VaultSpace.master,
+          initialLocked: false,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+
+        expect(notifierB.state.release?.version, '2.11.0');
+        expect(notifierB.state.verifiedCards.map((c) => c.id).toList(), ['c-old']);
+        expect(notifierB.state.hasUnreadBadge, isTrue);
+        expect(notifierB.state.shouldAutoOpenOnce, isTrue);
+        expect(requestedUrlsB.any((u) => u.contains('v2.12.0')), isFalse);
+        notifierB.dispose();
+      },
+    );
   });
 
   group('Tugas 2 — Matriks & Filter Kartu GitHub', () {
@@ -520,6 +693,24 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
 
         expect(find.byKey(const Key('whats_new_detail_github_button')), findsOneWidget);
+
+        // Penampil (viewer) juga tidak menampilkan kartu GitHub
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith((_) => authNotifier),
+              whatsNewFeedProvider.overrideWith((_) => feedNotifier),
+            ],
+            child: buildScreen(
+              const Scaffold(body: WhatsNewFeedViewerSheet()),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Video tetap di dalam Mekaar'), findsOneWidget);
+        expect(find.textContaining('Catatan lengkap di GitHub'), findsNothing);
       },
     );
 
