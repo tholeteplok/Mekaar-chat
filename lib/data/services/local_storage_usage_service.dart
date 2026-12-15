@@ -403,6 +403,61 @@ class LocalStorageUsageService {
     return deletedCount;
   }
 
+  /// Mengekstrak `<messageId>` dari nama berkas cache `decrypted_<messageId>.<ext>`
+  /// (atau `decrypted_<messageId>` tanpa ekstensi). Mengembalikan `null` bila bukan
+  /// berkas cache `decrypted_`.
+  static String? extractMessageIdFromCacheFileName(String fileName) {
+    if (!fileName.startsWith(decryptedCachePrefix)) return null;
+    final rest = fileName.substring(decryptedCachePrefix.length);
+    if (rest.isEmpty) return null;
+    final dotIndex = rest.lastIndexOf('.');
+    if (dotIndex <= 0) return rest;
+    return rest.substring(0, dotIndex);
+  }
+
+  /// Membersihkan berkas cache `decrypted_<messageId>.*` secara tersaring untuk
+  /// Reset Sesi:
+  /// - [targetMessageIds]: dihapus (milik room lingkup non-hold `<= clearedAt`).
+  /// - [protectedMessageIds]: dipertahankan (milik room ber-hold, vault, atau pesan `> clearedAt`).
+  /// - Cache tak terpetakan (ID tidak ada di kedua himpunan): dihapus HANYA bila
+  ///   [deleteUnmappedCache] bernilai `true` (reset master tanpa room ber-hold).
+  Future<int> clearMediaCacheForReset({
+    required Set<String> targetMessageIds,
+    required Set<String> protectedMessageIds,
+    required bool deleteUnmappedCache,
+    String? accountId,
+    DateTime? now,
+  }) async {
+    var deletedCount = 0;
+    try {
+      final dir = await _tempDirProvider();
+      if (await dir.exists()) {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (!_isMediaCacheFile(entity)) continue;
+          final msgId = extractMessageIdFromCacheFileName(_fileNameOf(entity));
+          final bool shouldDelete;
+          if (msgId != null && targetMessageIds.contains(msgId)) {
+            shouldDelete = true;
+          } else if (msgId != null && protectedMessageIds.contains(msgId)) {
+            shouldDelete = false;
+          } else {
+            shouldDelete = deleteUnmappedCache;
+          }
+          if (!shouldDelete) continue;
+          if (await _shredOrDeleteFile(entity as File)) {
+            deletedCount++;
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (deletedCount > 0) {
+      clearDecryptedMediaMemoryCache();
+      await _recordLastCleanedAt(accountId: accountId, at: now);
+    }
+    return deletedCount;
+  }
+
   /// Menjalankan pembersihan otomatis untuk berkas `decrypted_*` yang melewati
   /// ambang umur [interval]. Tidak menyentuh database maupun Brankas.
   Future<int> runAutoCleanIfNeeded({

@@ -817,6 +817,34 @@ class LocalMessageDatabase {
     }
   }
 
+  /// Mengambil semua ID pesan lokal beserta `created_at` (UTC) untuk suatu [roomId]
+  /// sebelum penanda reset server/pengosongan lokal berjalan.
+  Future<List<({String id, DateTime createdAt})>> getMessageRefsForRoom(
+    String roomId,
+  ) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        _tableName,
+        columns: ['id', 'created_at'],
+        where: 'room_id = ?',
+        whereArgs: [roomId],
+      );
+      final refs = <({String id, DateTime createdAt})>[];
+      for (final r in rows) {
+        final id = (r['id'] ?? '').toString();
+        if (id.isEmpty) continue;
+        final rawTs = (r['created_at'] ?? '').toString();
+        final parsed = DateTime.tryParse(rawTs)?.toUtc() ??
+            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+        refs.add((id: id, createdAt: parsed));
+      }
+      return refs;
+    } catch (_) {
+      return const <({String id, DateTime createdAt})>[];
+    }
+  }
+
   /// Mengambil semua ID pesan lokal untuk suatu [roomId] (mis. pembersihan penanda view-once).
   Future<List<String>> getMessageIdsForRoom(String roomId) async {
     try {
@@ -834,6 +862,26 @@ class LocalMessageDatabase {
     } catch (_) {
       return const <String>[];
     }
+  }
+
+  /// Membersihkan ringkasan cache room bila tidak ada pesan lokal lebih baru
+  /// daripada [cutoffUtc] (melindungi pesan baru yang tiba sesudah penanda).
+  Future<void> clearRoomCacheSummaryUpTo(
+    String roomId,
+    DateTime cutoffUtc,
+  ) async {
+    try {
+      final db = await database;
+      final newer = await db.query(
+        _tableName,
+        columns: ['id'],
+        where: 'room_id = ? AND created_at > ?',
+        whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
+        limit: 1,
+      );
+      if (newer.isNotEmpty) return;
+    } catch (_) {}
+    await clearRoomCacheSummary(roomId);
   }
 
   /// Membersihkan cuplikan pesan, unread count, dan metadata panggilan di `local_rooms_cache`
@@ -1445,6 +1493,44 @@ class LocalMessageDatabase {
     }
   }
 
+  /// Menghapus pesan di suatu room yang `created_at <= cutoffUtc` (inklusif),
+  /// mempertahankan pesan baru yang datang sesudah stempel penanda server.
+  Future<void> deleteRoomMessagesUpTo(
+    String roomId,
+    DateTime cutoffUtc,
+  ) async {
+    try {
+      final db = await database;
+      final cutoffIso = cutoffUtc.toUtc().toIso8601String();
+      await db.transaction((txn) async {
+        if (_ftsAvailable) {
+          try {
+            final rows = await txn.query(
+              _tableName,
+              columns: ['id'],
+              where: 'room_id = ? AND created_at <= ?',
+              whereArgs: [roomId, cutoffIso],
+            );
+            final ids = rows
+                .map((r) => r['id'] as String?)
+                .whereType<String>()
+                .toList();
+            if (ids.isNotEmpty) {
+              await _deleteFtsByMessageIds(txn, ids);
+            }
+          } catch (_) {}
+        }
+        await txn.delete(
+          _tableName,
+          where: 'room_id = ? AND created_at <= ?',
+          whereArgs: [roomId, cutoffIso],
+        );
+      });
+    } catch (e) {
+      _logger.w('Gagal membersihkan riwayat room <= $cutoffUtc ($roomId): $e');
+    }
+  }
+
   /// Menghapus semua pesan di room lokal yang created_at <= targetTime
   /// (paritas penuh dengan execute_room_scheduled_wipe di Postgres).
   Future<int> executeRoomScheduledWipeLocal(
@@ -1869,6 +1955,10 @@ class LocalMessageDatabase {
       _logger.w('Gagal menghapus room calls lokal ($roomId): $e');
     }
   }
+
+  /// Menghapus panggilan di room tertentu yang terjadi sebelum/sama dengan [cutoffUtc].
+  Future<void> deleteRoomCallsUpTo(String roomId, DateTime cutoffUtc) =>
+      deleteCallsBefore(roomId, cutoffUtc);
 
   /// Menghapus panggilan di room tertentu yang terjadi sebelum stempel waktu tertentu (history_cleared_at)
   Future<void> deleteCallsBefore(String roomId, DateTime beforeUtc) async {

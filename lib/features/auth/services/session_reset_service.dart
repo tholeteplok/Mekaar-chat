@@ -73,15 +73,23 @@ class SessionResetResult {
 class SessionResetPorts {
   final Future<List<ResetRoomScope>> Function() fetchAllRoomScopes;
   final Future<RoomResetMarkerResult> Function(String roomId) markServerRoomReset;
-  final Future<List<String>> Function(String roomId) getLocalMessageIdsForRoom;
-  final Future<void> Function(String roomId) deleteLocalRoomMessages;
-  final Future<void> Function(String roomId) clearLocalRoomCacheSummary;
-  final Future<void> Function(String roomId) deleteLocalRoomCalls;
+  final Future<List<({String id, DateTime createdAt})>> Function(String roomId)
+      getLocalMessageRefsForRoom;
+  final Future<void> Function(String roomId, DateTime cutoffUtc)
+      deleteLocalRoomMessagesUpTo;
+  final Future<void> Function(String roomId, DateTime cutoffUtc)
+      clearLocalRoomCacheSummaryUpTo;
+  final Future<void> Function(String roomId, DateTime cutoffUtc)
+      deleteLocalRoomCallsUpTo;
   final Future<void> Function(String roomId) deleteLocalDraft;
   final Future<void> Function(Iterable<String> messageIds) removeViewOnceMarkers;
   final Future<void> Function(String roomId) cancelRoomNotification;
   final void Function(Set<String> roomIds) removePendingRoutes;
-  final Future<void> Function(String accountId) clearMediaCache;
+  final Future<void> Function({
+    required Set<String> targetMessageIds,
+    required Set<String> protectedMessageIds,
+    required bool deleteUnmappedCache,
+  }) clearScopedMediaCache;
   final Future<void> Function(String accountId) clearPseudoPendingRequests;
   final Future<void> Function(String newPin) backupE2eeWithPin;
   final Future<VaultWipeResult> Function({
@@ -94,15 +102,15 @@ class SessionResetPorts {
   const SessionResetPorts({
     required this.fetchAllRoomScopes,
     required this.markServerRoomReset,
-    required this.getLocalMessageIdsForRoom,
-    required this.deleteLocalRoomMessages,
-    required this.clearLocalRoomCacheSummary,
-    required this.deleteLocalRoomCalls,
+    required this.getLocalMessageRefsForRoom,
+    required this.deleteLocalRoomMessagesUpTo,
+    required this.clearLocalRoomCacheSummaryUpTo,
+    required this.deleteLocalRoomCallsUpTo,
     required this.deleteLocalDraft,
     required this.removeViewOnceMarkers,
     required this.cancelRoomNotification,
     required this.removePendingRoutes,
-    required this.clearMediaCache,
+    required this.clearScopedMediaCache,
     required this.clearPseudoPendingRequests,
     required this.backupE2eeWithPin,
     required this.wipeVaultSpace,
@@ -191,11 +199,14 @@ class SessionResetService {
         }
         return RoomResetMarkerResult.cleared(res.clearedAtUtc!);
       },
-      getLocalMessageIdsForRoom: LocalMessageDatabase.instance.getMessageIdsForRoom,
-      deleteLocalRoomMessages: LocalMessageDatabase.instance.deleteRoomMessages,
-      clearLocalRoomCacheSummary:
-          LocalMessageDatabase.instance.clearRoomCacheSummary,
-      deleteLocalRoomCalls: LocalMessageDatabase.instance.deleteRoomCalls,
+      getLocalMessageRefsForRoom:
+          LocalMessageDatabase.instance.getMessageRefsForRoom,
+      deleteLocalRoomMessagesUpTo:
+          LocalMessageDatabase.instance.deleteRoomMessagesUpTo,
+      clearLocalRoomCacheSummaryUpTo:
+          LocalMessageDatabase.instance.clearRoomCacheSummaryUpTo,
+      deleteLocalRoomCallsUpTo:
+          LocalMessageDatabase.instance.deleteRoomCallsUpTo,
       deleteLocalDraft: (roomId) async {
         draftsNotifier.deleteDraft(roomId);
         await LocalMessageDatabase.instance.deleteDraft(roomId);
@@ -203,8 +214,17 @@ class SessionResetService {
       removeViewOnceMarkers: ViewOnceStore.removeViewedIds,
       cancelRoomNotification: NotificationService.cancelMessageNotification,
       removePendingRoutes: autoLock.removePendingRoutesForRooms,
-      clearMediaCache: (uid) =>
-          LocalStorageUsageService().clearMediaCache(accountId: uid),
+      clearScopedMediaCache: ({
+        required Set<String> targetMessageIds,
+        required Set<String> protectedMessageIds,
+        required bool deleteUnmappedCache,
+      }) =>
+          LocalStorageUsageService().clearMediaCacheForReset(
+        targetMessageIds: targetMessageIds,
+        protectedMessageIds: protectedMessageIds,
+        deleteUnmappedCache: deleteUnmappedCache,
+        accountId: userId,
+      ),
       clearPseudoPendingRequests: (uid) async {
         final existingPseudo =
             await PseudoPendingRequestStore.instance.listActive(senderId: uid);
@@ -318,15 +338,31 @@ class SessionResetService {
     }
     await authRepo.clearPinLockout();
 
+    // Snapshot pemetaan ID pesan per room SEBELUM penanda server & penghapusan apa pun,
+    // mencakup room lingkup maupun room vault.
+    final preResetRefsByRoom = <String, List<({String id, DateTime createdAt})>>{};
+    for (final room in allScopes) {
+      preResetRefsByRoom[room.roomId] =
+          await ports.getLocalMessageRefsForRoom(room.roomId);
+    }
+
     // Tentukan room lingkup sesuai sesi (Guest = non-vault saja; Master = semua room).
-    final scopedRooms = allScopes.where((room) {
-      if (!isGuestSession) return true;
-      final isVaultedRoom = gate.vaultedRoomIds.contains(room.roomId) ||
-          (!room.isGroup &&
-              room.otherUserId != null &&
-              gate.vaultedUserIds.contains(room.otherUserId));
-      return !isVaultedRoom;
-    }).toList(growable: false);
+    final scopedRooms = <ResetRoomScope>[];
+    final protectedMessageIds = <String>{};
+    for (final room in allScopes) {
+      final isVaultedRoom = isGuestSession &&
+          (gate.vaultedRoomIds.contains(room.roomId) ||
+              (!room.isGroup &&
+                  room.otherUserId != null &&
+                  gate.vaultedUserIds.contains(room.otherUserId)));
+      if (isVaultedRoom) {
+        protectedMessageIds.addAll(
+          (preResetRefsByRoom[room.roomId] ?? const []).map((r) => r.id),
+        );
+      } else {
+        scopedRooms.add(room);
+      }
+    }
 
     await markResetInProgress(userId: userId, space: targetSpace);
 
@@ -338,6 +374,9 @@ class SessionResetService {
         final marker = await ports.markServerRoomReset(room.roomId);
         if (marker.isHeld) {
           legalHoldSkippedCount++;
+          protectedMessageIds.addAll(
+            (preResetRefsByRoom[room.roomId] ?? const []).map((r) => r.id),
+          );
         } else {
           clearedRooms.add((
             room: room,
@@ -355,18 +394,29 @@ class SessionResetService {
       }
     }
 
-    // 5. Pengosongan lokal tersaring per room lingkup non-hold (butir 1–11).
+    // 5. Pengosongan lokal tersaring per room lingkup non-hold & tanggal <= clearedAtUtc (butir 1–11).
     final clearedRoomIds = <String>{};
+    final targetMessageIds = <String>{};
     var clearedCount = 0;
     for (final entry in clearedRooms) {
       final room = entry.room;
-      final msgIds = await ports.getLocalMessageIdsForRoom(room.roomId);
-      if (msgIds.isNotEmpty) {
-        await ports.removeViewOnceMarkers(msgIds);
+      final cutoffUtc = entry.clearedAtUtc.toUtc();
+      final refs = preResetRefsByRoom[room.roomId] ?? const [];
+      final eligibleIds = <String>[];
+      for (final ref in refs) {
+        if (!ref.createdAt.toUtc().isAfter(cutoffUtc)) {
+          eligibleIds.add(ref.id);
+          targetMessageIds.add(ref.id);
+        } else {
+          protectedMessageIds.add(ref.id);
+        }
       }
-      await ports.deleteLocalRoomMessages(room.roomId);
-      await ports.clearLocalRoomCacheSummary(room.roomId);
-      await ports.deleteLocalRoomCalls(room.roomId);
+      if (eligibleIds.isNotEmpty) {
+        await ports.removeViewOnceMarkers(eligibleIds);
+      }
+      await ports.deleteLocalRoomMessagesUpTo(room.roomId, cutoffUtc);
+      await ports.clearLocalRoomCacheSummaryUpTo(room.roomId, cutoffUtc);
+      await ports.deleteLocalRoomCallsUpTo(room.roomId, cutoffUtc);
       await ports.deleteLocalDraft(room.roomId);
       await ports.cancelRoomNotification(room.roomId);
       clearedRoomIds.add(room.roomId);
@@ -374,7 +424,11 @@ class SessionResetService {
     }
 
     ports.removePendingRoutes(clearedRoomIds);
-    await ports.clearMediaCache(userId);
+    await ports.clearScopedMediaCache(
+      targetMessageIds: targetMessageIds,
+      protectedMessageIds: protectedMessageIds,
+      deleteUnmappedCache: !isGuestSession && legalHoldSkippedCount == 0,
+    );
     await ports.clearPseudoPendingRequests(userId);
 
     // 6. Musnahkan berkas vault sesi aktif (tetap musnah meski ada room ber-hold).
