@@ -211,6 +211,22 @@ class SOSNotifier extends StateNotifier<SOSState> {
   late final Future<void> _initialization;
   final Ref? _ref;
 
+  /// Menentukan daftar penerima notifikasi SOS sesuai kebijakan 1A:
+  /// - Guest (sesi aktif, bukan layar PIN): hanya guardian terlihat.
+  /// - Master & layar PIN (`isPinLocked == true`): seluruh guardian.
+  @visibleForTesting
+  static List<String> resolveSosNotificationRecipients({
+    required List<String> rawGuardians,
+    required bool isGuestActive,
+    required bool isPinLocked,
+    required SessionVisibilityGate gate,
+  }) {
+    if (isGuestActive && !isPinLocked) {
+      return gate.filterRecipientIds(rawGuardians);
+    }
+    return List<String>.from(rawGuardians);
+  }
+
   SOSNotifier(this._sosRepository, [this._ref])
     : super(SOSState(status: SOSStatus.activating)) {
     _initialization = _initialize();
@@ -712,12 +728,12 @@ class SOSNotifier extends StateNotifier<SOSState> {
       final rawGuardians = await _sosRepository.getMyActiveGuardians();
       final ref = _ref;
       final authState = ref?.read(authProvider);
-      final guardians = (ref != null &&
-              authState != null &&
-              authState.isGuestActive &&
-              !authState.isPinLocked)
-          ? ref.read(sessionVisibilityGateProvider).filterRecipientIds(
-              rawGuardians,
+      final guardians = (ref != null && authState != null)
+          ? resolveSosNotificationRecipients(
+              rawGuardians: rawGuardians,
+              isGuestActive: authState.isGuestActive,
+              isPinLocked: authState.isPinLocked,
+              gate: ref.read(sessionVisibilityGateProvider),
             )
           : rawGuardians;
       for (final guardian in guardians) {

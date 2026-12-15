@@ -285,7 +285,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       bindToActiveSession: true,
     );
 
-    if (!pinVerified || !mounted || ref.read(authProvider).isDecoyActive) {
+    if (!pinVerified || !mounted || ref.read(authProvider).isDuressActive) {
       return;
     }
 

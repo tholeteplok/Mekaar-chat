@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/strings.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
 import 'package:mekaar_chat/data/models/whats_new_feed_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
@@ -24,6 +25,7 @@ import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart
 import 'package:mekaar_chat/features/settings/providers/block_provider.dart';
 import 'package:mekaar_chat/features/settings/providers/connected_devices_provider.dart';
 import 'package:mekaar_chat/features/settings/screens/pin_management_screen.dart';
+import 'package:mekaar_chat/features/settings/screens/profile_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/settings_screen.dart';
 import 'package:mekaar_chat/features/sos/providers/sos_provider.dart';
 import 'package:mekaar_chat/features/sos/utils/sos_quick_trigger.dart';
@@ -556,6 +558,182 @@ void main() {
         await tester.pump(const Duration(milliseconds: 50));
 
         expect(find.text('Mode Darurat SOS Aktif'), findsOneWidget);
+      },
+    );
+
+    test(
+      'panggilan_vault_senyap_di_guest_jalur_native',
+      () {
+        final kt = File(
+          'android/app/src/main/kotlin/com/mekaar/mekaar_chat/AegisNativeBridge.kt',
+        ).readAsStringSync();
+        final fnStart = kt.indexOf('fun shouldSuppressPush(');
+        expect(fnStart, greaterThan(-1));
+        final fnEnd = kt.indexOf('\n    }', fnStart);
+        final body = kt.substring(fnStart, fnEnd);
+
+        // Decoy wajib menyaring "call" melalui isRoomVaultLocked, bukan true
+        expect(body.contains('"call" -> true'), isFalse);
+        expect(
+          body.contains('"call" -> isRoomVaultLocked(context, roomId, senderId)'),
+          isTrue,
+        );
+        // Duress tetap senyap total kecuali device_command
+        expect(body.contains('if (mode == "duress")'), isTrue);
+        expect(body.contains('return type != "device_command"'), isTrue);
+      },
+    );
+
+    test(
+      'sos_guest_tidak_mengirim_ke_guardian_vault',
+      () {
+        const guestGate = SessionVisibilityGate(
+          isGuest: true,
+          isDuress: false,
+          vaultedUserIds: {'g-vault'},
+          vaultedRoomIds: {},
+        );
+        const masterGate = SessionVisibilityGate(
+          isGuest: false,
+          isDuress: false,
+          vaultedUserIds: {'g-vault'},
+          vaultedRoomIds: {},
+        );
+
+        final raw = ['g-visible', 'g-vault'];
+
+        // Sesi Guest aktif (bukan layar PIN) -> hanya guardian terlihat
+        final guestRecipients = SOSNotifier.resolveSosNotificationRecipients(
+          rawGuardians: raw,
+          isGuestActive: true,
+          isPinLocked: false,
+          gate: guestGate,
+        );
+        expect(guestRecipients, equals(['g-visible']));
+        expect(guestRecipients, isNot(contains('g-vault')));
+
+        // Sesi Master -> semua guardian
+        final masterRecipients = SOSNotifier.resolveSosNotificationRecipients(
+          rawGuardians: raw,
+          isGuestActive: false,
+          isPinLocked: false,
+          gate: masterGate,
+        );
+        expect(masterRecipients, equals(['g-visible', 'g-vault']));
+
+        // Layar PIN (`isPinLocked: true`) -> semua guardian generik tanpa bergantung sesi
+        final pinRecipients = SOSNotifier.resolveSosNotificationRecipients(
+          rawGuardians: raw,
+          isGuestActive: true,
+          isPinLocked: true,
+          gate: guestGate,
+        );
+        expect(pinRecipients, equals(['g-visible', 'g-vault']));
+      },
+    );
+
+    testWidgets(
+      'hapus_akun_guest_bergerbang_kata_sandi_bukan_silent_close',
+      (tester) async {
+        final profileSrc = File(
+          'lib/features/settings/screens/profile_screen.dart',
+        ).readAsStringSync();
+        expect(profileSrc.contains('triggerSafeSilentClose'), isFalse);
+        // Gerbang hapus akun tidak memblokir guest (`isDecoyActive`), hanya `isDuressActive`
+        expect(
+          profileSrc.contains('ref.read(authProvider).isDuressActive'),
+          isTrue,
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith(
+                (_) => _StubAuthNotifier(
+                  AuthState(
+                    unlockMode: AuthUnlockMode.decoy,
+                    isPinSet: true,
+                  ),
+                ),
+              ),
+            ],
+            child: MaterialApp(
+              theme: MekaarTheme.lightTheme(),
+              home: const ProfileScreen(),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+
+        final deleteTile = find.byKey(
+          const ValueKey('profile_delete_account_tile'),
+        );
+        expect(deleteTile, findsOneWidget);
+
+        await tester.scrollUntilVisible(deleteTile, 200);
+        await tester.tap(deleteTile);
+        await tester.pumpAndSettle();
+
+        expect(find.text(MekaarCopy.deleteAccountConfirmTitle), findsOneWidget);
+        await tester.tap(find.text('Lanjutkan'));
+        await tester.pumpAndSettle();
+
+        // Mencapai gerbang verifikasi PIN/kata sandi (bukan silent-close)
+        expect(find.text(MekaarCopy.deleteAccountPinTitle), findsOneWidget);
+      },
+    );
+
+    test(
+      'sembunyikan_dari_guest_hilang_di_guest_tetap_di_master',
+      () {
+        final visible = ContactItem(
+          id: 'c1',
+          contactUserId: 'u-normal',
+          username: 'normal',
+          displayName: 'Kontak Normal',
+          isVaulted: false,
+          createdAt: now,
+        );
+        final hiddenFromGuest = ContactItem(
+          id: 'c2',
+          contactUserId: 'u-baru-disembunyikan',
+          username: 'hidden_now',
+          displayName: 'Baru Disembunyikan',
+          isVaulted: true,
+          createdAt: now,
+        );
+
+        const guestGate = SessionVisibilityGate(
+          isGuest: true,
+          isDuress: false,
+          vaultedUserIds: {'u-baru-disembunyikan'},
+          vaultedRoomIds: {},
+        );
+        const masterGate = SessionVisibilityGate(
+          isGuest: false,
+          isDuress: false,
+          vaultedUserIds: {'u-baru-disembunyikan'},
+          vaultedRoomIds: {},
+        );
+
+        final guestContacts = guestGate.filterContacts([
+          visible,
+          hiddenFromGuest,
+        ]);
+        final masterContacts = masterGate.filterContacts([
+          visible,
+          hiddenFromGuest,
+        ]);
+
+        expect(
+          guestContacts.map((c) => c.contactUserId),
+          equals(['u-normal']),
+        );
+        expect(
+          masterContacts.map((c) => c.contactUserId),
+          equals(['u-normal', 'u-baru-disembunyikan']),
+        );
       },
     );
   });
