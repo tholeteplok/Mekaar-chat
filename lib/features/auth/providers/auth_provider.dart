@@ -716,6 +716,39 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
+  /// Registrasi dua PIN wajib sekaligus (PIN Utama + PIN Kedua untuk tamu/ruang depan).
+  Future<void> setupDualPIN({
+    required String masterPin,
+    required String guestPin,
+  }) async {
+    state = state.copyWith(isLoading: true, error: null);
+    try {
+      if (masterPin == guestPin) {
+        throw Exception('PIN ini tidak dapat digunakan');
+      }
+      await _authRepository.setDualPIN(
+        masterPin: masterPin,
+        guestPin: guestPin,
+      );
+
+      final e2ee = E2eeService.instance;
+      if (!e2ee.needsRestore) {
+        try {
+          await e2ee.backupWithPin(masterPin);
+        } catch (_) {}
+      }
+
+      state = state.copyWith(
+        isPinSet: true,
+        isLoading: false,
+        e2eeNeedsRestore: e2ee.needsRestore,
+      );
+    } catch (e) {
+      state = state.copyWith(isLoading: false, error: _translateError(e));
+      rethrow;
+    }
+  }
+
   /// Mengubah PIN secara cerdas dan natural (mendukung Honeypot Decoy Swap):
   /// - Jika PIN saat ini cocok dengan Master PIN: perbarui Master PIN + rekey Brankas Master.
   /// - Jika PIN saat ini cocok dengan Decoy/Guest PIN: perbarui Decoy PIN (Honeypot) + rekey Brankas Tamu.

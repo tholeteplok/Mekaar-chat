@@ -8,6 +8,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/pin_verifier_service.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_pin_dots_indicator.dart';
 import '../../../core/widgets/mekaar_pin_keypad.dart';
@@ -39,11 +40,19 @@ class PinScreen extends ConsumerStatefulWidget {
   ConsumerState<PinScreen> createState() => _PinScreenState();
 }
 
+enum _SetupStage {
+  masterCreate,
+  masterConfirm,
+  guestCreate,
+  guestConfirm,
+}
+
 class _PinScreenState extends ConsumerState<PinScreen> {
   late bool _isSetupMode;
   String _pin = '';
-  String _confirmPin = '';
-  bool _isConfirming = false;
+  String _masterPin = '';
+  String _guestPin = '';
+  _SetupStage _setupStage = _SetupStage.masterCreate;
   String _statusMessage = '';
   bool _hasError = false;
   bool _isValidating = false;
@@ -59,7 +68,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
     _autoLockController?.markPinScreenActive(true);
     _isSetupMode = widget.isSetup;
     _statusMessage = _isSetupMode
-        ? 'Buat PIN 6 digit untuk mengamankan aplikasi. Satu akun untuk satu perangkat — ganti perangkat atau lupa PIN akan mereset riwayat lama demi keamanan.'
+        ? 'Buat PIN Utama 6 digit untuk mengamankan aplikasi.'
         : 'Masukkan PIN 6 digit Anda untuk masuk.';
 
     // Self-healing: verifikasi kelayakan setup PIN agar pengguna yang sudah
@@ -111,9 +120,10 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       if (hasPin && mounted) {
         setState(() {
           _isSetupMode = false;
-          _isConfirming = false;
+          _setupStage = _SetupStage.masterCreate;
           _pin = '';
-          _confirmPin = '';
+          _masterPin = '';
+          _guestPin = '';
           _statusMessage = 'Masukkan PIN 6 digit Anda untuk masuk.';
         });
       }
@@ -157,26 +167,93 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       if (hasPin) {
         setState(() {
           _isSetupMode = false;
-          _isConfirming = false;
+          _setupStage = _SetupStage.masterCreate;
           _pin = '';
-          _confirmPin = '';
+          _masterPin = '';
+          _guestPin = '';
           _statusMessage = 'Masukkan PIN 6 digit Anda untuk masuk.';
         });
         return;
       }
 
-      if (!_isConfirming) {
-        // First PIN entry in setup
-        HapticService.trigger(MekaarHapticIntent.selection);
-        setState(() {
-          _confirmPin = _pin;
-          _pin = '';
-          _isConfirming = true;
-          _statusMessage = 'Masukkan PIN sekali lagi untuk konfirmasi.';
-        });
-      } else {
-        // Confirmation entry in setup
-        if (_pin == _confirmPin) {
+      switch (_setupStage) {
+        case _SetupStage.masterCreate:
+          final policyErr = PinPolicyValidator.validateForRegistration(_pin);
+          if (policyErr != null) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _hasError = true;
+              _statusMessage = policyErr;
+            });
+            return;
+          }
+          HapticService.trigger(MekaarHapticIntent.selection);
+          setState(() {
+            _masterPin = _pin;
+            _pin = '';
+            _setupStage = _SetupStage.masterConfirm;
+            _statusMessage = 'Masukkan PIN Utama sekali lagi untuk konfirmasi.';
+          });
+          return;
+
+        case _SetupStage.masterConfirm:
+          if (_pin != _masterPin) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _masterPin = '';
+              _hasError = true;
+              _setupStage = _SetupStage.masterCreate;
+              _statusMessage = 'PIN Utama tidak cocok. Mulai dari awal.';
+            });
+            return;
+          }
+          HapticService.trigger(MekaarHapticIntent.selection);
+          setState(() {
+            _pin = '';
+            _setupStage = _SetupStage.guestCreate;
+            _statusMessage =
+                'Buat PIN kedua (6 digit) untuk digunakan saat membuka aplikasi di depan orang lain.';
+          });
+          return;
+
+        case _SetupStage.guestCreate:
+          final policyErr = PinPolicyValidator.validateForRegistration(
+            _pin,
+            otherSessionPin: _masterPin,
+          );
+          if (policyErr != null) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _hasError = true;
+              _statusMessage = policyErr;
+            });
+            return;
+          }
+          HapticService.trigger(MekaarHapticIntent.selection);
+          setState(() {
+            _guestPin = _pin;
+            _pin = '';
+            _setupStage = _SetupStage.guestConfirm;
+            _statusMessage = 'Masukkan PIN kedua sekali lagi untuk konfirmasi.';
+          });
+          return;
+
+        case _SetupStage.guestConfirm:
+          if (_pin != _guestPin) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _guestPin = '';
+              _hasError = true;
+              _setupStage = _SetupStage.guestCreate;
+              _statusMessage = 'PIN kedua tidak cocok. Masukkan ulang PIN kedua.';
+            });
+            return;
+          }
+
           // Informed consent check: jika belum pernah menyetujui kontrak privasi
           final hasConsented =
               await PrivacyConsentService.instance.hasConsented();
@@ -187,8 +264,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               setState(() {
                 _isValidating = false;
                 _pin = '';
-                _confirmPin = '';
-                _isConfirming = false;
+                _guestPin = '';
+                _setupStage = _SetupStage.guestCreate;
                 _statusMessage =
                     'Persetujuan privasi diperlukan untuk membuat PIN.';
               });
@@ -201,7 +278,14 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             _hasError = false;
             _statusMessage = 'Menyiapkan PIN keamanan...';
           });
-          await notifier.setupPIN(_pin);
+          try {
+            await notifier.setupDualPIN(
+              masterPin: _masterPin,
+              guestPin: _guestPin,
+            );
+          } catch (_) {
+            // Error handled via authProvider state below
+          }
           if (mounted) {
             final authState = ref.read(authProvider);
             if (authState.error != null) {
@@ -242,16 +326,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               }
             }
           }
-        } else {
-          HapticService.trigger(MekaarHapticIntent.destructive);
-          setState(() {
-            _isValidating = false;
-            _pin = '';
-            _hasError = true;
-            _isConfirming = false;
-            _statusMessage = 'PIN tidak cocok. Mulai dari awal.';
-          });
-        }
+          return;
       }
     } else {
       // PIN validation
@@ -437,10 +512,15 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   const SizedBox(height: 18),
                   Center(
                     child: Text(
-                      widget.isSetup
-                          ? (_isConfirming
-                              ? 'Konfirmasi PIN'
-                              : 'Buat PIN Keamanan')
+                      _isSetupMode
+                          ? switch (_setupStage) {
+                              _SetupStage.masterCreate => 'Buat PIN Utama',
+                              _SetupStage.masterConfirm =>
+                                'Konfirmasi PIN Utama',
+                              _SetupStage.guestCreate => 'Buat PIN Kedua',
+                              _SetupStage.guestConfirm =>
+                                'Konfirmasi PIN Kedua',
+                            }
                           : MekaarCopy.unlockPinScreenTitle,
                       textAlign: TextAlign.center,
                       style: TextStyle(
@@ -729,10 +809,11 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       setState(() {
         _isSetupMode = true;
         _pin = '';
-        _confirmPin = '';
-        _isConfirming = false;
+        _masterPin = '';
+        _guestPin = '';
+        _setupStage = _SetupStage.masterCreate;
         _hasError = false;
-        _statusMessage = 'Buat PIN 6 digit baru untuk mengamankan aplikasi.';
+        _statusMessage = 'Buat PIN Utama 6 digit untuk mengamankan aplikasi.';
       });
       MekaarSnackbar.success(
         context,

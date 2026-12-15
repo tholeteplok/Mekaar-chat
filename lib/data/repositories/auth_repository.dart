@@ -1925,6 +1925,48 @@ class AuthRepository {
     } catch (_) {}
   }
 
+  Future<void> markPinSetupInProgress() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return;
+    try {
+      await _secureStorage
+          .write(key: _scopedKey('pin_setup_in_progress', userId), value: 'true')
+          .timeout(const Duration(seconds: 1));
+    } catch (_) {}
+  }
+
+  Future<void> clearPinSetupInProgress() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return;
+    try {
+      await _secureStorage
+          .delete(key: _scopedKey('pin_setup_in_progress', userId))
+          .timeout(const Duration(seconds: 1));
+    } catch (_) {}
+  }
+
+  Future<bool> isPinSetupInProgress() async {
+    try {
+      final val = await _readScopedSecureKey('pin_setup_in_progress');
+      return val == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Menyimpan PIN Utama dan PIN Kedua (Tamu) secara berurutan pada registrasi awal.
+  /// Menandai `pin_setup_in_progress` selama penulisan agar akun yang terputus
+  /// di tengah alur tidak dianggap selesai tanpa dua PIN.
+  Future<void> setDualPIN({
+    required String masterPin,
+    required String guestPin,
+  }) async {
+    await markPinSetupInProgress();
+    await setPIN(masterPin);
+    await setDecoyPIN(guestPin);
+    await clearPinSetupInProgress();
+  }
+
   /// Memeriksa apakah hash PIN lokal yang tersimpan masih menggunakan format legacy SHA-256 tanpa salt.
   Future<bool> hasLegacyUnsaltedPinHash() async {
     try {
