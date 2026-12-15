@@ -223,4 +223,45 @@ void main() {
       },
     );
   });
+
+  group('Tugas 8 — Kedaluwarsa 7 Hari Sungguhan & Semu', () {
+    test(
+      'pending_semu_kedaluwarsa_7_hari_sama_dengan_sungguhan',
+      () async {
+        final createdAt = DateTime.parse('2026-12-01T10:00:00Z');
+        final beforeExpiry = DateTime.parse('2026-12-08T09:59:00Z');
+        final atExpiry = DateTime.parse('2026-12-08T10:00:00Z');
+
+        final realReq = ChatRequest(
+          id: 'real-1',
+          senderId: 'me',
+          receiverId: 'u-visible',
+          invitationNote: 'Undangan sungguhan.',
+          status: 'pending',
+          createdAt: createdAt,
+          updatedAt: createdAt,
+        );
+        expect(realReq.isExpiredAt(now: beforeExpiry), isFalse);
+        expect(realReq.isExpiredAt(now: atExpiry), isTrue);
+
+        final store = PseudoPendingRequestStore();
+        await store.createPseudoPending(
+          senderId: 'me',
+          receiverId: 'u-vault',
+          invitationNote: 'Undangan semu untuk diuji.',
+          now: createdAt,
+        );
+
+        expect(
+          await store.hasActivePendingFor('u-vault', now: beforeExpiry),
+          isTrue,
+        );
+        expect(
+          await store.hasActivePendingFor('u-vault', now: atExpiry),
+          isFalse,
+        );
+        expect(await store.listActive(now: atExpiry), isEmpty);
+      },
+    );
+  });
 }

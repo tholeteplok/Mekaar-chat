@@ -23,8 +23,13 @@ class ChatRequest {
     this.senderAvatarUrl,
   });
 
+  static const Duration expiryDuration = Duration(days: 7);
+
   bool get isPending => status == 'pending';
   bool get isAccepted => status == 'accepted';
+  DateTime get expiresAt => createdAt.toUtc().add(expiryDuration);
+  bool isExpiredAt({DateTime? now}) =>
+      !expiresAt.isAfter((now ?? DateTime.now()).toUtc());
 
   factory ChatRequest.fromMap(Map<String, dynamic> map) {
     return ChatRequest(

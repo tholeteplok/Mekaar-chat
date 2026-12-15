@@ -35,13 +35,16 @@ class ChatRequestRepository {
       throw Exception('Keterangan undangan tidak boleh kosong');
     }
 
-    // Cegah duplikasi permintaan pending ke penerima yang sama
+    // Cegah duplikasi permintaan pending aktif (< 7 hari) ke penerima yang sama
+    final cutoffIso =
+        DateTime.now().toUtc().subtract(ChatRequest.expiryDuration).toIso8601String();
     final existing = await _client
         .from('chat_requests')
         .select('id')
         .eq('sender_id', senderId)
         .eq('receiver_id', receiverId)
         .eq('status', 'pending')
+        .gte('created_at', cutoffIso)
         .maybeSingle();
 
     if (existing != null) {
@@ -75,11 +78,14 @@ class ChatRequestRepository {
     if (userId == null) return [];
 
     try {
+      final cutoffIso =
+          DateTime.now().toUtc().subtract(ChatRequest.expiryDuration).toIso8601String();
       final response = await _client
           .from('chat_requests')
           .select()
           .eq('receiver_id', userId)
           .eq('status', 'pending')
+          .gte('created_at', cutoffIso)
           .order('created_at', ascending: false);
 
       final rows = response as List<dynamic>;
@@ -136,7 +142,7 @@ class ChatRequestRepository {
         }
 
         return ChatRequest.fromMap(map);
-      }).toList();
+      }).where((r) => !r.isExpiredAt()).toList();
     } catch (e) {
       _log.e('ChatRequestRepository: fetchIncomingRequests failed: $e');
       return [];
@@ -152,7 +158,32 @@ class ChatRequestRepository {
         .from('chat_requests')
         .stream(primaryKey: ['id'])
         .eq('receiver_id', userId)
-        .map((records) => records.where((r) => r['status'] == 'pending').length);
+        .map(
+          (records) => records.where((r) {
+            if (r['status'] != 'pending') return false;
+            final createdRaw = r['created_at']?.toString();
+            final createdAt = createdRaw != null ? DateTime.tryParse(createdRaw) : null;
+            if (createdAt == null) return false;
+            return createdAt
+                .toUtc()
+                .add(ChatRequest.expiryDuration)
+                .isAfter(DateTime.now().toUtc());
+          }).length,
+        );
+  }
+
+  /// Membatalkan permintaan chat keluar yang masih pending
+  Future<void> cancelOutgoingRequest(String requestId) async {
+    try {
+      await _client
+          .from('chat_requests')
+          .delete()
+          .eq('id', requestId)
+          .eq('status', 'pending');
+    } catch (e) {
+      _log.e('ChatRequestRepository: cancelOutgoingRequest failed: $e');
+      rethrow;
+    }
   }
 
   /// Setujui Permintaan Chat

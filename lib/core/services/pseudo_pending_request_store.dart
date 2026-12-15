@@ -28,10 +28,8 @@ class PseudoPendingRequestStore {
     return provider != null ? provider() : SharedPreferences.getInstance();
   }
 
-  bool _isExpired(ChatRequest req, DateTime nowUtc) {
-    final expiresAt = req.createdAt.toUtc().add(expiryDuration);
-    return !expiresAt.isAfter(nowUtc);
-  }
+  bool _isExpired(ChatRequest req, DateTime nowUtc) =>
+      req.isExpiredAt(now: nowUtc);
 
   /// Mengambil daftar pending semu yang masih aktif (< 7 hari) dan memangkas yang kedaluwarsa.
   Future<List<ChatRequest>> listActive({DateTime? now}) async {
