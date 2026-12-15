@@ -2730,35 +2730,44 @@ class ChatRepository {
   /// Varian ketat `clearChatHistory` untuk Reset Sesi Pilihan A (kosongkan-untuk-diri):
   /// Menunggu `history_cleared_at`, `hide_all_room_messages`, dan `hide_all_room_calls`
   /// serta meneruskan kegagalan tanpa menelan error (`catch (_) {}`).
-  Future<void> clearChatHistoryStrict(String roomId) async {
+  /// Menandai riwayat room sebagai kosong-untuk-diri secara transaksional di server
+  /// melalui RPC `mark_room_history_cleared_for_reset`.
+  /// Server memeriksa legal hold (diri sendiri & peserta lain) dan mengembalikan
+  /// `isHeld: true` tanpa menulis penanda jika room ber-hold, atau `isHeld: false`
+  /// beserta `clearedAtUtc` dari waktu server.
+  Future<({bool isHeld, DateTime? clearedAtUtc})>
+      markRoomHistoryClearedForReset(String roomId) async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) {
       throw StateError('Pengguna belum masuk.');
     }
 
-    final nowIso = DateTime.now().toUtc().toIso8601String();
-
-    await _supabaseService.client
-        .from('room_participants')
-        .update({'history_cleared_at': nowIso})
-        .eq('room_id', roomId)
-        .eq('profile_id', userId);
-
-    await _supabaseService.client.rpc(
-      'hide_all_room_messages',
+    final raw = await _supabaseService.client.rpc(
+      'mark_room_history_cleared_for_reset',
       params: {'p_room_id': roomId},
     );
-
-    await _supabaseService.client.rpc(
-      'hide_all_room_calls',
-      params: {'p_room_id': roomId},
-    );
+    if (raw is! Map) {
+      throw StateError('Respons RPC penanda reset tidak valid.');
+    }
+    final status = raw['status']?.toString();
+    if (status == 'held') {
+      return (isHeld: true, clearedAtUtc: null);
+    }
+    if (status != 'cleared') {
+      throw StateError('Status RPC penanda reset tidak dikenal: $status');
+    }
+    final clearedAtStr = raw['cleared_at']?.toString();
+    final clearedAt =
+        clearedAtStr != null ? DateTime.tryParse(clearedAtStr)?.toUtc() : null;
+    if (clearedAt == null) {
+      throw StateError('Waktu penanda reset dari server tidak valid.');
+    }
+    return (isHeld: false, clearedAtUtc: clearedAt);
   }
 
   /// Mengambil seluruh daftar room milik user dari `room_participants` (tidak bergantung
-  /// pada apa yang termuat di `chatRoomsProvider`) beserta status Legal Hold per room
-  /// (diri sendiri atau peserta lain ber-hold).
-  Future<List<({String roomId, bool isGroup, String? otherUserId, bool isLegalHeld})>>
+  /// pada apa yang termuat di `chatRoomsProvider`) tanpa membaca status legal hold peserta lain.
+  Future<List<({String roomId, bool isGroup, String? otherUserId})>>
       fetchAllUserRoomScopes() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return const [];
@@ -2782,10 +2791,9 @@ class ChatRepository {
 
     final participants = await _supabaseService.client
         .from('room_participants')
-        .select('room_id, profile_id, profiles!inner(legal_hold_active)')
+        .select('room_id, profile_id')
         .inFilter('room_id', roomIds);
 
-    final legalHeldRooms = <String>{};
     final otherUserByRoom = <String, String>{};
     for (final p in participants as List) {
       final rid = (p['room_id'] ?? '').toString();
@@ -2793,10 +2801,6 @@ class ChatRepository {
       if (rid.isEmpty || pid.isEmpty) continue;
       if (pid != userId && !otherUserByRoom.containsKey(rid)) {
         otherUserByRoom[rid] = pid;
-      }
-      final prof = p['profiles'];
-      if (prof is Map && prof['legal_hold_active'] == true) {
-        legalHeldRooms.add(rid);
       }
     }
 
@@ -2808,7 +2812,6 @@ class ChatRepository {
             otherUserId: (isGroupByRoom[rid] ?? false)
                 ? null
                 : otherUserByRoom[rid],
-            isLegalHeld: legalHeldRooms.contains(rid),
           ),
         )
         .toList(growable: false);

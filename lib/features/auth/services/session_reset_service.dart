@@ -19,17 +19,32 @@ import '../../chat/providers/private_vault_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 
+enum RoomResetMarkerStatus { cleared, held }
+
+class RoomResetMarkerResult {
+  final RoomResetMarkerStatus status;
+  final DateTime? clearedAtUtc;
+
+  const RoomResetMarkerResult.cleared(DateTime clearedAt)
+      : status = RoomResetMarkerStatus.cleared,
+        clearedAtUtc = clearedAt;
+
+  const RoomResetMarkerResult.held()
+      : status = RoomResetMarkerStatus.held,
+        clearedAtUtc = null;
+
+  bool get isHeld => status == RoomResetMarkerStatus.held;
+}
+
 class ResetRoomScope {
   final String roomId;
   final bool isGroup;
   final String? otherUserId;
-  final bool isLegalHeld;
 
   const ResetRoomScope({
     required this.roomId,
     required this.isGroup,
     this.otherUserId,
-    this.isLegalHeld = false,
   });
 }
 
@@ -57,7 +72,7 @@ class SessionResetResult {
 /// tanpa harus terhubung ke Supabase live.
 class SessionResetPorts {
   final Future<List<ResetRoomScope>> Function() fetchAllRoomScopes;
-  final Future<void> Function(String roomId) clearServerHistoryStrict;
+  final Future<RoomResetMarkerResult> Function(String roomId) markServerRoomReset;
   final Future<List<String>> Function(String roomId) getLocalMessageIdsForRoom;
   final Future<void> Function(String roomId) deleteLocalRoomMessages;
   final Future<void> Function(String roomId) clearLocalRoomCacheSummary;
@@ -78,7 +93,7 @@ class SessionResetPorts {
 
   const SessionResetPorts({
     required this.fetchAllRoomScopes,
-    required this.clearServerHistoryStrict,
+    required this.markServerRoomReset,
     required this.getLocalMessageIdsForRoom,
     required this.deleteLocalRoomMessages,
     required this.clearLocalRoomCacheSummary,
@@ -101,7 +116,7 @@ class SessionResetPorts {
 /// 2. Validasi PIN baru lewat [LocalPinVerifierService] (lemah/kolisi/sama-lama + lockout bersama).
 /// 3. Terapkan PIN baru sesi aktif (untuk Master: bungkus ulang backup E2EE lebih dulu;
 ///    gagal membungkus = batal sebelum pengosongan, PIN lama tetap berlaku).
-/// 4. Penanda server per room lingkup non-hold (`clearChatHistoryStrict`).
+/// 4. Penanda server per room lingkup (`markRoomHistoryClearedForReset`).
 ///    Gagal penanda server = reset berhenti dan dinyatakan gagal (idempoten).
 /// 5. Pengosongan lokal tersaring per room lingkup non-hold (butir 1–11).
 /// 6. Pemusnahan berkas vault sesi aktif (`wipeSpace`).
@@ -165,13 +180,17 @@ class SessionResetService {
                 roomId: r.roomId,
                 isGroup: r.isGroup,
                 otherUserId: r.otherUserId,
-                isLegalHeld:
-                    r.isLegalHeld || (authState.profile?.legalHoldActive ?? false),
               ),
             )
             .toList(growable: false);
       },
-      clearServerHistoryStrict: chatRepo.clearChatHistoryStrict,
+      markServerRoomReset: (roomId) async {
+        final res = await chatRepo.markRoomHistoryClearedForReset(roomId);
+        if (res.isHeld) {
+          return const RoomResetMarkerResult.held();
+        }
+        return RoomResetMarkerResult.cleared(res.clearedAtUtc!);
+      },
       getLocalMessageIdsForRoom: LocalMessageDatabase.instance.getMessageIdsForRoom,
       deleteLocalRoomMessages: LocalMessageDatabase.instance.deleteRoomMessages,
       clearLocalRoomCacheSummary:
@@ -309,16 +328,22 @@ class SessionResetService {
       return !isVaultedRoom;
     }).toList(growable: false);
 
-    final nonHeldRooms =
-        scopedRooms.where((r) => !r.isLegalHeld).toList(growable: false);
-    final legalHoldSkippedCount = scopedRooms.length - nonHeldRooms.length;
-
     await markResetInProgress(userId: userId, space: targetSpace);
 
-    // 4. Penanda server per room lingkup non-hold. Gagal = berhenti & laporkan gagal.
-    for (final room in nonHeldRooms) {
+    // 4. Penanda server transaksional per room lingkup. Gagal = berhenti & laporkan gagal.
+    final clearedRooms = <({ResetRoomScope room, DateTime clearedAtUtc})>[];
+    var legalHoldSkippedCount = 0;
+    for (final room in scopedRooms) {
       try {
-        await ports.clearServerHistoryStrict(room.roomId);
+        final marker = await ports.markServerRoomReset(room.roomId);
+        if (marker.isHeld) {
+          legalHoldSkippedCount++;
+        } else {
+          clearedRooms.add((
+            room: room,
+            clearedAtUtc: marker.clearedAtUtc ?? DateTime.now().toUtc(),
+          ));
+        }
       } catch (e) {
         return SessionResetResult(
           completed: false,
@@ -333,7 +358,8 @@ class SessionResetService {
     // 5. Pengosongan lokal tersaring per room lingkup non-hold (butir 1–11).
     final clearedRoomIds = <String>{};
     var clearedCount = 0;
-    for (final room in nonHeldRooms) {
+    for (final entry in clearedRooms) {
+      final room = entry.room;
       final msgIds = await ports.getLocalMessageIdsForRoom(room.roomId);
       if (msgIds.isNotEmpty) {
         await ports.removeViewOnceMarkers(msgIds);
