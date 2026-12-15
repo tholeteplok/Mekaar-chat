@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/constants/strings.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/services/pseudo_pending_request_store.dart';
 import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
@@ -415,6 +418,26 @@ void main() {
         ),
         isTrue,
       );
+    });
+  });
+
+  group('Tugas 12 — Teks Netral UI', () {
+    test('new_chat, create_group, strings, dan settings bebas dari Mode Tamu & dialog tidak menyebut PIN lain', () {
+      final files = [
+        'lib/features/chat/screens/new_chat_screen.dart',
+        'lib/features/chat/screens/create_group_select_members_screen.dart',
+        'lib/core/constants/strings.dart',
+        'lib/features/settings/screens/settings_screen.dart',
+      ];
+      for (final path in files) {
+        final content = File(path).readAsStringSync();
+        expect(content.contains('Mode Tamu'), isFalse, reason: 'Masih ada Mode Tamu di $path');
+        expect(content.contains('PIN Tamu'), isFalse, reason: 'Masih ada PIN Tamu di $path');
+        expect(content.contains('PIN Darurat'), isFalse, reason: 'Masih ada PIN Darurat di $path');
+      }
+      expect(MekaarCopy.pinManagementSubtitle.toLowerCase(), isNot(contains('tamu')));
+      expect(MekaarCopy.autoLockDisableDialogMessage.toLowerCase(), isNot(contains('tamu')));
+      expect(MekaarCopy.autoLockDisableDialogMessage.toLowerCase(), isNot(contains('darurat')));
     });
   });
 }

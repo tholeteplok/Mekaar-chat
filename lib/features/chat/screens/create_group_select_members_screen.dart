@@ -8,6 +8,7 @@ import '../../../core/constants/icons.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
@@ -15,8 +16,6 @@ import '../../../core/widgets/mekaar_search_field.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../data/repositories/contact_repository.dart';
-import '../../auth/providers/auth_provider.dart';
-import '../providers/private_vault_provider.dart';
 
 class CreateGroupSelectMembersScreen extends ConsumerStatefulWidget {
   const CreateGroupSelectMembersScreen({super.key});
@@ -64,15 +63,13 @@ class _CreateGroupSelectMembersScreenState
 
   @override
   Widget build(BuildContext context) {
-    final authState = ref.watch(authProvider);
-    final isGuest = authState.isGuestActive || authState.isDuressActive;
+    final gate = ref.watch(sessionVisibilityGateProvider);
     final contactsAsync = ref.watch(userContactsProvider);
-    final hiddenContactUserIds = ref.watch(hiddenContactUserIdsProvider);
 
     final topBar = MekaarTopBar(
       title: 'Grup Baru',
       subtitle: _selectedUserIds.isEmpty
-          ? (isGuest ? 'Pilih kontak (Mode Tamu)' : 'Pilih anggota grup')
+          ? 'Pilih anggota grup'
           : '${_selectedUserIds.length} dipilih',
     );
 
@@ -215,17 +212,7 @@ class _CreateGroupSelectMembersScreenState
                     .refreshContacts(forceLoading: true),
               ),
               data: (items) {
-                // Mode Master: Semua kontak sendiri
-                // Mode Guest: Hanya kontak terbuka (isVaulted == false && !hiddenUserIds)
-                final availableContacts = items.where((c) {
-                  if (isGuest) {
-                    if (c.isVaulted) return false;
-                    if (hiddenContactUserIds.contains(c.contactUserId)) {
-                      return false;
-                    }
-                  }
-                  return true;
-                }).toList();
+                final availableContacts = gate.filterContacts(items);
 
                 final filtered = availableContacts.where((c) {
                   if (_searchQuery.isEmpty) return true;
@@ -243,10 +230,8 @@ class _CreateGroupSelectMembersScreenState
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 32),
                       child: Text(
-                        items.isEmpty
-                            ? (isGuest
-                                ? 'Tidak ada kontak terbuka yang tersedia di Mode Tamu.'
-                                : 'Belum ada kontak tersimpan di akun Anda.')
+                        availableContacts.isEmpty
+                            ? 'Belum ada kontak tersimpan di akun Anda.'
                             : 'Tidak ada kontak yang cocok dengan "$_searchQuery".',
                         textAlign: TextAlign.center,
                         style: TextStyle(

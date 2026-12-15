@@ -181,8 +181,6 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final authState = ref.watch(authProvider);
-    final isGuest = authState.isGuestActive || authState.isDuressActive;
     final gate = ref.watch(sessionVisibilityGateProvider);
     final contactsAsync = ref.watch(userContactsProvider);
 
@@ -309,12 +307,11 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
               ),
               data: (_) {
                 if (availableContacts.isEmpty) {
-                  return MekaarStateView(
+                  return const MekaarStateView(
                     pose: MikaPose.neutral,
-                    title: isGuest ? 'Tidak Ada Kontak Terbuka' : 'Belum Ada Kontak',
-                    message: isGuest
-                        ? 'Tidak ada kontak non-rahasia yang dapat ditampilkan pada Mode Tamu.'
-                        : 'Tambah kontak baru melalui username/email atau pindai kode QR.',
+                    title: 'Belum Ada Kontak',
+                    message:
+                        'Tambah kontak baru melalui username/email atau pindai kode QR.',
                   );
                 }
 
@@ -375,7 +372,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
                                             overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
-                                        if (contact.isVaulted && !isGuest) ...[
+                                        if (contact.isVaulted && !gate.isGuest) ...[
                                           const SizedBox(width: 6),
                                           Container(
                                             padding: const EdgeInsets.symmetric(

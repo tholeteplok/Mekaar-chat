@@ -177,7 +177,7 @@ abstract final class MekaarCopy {
   static const String pinManagementTitle = 'Manajemen PIN Keamanan';
   static const String pinManagementDecoyTitle = 'PIN Keamanan';
   static const String pinManagementSubtitle =
-      'PIN utama, PIN tamu & kode darurat';
+      'Atur PIN keamanan untuk melindungi aplikasi';
   static const String autoLockTitle = 'Kunci Otomatis';
   static const String customAutoLockTitle = 'Kustom Kunci Otomatis';
   static const String customAutoLockSubtitle =
@@ -185,7 +185,7 @@ abstract final class MekaarCopy {
   static const String autoLockDisableDialogTitle =
       'Nonaktifkan PIN Layar Masuk?';
   static const String autoLockDisableDialogMessage =
-      'Jika Kunci Otomatis dimatikan, aplikasi tidak akan meminta PIN saat dibuka maupun saat kembali dari latar belakang. Siapa pun yang memegang perangkat dapat langsung membaca percakapan Anda, serta akses PIN Tamu dan PIN Darurat di layar masuk akan dilewati. Tombol SOS tetap tersedia di layar Guardian.';
+      'Jika Kunci Otomatis dimatikan, aplikasi tidak akan meminta PIN saat dibuka maupun saat kembali dari latar belakang. Siapa pun yang memegang perangkat dapat langsung membaca percakapan Anda. Tombol SOS tetap tersedia di layar Guardian.';
   static const String autoLockDisableKeepActiveAction = 'Tetap Aktif';
   static const String autoLockDisableProceedAction = 'Lanjutkan';
   static const String autoLockDisableDecoyVerifyTitle =
