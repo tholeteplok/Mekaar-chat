@@ -77,7 +77,7 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
     final showSosFab = shouldShowSosFab(
       isSosEnabled: isSosEnabled,
       guardians: myGuardians,
-      isDecoy: authState.isGuestActive,
+      isDecoy: false,
       isDuress: isDuress,
     );
 

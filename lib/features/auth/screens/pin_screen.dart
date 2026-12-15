@@ -555,7 +555,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   final showSosFab = shouldShowSosFab(
                     isSosEnabled: isSosEnabled,
                     guardians: myGuardians,
-                    isDecoy: auth.isGuestActive,
+                    isDecoy: false,
                     isDuress: auth.isDuressActive,
                   );
                   if (!showSosFab) {
@@ -578,6 +578,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                               context: context,
                               ref: ref,
                               isMounted: () => mounted,
+                              isPinScreen: true,
                             ),
                             isActive: isSosActive,
                             size: 54,

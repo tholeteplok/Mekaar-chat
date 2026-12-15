@@ -28,9 +28,9 @@ class EmergencyActiveBanner extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Mode duress/decoy adalah mode senyap (stealth): jangan tampilkan banner darurat.
-    final isStealthOrDecoy = ref.watch(authProvider).isDecoyActive;
-    if (isStealthOrDecoy) {
+    // Mode duress adalah mode senyap (stealth): jangan tampilkan banner darurat.
+    final isDuress = ref.watch(authProvider).isDuressActive;
+    if (isDuress) {
       return const SizedBox.shrink();
     }
 
