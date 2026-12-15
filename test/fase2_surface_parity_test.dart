@@ -1108,11 +1108,8 @@ void main() {
           'lib/features/settings/screens/profile_screen.dart',
         ).readAsStringSync();
         expect(profileSrc.contains('triggerSafeSilentClose'), isFalse);
-        // Gerbang hapus akun tidak memblokir guest (`isDecoyActive`), hanya `isDuressActive`
-        expect(
-          profileSrc.contains('ref.read(authProvider).isDuressActive'),
-          isTrue,
-        );
+        // Gerbang hapus akun memakai AccountReauthGate dan tidak memblokir guest
+        expect(profileSrc.contains('AccountReauthGate'), isTrue);
 
         await tester.pumpWidget(
           ProviderScope(

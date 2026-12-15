@@ -178,6 +178,15 @@ abstract final class MekaarCopy {
   static const String pinManagementDecoyTitle = 'PIN Keamanan';
   static const String pinManagementSubtitle =
       'Atur PIN keamanan untuk melindungi aplikasi';
+  static const String sessionResetTitle = 'Reset Sesi';
+  static const String sessionResetSubtitle =
+      'Kosongkan isi obrolan dan berkas sesi ini';
+  static const String sessionResetConfirmTitle = 'Reset Sesi?';
+  static const String sessionResetVerifyTitle = 'Verifikasi Akun';
+  static const String customAutoLockMaxSubtitle =
+      'Maksimal 15 menit tidak aktif sebelum aplikasi terkunci.';
+  static const String twoFactorDisableConfirmTitle =
+      'Matikan Verifikasi 2 Langkah?';
   static const String autoLockTitle = 'Kunci Otomatis';
   static const String customAutoLockTitle = 'Kustom Kunci Otomatis';
   static const String customAutoLockSubtitle =

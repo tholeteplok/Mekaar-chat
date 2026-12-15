@@ -20,11 +20,11 @@ void main() {
   });
 
   group('AutoLockTimeout & Notifier Tests', () {
-    test('Default timeout adalah 30 detik (AutoLockTimeout.thirtySeconds)', () {
+    test('Default timeout adalah 1 menit (AutoLockTimeout.oneMinute)', () {
       final notifier = AutoLockTimeoutNotifier();
-      expect(notifier.state, AutoLockTimeout.thirtySeconds);
-      expect(notifier.state.label, '30 Detik');
-      expect(notifier.state.duration, const Duration(seconds: 30));
+      expect(notifier.state, AutoLockTimeout.oneMinute);
+      expect(notifier.state.label, '1 Menit');
+      expect(notifier.state.duration, const Duration(minutes: 1));
     });
 
     test('Mengubah timeout memperbarui state dan menyimpan ke SharedPreferences', () async {
@@ -172,7 +172,7 @@ void main() {
       expect(find.text('30 Detik'), findsOneWidget);
       expect(find.text('1 Menit'), findsOneWidget);
       expect(find.text('Kustom'), findsOneWidget);
-      expect(find.text('Nonaktif (Tanpa Kunci)'), findsOneWidget);
+      expect(find.text('Nonaktif (Tanpa Kunci)'), findsNothing);
 
       // Pilih '1 Menit'
       await tester.tap(find.text('1 Menit'));

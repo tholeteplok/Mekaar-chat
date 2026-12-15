@@ -222,8 +222,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         SettingsNavTile(
           icon: SolarIconsOutline.restart,
           iconColor: MekaarColors.sosCoral,
-          title: 'Reset Sesi',
-          subtitle: 'Kosongkan isi obrolan dan berkas sesi ini',
+          title: MekaarCopy.sessionResetTitle,
+          subtitle: MekaarCopy.sessionResetSubtitle,
           onTap: () => _handleSessionReset(context, ref),
         ),
         const SettingsDivider(),
@@ -974,7 +974,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     return MekaarCustomDurationPickerSheet.show(
       context: context,
       title: MekaarCopy.customAutoLockTitle,
-      subtitle: 'Maksimal 15 menit tidak aktif sebelum aplikasi terkunci.',
+      subtitle: MekaarCopy.customAutoLockMaxSubtitle,
       headerIcon: SolarIconsBold.clockCircle,
       units: const [
         MekaarDurationUnit.second,
@@ -1013,7 +1013,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final confirmed = await MekaarDialog.showConfirmation<bool>(
       context: context,
       isDestructive: true,
-      title: 'Reset Sesi?',
+      title: MekaarCopy.sessionResetConfirmTitle,
       message:
           'Pesan, media, draf, cache, permintaan obrolan tertunda, dan berkas sesi ini akan dikosongkan. Kontak, keanggotaan grup, guardian, dan catatan kepercayaan tetap dipertahankan.',
       actions: [
@@ -1036,7 +1036,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final reauth = await AccountReauthGate.verify(
       context,
       ref,
-      title: 'Verifikasi Akun',
+      title: MekaarCopy.sessionResetVerifyTitle,
       passwordMessage:
           'Masukkan kata sandi akun untuk mengonfirmasi pengosongan isi sesi ini.',
       googleMessage:
@@ -1476,7 +1476,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final reauth = await AccountReauthGate.verify(
         context,
         ref,
-        title: 'Matikan Verifikasi 2 Langkah?',
+        title: MekaarCopy.twoFactorDisableConfirmTitle,
         passwordMessage:
             'Masukkan kata sandi akun untuk menonaktifkan Verifikasi 2 Langkah.',
         googleMessage:
