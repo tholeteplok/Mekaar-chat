@@ -165,51 +165,18 @@ class MekaarIcons {
             : null,
       );
 
-  /// Indikator 3 batang sinyal lemah bergaya Solar Bold (1 batang aktif, 2 redup)
-  /// sesuai konvensi WhatsApp/Google Meet/Signal karena solar_icons 0.2.0 tidak
-  /// menyediakan glyph signal bars.
-  static Widget weakSignalWidget({double size = 14, Color? color}) {
-    final activeColor = color ?? Colors.white;
-    final mutedColor = activeColor.withValues(alpha: 0.35);
-    final barWidth = (size * 0.22).clamp(2.0, 4.0);
-    final gap = (size * 0.12).clamp(1.0, 3.0);
-    return SizedBox(
-      width: size,
-      height: size,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Container(
-            width: barWidth,
-            height: size * 0.36,
-            decoration: BoxDecoration(
-              color: activeColor,
-              borderRadius: BorderRadius.circular(barWidth),
-            ),
-          ),
-          SizedBox(width: gap),
-          Container(
-            width: barWidth,
-            height: size * 0.64,
-            decoration: BoxDecoration(
-              color: mutedColor,
-              borderRadius: BorderRadius.circular(barWidth),
-            ),
-          ),
-          SizedBox(width: gap),
-          Container(
-            width: barWidth,
-            height: size * 0.92,
-            decoration: BoxDecoration(
-              color: mutedColor,
-              borderRadius: BorderRadius.circular(barWidth),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  /// Indikator sinyal lemah — SVG resmi Solar Signal (Bold)
+  static const String signalSvgAsset = 'assets/icon/signal.svg';
+
+  static Widget weakSignalWidget({double size = 14, Color? color}) =>
+      SvgPicture.asset(
+        signalSvgAsset,
+        width: size,
+        height: size,
+        colorFilter: color != null
+            ? ColorFilter.mode(color, BlendMode.srcIn)
+            : null,
+      );
 
   /// Rute audio loudspeaker (corong + gelombang suara, standar WhatsApp/Telegram/Signal, Bold)
   static const audioSpeaker = SolarIconsBold.volumeLoud;

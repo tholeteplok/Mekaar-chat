@@ -101,6 +101,16 @@ Setiap merge ke `main` yang menghasilkan rilis WAJIB menyertakan pembaruan berka
 - Rilis yang hanya berisi perbaikan internal tanpa dampak pengguna tetap menulis minimal satu butir `Perbaikan:` yang jujur (mis. perbaikan stabilitas dengan menyebut area yang terdampak).
 Rilis tanpa pembaruan `WHATSNEW.md` dianggap BELUM SELESAI.
 
+### Kartu Feed "Apa yang Baru" per Rilis GitHub CI (wajib)
+
+Selain `WHATSNEW.md`, setiap rilis versi baru yang dipicu oleh merge ke `main` (GitHub Actions `.github/workflows/release.yml`) WAJIB disertai publikasi kartu feed **"Apa yang Baru"** ke Cloudflare R2 + Supabase melalui `tool/publish_whats_new.dart`:
+- **Waktu Publikasi & Keselarasan Versi CI:** Publikasi kartu dapat dilakukan **paralel atau bersamaan dengan merge ke `main`** (karena build GitHub CI memerlukan waktu belasan menit sebelum sampai ke pengguna), selama `version` (tanpa prefiks `v`) dan `github_url` (`https://github.com/tholeteplok/Mekaar_chat/releases/tag/vX.Y.Z`) mengikuti tag versi aktual hasil perhitungan GitHub CI — bukan versi lokal `pubspec.yaml` dan bukan tag lama. Aturan semver di `.github/workflows/release.yml`: 1–5 commit sejak tag terakhir → bump patch (`+0.0.1`), >= 6 commit → bump minor (`+0.1.0`).
+- **Format Media Hybrid:** Gunakan video animasi (`.mp4`, H.264 — mis. dibuat dengan HyperFrames atau rekaman layar terkurasi) untuk fitur bergerak/interaktif, dan gambar (`.jpg`/`.png`) untuk perubahan statis/ringkasan. Kartu penutup tautan GitHub menggunakan karakter katak resmi Mekaar (`assets/illustrations`).
+- **Dwibahasa & Bahasa Pengguna:** Wajib mengisi `title_id`, `title_en`, serta `caption_id` dan `caption_en` per kartu dengan bahasa pengguna yang ringkas (tanpa judul commit, hash, atau istilah internal).
+- **Audience:** Tetapkan `audience: "all"` untuk fitur umum, atau `"master_only"` untuk fitur sensitif/khusus ruang utama.
+- **Keamanan & Domain Media:** Publikasi memakai `.env.r2` lokal (gitignored — DILARANG di-commit). Seluruh URL media wajib memakai domain publik `https://media.rhytmu.space/releases/vX.Y.Z/...` (bukan `r2.dev`).
+- **Verifikasi Pasca-Publikasi:** Setelah menjalankan `dart run tool/publish_whats_new.dart --manifest <path>`, verifikasi HTTP `200` dan `Content-Length` pada URL media R2 yang terbit sebelum rilis dinyatakan selesai.
+
 ## Platform-Specific Notes
 
 - Linux dependency override `record_linux: 1.3.1` (pubspec.yaml line 147) — keep it; removing breaks Linux audio record.
