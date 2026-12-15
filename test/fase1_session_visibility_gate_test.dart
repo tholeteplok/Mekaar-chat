@@ -11,7 +11,11 @@ import 'package:mekaar_chat/data/models/trip_model.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/chat_requests_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_forward_sheet.dart';
+import 'package:mekaar_chat/features/guardian/widgets/active_trip_card.dart';
+import 'package:mekaar_chat/features/guardian/widgets/guardian_sos_alert_banner.dart';
+import 'package:mekaar_chat/features/settings/providers/trip_provider.dart';
 
 class _StubChatRoomsNotifier extends ChatRoomsNotifier {
   final List<Map<String, dynamic>> _rooms;
@@ -287,6 +291,101 @@ void main() {
       );
       expect(find.text('Budi Terlihat'), findsOneWidget);
       expect(find.text('Rahasia Vault'), findsOneWidget);
+    });
+  });
+
+  group('Tugas 3 — Banner SOS Guardian, Permintaan Chat, & Kartu Trip Aktif', () {
+    testWidgets('banner_sos_guardian_vault_tidak_bernama_di_guest', (
+      tester,
+    ) async {
+      const guestGate = SessionVisibilityGate(
+        isGuest: true,
+        isDuress: false,
+        vaultedUserIds: {'user-vault'},
+        vaultedRoomIds: {'room-vault'},
+      );
+      const masterGate = SessionVisibilityGate(
+        isGuest: false,
+        isDuress: false,
+        vaultedUserIds: {'user-vault'},
+        vaultedRoomIds: {'room-vault'},
+      );
+
+      final vaultSosSessions = [
+        {
+          'id': 'sos-1',
+          'user_id': 'user-vault',
+          'user_name': 'Nama Rahasia SOS',
+          'message': 'Tolong',
+        },
+      ];
+      final vaultOnlyTrip = UserTrip(
+        id: 'trip-1',
+        userId: 'me',
+        title: 'Trip Ke Vault',
+        originLabel: 'Rumah',
+        destinationZone: const TripZone(label: 'Kantor', latitude: 0, longitude: 0),
+        guardians: const [
+          TripGuardianPermission(id: 'tg-1', guardianId: 'user-vault'),
+        ],
+        createdAt: now,
+        activeDate: DateTime.now(),
+      );
+      final incomingVaultReq = [
+        ChatRequest(
+          id: 'req-v',
+          senderId: 'user-vault',
+          receiverId: 'me',
+          invitationNote: 'Halo',
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+          senderUsername: 'rahasia_user',
+        ),
+      ];
+
+      Future<void> pumpHarness(SessionVisibilityGate gate) async {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              sessionVisibilityGateProvider.overrideWithValue(gate),
+              activeGuardedSessionsProvider.overrideWith(
+                (_) async => vaultSosSessions,
+              ),
+              activeTripTodayProvider.overrideWith((_) => vaultOnlyTrip),
+              incomingRequestsProvider.overrideWith(
+                (_) async => incomingVaultReq,
+              ),
+            ],
+            child: MaterialApp(
+              theme: MekaarTheme.lightTheme(),
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  child: Column(
+                    children: const [
+                      GuardianSOSAlertBanner(),
+                      ActiveTripCard(),
+                      SizedBox(height: 300, child: ChatRequestsScreen()),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 200));
+      }
+
+      await pumpHarness(guestGate);
+      expect(find.textContaining('Nama Rahasia SOS'), findsNothing);
+      expect(find.textContaining('Trip Ke Vault'), findsNothing);
+      expect(find.textContaining('rahasia_user'), findsNothing);
+
+      await pumpHarness(masterGate);
+      expect(find.textContaining('Nama Rahasia SOS'), findsOneWidget);
+      expect(find.textContaining('Trip Ke Vault'), findsOneWidget);
+      expect(find.textContaining('rahasia_user'), findsOneWidget);
     });
   });
 }

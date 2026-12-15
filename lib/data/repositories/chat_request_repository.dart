@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/services/session_visibility_gate.dart';
 import '../models/chat_request_model.dart';
 import '../services/supabase_service.dart';
 import 'block_repository.dart';
@@ -259,5 +260,12 @@ final chatRequestRepositoryProvider = Provider<ChatRequestRepository>((ref) {
 
 final pendingRequestsCountStreamProvider = StreamProvider.autoDispose<int>((ref) {
   final repo = ref.watch(chatRequestRepositoryProvider);
-  return repo.streamPendingRequestsCount();
+  final gate = ref.watch(sessionVisibilityGateProvider);
+  if (!gate.isGuest) {
+    return repo.streamPendingRequestsCount();
+  }
+  return repo.streamPendingRequestsCount().asyncMap((_) async {
+    final incoming = await repo.fetchIncomingRequests();
+    return gate.filterChatRequests(incoming).length;
+  });
 });

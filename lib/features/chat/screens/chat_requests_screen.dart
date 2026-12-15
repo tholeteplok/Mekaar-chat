@@ -4,6 +4,7 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
@@ -27,13 +28,15 @@ class ChatRequestsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final requestsAsync = ref.watch(incomingRequestsProvider);
+    final gate = ref.watch(sessionVisibilityGateProvider);
 
     return MekaarScaffold(
       appBar: const MekaarTopBar(title: 'Permintaan Chat Masuk'),
       body: RefreshIndicator(
         onRefresh: () async => ref.invalidate(incomingRequestsProvider),
         child: requestsAsync.when(
-          data: (requests) {
+          data: (rawRequests) {
+            final requests = gate.filterChatRequests(rawRequests);
             if (requests.isEmpty) {
               return ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
