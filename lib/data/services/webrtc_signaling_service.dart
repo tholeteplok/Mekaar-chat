@@ -196,6 +196,18 @@ class WebRtcSignalingService {
   @visibleForTesting
   set peerConnectionForTest(RTCPeerConnection? pc) => _peerConnection = pc;
 
+  /// Mengambil statistik WebRTC terkini dari peer connection aktif.
+  /// Satu-satunya titik pemanggilan `getStats()` di seluruh `lib/`.
+  Future<List<StatsReport>?> getPeerStats() async {
+    final connection = _peerConnection;
+    if (connection == null) return null;
+    try {
+      return await connection.getStats();
+    } catch (_) {
+      return null;
+    }
+  }
+
   @visibleForTesting
   int get localCandidateCount => _myLocalCandidates.length;
 
