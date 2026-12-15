@@ -30,6 +30,7 @@ import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../services/fase3_migration_service.dart';
 import '../services/master_session_bootstrap.dart';
+import '../screens/new_device_onboarding_screen.dart';
 import '../../../main.dart';
 
 class PinScreen extends ConsumerStatefulWidget {
@@ -313,6 +314,14 @@ class _PinScreenState extends ConsumerState<PinScreen> {
 
               if (hasPendingRecovery) {
                 Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+              } else if (await shouldShowNewDeviceOnboarding(
+                authState: authState,
+              )) {
+                if (!mounted) return;
+                Navigator.pushReplacementNamed(
+                  context,
+                  AppRoutes.newDeviceOnboarding,
+                );
               } else if (authState.needsUsername) {
                 Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
               } else {
@@ -428,6 +437,14 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             );
           } else if (hasPendingRecovery && isMasterAuth) {
             Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+          } else if (await shouldShowNewDeviceOnboarding(
+            authState: authState,
+          )) {
+            if (!mounted) return;
+            Navigator.pushReplacementNamed(
+              context,
+              AppRoutes.newDeviceOnboarding,
+            );
           } else if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
           } else {
