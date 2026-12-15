@@ -596,6 +596,24 @@ class DatabaseKeyService {
     }
   }
 
+  /// Menghapus salt & pinless secret milik [space] saja tanpa menyentuh ruang lain.
+  Future<void> wipeScopedSecretForSpace(VaultSpace space, String userId) async {
+    final safeUid = _sanitizeUid(userId);
+    if (safeUid == null) {
+      throw StateError('userId eksplisit non-kosong wajib diberikan.');
+    }
+    final saltKey = _saltStorageKeyFor(space, userId: userId);
+    await _secureStorage.delete(key: saltKey);
+    if (space == VaultSpace.master) {
+      await _secureStorage.delete(key: _pinlessStorageKeyFor(userId: userId));
+    }
+    if (_activeVaultSpace == space) {
+      _activeVaultKey = null;
+      _activeLegacyVaultKey = null;
+      _activeVaultKeySlotId = null;
+    }
+  }
+
   /// Memulihkan kunci SQLCipher & slot memori Aegis Brankas Master langsung dari
   /// kunci turunan di Keystore tanpa perjalanan-balik lewat PIN.
   Future<String?> unlockMasterVaultFromKeystore({String? userId}) async {

@@ -104,7 +104,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       if (isLegacy && mounted) {
         setState(() {
           _statusMessage =
-              'Format PIN lama sudah tidak didukung. Gunakan "Lupa PIN?" untuk membuat PIN baru dengan verifikasi akun.';
+              'Format PIN lama sudah tidak didukung. Masuk ulang atau reset akun melalui perangkat terdaftar.';
         });
       }
     } catch (_) {}
@@ -604,9 +604,9 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                     onKeyTap: _handleKeyPress,
                     disabled: _isValidating,
                     buttonHeight: 68,
-                    bottomLeftLabel: _isSetupMode ? null : 'Lupa\nPIN?',
-                    bottomLeftSemanticLabel: 'Lupa PIN?',
-                    onBottomLeftTap: _isSetupMode ? null : _showForgotPinDialog,
+                    bottomLeftLabel: null,
+                    bottomLeftSemanticLabel: null,
+                    onBottomLeftTap: null,
                   ),
                 ),
               ] else ...[
@@ -680,133 +680,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
   ),
       ),
     );
-  }
-
-  Future<void> _showForgotPinDialog() async {
-    final authState = ref.read(authProvider);
-    final user = authState.user;
-    final provider = user?.appMetadata['provider'] as String? ?? 'email';
-    final isGoogleUser = provider == 'google';
-    final isEmailPasswordUser = !isGoogleUser;
-
-    final passwordController = TextEditingController();
-    bool isLoading = false;
-    String? errorMessage;
-
-    final shouldReset = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: MekaarColors.surfaceOf(context),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(MekaarRadius.lg)),
-          title: const Row(
-            children: [
-              Icon(SolarIconsOutline.lockUnlocked, color: MekaarColors.sosRed),
-              SizedBox(width: 8),
-              Text('Reset PIN & Keamanan',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                isGoogleUser
-                    ? 'Apakah Anda ingin mereset PIN? Karena Anda masuk dengan Google, Anda akan diminta untuk melakukan login Google kembali untuk mengonfirmasi identitas Anda.\n\n'
-                      '⚠️ Kunci E2EE lama akan diganti dengan kunci baru yang terbungkus (wrapped) dengan PIN baru Anda. Pesan lama yang terenkripsi akan dibersihkan.'
-                    : 'Apakah Anda ingin mereset PIN? Anda dapat membuat PIN baru setelah verifikasi password akun.\n\n'
-                      '⚠️ Kunci E2EE lama akan diganti dengan kunci baru yang terbungkus (wrapped) dengan PIN baru Anda. Pesan lama yang terenkripsi akan dibersihkan.',
-                style: const TextStyle(fontSize: 13),
-              ),
-              if (isEmailPasswordUser) ...[
-                const SizedBox(height: 16),
-                TextField(
-                  controller: passwordController,
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: 'Konfirmasi Password Akun',
-                    errorText: errorMessage,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: isLoading ? null : () => Navigator.pop(ctx, false),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: MekaarColors.sosRed,
-              ),
-              onPressed: isLoading
-                  ? null
-                  : () async {
-                      final pwd = passwordController.text.trim();
-                      if (isEmailPasswordUser && pwd.isEmpty) {
-                        setDialogState(() => errorMessage = 'Masukkan password akun');
-                        return;
-                      }
-
-                      setDialogState(() {
-                        isLoading = true;
-                        errorMessage = null;
-                      });
-
-                      final success = await ref
-                          .read(authProvider.notifier)
-                          .resetPinWithVerification(
-                            password: isEmailPasswordUser ? pwd : null,
-                            isGoogleUser: isGoogleUser,
-                          );
-
-                      setDialogState(() => isLoading = false);
-
-                      if (success && ctx.mounted) {
-                        Navigator.pop(ctx, true);
-                      } else {
-                        final err = ref.read(authProvider).error;
-                        setDialogState(() => errorMessage = err ?? 'Verifikasi gagal');
-                      }
-                    },
-              child: isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Text('Reset PIN & Buat Baru'),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    passwordController.dispose();
-
-    if (shouldReset == true && mounted) {
-      setState(() {
-        _isSetupMode = true;
-        _pin = '';
-        _masterPin = '';
-        _guestPin = '';
-        _setupStage = _SetupStage.masterCreate;
-        _hasError = false;
-        _statusMessage = 'Buat PIN Utama 6 digit untuk mengamankan aplikasi.';
-      });
-      MekaarSnackbar.success(
-        context,
-        'PIN lama berhasil direset. Silakan buat PIN 6 digit baru.',
-      );
-    }
   }
 
   /// Dialog yang muncul setelah PIN valid tapi E2EE perlu restore.

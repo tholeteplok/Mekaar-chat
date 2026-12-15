@@ -620,57 +620,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   /// Reset PIN dan E2EE dengan verifikasi password / otentikasi Google.
   /// Membuka kunci pengguna dan langsung mengizinkan setup PIN baru.
-  Future<bool> resetPinWithVerification({
-    String? password,
-    bool isGoogleUser = false,
-  }) async {
-    state = state.copyWith(isLoading: true, error: null);
-    try {
-      if (isGoogleUser) {
-        final googleUser = await _authRepository.signInWithGoogle();
-        if (googleUser == null) {
-          state = state.copyWith(
-            isLoading: false,
-            error: 'Verifikasi akun Google dibatalkan.',
-          );
-          return false;
-        }
-      } else if (password != null && password.isNotEmpty) {
-        final verified = await _authRepository.verifyPassword(password);
-        if (!verified) {
-          state = state.copyWith(
-            isLoading: false,
-            error: 'Password akun salah. Reset PIN dibatalkan.',
-          );
-          return false;
-        }
-      } else {
-        state = state.copyWith(
-          isLoading: false,
-          error: 'Verifikasi identitas diperlukan untuk mereset PIN.',
-        );
-        return false;
-      }
-
-      // Reset PIN hash di database & storage
-      await _authRepository.resetPIN();
-
-      // Reset E2EE dan bersihkan pesan terenkripsi lama yang tidak bisa dibaca
-      await E2eeService.instance.forceResetAndPurgeOldMessages();
-
-      state = state.copyWith(
-        isPinSet: false,
-        e2eeNeedsRestore: false,
-        pinAttempts: 0,
-        pinLockedUntil: null,
-        isLoading: false,
-      );
-      return true;
-    } catch (e) {
-      state = state.copyWith(isLoading: false, error: _translateError(e));
-      return false;
-    }
-  }
+  Future<bool> verifyAccountPassword(String password) =>
+      _authRepository.verifyPassword(password);
 
   // Setup dynamic PIN
   Future<void> setupPIN(String pin) async {

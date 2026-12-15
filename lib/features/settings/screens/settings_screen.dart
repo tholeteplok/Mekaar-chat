@@ -21,8 +21,10 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/theme_preference.dart';
 import '../../../core/constants/webrtc_config.dart';
 import '../../../core/providers/theme_provider.dart';
+import '../../../core/services/account_reauth_gate.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/services/session_reset_service.dart';
 import '../../chat/providers/whats_new_feed_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
 import '../../guardian/providers/guardian_provider.dart';
@@ -215,6 +217,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           subtitle: MekaarCopy.pinManagementSubtitle,
           onTap: () =>
               Navigator.pushNamed(context, AppRoutes.pinManagement),
+        ),
+        const SettingsDivider(),
+        SettingsNavTile(
+          icon: SolarIconsOutline.restart,
+          iconColor: MekaarColors.sosCoral,
+          title: 'Reset Sesi',
+          subtitle: 'Kosongkan isi obrolan dan berkas sesi ini',
+          onTap: () => _handleSessionReset(context, ref),
         ),
         const SettingsDivider(),
         ValueListenableBuilder<Duration>(
@@ -997,6 +1007,59 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       descriptionBuilder: (duration) =>
           'Aplikasi akan meminta PIN otomatis setelah tidak aktif selama ${MekaarCustomDurationPickerSheet.formatDuration(duration)}.',
     );
+  }
+
+  Future<void> _handleSessionReset(BuildContext context, WidgetRef ref) async {
+    final confirmed = await MekaarDialog.showConfirmation<bool>(
+      context: context,
+      isDestructive: true,
+      title: 'Reset Sesi?',
+      message:
+          'Pesan, media, draf, cache, permintaan obrolan tertunda, dan berkas sesi ini akan dikosongkan. Kontak, keanggotaan grup, guardian, dan catatan kepercayaan tetap dipertahankan.',
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: MekaarColors.sosRed,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Lanjutkan'),
+        ),
+      ],
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final reauth = await AccountReauthGate.verify(
+      context,
+      ref,
+      title: 'Verifikasi Akun',
+      passwordMessage:
+          'Masukkan kata sandi akun untuk mengonfirmasi pengosongan isi sesi ini.',
+      googleMessage:
+          'Verifikasi ulang akun Google Anda untuk mengosongkan isi sesi ini.',
+      confirmLabel: 'Reset Sesi',
+    );
+    if (!reauth.verified) {
+      if (!reauth.cancelled && context.mounted && reauth.errorMessage != null) {
+        MekaarSnackbar.error(context, reauth.errorMessage!);
+      }
+      return;
+    }
+
+    final result = await SessionResetService.instance.resetActiveSession(ref);
+    if (!context.mounted) return;
+    if (result.legalHoldSkippedCount > 0) {
+      MekaarSnackbar.warning(
+        context,
+        'Sesi dikosongkan. Sebagian data ditahan oleh Legal Hold.',
+      );
+    } else {
+      MekaarSnackbar.success(context, 'Isi sesi berhasil dikosongkan.');
+    }
   }
 
   // ─────────────────────────────────────────────────

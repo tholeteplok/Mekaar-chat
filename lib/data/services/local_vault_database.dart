@@ -960,7 +960,111 @@ class LocalVaultDatabase {
     );
   }
 
-  /// Menghapus seluruh berkas database SQLCipher brankas (Master, Guest, Duress)
+  /// Memusnahkan berkas DB SQLCipher, folder `vault_files/<uid>/<space>`, dan salt
+  /// hanya untuk [space] tertentu tanpa menyentuh ruang sesi lainnya (Fase 3 reset per sesi).
+  Future<VaultWipeResult> wipeSpace({
+    required VaultSpace space,
+    required String? userId,
+    String? databasesDirPath,
+    String? appDocsDirPath,
+  }) async {
+    final effectiveUserId = userId?.trim();
+    final safeUid = sanitizeUserId(effectiveUserId);
+    if (effectiveUserId == null ||
+        effectiveUserId.isEmpty ||
+        safeUid == null) {
+      throw StateError(
+        'wipeSpace ditolak: userId eksplisit non-kosong wajib diberikan.',
+      );
+    }
+
+    final failedPaths = <String>[];
+    var deletedDbFiles = 0;
+    var deletedVaultFiles = 0;
+    var secretsWipeFailed = false;
+
+    if (_activeSpace == space &&
+        (_activeUserId == null || _activeUserId == effectiveUserId)) {
+      try {
+        await close();
+      } catch (_) {}
+    }
+
+    try {
+      final dbPath = databasesDirPath ?? await getDatabasesPath();
+      final fileName = scopedDbFileName(space, effectiveUserId);
+      final basePath = '$dbPath/$fileName';
+      for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+        final file = File('$basePath$suffix');
+        try {
+          if (await file.exists()) {
+            await AegisShredderService.instance.shredFile(file.path);
+            if (await file.exists()) {
+              await file.delete();
+            }
+            if (await file.exists()) {
+              failedPaths.add(file.path);
+            } else {
+              deletedDbFiles++;
+            }
+          }
+        } catch (_) {
+          failedPaths.add(file.path);
+        }
+      }
+    } catch (_) {
+      failedPaths.add('databases:$safeUid:${space.folderName}');
+    }
+
+    try {
+      final resolvedAppDocs =
+          appDocsDirPath ?? (await getApplicationDocumentsDirectory()).path;
+      final spaceDir = Directory(
+        scopedVaultFilesPath(resolvedAppDocs, space, effectiveUserId),
+      );
+      if (await spaceDir.exists()) {
+        await for (final entity in spaceDir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) {
+            try {
+              await AegisShredderService.instance.shredFile(entity.path);
+              if (!await entity.exists()) {
+                deletedVaultFiles++;
+              }
+            } catch (_) {
+              failedPaths.add(entity.path);
+            }
+          }
+        }
+        try {
+          await spaceDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    } catch (_) {
+      failedPaths.add('vault_files:$safeUid:${space.folderName}');
+    }
+
+    try {
+      await DatabaseKeyService.instance.wipeScopedSecretForSpace(
+        space,
+        effectiveUserId,
+      );
+    } catch (_) {
+      secretsWipeFailed = true;
+    }
+
+    return VaultWipeResult(
+      userId: effectiveUserId,
+      deletedDbFiles: deletedDbFiles,
+      deletedVaultFiles: deletedVaultFiles,
+      failedPaths: List<String>.unmodifiable(failedPaths),
+      secretsWipeFailed: secretsWipeFailed,
+    );
+  }
+
+  /// Menghapus seluruh berkas database SQLCipher brankas (Master, Guest)
   /// beserta folder berkas brankas terenkripsi (`vault_files/<uid>/`) saat hapus akun.
   /// FAIL-CLOSED (T-E3-4, B-7): mewajibkan [userId] eksplisit non-kosong (trim)
   /// tanpa fallback sesi aktif/`_activeUserId` agar tidak pernah menyentuh akun lain.
