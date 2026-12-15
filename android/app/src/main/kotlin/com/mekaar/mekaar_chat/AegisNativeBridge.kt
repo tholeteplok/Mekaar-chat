@@ -417,7 +417,7 @@ object AegisNativeBridge {
     /**
      * Kebijakan Opsi 2:
      * - duress: senyap total 100% untuk semua notifikasi UI (kecuali device_command).
-     * - decoy (Mode Tamu): bungkam panggilan, pesan Vault, & SOS kontak Vault; pesan/SOS non-Vault tetap normal.
+     * - decoy: bungkam panggilan, pesan, & SOS kontak Vault saja; panggilan/pesan/SOS non-Vault tetap normal.
      * - master: izinkan semua.
      */
     fun shouldSuppressPush(
@@ -432,7 +432,7 @@ object AegisNativeBridge {
         }
         if (mode == "decoy") {
             return when (type) {
-                "call" -> true
+                "call" -> isRoomVaultLocked(context, roomId, senderId)
                 "message", "sos" -> isRoomVaultLocked(context, roomId, senderId)
                 else -> false
             }
