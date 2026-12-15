@@ -22,6 +22,7 @@ import '../../../core/constants/theme_preference.dart';
 import '../../../core/constants/webrtc_config.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../core/services/account_reauth_gate.dart';
+import '../../../core/widgets/mekaar_change_pin_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/services/session_reset_service.dart';
@@ -1014,8 +1015,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       context: context,
       isDestructive: true,
       title: MekaarCopy.sessionResetConfirmTitle,
-      message:
-          'Pesan, media, draf, cache, permintaan obrolan tertunda, dan berkas sesi ini akan dikosongkan. Kontak, keanggotaan grup, guardian, dan catatan kepercayaan tetap dipertahankan.',
+      message: MekaarCopy.sessionResetConfirmMessage,
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
@@ -1043,22 +1043,45 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           'Verifikasi ulang akun Google Anda untuk mengosongkan isi sesi ini.',
       confirmLabel: 'Reset Sesi',
     );
-    if (!reauth.verified) {
+    if (!reauth.verified || !context.mounted) {
       if (!reauth.cancelled && context.mounted && reauth.errorMessage != null) {
         MekaarSnackbar.error(context, reauth.errorMessage!);
       }
       return;
     }
 
-    final result = await SessionResetService.instance.resetActiveSession(ref);
+    SessionResetResult? resetResult;
+    String? lastError;
+    final completed = await MekaarChangePinSheet.show(
+      context,
+      title: MekaarCopy.sessionResetNewPinTitle,
+      getErrorMessage: () => lastError,
+      onConfirmPin: (newPin) async {
+        final result = await SessionResetService.instance.resetActiveSession(
+          ref,
+          newPin: newPin,
+        );
+        resetResult = result;
+        if (!result.completed) {
+          lastError = result.errorMessage;
+          return false;
+        }
+        return true;
+      },
+    );
+
     if (!context.mounted) return;
-    if (result.legalHoldSkippedCount > 0) {
-      MekaarSnackbar.warning(
-        context,
-        'Sesi dikosongkan. Sebagian data ditahan oleh Legal Hold.',
-      );
+    if (!completed || resetResult == null || !resetResult!.completed) {
+      if (lastError != null && lastError!.isNotEmpty) {
+        MekaarSnackbar.error(context, lastError!);
+      }
+      return;
+    }
+
+    if (resetResult!.hasLegalHoldExclusions) {
+      MekaarSnackbar.warning(context, MekaarCopy.sessionResetPartialNotice);
     } else {
-      MekaarSnackbar.success(context, 'Isi sesi berhasil dikosongkan.');
+      MekaarSnackbar.success(context, MekaarCopy.sessionResetSuccessNotice);
     }
   }
 

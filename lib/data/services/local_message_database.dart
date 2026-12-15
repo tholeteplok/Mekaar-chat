@@ -817,6 +817,65 @@ class LocalMessageDatabase {
     }
   }
 
+  /// Mengambil semua ID pesan lokal untuk suatu [roomId] (mis. pembersihan penanda view-once).
+  Future<List<String>> getMessageIdsForRoom(String roomId) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        _tableName,
+        columns: ['id'],
+        where: 'room_id = ?',
+        whereArgs: [roomId],
+      );
+      return rows
+          .map((r) => (r['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  /// Membersihkan cuplikan pesan, unread count, dan metadata panggilan di `local_rooms_cache`
+  /// untuk [roomId] tanpa menghapus relasi room/grup.
+  Future<void> clearRoomCacheSummary(String roomId) async {
+    final db = await database;
+    final existing = await db.query(
+      _roomsCacheTableName,
+      where: 'room_id = ?',
+      whereArgs: [roomId],
+      limit: 1,
+    );
+    if (existing.isEmpty) return;
+
+    final row = existing.first;
+    final rawJsonStr = row['raw_json'] as String?;
+    Map<String, dynamic> decoded = {};
+    if (rawJsonStr != null && rawJsonStr.isNotEmpty) {
+      try {
+        decoded = jsonDecode(rawJsonStr) as Map<String, dynamic>;
+      } catch (_) {}
+    }
+
+    decoded['lastMessage'] = '';
+    decoded['unreadCount'] = 0;
+    decoded['lastMessageIsCall'] = false;
+    decoded.remove('lastMessageSenderId');
+    decoded.remove('lastMessageIsSending');
+    decoded.remove('lastMessageCallDirection');
+    decoded.remove('lastMessageCallIsVideo');
+
+    await db.update(
+      _roomsCacheTableName,
+      {
+        'raw_json': jsonEncode(decoded),
+        'unread_count': 0,
+      },
+      where: 'room_id = ?',
+      whereArgs: [roomId],
+    );
+  }
+
   /// Update timestamp otherLastReadAt pada local rooms cache secara monotonik
   Future<void> updateRoomCacheOtherLastRead({
     required String roomId,

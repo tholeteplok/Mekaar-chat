@@ -2727,6 +2727,93 @@ class ChatRepository {
     } catch (_) {}
   }
 
+  /// Varian ketat `clearChatHistory` untuk Reset Sesi Pilihan A (kosongkan-untuk-diri):
+  /// Menunggu `history_cleared_at`, `hide_all_room_messages`, dan `hide_all_room_calls`
+  /// serta meneruskan kegagalan tanpa menelan error (`catch (_) {}`).
+  Future<void> clearChatHistoryStrict(String roomId) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) {
+      throw StateError('Pengguna belum masuk.');
+    }
+
+    final nowIso = DateTime.now().toUtc().toIso8601String();
+
+    await _supabaseService.client
+        .from('room_participants')
+        .update({'history_cleared_at': nowIso})
+        .eq('room_id', roomId)
+        .eq('profile_id', userId);
+
+    await _supabaseService.client.rpc(
+      'hide_all_room_messages',
+      params: {'p_room_id': roomId},
+    );
+
+    await _supabaseService.client.rpc(
+      'hide_all_room_calls',
+      params: {'p_room_id': roomId},
+    );
+  }
+
+  /// Mengambil seluruh daftar room milik user dari `room_participants` (tidak bergantung
+  /// pada apa yang termuat di `chatRoomsProvider`) beserta status Legal Hold per room
+  /// (diri sendiri atau peserta lain ber-hold).
+  Future<List<({String roomId, bool isGroup, String? otherUserId, bool isLegalHeld})>>
+      fetchAllUserRoomScopes() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return const [];
+
+    final myRows = await _supabaseService.client
+        .from('room_participants')
+        .select('room_id, rooms!inner(id, is_group)')
+        .eq('profile_id', userId);
+
+    final roomIds = <String>[];
+    final isGroupByRoom = <String, bool>{};
+    for (final row in myRows as List) {
+      final rid = (row['room_id'] ?? '').toString();
+      if (rid.isEmpty) continue;
+      roomIds.add(rid);
+      final roomObj = row['rooms'];
+      isGroupByRoom[rid] =
+          roomObj is Map ? (roomObj['is_group'] == true) : false;
+    }
+    if (roomIds.isEmpty) return const [];
+
+    final participants = await _supabaseService.client
+        .from('room_participants')
+        .select('room_id, profile_id, profiles!inner(legal_hold_active)')
+        .inFilter('room_id', roomIds);
+
+    final legalHeldRooms = <String>{};
+    final otherUserByRoom = <String, String>{};
+    for (final p in participants as List) {
+      final rid = (p['room_id'] ?? '').toString();
+      final pid = (p['profile_id'] ?? '').toString();
+      if (rid.isEmpty || pid.isEmpty) continue;
+      if (pid != userId && !otherUserByRoom.containsKey(rid)) {
+        otherUserByRoom[rid] = pid;
+      }
+      final prof = p['profiles'];
+      if (prof is Map && prof['legal_hold_active'] == true) {
+        legalHeldRooms.add(rid);
+      }
+    }
+
+    return roomIds
+        .map(
+          (rid) => (
+            roomId: rid,
+            isGroup: isGroupByRoom[rid] ?? false,
+            otherUserId: (isGroupByRoom[rid] ?? false)
+                ? null
+                : otherUserByRoom[rid],
+            isLegalHeld: legalHeldRooms.contains(rid),
+          ),
+        )
+        .toList(growable: false);
+  }
+
   /// Soft delete Chat Room for current user (hides from list)
   Future<void> deleteChat(String roomId) async {
     unawaited(LocalMessageDatabase.instance.deleteRoomMessages(roomId));

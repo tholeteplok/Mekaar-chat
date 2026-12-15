@@ -454,6 +454,12 @@ class AutoLockController {
     return isMasterAuth ? snapshot : const <NotificationRoute>[];
   }
 
+  /// Menghapus rute notifikasi tertunda hanya untuk room di dalam [roomIds].
+  void removePendingRoutesForRooms(Set<String> roomIds) {
+    if (roomIds.isEmpty || _pendingRoutes.isEmpty) return;
+    _pendingRoutes.removeWhere((r) => r.roomId != null && roomIds.contains(r.roomId));
+  }
+
   /// Mengevaluasi apakah aplikasi sedang dalam status terkunci.
   bool isAppLockedWithContainer(ProviderContainer container) {
     if (_isLockScreenActive) return true;

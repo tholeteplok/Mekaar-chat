@@ -1,45 +1,110 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../core/services/pin_verifier_service.dart';
 import '../../../core/services/pseudo_pending_request_store.dart';
 import '../../../core/services/session_visibility_gate.dart';
-import '../../../data/repositories/chat_repository.dart';
+import '../../../core/widgets/bubbles/view_once_store.dart';
+import '../../../data/repositories/auth_repository.dart';
 import '../../../data/services/database_key_service.dart';
+import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/local_storage_usage_service.dart';
 import '../../../data/services/local_vault_database.dart';
+import '../../../data/services/notification_service.dart';
 import '../../../data/services/supabase_service.dart';
 import '../../chat/providers/chat_draft_provider.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../providers/auth_provider.dart';
+import '../providers/auto_lock_provider.dart';
+
+class ResetRoomScope {
+  final String roomId;
+  final bool isGroup;
+  final String? otherUserId;
+  final bool isLegalHeld;
+
+  const ResetRoomScope({
+    required this.roomId,
+    required this.isGroup,
+    this.otherUserId,
+    this.isLegalHeld = false,
+  });
+}
 
 class SessionResetResult {
   final bool completed;
   final int clearedRoomCount;
   final int legalHoldSkippedCount;
   final bool vaultWiped;
+  final String? failedAtRoomId;
+  final String? errorMessage;
 
   const SessionResetResult({
     required this.completed,
     this.clearedRoomCount = 0,
     this.legalHoldSkippedCount = 0,
     this.vaultWiped = false,
+    this.failedAtRoomId,
+    this.errorMessage,
+  });
+
+  bool get hasLegalHoldExclusions => legalHoldSkippedCount > 0;
+}
+
+/// Port dependensi agar [SessionResetService] sungguhan dapat diuji penuh
+/// tanpa harus terhubung ke Supabase live.
+class SessionResetPorts {
+  final Future<List<ResetRoomScope>> Function() fetchAllRoomScopes;
+  final Future<void> Function(String roomId) clearServerHistoryStrict;
+  final Future<List<String>> Function(String roomId) getLocalMessageIdsForRoom;
+  final Future<void> Function(String roomId) deleteLocalRoomMessages;
+  final Future<void> Function(String roomId) clearLocalRoomCacheSummary;
+  final Future<void> Function(String roomId) deleteLocalRoomCalls;
+  final Future<void> Function(String roomId) deleteLocalDraft;
+  final Future<void> Function(Iterable<String> messageIds) removeViewOnceMarkers;
+  final Future<void> Function(String roomId) cancelRoomNotification;
+  final void Function(Set<String> roomIds) removePendingRoutes;
+  final Future<void> Function(String accountId) clearMediaCache;
+  final Future<void> Function(String accountId) clearPseudoPendingRequests;
+  final Future<void> Function(String newPin) backupE2eeWithPin;
+  final Future<VaultWipeResult> Function({
+    required VaultSpace space,
+    required String userId,
+    String? databasesDirPath,
+    String? appDocsDirPath,
+  }) wipeVaultSpace;
+
+  const SessionResetPorts({
+    required this.fetchAllRoomScopes,
+    required this.clearServerHistoryStrict,
+    required this.getLocalMessageIdsForRoom,
+    required this.deleteLocalRoomMessages,
+    required this.clearLocalRoomCacheSummary,
+    required this.deleteLocalRoomCalls,
+    required this.deleteLocalDraft,
+    required this.removeViewOnceMarkers,
+    required this.cancelRoomNotification,
+    required this.removePendingRoutes,
+    required this.clearMediaCache,
+    required this.clearPseudoPendingRequests,
+    required this.backupE2eeWithPin,
+    required this.wipeVaultSpace,
   });
 }
 
-/// Layanan terpusat Reset Per Sesi (Fase 3: 2A + bentuk 1A).
+/// Layanan terpusat Reset Per Sesi Pilihan A (kosongkan-untuk-diri).
 ///
-/// Kontrak Keputusan #3:
-/// - Mengosongkan: pesan lokal+server, media/cache, draf, pending chat request,
-///   dan berkas vault sesi aktif (`LocalVaultDatabase.wipeSpace`).
-/// - Mempertahankan: kontak (`user_contacts`), keanggotaan grup (tanpa keluar/bubarkan),
-///   guardian/trip, trust record (`E2eeKeyTrustService`), serta item di bawah Legal Hold.
-/// - Guest reset: hanya isi terlihat bersama + berkas vault guest; identitas E2EE
-///   tidak berubah, PIN master & brankas master utuh.
-/// - Master reset: seluruh isi termasuk vault + berkas vault master; PIN guest &
-///   brankas guest utuh.
-/// - DILARANG memanggil `AuthRepository.resetPIN()` (reset semua PIN).
+/// Urutan ketat:
+/// 1. Kumpulkan seluruh room lingkup & identifikasi room ber-hold (perlu jaringan).
+/// 2. Validasi PIN baru lewat [LocalPinVerifierService] (lemah/kolisi/sama-lama + lockout bersama).
+/// 3. Terapkan PIN baru sesi aktif (untuk Master: bungkus ulang backup E2EE lebih dulu;
+///    gagal membungkus = batal sebelum pengosongan, PIN lama tetap berlaku).
+/// 4. Penanda server per room lingkup non-hold (`clearChatHistoryStrict`).
+///    Gagal penanda server = reset berhenti dan dinyatakan gagal (idempoten).
+/// 5. Pengosongan lokal tersaring per room lingkup non-hold (butir 1–11).
+/// 6. Pemusnahan berkas vault sesi aktif (`wipeSpace`).
 class SessionResetService {
   SessionResetService._();
   static final SessionResetService instance = SessionResetService._();
@@ -69,116 +134,241 @@ class SessionResetService {
     return null;
   }
 
-  /// Mengeksekusi reset sesi aktif tanpa menyentuh PIN atau brankas sesi lain.
+  /// Mengeksekusi reset sesi aktif dari UI dengan `WidgetRef`.
   Future<SessionResetResult> resetActiveSession(
     WidgetRef ref, {
+    required String newPin,
     String? databasesDirPath,
     String? appDocsDirPath,
   }) async {
     final authState = ref.read(authProvider);
     final userId = authState.user?.id ?? SupabaseService().currentUserId;
     if (userId == null || userId.isEmpty) {
-      return const SessionResetResult(completed: false);
+      return const SessionResetResult(
+        completed: false,
+        errorMessage: 'Pengguna belum masuk.',
+      );
     }
 
-    final isGuest = authState.isGuestActive;
-    final targetSpace = isGuest ? VaultSpace.guest : VaultSpace.master;
-    final accountLegalHold = authState.profile?.legalHoldActive ?? false;
-
-    await markResetInProgress(userId: userId, space: targetSpace);
-
-    final gate = ref.read(sessionVisibilityGateProvider);
-    final rooms = ref.read(chatRoomsProvider).valueOrNull ??
-        const <Map<String, dynamic>>[];
+    final authRepo = ref.read(authRepositoryProvider);
     final chatRepo = ref.read(chatRepositoryProvider);
     final draftsNotifier = ref.read(chatDraftsProvider.notifier);
+    final gate = ref.read(sessionVisibilityGateProvider);
+    final autoLock = ref.read(autoLockControllerProvider);
 
-    var clearedRooms = 0;
-    var legalHoldSkipped = 0;
-
-    for (final room in rooms) {
-      final roomId = (room['id'] ?? '').toString();
-      if (roomId.isEmpty) continue;
-
-      final isGroup = room['isGroup'] == true;
-      final otherUserId = (room['otherUserId'] ?? '').toString();
-      final isVaultedRoom = gate.vaultedRoomIds.contains(roomId) ||
-          (!isGroup &&
-              otherUserId.isNotEmpty &&
-              gate.vaultedUserIds.contains(otherUserId));
-
-      // Guest reset hanya mengosongkan isi terlihat bersama (non-vault).
-      if (isGuest && isVaultedRoom) {
-        continue;
-      }
-
-      if (accountLegalHold) {
-        legalHoldSkipped++;
-      } else {
-        final res = await chatRepo.executeRoomScheduledWipe(roomId);
-        if (res.outcome == RoomDeletionOutcome.heldByLegalHold) {
-          legalHoldSkipped++;
-        } else {
-          clearedRooms++;
+    final ports = SessionResetPorts(
+      fetchAllRoomScopes: () async {
+        final rows = await chatRepo.fetchAllUserRoomScopes();
+        return rows
+            .map(
+              (r) => ResetRoomScope(
+                roomId: r.roomId,
+                isGroup: r.isGroup,
+                otherUserId: r.otherUserId,
+                isLegalHeld:
+                    r.isLegalHeld || (authState.profile?.legalHoldActive ?? false),
+              ),
+            )
+            .toList(growable: false);
+      },
+      clearServerHistoryStrict: chatRepo.clearChatHistoryStrict,
+      getLocalMessageIdsForRoom: LocalMessageDatabase.instance.getMessageIdsForRoom,
+      deleteLocalRoomMessages: LocalMessageDatabase.instance.deleteRoomMessages,
+      clearLocalRoomCacheSummary:
+          LocalMessageDatabase.instance.clearRoomCacheSummary,
+      deleteLocalRoomCalls: LocalMessageDatabase.instance.deleteRoomCalls,
+      deleteLocalDraft: (roomId) async {
+        draftsNotifier.deleteDraft(roomId);
+        await LocalMessageDatabase.instance.deleteDraft(roomId);
+      },
+      removeViewOnceMarkers: ViewOnceStore.removeViewedIds,
+      cancelRoomNotification: NotificationService.cancelMessageNotification,
+      removePendingRoutes: autoLock.removePendingRoutesForRooms,
+      clearMediaCache: (uid) =>
+          LocalStorageUsageService().clearMediaCache(accountId: uid),
+      clearPseudoPendingRequests: (uid) async {
+        final existingPseudo =
+            await PseudoPendingRequestStore.instance.listActive(senderId: uid);
+        for (final req in existingPseudo) {
+          await PseudoPendingRequestStore.instance.cancelPseudoPending(
+            req.id,
+            senderId: uid,
+          );
         }
+      },
+      backupE2eeWithPin: (pin) => E2eeService.instance.backupWithPin(pin),
+      wipeVaultSpace: ({
+        required space,
+        required userId,
+        databasesDirPath,
+        appDocsDirPath,
+      }) =>
+          LocalVaultDatabase.instance.wipeSpace(
+        space: space,
+        userId: userId,
+        databasesDirPath: databasesDirPath,
+        appDocsDirPath: appDocsDirPath,
+      ),
+    );
+
+    final result = await executeResetWithPorts(
+      userId: userId,
+      isGuestSession: authState.isGuestActive,
+      newPin: newPin,
+      authRepo: authRepo,
+      gate: gate,
+      ports: ports,
+      databasesDirPath: databasesDirPath,
+      appDocsDirPath: appDocsDirPath,
+    );
+
+    if (result.completed) {
+      if (authState.isGuestActive) {
+        ref.read(unlockedVaultSlotsProvider.notifier).state = {};
+        ref.read(privateVaultUnlockedProvider.notifier).state = false;
       }
-
-      draftsNotifier.deleteDraft(roomId);
-      await LocalMessageDatabase.instance.deleteDraft(roomId);
-    }
-
-    // Bersihkan cache media lokal sesi aktif.
-    await LocalStorageUsageService().clearMediaCache(accountId: userId);
-
-    // Bersihkan pending chat request sesuai cakupan sesi (tanpa menyentuh kontak/grup/guardian/trust).
-    try {
-      final existingPseudo =
-          await PseudoPendingRequestStore.instance.listActive(senderId: userId);
-      for (final req in existingPseudo) {
-        await PseudoPendingRequestStore.instance.cancelPseudoPending(
-          req.id,
-          senderId: userId,
-        );
-      }
-    } catch (_) {}
-
-    if (!isGuest && SupabaseService.isInitialized) {
       try {
-        await SupabaseService().client
-            .from('chat_requests')
-            .delete()
-            .eq('sender_id', userId)
-            .eq('status', 'pending');
+        await ref
+            .read(chatRoomsProvider.notifier)
+            .reloadFromLocalCache(syncRemoteInBackground: false);
       } catch (_) {}
     }
 
-    // Musnahkan brankas berkas & salt hanya untuk ruang sesi aktif (bukan ruang lain).
-    final wipeResult = await LocalVaultDatabase.instance.wipeSpace(
+    return result;
+  }
+
+  /// Eksekusi inti reset Pilihan A dengan urutan tetap dan dependensi terinjeksi.
+  Future<SessionResetResult> executeResetWithPorts({
+    required String userId,
+    required bool isGuestSession,
+    required String newPin,
+    required AuthRepository authRepo,
+    required SessionVisibilityGate gate,
+    required SessionResetPorts ports,
+    String? databasesDirPath,
+    String? appDocsDirPath,
+  }) async {
+    final targetSpace = isGuestSession ? VaultSpace.guest : VaultSpace.master;
+
+    // 1. Kumpulkan seluruh room lingkup & identifikasi room ber-hold (wajib online).
+    final List<ResetRoomScope> allScopes;
+    try {
+      allScopes = await ports.fetchAllRoomScopes();
+    } catch (e) {
+      return SessionResetResult(
+        completed: false,
+        errorMessage:
+            'Reset sesi memerlukan koneksi jaringan untuk membaca daftar ruang: $e',
+      );
+    }
+
+    // 2. Validasi PIN baru sesi aktif lewat verifier (lemah/kolisi/sama-lama + lockout bersama).
+    final verifier = LocalPinVerifierService(authRepo);
+    final pinCheck = await verifier.validateNewPinForActiveSession(
+      newPin: newPin,
+      isGuestSession: isGuestSession,
+    );
+    if (!pinCheck.accepted) {
+      return SessionResetResult(
+        completed: false,
+        errorMessage:
+            pinCheck.errorMessage ?? PinPolicyValidator.genericRejectedMessage,
+      );
+    }
+
+    // 3. Terapkan PIN baru sesi itu; untuk Master, bungkus ulang backup E2EE terlebih dahulu.
+    //    Gagal membungkus = berhenti sebelum pengosongan, PIN lama tetap berlaku.
+    if (!isGuestSession) {
+      try {
+        await ports.backupE2eeWithPin(newPin);
+      } catch (e) {
+        return SessionResetResult(
+          completed: false,
+          errorMessage:
+              'Gagal membungkus ulang cadangan enkripsi ke PIN baru: $e',
+        );
+      }
+      await authRepo.setPIN(newPin);
+      try {
+        if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
+          await DatabaseKeyService.instance.storePinlessMasterVaultUnlock(newPin);
+        }
+      } catch (_) {}
+    } else {
+      await authRepo.setDecoyPIN(newPin);
+    }
+    await authRepo.clearPinLockout();
+
+    // Tentukan room lingkup sesuai sesi (Guest = non-vault saja; Master = semua room).
+    final scopedRooms = allScopes.where((room) {
+      if (!isGuestSession) return true;
+      final isVaultedRoom = gate.vaultedRoomIds.contains(room.roomId) ||
+          (!room.isGroup &&
+              room.otherUserId != null &&
+              gate.vaultedUserIds.contains(room.otherUserId));
+      return !isVaultedRoom;
+    }).toList(growable: false);
+
+    final nonHeldRooms =
+        scopedRooms.where((r) => !r.isLegalHeld).toList(growable: false);
+    final legalHoldSkippedCount = scopedRooms.length - nonHeldRooms.length;
+
+    await markResetInProgress(userId: userId, space: targetSpace);
+
+    // 4. Penanda server per room lingkup non-hold. Gagal = berhenti & laporkan gagal.
+    for (final room in nonHeldRooms) {
+      try {
+        await ports.clearServerHistoryStrict(room.roomId);
+      } catch (e) {
+        return SessionResetResult(
+          completed: false,
+          legalHoldSkippedCount: legalHoldSkippedCount,
+          failedAtRoomId: room.roomId,
+          errorMessage:
+              'Gagal menandai riwayat di server untuk salah satu ruang: $e',
+        );
+      }
+    }
+
+    // 5. Pengosongan lokal tersaring per room lingkup non-hold (butir 1–11).
+    final clearedRoomIds = <String>{};
+    var clearedCount = 0;
+    for (final room in nonHeldRooms) {
+      final msgIds = await ports.getLocalMessageIdsForRoom(room.roomId);
+      if (msgIds.isNotEmpty) {
+        await ports.removeViewOnceMarkers(msgIds);
+      }
+      await ports.deleteLocalRoomMessages(room.roomId);
+      await ports.clearLocalRoomCacheSummary(room.roomId);
+      await ports.deleteLocalRoomCalls(room.roomId);
+      await ports.deleteLocalDraft(room.roomId);
+      await ports.cancelRoomNotification(room.roomId);
+      clearedRoomIds.add(room.roomId);
+      clearedCount++;
+    }
+
+    ports.removePendingRoutes(clearedRoomIds);
+    await ports.clearMediaCache(userId);
+    await ports.clearPseudoPendingRequests(userId);
+
+    // 6. Musnahkan berkas vault sesi aktif (tetap musnah meski ada room ber-hold).
+    final wipeResult = await ports.wipeVaultSpace(
       space: targetSpace,
       userId: userId,
       databasesDirPath: databasesDirPath,
       appDocsDirPath: appDocsDirPath,
     );
 
-    if (isGuest) {
-      ref.read(unlockedVaultSlotsProvider.notifier).state = {};
-      ref.read(privateVaultUnlockedProvider.notifier).state = false;
-    }
-
-    // Muat ulang daftar room dari cache lokal yang sudah dibersihkan.
-    try {
-      await ref
-          .read(chatRoomsProvider.notifier)
-          .reloadFromLocalCache(syncRemoteInBackground: false);
-    } catch (_) {}
-
     await clearResetInProgress(userId: userId);
 
     return SessionResetResult(
       completed: wipeResult.complete,
-      clearedRoomCount: clearedRooms,
-      legalHoldSkippedCount: legalHoldSkipped,
+      clearedRoomCount: clearedCount,
+      legalHoldSkippedCount: legalHoldSkippedCount,
       vaultWiped: wipeResult.complete,
+      errorMessage: wipeResult.complete
+          ? null
+          : 'Sebagian berkas lokal sesi gagal dihapus.',
     );
   }
 }

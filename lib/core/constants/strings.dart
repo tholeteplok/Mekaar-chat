@@ -137,7 +137,6 @@ abstract final class MekaarCopy {
   // 7. LAYAR BUKA KUNCI PIN & KESELAMATAN PERJALANAN (GUARDIAN / DARURAT)
   // ===========================================================================
   static const String unlockPinScreenTitle = 'Masukkan PIN Mekaar';
-  static const String unlockPinForgotAction = 'Lupa PIN?';
   static const String discreetEmergencyAction = 'Bantuan Darurat (Tahan 2 dtk)';
 
   static const String guardianHubTitle = 'Pendamping Perjalanan';
@@ -182,7 +181,14 @@ abstract final class MekaarCopy {
   static const String sessionResetSubtitle =
       'Kosongkan isi obrolan dan berkas sesi ini';
   static const String sessionResetConfirmTitle = 'Reset Sesi?';
+  static const String sessionResetConfirmMessage =
+      'Isi obrolan, media, draf, cache, dan berkas sesi ini akan dikosongkan untuk diri Anda sendiri. Lawan bicara tidak melihat perubahan apa pun. Kontak, keanggotaan grup, guardian, dan permintaan obrolan masuk/keluar tetap dipertahankan. Proses ini memerlukan koneksi jaringan dan Anda akan menetapkan PIN baru untuk sesi ini.';
   static const String sessionResetVerifyTitle = 'Verifikasi Akun';
+  static const String sessionResetNewPinTitle = 'Tetapkan PIN Baru Sesi';
+  static const String sessionResetPartialNotice =
+      'Sebagian isi tidak dapat dikosongkan dan tetap dipertahankan.';
+  static const String sessionResetSuccessNotice =
+      'Isi sesi berhasil dikosongkan dan PIN baru telah ditetapkan.';
   static const String customAutoLockMaxSubtitle =
       'Maksimal 15 menit tidak aktif sebelum aplikasi terkunci.';
   static const String twoFactorDisableConfirmTitle =
