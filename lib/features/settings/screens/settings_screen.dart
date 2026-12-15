@@ -1057,8 +1057,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         authState.isGuestActive ? VaultSpace.guest : VaultSpace.master;
     final pendingSpace = activeUserId.isEmpty
         ? null
-        : await SessionResetService.instance
-            .getPendingResetSpace(userId: activeUserId);
+        : await SessionResetService.instance.getPendingResetSpace(
+            userId: activeUserId,
+            space: activeSpace,
+          );
     if (!context.mounted) return;
 
     SessionResetResult? resetResult;

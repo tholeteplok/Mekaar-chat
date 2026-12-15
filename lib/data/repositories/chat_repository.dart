@@ -2736,7 +2736,10 @@ class ChatRepository {
   /// `isHeld: true` tanpa menulis penanda jika room ber-hold, atau `isHeld: false`
   /// beserta `clearedAtUtc` dari waktu server.
   Future<({bool isHeld, DateTime? clearedAtUtc})>
-      markRoomHistoryClearedForReset(String roomId) async {
+      markRoomHistoryClearedForReset(
+    String roomId,
+    DateTime resetStartedAtUtc,
+  ) async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) {
       throw StateError('Pengguna belum masuk.');
@@ -2744,7 +2747,10 @@ class ChatRepository {
 
     final raw = await _supabaseService.client.rpc(
       'mark_room_history_cleared_for_reset',
-      params: {'p_room_id': roomId},
+      params: {
+        'p_room_id': roomId,
+        'p_reset_started_at': resetStartedAtUtc.toUtc().toIso8601String(),
+      },
     );
     if (raw is! Map) {
       throw StateError('Respons RPC penanda reset tidak valid.');

@@ -57,9 +57,39 @@ class _FakeAuthRepo extends Fake implements AuthRepository {
   }
 
   @override
+  Future<void> setPINStrict(String pin) async {
+    masterPin = pin;
+  }
+
+  @override
   Future<void> setDecoyPIN(String pin) async {
     guestPin = pin;
   }
+
+  @override
+  Future<void> setDecoyPINStrict(String pin) async {
+    guestPin = pin;
+  }
+
+  @override
+  Future<String?> readPinHashForSnapshot({required bool guest}) async =>
+      guest ? guestPin : masterPin;
+
+  @override
+  Future<void> restorePinHashStrict({
+    required bool guest,
+    required String? hash,
+  }) async {
+    if (guest) {
+      guestPin = hash;
+    } else {
+      masterPin = hash;
+    }
+  }
+
+  @override
+  Future<DateTime> getServerTimeStrict() async =>
+      DateTime.parse('2026-12-16T02:00:00Z');
 
   @override
   Future<void> clearPinSetupInProgress() async {
@@ -247,7 +277,8 @@ void main() {
             otherUserId: 'peer-1',
           ),
         ],
-        markServerRoomReset: (roomId) async {
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async {
           callOrder.add('server:$roomId');
           clearedAtByRoom[roomId] = serverMarker;
           return RoomResetMarkerResult.cleared(serverMarker);
@@ -272,7 +303,12 @@ void main() {
           required deleteUnmappedCache,
         }) async {},
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {},
+        backupE2eeWithPin: (pin) async => true,
+        fetchE2eeBackupBlob: () async => 'old-blob',
+        restoreE2eeBackupBlob: (blob) async {},
+        readPinlessUnlockSnapshot: () async => null,
+        restorePinlessUnlockSnapshot: (payload) async {},
+        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -325,7 +361,8 @@ void main() {
 
       final ports = SessionResetPorts(
         fetchAllRoomScopes: () async => const [],
-        markServerRoomReset: (roomId) async =>
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async =>
             RoomResetMarkerResult.cleared(DateTime.parse('2026-12-16T02:00:00Z')),
         getLocalMessageRefsForRoom: (roomId) async => const [],
         deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {},
@@ -343,7 +380,13 @@ void main() {
         clearPseudoPendingRequests: (accountId) async {},
         backupE2eeWithPin: (pin) async {
           backedUpPin = pin;
+          return true;
         },
+        fetchE2eeBackupBlob: () async => 'old-blob',
+        restoreE2eeBackupBlob: (blob) async {},
+        readPinlessUnlockSnapshot: () async => null,
+        restorePinlessUnlockSnapshot: (payload) async {},
+        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -450,7 +493,8 @@ void main() {
             otherUserId: 'peer-vault',
           ),
         ],
-        markServerRoomReset: (roomId) async {
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async {
           clearedRooms.add(roomId);
           return RoomResetMarkerResult.cleared(markerTime);
         },
@@ -475,7 +519,12 @@ void main() {
           capturedDeleteUnmapped = deleteUnmappedCache;
         },
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {},
+        backupE2eeWithPin: (pin) async => true,
+        fetchE2eeBackupBlob: () async => 'old-blob',
+        restoreE2eeBackupBlob: (blob) async {},
+        readPinlessUnlockSnapshot: () async => null,
+        restorePinlessUnlockSnapshot: (payload) async {},
+        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -574,7 +623,8 @@ void main() {
           ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
           ResetRoomScope(roomId: 'room-2', isGroup: true),
         ],
-        markServerRoomReset: (roomId) async {
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async {
           if (failMode == 'fail_room1' && roomId == 'room-1') {
             throw Exception('timeout room-1');
           }
@@ -603,7 +653,13 @@ void main() {
         clearPseudoPendingRequests: (accountId) async {},
         backupE2eeWithPin: (pin) async {
           backupCalls++;
+          return true;
         },
+        fetchE2eeBackupBlob: () async => 'old-blob',
+        restoreE2eeBackupBlob: (blob) async {},
+        readPinlessUnlockSnapshot: () async => null,
+        restorePinlessUnlockSnapshot: (payload) async {},
+        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -650,8 +706,10 @@ void main() {
       expect(await authRepo.validatePIN('852963'), isTrue);
       expect(backupCalls, 1);
       expect(
-        await SessionResetService.instance
-            .getPendingResetSpace(userId: 'user-1'),
+        await SessionResetService.instance.getPendingResetSpace(
+          userId: 'user-1',
+          space: VaultSpace.master,
+        ),
         VaultSpace.master,
       );
 
@@ -672,8 +730,10 @@ void main() {
       expect(backupCalls, 1);
       expect(clearedLocal, ['room-1', 'room-2']);
       expect(
-        await SessionResetService.instance
-            .getPendingResetSpace(userId: 'user-1'),
+        await SessionResetService.instance.getPendingResetSpace(
+          userId: 'user-1',
+          space: VaultSpace.master,
+        ),
         isNull,
       );
     });
@@ -697,7 +757,8 @@ void main() {
         fetchAllRoomScopes: () async => const [
           ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
         ],
-        markServerRoomReset: (roomId) async {
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async {
           // Pesan masuk baru tepat sesudah waktu penanda server
           localMsgs.add((
             id: 'post-msg',
@@ -724,7 +785,12 @@ void main() {
           capturedProtectedIds = protectedMessageIds;
         },
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {},
+        backupE2eeWithPin: (pin) async => true,
+        fetchE2eeBackupBlob: () async => 'old-blob',
+        restoreE2eeBackupBlob: (blob) async {},
+        readPinlessUnlockSnapshot: () async => null,
+        restorePinlessUnlockSnapshot: (payload) async {},
+        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -856,7 +922,8 @@ void main() {
           ResetRoomScope(roomId: 'room-2', isGroup: true),
           ResetRoomScope(roomId: 'room-hold', isGroup: false),
         ],
-        markServerRoomReset: (roomId) async {
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async {
           if (roomId == 'room-hold') {
             return const RoomResetMarkerResult.held();
           }
@@ -898,7 +965,12 @@ void main() {
         clearPseudoPendingRequests: (accountId) async {
           pseudoCleared = true;
         },
-        backupE2eeWithPin: (pin) async {},
+        backupE2eeWithPin: (pin) async => true,
+        fetchE2eeBackupBlob: () async => 'old-blob',
+        restoreE2eeBackupBlob: (blob) async {},
+        readPinlessUnlockSnapshot: () async => null,
+        restorePinlessUnlockSnapshot: (payload) async {},
+        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
