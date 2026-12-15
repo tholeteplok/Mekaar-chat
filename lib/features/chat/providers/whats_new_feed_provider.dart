@@ -107,47 +107,67 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     }
 
     final release = catalogResult.release;
-    if (release == null) {
-      state = WhatsNewFeedState.empty;
+    final installedVersion = await _service.getInstalledAppVersion();
+    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
       return;
     }
 
-    final verifiedCards = await _service.resolveVerifiedCards(
-      release,
-      space: targetSpace,
-      isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
-    );
+    final eligibleLatest =
+        (release != null &&
+            _service.isReleaseEligibleForVersion(release, installedVersion))
+        ? release
+        : null;
+
+    final verifiedCards = eligibleLatest == null
+        ? const <WhatsNewCard>[]
+        : await _service.resolveVerifiedCards(
+            eligibleLatest,
+            space: targetSpace,
+            installedVersion: installedVersion,
+            isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
+          );
     if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
       return;
     }
 
     final historyReleases = await _service.loadVerifiedHistory(
-      latestRelease: release,
+      latestRelease: eligibleLatest,
       latestVerifiedCards: verifiedCards,
       space: targetSpace,
+      installedVersion: installedVersion,
       isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
     );
     if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
       return;
     }
 
+    final activeRelease =
+        eligibleLatest ??
+        (historyReleases.isNotEmpty ? historyReleases.last : null);
+    if (activeRelease == null) {
+      state = WhatsNewFeedState.empty;
+      return;
+    }
+    final activeCards =
+        eligibleLatest != null ? verifiedCards : activeRelease.cards;
+
     final unread = targetSpace == VaultSpace.master
         ? await _service.hasUnreadForRelease(
-            releaseVersion: release.version,
+            releaseVersion: activeRelease.version,
             space: targetSpace,
           )
         : false;
     if (!mounted || myGen != _generation) return;
 
     state = WhatsNewFeedState(
-      release: release,
-      verifiedCards: verifiedCards,
+      release: activeRelease,
+      verifiedCards: activeCards,
       historyReleases: historyReleases,
       hasUnreadBadge: unread,
       isLoading: false,
       isOfflineFallback: catalogResult.isOfflineFallback,
       shouldAutoOpenOnce:
-          targetSpace == VaultSpace.master && unread && verifiedCards.isNotEmpty,
+          targetSpace == VaultSpace.master && unread && activeCards.isNotEmpty,
     );
   }
 

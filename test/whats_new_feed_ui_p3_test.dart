@@ -20,6 +20,7 @@ import 'package:mekaar_chat/data/services/video_playback_lifecycle_service.dart'
 import 'package:mekaar_chat/data/services/whats_new_feed_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _StubAuthNotifier extends AuthNotifier {
@@ -79,6 +80,13 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'Mekaar',
+      packageName: 'com.mekaar.chat',
+      version: '2.12.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
     tempDir = await Directory.systemTemp.createTemp('mekaar_whats_new_p3_');
     // Minimal 1x1 PNG/WebP-like placeholder & minimal valid Lottie JSON
     imageFile = File('${tempDir.path}/card_img.webp')
