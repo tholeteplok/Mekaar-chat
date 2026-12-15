@@ -237,25 +237,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             );
           },
         ),
-        if (!isDecoy) ...[
-          const SettingsDivider(),
-          SettingsNavTile(
-            icon: SolarIconsOutline.shieldKeyhole,
-            iconColor: MekaarColors.guardianTeal,
-            title: MekaarCopy.twoStepVerificationTitle,
-            valueText: ref.watch(twoFaProvider) ? 'Aktif' : 'Nonaktif',
-            onTap: () => _handleTwoFactor(context, ref),
-          ),
-          const SettingsDivider(),
-          SettingsNavTile(
-            icon: SolarIconsOutline.smartphone,
-            title: MekaarCopy.connectedDevicesTitle,
-            subtitle: MekaarCopy.connectedDevicesSubtitle,
-            valueText: deviceCount > 0 ? '$deviceCount' : null,
-            onTap: () =>
-                Navigator.pushNamed(context, AppRoutes.connectedDevices),
-          ),
-        ],
+        const SettingsDivider(),
+        SettingsNavTile(
+          icon: SolarIconsOutline.shieldKeyhole,
+          iconColor: MekaarColors.guardianTeal,
+          title: MekaarCopy.twoStepVerificationTitle,
+          valueText: ref.watch(twoFaProvider) ? 'Aktif' : 'Nonaktif',
+          onTap: () => _handleTwoFactor(context, ref),
+        ),
+        const SettingsDivider(),
+        SettingsNavTile(
+          icon: SolarIconsOutline.smartphone,
+          title: MekaarCopy.connectedDevicesTitle,
+          subtitle: MekaarCopy.connectedDevicesSubtitle,
+          valueText: deviceCount > 0 ? '$deviceCount' : null,
+          onTap: () =>
+              Navigator.pushNamed(context, AppRoutes.connectedDevices),
+        ),
         const SettingsDivider(),
         SettingsSwitchTile(
           icon: SolarIconsOutline.monitorCamera,
@@ -541,14 +539,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           // ── Header Profil (tanpa header 'Akun') ──
                           _buildAccountHeader(context, ref),
 
-                          // ── 1. Privasi (tersembunyi saat decoy/duress) ──
-                          if (!isDecoy) ...[_buildPrivacySection(context, ref)],
+                          // ── 1. Privasi ──
+                          _buildPrivacySection(context, ref),
 
                           // ── 2. Keamanan ──
                           _buildSecuritySection(context, ref),
 
-                          // ── 3. Keselamatan & Guardian (tersembunyi saat decoy/duress) ──
-                          if (!isDecoy) ...[_buildSafetySection(context, ref)],
+                          // ── 3. Keselamatan & Guardian ──
+                          _buildSafetySection(context, ref),
 
                           // ── 4. Notifikasi & Suara ──
                           _buildNotificationSection(context, ref),
@@ -835,7 +833,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     ];
 
     final matches = entries.where((item) {
-      if (isDecoy && item.hiddenInDecoy) return false;
       final hay =
           '${item.title} ${item.subtitle ?? ''} ${item.keywords}'.toLowerCase();
       return hay.contains(q);
