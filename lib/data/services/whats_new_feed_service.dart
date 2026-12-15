@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/utils/app_version_utils.dart';
+import '../../core/utils/whats_new_card_filter.dart';
 import '../models/whats_new_feed_model.dart';
 import 'database_key_service.dart';
 import 'supabase_service.dart';
@@ -327,6 +328,12 @@ class WhatsNewFeedService {
     for (final card in release.cards) {
       if (verified.length >= maxCardsPerRelease) break;
       if (isCancelled?.call() == true) break;
+      if (isWhatsNewGithubNotesCard(
+        captionId: card.captionId,
+        captionEn: card.captionEn,
+      )) {
+        continue;
+      }
       if (space == VaultSpace.guest &&
           card.audience != WhatsNewAudience.all) {
         continue;
@@ -414,11 +421,18 @@ class WhatsNewFeedService {
         isReleaseEligibleForVersion(latestRelease, effectiveInstalledVersion)) {
       byVersion[latestRelease.version] = latestRelease;
       if (latestVerifiedCards.isNotEmpty) {
-        final filteredLatest = space == VaultSpace.guest
-            ? latestVerifiedCards
-                  .where((c) => c.audience == WhatsNewAudience.all)
-                  .toList()
-            : latestVerifiedCards;
+        final filteredLatest = latestVerifiedCards.where((c) {
+          if (isWhatsNewGithubNotesCard(
+            captionId: c.captionId,
+            captionEn: c.captionEn,
+          )) {
+            return false;
+          }
+          if (space == VaultSpace.guest && c.audience != WhatsNewAudience.all) {
+            return false;
+          }
+          return true;
+        }).toList();
         if (filteredLatest.isNotEmpty) {
           verifiedByVersion[latestRelease.version] = latestRelease.copyWith(
             cards: filteredLatest,

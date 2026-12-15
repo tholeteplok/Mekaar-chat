@@ -3,16 +3,33 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/utils/app_version_utils.dart';
+import 'package:mekaar_chat/core/utils/whats_new_card_filter.dart';
 import 'package:mekaar_chat/data/models/whats_new_feed_model.dart';
+import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
+import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/data/services/whats_new_feed_service.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/whats_new_contact_detail_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/whats_new_timeline_screen.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _StubAuthNotifier extends AuthNotifier {
+  _StubAuthNotifier(AuthState initial)
+      : super(AuthRepository(SupabaseService())) {
+    state = initial;
+  }
+}
 
 void main() {
   late Directory tempDir;
@@ -345,6 +362,288 @@ void main() {
         expect(notifier.state, WhatsNewFeedState.empty);
 
         notifier.dispose();
+      },
+    );
+  });
+
+  group('Tugas 2 — Matriks & Filter Kartu GitHub', () {
+    test('matriks pengenal kartu GitHub pada baris judul ID/EN vs isi/fitur biasa', () {
+      expect(
+        isWhatsNewGithubNotesCard(
+          captionId: 'Catatan lengkap di GitHub\nRincian teknis rilis.',
+          captionEn: 'Full release notes\nTechnical details.',
+        ),
+        isTrue,
+      );
+      expect(
+        isWhatsNewGithubNotesCard(
+          captionId: 'Catatan lengkap\nRincian teknis.',
+          captionEn: '  Full notes on GITHUB  \nDetails here.',
+        ),
+        isTrue,
+      );
+      expect(
+        isWhatsNewGithubNotesCard(
+          captionId: 'Fitur baru keamanan\nRincian kode tersedia di GitHub.',
+          captionEn: 'New security feature\nSource code on GitHub.',
+        ),
+        isFalse,
+      );
+      expect(
+        isWhatsNewGithubNotesCard(
+          captionId: 'Indikator koneksi lemah\nMuncul saat sinyal menurun.',
+          captionEn: 'Weak connection indicator\nAppears on poor network.',
+        ),
+        isFalse,
+      );
+    });
+
+    testWidgets(
+      'whats_new_kartu_catatan_github_tidak_tampil_di_timeline: hanya kartu fitur di timeline, tombol GitHub detail tetap ada',
+      (tester) async {
+        final featureBytes = Uint8List.fromList([
+          0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00,
+        ]);
+        final githubBytes = Uint8List.fromList(utf8.encode('github-card-img'));
+        var downloadCalls = 0;
+
+        final mockHttp = MockClient((req) async {
+          downloadCalls++;
+          if (req.url.toString().contains('github_card')) {
+            return http.Response.bytes(githubBytes, 200);
+          }
+          return http.Response.bytes(featureBytes, 200);
+        });
+
+        final service = WhatsNewFeedService(
+          httpClient: mockHttp,
+          cacheDirProvider: () async => tempDir,
+          appVersionProvider: () async => '2.12.0',
+          catalogFetcher: (_) async => {
+            'release': {
+              'id': 'rel-2.12.0',
+              'version': '2.12.0',
+              'title_id': 'Pembaruan Obrolan',
+              'title_en': 'Chat Enhancements',
+              'github_url': 'https://github.com/tholeteplok/Mekaar_chat/releases/tag/v2.12.0',
+              'published_at': '2026-12-14T10:00:00Z',
+              'is_active': true,
+            },
+            'cards': [
+              {
+                'id': 'c-feat',
+                'release_id': 'rel-2.12.0',
+                'sort_order': 1,
+                'audience': 'all',
+                'media_type': 'image',
+                'media_url': 'https://media.rhytmu.space/releases/v2.12.0/feature.webp',
+                'sha256': sha256Of(featureBytes),
+                'bytes': featureBytes.length,
+                'caption_id': 'Video tetap di dalam Mekaar\nVideo obrolan kini diputar di aplikasi.',
+                'caption_en': 'Videos stay inside Mekaar\nChat videos play in-app.',
+              },
+              {
+                'id': 'c-gh',
+                'release_id': 'rel-2.12.0',
+                'sort_order': 2,
+                'audience': 'all',
+                'media_type': 'image',
+                'media_url': 'https://media.rhytmu.space/releases/v2.12.0/github_card.jpg',
+                'sha256': sha256Of(githubBytes),
+                'bytes': githubBytes.length,
+                'caption_id': 'Catatan lengkap di GitHub\nRincian teknis tiap rilis tetap terbuka di GitHub.',
+                'caption_en': 'Full release notes on GitHub\nTechnical details remain open on GitHub.',
+              },
+            ],
+          },
+        );
+
+        final authNotifier = _StubAuthNotifier(
+          AuthState(unlockMode: AuthUnlockMode.master, isPinSet: true),
+        );
+        final feedNotifier = WhatsNewFeedNotifier(
+          service: service,
+          initialSpace: VaultSpace.master,
+          initialLocked: true,
+        );
+        feedNotifier.handleLifecycleOrModeChange(
+          space: VaultSpace.master,
+          isLocked: false,
+        );
+        await tester.runAsync(() => feedNotifier.refresh());
+
+        // Kartu GitHub tersaring sebelum unduhan media
+        expect(downloadCalls, 1);
+        expect(feedNotifier.state.verifiedCards, hasLength(1));
+        expect(feedNotifier.state.verifiedCards.first.id, 'c-feat');
+
+        Widget buildScreen(Widget home) {
+          return MaterialApp(
+            locale: const Locale('id'),
+            supportedLocales: const [Locale('id'), Locale('en')],
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            theme: MekaarTheme.darkTheme(),
+            home: home,
+          );
+        }
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith((_) => authNotifier),
+              whatsNewFeedProvider.overrideWith((_) => feedNotifier),
+            ],
+            child: buildScreen(const WhatsNewTimelineScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.text('Video tetap di dalam Mekaar'), findsOneWidget);
+        expect(find.textContaining('Catatan lengkap di GitHub'), findsNothing);
+
+        // Halaman detail info kontak tetap mempertahankan tombol catatan rilis GitHub
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith((_) => authNotifier),
+              whatsNewFeedProvider.overrideWith((_) => feedNotifier),
+            ],
+            child: buildScreen(const WhatsNewContactDetailScreen()),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.byKey(const Key('whats_new_detail_github_button')), findsOneWidget);
+      },
+    );
+
+    test(
+      'rilis hanya kartu GitHub menghasilkan nol kartu tampil dan riwayat cache lama tersaring',
+      () async {
+        final featBytes = Uint8List.fromList(utf8.encode('feat-2-11-0'));
+        final ghBytes = Uint8List.fromList(utf8.encode('gh-only-2-12-0'));
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(
+          WhatsNewFeedService.prefCachedHistoryKey,
+          jsonEncode([
+            WhatsNewRelease(
+              id: 'rel-2.11.0',
+              version: '2.11.0',
+              titleId: 'Rilis Lama',
+              titleEn: 'Old Release',
+              githubUrl: 'https://github.com/tholeteplok/Mekaar_chat/releases/tag/v2.11.0',
+              publishedAt: DateTime.parse('2026-12-10T10:00:00Z'),
+              isActive: true,
+              cards: [
+                WhatsNewCard(
+                  id: 'c-feat-old',
+                  releaseId: 'rel-2.11.0',
+                  sortOrder: 1,
+                  audience: WhatsNewAudience.all,
+                  mediaType: WhatsNewMediaType.image,
+                  mediaUrl: 'https://media.rhytmu.space/releases/v2.11.0/feat.jpg',
+                  sha256: sha256Of(featBytes),
+                  bytes: featBytes.length,
+                  captionId: 'Fitur lama\nIsi fitur lama.',
+                  captionEn: 'Old feature\nOld body.',
+                ),
+                WhatsNewCard(
+                  id: 'c-gh-old',
+                  releaseId: 'rel-2.11.0',
+                  sortOrder: 2,
+                  audience: WhatsNewAudience.all,
+                  mediaType: WhatsNewMediaType.image,
+                  mediaUrl: 'https://media.rhytmu.space/releases/v2.11.0/gh.jpg',
+                  sha256: sha256Of(ghBytes),
+                  bytes: ghBytes.length,
+                  captionId: 'Catatan lengkap di GitHub\nKetuk di sini.',
+                  captionEn: 'Full notes on GitHub\nTap here.',
+                ),
+              ],
+            ).toJson(),
+          ]),
+        );
+
+        final service = WhatsNewFeedService(
+          httpClient: MockClient((req) async {
+            if (req.url.toString().contains('feat.jpg')) {
+              return http.Response.bytes(featBytes, 200);
+            }
+            return http.Response.bytes(ghBytes, 200);
+          }),
+          cacheDirProvider: () async => tempDir,
+          appVersionProvider: () async => '2.12.0',
+          catalogFetcher: (_) async => buildPayload(
+            version: '2.12.0',
+            bytes: ghBytes,
+            cardId: 'gh-only',
+            captionId: 'Catatan lengkap di GitHub\nHanya kartu GitHub.',
+            captionEn: 'Full release notes on GitHub\nOnly GitHub card.',
+          ),
+        );
+
+        final notifier = WhatsNewFeedNotifier(
+          service: service,
+          initialSpace: VaultSpace.master,
+          initialLocked: false,
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+
+        expect(notifier.state.historyReleases.map((r) => r.version).toList(), ['2.11.0']);
+        expect(notifier.state.historyReleases.first.cards.map((c) => c.id).toList(), ['c-feat-old']);
+        expect(notifier.state.release?.version, '2.11.0');
+        expect(notifier.state.verifiedCards.map((c) => c.id).toList(), ['c-feat-old']);
+
+        notifier.dispose();
+      },
+    );
+
+    test(
+      'CLI publish_whats_new.dart --dry-run menolak manifest berkartu GitHub sebelum unggahan',
+      () async {
+        final dummyImg = File('${tempDir.path}/dummy.jpg')
+          ..writeAsBytesSync([0xFF, 0xD8, 0xFF, 0xD9]);
+        final manifestFile = File('${tempDir.path}/manifest_github.json')
+          ..writeAsStringSync(
+            jsonEncode({
+              'version': '2.12.2',
+              'title_id': 'Uji Tolak GitHub',
+              'title_en': 'Test Reject GitHub',
+              'github_url': 'https://github.com/tholeteplok/Mekaar_chat/releases/tag/v2.12.2',
+              'is_active': true,
+              'cards': [
+                {
+                  'sort_order': 1,
+                  'audience': 'all',
+                  'media_type': 'image',
+                  'file': dummyImg.path,
+                  'caption_id': 'Catatan lengkap di GitHub\nKetuk info untuk detail.',
+                  'caption_en': 'Full release notes on GitHub\nTap info for details.',
+                },
+              ],
+            }),
+          );
+
+        final res = await Process.run(
+          'dart',
+          [
+            'tool/publish_whats_new.dart',
+            '--dry-run',
+            '--manifest',
+            manifestFile.path,
+          ],
+          runInShell: Platform.isWindows,
+        );
+
+        expect(res.exitCode, isNot(0));
+        expect(res.stderr.toString().toLowerCase(), contains('github'));
+        expect(res.stderr.toString().toLowerCase(), contains('aturan'));
       },
     );
   });

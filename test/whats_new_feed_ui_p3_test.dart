@@ -177,8 +177,8 @@ void main() {
             'media_url': 'https://media.rhytmu.space/3.mp4',
             'sha256': crypto.sha256.convert(vidBytes).toString(),
             'bytes': vidBytes.length,
-            'caption_id': 'Kartu Video & GitHub',
-            'caption_en': 'Video & GitHub Card',
+            'caption_id': 'Kartu Video Internal',
+            'caption_en': 'Internal Video Card',
           },
         ],
       },
@@ -419,7 +419,7 @@ void main() {
         await tester.tap(find.byKey(const Key('whats_new_next_button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(find.text('Kartu Video & GitHub'), findsOneWidget);
+        expect(find.text('Kartu Video Internal'), findsOneWidget);
         expect(find.byKey(const Key('whats_new_github_button')), findsOneWidget);
         expect(
           tester.getSize(find.byKey(const Key('whats_new_github_button'))).height,

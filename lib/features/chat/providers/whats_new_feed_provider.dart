@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/utils/whats_new_card_filter.dart';
 import '../../../data/models/whats_new_feed_model.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/whats_new_feed_service.dart';
@@ -115,7 +116,16 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     final eligibleLatest =
         (release != null &&
             _service.isReleaseEligibleForVersion(release, installedVersion))
-        ? release
+        ? release.copyWith(
+            cards: release.cards
+                .where(
+                  (c) => !isWhatsNewGithubNotesCard(
+                    captionId: c.captionId,
+                    captionEn: c.captionEn,
+                  ),
+                )
+                .toList(),
+          )
         : null;
 
     final verifiedCards = eligibleLatest == null
@@ -141,15 +151,16 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
       return;
     }
 
-    final activeRelease =
-        eligibleLatest ??
-        (historyReleases.isNotEmpty ? historyReleases.last : null);
+    final activeRelease = (eligibleLatest != null && verifiedCards.isNotEmpty)
+        ? eligibleLatest
+        : (historyReleases.isNotEmpty ? historyReleases.last : null);
     if (activeRelease == null) {
       state = WhatsNewFeedState.empty;
       return;
     }
-    final activeCards =
-        eligibleLatest != null ? verifiedCards : activeRelease.cards;
+    final activeCards = (eligibleLatest != null && verifiedCards.isNotEmpty)
+        ? verifiedCards
+        : activeRelease.cards;
 
     final unread = targetSpace == VaultSpace.master
         ? await _service.hasUnreadForRelease(
