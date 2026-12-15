@@ -28,6 +28,7 @@ import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/providers/chat_draft_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
+import '../services/fase3_migration_service.dart';
 import '../services/master_session_bootstrap.dart';
 import '../../../main.dart';
 
@@ -391,7 +392,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           HapticService.trigger(MekaarHapticIntent.success);
 
           final autoLock = ref.read(autoLockControllerProvider);
-          autoLock.markAppUnlocked();
+          autoLock.markAppUnlocked(ref: ref);
           final isMasterAuth = !isDecoy;
           final pendingRoutes = autoLock.consumePendingRoutes(
             isMasterAuth: isMasterAuth,
@@ -399,7 +400,33 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           final hasPendingRecovery =
               DeepLinkService.consumePendingPasswordRecovery();
 
-          if (hasPendingRecovery && isMasterAuth) {
+          final migration =
+              await Fase3MigrationService.instance.runPostUnlockMigration(
+            authRepo: ref.read(authRepositoryProvider),
+            autoLockNotifier: ref.read(autoLockTimeoutProvider.notifier),
+            isGuestSession: isDecoy,
+            userId: authState.user?.id,
+          );
+          if (!mounted) return;
+
+          if (migration.duressRemovedNotice) {
+            MekaarSnackbar.info(
+              context,
+              'Slot kode darurat lama telah dihapus pada pembaruan ini.',
+            );
+          } else if (migration.autoLockClampedNotice) {
+            MekaarSnackbar.info(
+              context,
+              'Kunci otomatis disesuaikan menjadi maksimal 15 menit.',
+            );
+          }
+
+          if (migration.requiresSecondPinGate) {
+            Navigator.pushReplacementNamed(
+              context,
+              AppRoutes.guestPinSetupGate,
+            );
+          } else if (hasPendingRecovery && isMasterAuth) {
             Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
           } else if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);

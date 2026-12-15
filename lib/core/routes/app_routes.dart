@@ -7,6 +7,7 @@ import 'package:mekaar_chat/features/auth/screens/login_screen.dart';
 import 'package:mekaar_chat/features/auth/screens/onboarding_screen.dart';
 import 'package:mekaar_chat/features/auth/screens/welcome_animation_screen.dart';
 import 'package:mekaar_chat/features/auth/screens/pin_screen.dart';
+import 'package:mekaar_chat/features/auth/screens/guest_pin_setup_gate_screen.dart';
 import 'package:mekaar_chat/features/auth/screens/splash_screen.dart';
 import 'package:mekaar_chat/features/auth/screens/account_suspended_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/main_navigation_screen.dart';
@@ -107,6 +108,7 @@ class AppRoutes {
   static const String login = '/login';
   static const String setUsername = '/set-username';
   static const String pin = '/pin';
+  static const String guestPinSetupGate = '/guest-pin-setup-gate';
   static const String home = '/home';
   static const String chat = '/chat';
   static const String guardian = '/guardian';
@@ -209,6 +211,11 @@ class AppRoutes {
       case AppRoutes.pin:
         final isSetup = settings.arguments as bool? ?? false;
         return MekaarPageRoute(builder: (_) => PinScreen(isSetup: isSetup));
+
+      case AppRoutes.guestPinSetupGate:
+        return MekaarPageRoute(
+          builder: (_) => const GuestPinSetupGateScreen(),
+        );
 
       case AppRoutes.home:
         return MekaarPageRoute(builder: (_) => const MainNavigationScreen());
