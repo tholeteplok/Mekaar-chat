@@ -24,6 +24,7 @@ import '../../../core/providers/theme_provider.dart';
 import '../../../core/services/account_reauth_gate.dart';
 import '../../../core/widgets/mekaar_change_pin_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
+import '../../../data/services/database_key_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/services/session_reset_service.dart';
 import '../../chat/providers/whats_new_feed_provider.dart';
@@ -1050,32 +1051,63 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return;
     }
 
+    final authState = ref.read(authProvider);
+    final activeUserId = authState.user?.id ?? '';
+    final activeSpace =
+        authState.isGuestActive ? VaultSpace.guest : VaultSpace.master;
+    final pendingSpace = activeUserId.isEmpty
+        ? null
+        : await SessionResetService.instance
+            .getPendingResetSpace(userId: activeUserId);
+    if (!context.mounted) return;
+
     SessionResetResult? resetResult;
     String? lastError;
-    final completed = await MekaarChangePinSheet.show(
-      context,
-      title: MekaarCopy.sessionResetNewPinTitle,
-      getErrorMessage: () => lastError,
-      onConfirmPin: (newPin) async {
-        final result = await SessionResetService.instance.resetActiveSession(
-          ref,
-          newPin: newPin,
-        );
-        resetResult = result;
-        if (!result.completed) {
-          lastError = result.errorMessage;
-          return false;
-        }
-        return true;
-      },
-    );
-
-    if (!context.mounted) return;
-    if (!completed || resetResult == null || !resetResult!.completed) {
-      if (lastError != null && lastError!.isNotEmpty) {
-        MekaarSnackbar.error(context, lastError!);
+    if (pendingSpace == activeSpace) {
+      final result = await SessionResetService.instance.resetActiveSession(
+        ref,
+        resumePendingReset: true,
+      );
+      resetResult = result;
+      if (!result.completed) {
+        lastError = result.errorMessage;
       }
-      return;
+      if (!context.mounted) return;
+      if (!result.completed) {
+        final msg = lastError;
+        if (msg != null && msg.isNotEmpty) {
+          MekaarSnackbar.error(context, msg);
+        }
+        return;
+      }
+    } else {
+      final completed = await MekaarChangePinSheet.show(
+        context,
+        title: MekaarCopy.sessionResetNewPinTitle,
+        getErrorMessage: () => lastError,
+        onConfirmPin: (newPin) async {
+          final result = await SessionResetService.instance.resetActiveSession(
+            ref,
+            newPin: newPin,
+          );
+          resetResult = result;
+          if (!result.completed) {
+            lastError = result.errorMessage;
+            // Jika PIN baru sudah terpasang (kegagalan room ke-N), tutup lembar
+            // agar pengguna tidak diminta mengganti PIN lagi.
+            return result.pinCommitted;
+          }
+          return true;
+        },
+      );
+
+      if (!context.mounted) return;
+      if (!completed || resetResult == null || !resetResult!.completed) {
+        if (lastError != null && lastError!.isNotEmpty) {
+          MekaarSnackbar.error(context, lastError!);
+        }
+        return;
+      }
     }
 
     if (resetResult!.hasLegalHoldExclusions) {

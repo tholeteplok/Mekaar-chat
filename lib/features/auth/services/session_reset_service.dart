@@ -50,6 +50,7 @@ class ResetRoomScope {
 
 class SessionResetResult {
   final bool completed;
+  final bool pinCommitted;
   final int clearedRoomCount;
   final int legalHoldSkippedCount;
   final bool vaultWiped;
@@ -58,6 +59,7 @@ class SessionResetResult {
 
   const SessionResetResult({
     required this.completed,
+    this.pinCommitted = false,
     this.clearedRoomCount = 0,
     this.legalHoldSkippedCount = 0,
     this.vaultWiped = false,
@@ -160,7 +162,8 @@ class SessionResetService {
   /// Mengeksekusi reset sesi aktif dari UI dengan `WidgetRef`.
   Future<SessionResetResult> resetActiveSession(
     WidgetRef ref, {
-    required String newPin,
+    String? newPin,
+    bool resumePendingReset = false,
     String? databasesDirPath,
     String? appDocsDirPath,
   }) async {
@@ -254,6 +257,7 @@ class SessionResetService {
       userId: userId,
       isGuestSession: authState.isGuestActive,
       newPin: newPin,
+      resumePendingReset: resumePendingReset,
       authRepo: authRepo,
       gate: gate,
       ports: ports,
@@ -280,7 +284,8 @@ class SessionResetService {
   Future<SessionResetResult> executeResetWithPorts({
     required String userId,
     required bool isGuestSession,
-    required String newPin,
+    String? newPin,
+    bool resumePendingReset = false,
     required AuthRepository authRepo,
     required SessionVisibilityGate gate,
     required SessionResetPorts ports,
@@ -289,54 +294,44 @@ class SessionResetService {
   }) async {
     final targetSpace = isGuestSession ? VaultSpace.guest : VaultSpace.master;
 
-    // 1. Kumpulkan seluruh room lingkup & identifikasi room ber-hold (wajib online).
+    if (!resumePendingReset && (newPin == null || newPin.isEmpty)) {
+      return const SessionResetResult(
+        completed: false,
+        pinCommitted: false,
+        errorMessage: 'PIN baru wajib diisi untuk reset sesi.',
+      );
+    }
+
+    // 1. Kumpulkan seluruh room lingkup (wajib online).
     final List<ResetRoomScope> allScopes;
     try {
       allScopes = await ports.fetchAllRoomScopes();
     } catch (e) {
       return SessionResetResult(
         completed: false,
-        errorMessage:
-            'Reset sesi memerlukan koneksi jaringan untuk membaca daftar ruang: $e',
+        pinCommitted: resumePendingReset,
+        errorMessage: resumePendingReset
+            ? 'PIN baru tetap berlaku, namun pengosongan isi belum tuntas karena koneksi gagal: $e. Ulangi reset untuk menuntaskan tanpa perlu mengganti PIN lagi.'
+            : 'Reset sesi memerlukan koneksi jaringan untuk membaca daftar ruang: $e',
       );
     }
 
-    // 2. Validasi PIN baru sesi aktif lewat verifier (lemah/kolisi/sama-lama + lockout bersama).
-    final verifier = LocalPinVerifierService(authRepo);
-    final pinCheck = await verifier.validateNewPinForActiveSession(
-      newPin: newPin,
-      isGuestSession: isGuestSession,
-    );
-    if (!pinCheck.accepted) {
-      return SessionResetResult(
-        completed: false,
-        errorMessage:
-            pinCheck.errorMessage ?? PinPolicyValidator.genericRejectedMessage,
+    // 2. Validasi PIN baru sesi aktif lewat verifier (kecuali saat melanjutkan reset tertunda).
+    if (!resumePendingReset) {
+      final verifier = LocalPinVerifierService(authRepo);
+      final pinCheck = await verifier.validateNewPinForActiveSession(
+        newPin: newPin!,
+        isGuestSession: isGuestSession,
       );
-    }
-
-    // 3. Terapkan PIN baru sesi itu; untuk Master, bungkus ulang backup E2EE terlebih dahulu.
-    //    Gagal membungkus = berhenti sebelum pengosongan, PIN lama tetap berlaku.
-    if (!isGuestSession) {
-      try {
-        await ports.backupE2eeWithPin(newPin);
-      } catch (e) {
+      if (!pinCheck.accepted) {
         return SessionResetResult(
           completed: false,
+          pinCommitted: false,
           errorMessage:
-              'Gagal membungkus ulang cadangan enkripsi ke PIN baru: $e',
+              pinCheck.errorMessage ?? PinPolicyValidator.genericRejectedMessage,
         );
       }
-      await authRepo.setPIN(newPin);
-      try {
-        if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
-          await DatabaseKeyService.instance.storePinlessMasterVaultUnlock(newPin);
-        }
-      } catch (_) {}
-    } else {
-      await authRepo.setDecoyPIN(newPin);
     }
-    await authRepo.clearPinLockout();
 
     // Snapshot pemetaan ID pesan per room SEBELUM penanda server & penghapusan apa pun,
     // mencakup room lingkup maupun room vault.
@@ -364,14 +359,78 @@ class SessionResetService {
       }
     }
 
-    await markResetInProgress(userId: userId, space: targetSpace);
+    var pinCommitted = resumePendingReset;
 
-    // 4. Penanda server transaksional per room lingkup. Gagal = berhenti & laporkan gagal.
+    Future<SessionResetResult?> commitNewPinOnce() async {
+      if (pinCommitted) return null;
+      if (!isGuestSession) {
+        try {
+          await ports.backupE2eeWithPin(newPin!);
+        } catch (e) {
+          return SessionResetResult(
+            completed: false,
+            pinCommitted: false,
+            errorMessage:
+                'Gagal membungkus ulang cadangan enkripsi ke PIN baru: $e',
+          );
+        }
+        await authRepo.setPIN(newPin);
+        try {
+          if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
+            await DatabaseKeyService.instance
+                .storePinlessMasterVaultUnlock(newPin);
+          }
+        } catch (_) {}
+      } else {
+        await authRepo.setDecoyPIN(newPin!);
+      }
+      await authRepo.clearPinLockout();
+      await markResetInProgress(userId: userId, space: targetSpace);
+      pinCommitted = true;
+      return null;
+    }
+
+    // 3–4. Titik tidak-kembali = penanda server pertama yang berhasil.
+    //      Sebelum itu, kegagalan membiarkan PIN lama & isi utuh.
+    //      Sesudah penanda pertama berhasil, PIN baru terpasang dan dinyatakan tetap berlaku
+    //      bila room ke-N gagal (ulangan idempoten tanpa perlu mengganti PIN lagi).
     final clearedRooms = <({ResetRoomScope room, DateTime clearedAtUtc})>[];
     var legalHoldSkippedCount = 0;
-    for (final room in scopedRooms) {
-      try {
-        final marker = await ports.markServerRoomReset(room.roomId);
+
+    if (scopedRooms.isEmpty) {
+      final errResult = await commitNewPinOnce();
+      if (errResult != null) return errResult;
+    } else {
+      for (final room in scopedRooms) {
+        final RoomResetMarkerResult marker;
+        try {
+          marker = await ports.markServerRoomReset(room.roomId);
+        } catch (e) {
+          if (!pinCommitted) {
+            return SessionResetResult(
+              completed: false,
+              pinCommitted: false,
+              legalHoldSkippedCount: legalHoldSkippedCount,
+              failedAtRoomId: room.roomId,
+              errorMessage:
+                  'Reset gagal sebelum perubahan diterapkan. PIN lama dan isi Anda tetap utuh: $e',
+            );
+          }
+          return SessionResetResult(
+            completed: false,
+            pinCommitted: true,
+            legalHoldSkippedCount: legalHoldSkippedCount,
+            failedAtRoomId: room.roomId,
+            errorMessage:
+                'PIN baru tetap berlaku, namun pengosongan isi belum tuntas. Ulangi reset untuk menuntaskan tanpa perlu mengganti PIN lagi: $e',
+          );
+        }
+
+        if (!pinCommitted) {
+          final errResult = await commitNewPinOnce();
+          if (errResult != null) return errResult;
+        }
+
         if (marker.isHeld) {
           legalHoldSkippedCount++;
           protectedMessageIds.addAll(
@@ -383,14 +442,6 @@ class SessionResetService {
             clearedAtUtc: marker.clearedAtUtc ?? DateTime.now().toUtc(),
           ));
         }
-      } catch (e) {
-        return SessionResetResult(
-          completed: false,
-          legalHoldSkippedCount: legalHoldSkippedCount,
-          failedAtRoomId: room.roomId,
-          errorMessage:
-              'Gagal menandai riwayat di server untuk salah satu ruang: $e',
-        );
       }
     }
 
@@ -443,6 +494,7 @@ class SessionResetService {
 
     return SessionResetResult(
       completed: wipeResult.complete,
+      pinCommitted: true,
       clearedRoomCount: clearedCount,
       legalHoldSkippedCount: legalHoldSkippedCount,
       vaultWiped: wipeResult.complete,
