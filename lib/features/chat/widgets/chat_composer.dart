@@ -2255,29 +2255,49 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                 ),
               ),
             ),
-          // Upload progress indicator
+          // Upload progress indicator (kapsul gelap + spinner putih, tanpa garis mendatar)
           if (_isUploading)
             Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_uploadStatusText != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Text(
-                        _uploadStatusText!,
-                        style: MekaarTypography.caption.copyWith(
-                          color: MekaarColors.textSecondaryOf(context),
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Center(
+                child: Container(
+                  key: const Key('composer_upload_status_chip'),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.72),
+                    borderRadius: BorderRadius.circular(MekaarRadius.pill),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          valueColor: AlwaysStoppedAnimation<Color>(
+                            Colors.white,
+                          ),
                         ),
                       ),
-                    ),
-                  LinearProgressIndicator(
-                    backgroundColor: MekaarColors.borderOf(context),
-                    color: primaryAccent,
-                    minHeight: 2,
+                      const SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          _uploadStatusText ?? 'Mengirim media...',
+                          style: MekaarTypography.caption.copyWith(
+                            color: Colors.white,
+                            fontWeight: FontWeight.w600,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
             ),
 

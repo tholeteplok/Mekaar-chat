@@ -15,6 +15,7 @@ import '../mekaar_snackbar.dart';
 import '../video/mekaar_video_player_controller.dart';
 import '../video/mekaar_video_player_screen.dart';
 import 'bubble_media_helper.dart';
+import 'media_sending_overlay.dart';
 
 /// Kartu tampilan gelembung berkas/dokumen terenkripsi pada pesan chat.
 class FileBubbleCard extends StatefulWidget {
@@ -269,25 +270,18 @@ class _FileBubbleCardState extends State<FileBubbleCard> {
             ? Colors.white.withValues(alpha: 0.08)
             : Colors.black.withValues(alpha: 0.04));
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        InkWell(
-          onTap: _handleTap,
-          borderRadius: BorderRadius.circular(MekaarRadius.base),
-          child: Container(
-            constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(MekaarRadius.base),
-              border: Border.all(
-                color: widget.textColor.withValues(alpha: 0.15),
-                width: 1,
-              ),
-            ),
-            child: Row(
+    final cardContent = Container(
+      constraints: const BoxConstraints(minWidth: 220, maxWidth: 280),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(MekaarRadius.base),
+        border: Border.all(
+          color: widget.textColor.withValues(alpha: 0.15),
+          width: 1,
+        ),
+      ),
+      child: Row(
               children: [
                 Container(
                   width: 44,
@@ -404,6 +398,38 @@ class _FileBubbleCardState extends State<FileBubbleCard> {
                 ),
               ],
             ),
+    );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Semantics(
+          button: true,
+          excludeSemantics: true,
+          label: widget.message.isSending
+              ? 'Sedang mengirim berkas: ${meta.fileName}'
+              : 'Berkas: ${meta.fileName}',
+          onTap: _handleTap,
+          child: InkWell(
+            onTap: _handleTap,
+            borderRadius: BorderRadius.circular(MekaarRadius.base),
+            child: widget.message.isSending
+                ? Stack(
+                    children: [
+                      cardContent,
+                      Positioned.fill(
+                        child: Center(
+                          child: MediaSendingOverlay(
+                            statusText: 'Mengirim berkas...',
+                            compact: true,
+                            fontFamily: widget.fontFamily,
+                          ),
+                        ),
+                      ),
+                    ],
+                  )
+                : cardContent,
           ),
         ),
         if (meta.caption != null && meta.caption!.isNotEmpty) ...[
