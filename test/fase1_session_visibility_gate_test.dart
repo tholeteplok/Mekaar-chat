@@ -10,11 +10,13 @@ import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/models/saved_place_model.dart';
 import 'package:mekaar_chat/data/models/trip_model.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/guardian_repository.dart';
 import 'package:mekaar_chat/data/repositories/sos_repository.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/chat_requests_screen.dart';
+import 'package:mekaar_chat/features/chat/widgets/add_group_members_sheet.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_forward_sheet.dart';
 import 'package:mekaar_chat/features/guardian/providers/guardian_provider.dart';
 import 'package:mekaar_chat/features/guardian/screens/guardian_tracking_screen.dart';
@@ -34,6 +36,17 @@ class _StubGuardianNotifier extends GuardiansNotifier {
 
   @override
   Future<void> refreshGuardians() async {}
+}
+
+class _StubContactsNotifier extends ContactsNotifier {
+  final List<ContactItem> _initial;
+  _StubContactsNotifier(this._initial, Ref ref)
+      : super(ContactRepository(SupabaseService()), ref) {
+    state = AsyncValue.data(_initial);
+  }
+
+  @override
+  Future<void> refreshContacts({bool forceLoading = false}) async {}
 }
 
 class _StubSosRepository extends SOSRepository {
@@ -541,6 +554,64 @@ void main() {
 
       expect(find.textContaining('Guardian Terlihat'), findsWidgets);
       expect(find.textContaining('Guardian Rahasia'), findsNothing);
+    });
+  });
+
+  group('Tugas 6 — Tambah Anggota Grup', () {
+    testWidgets('tambah_anggota_tidak_memuat_kontak_vault_di_guest', (
+      tester,
+    ) async {
+      final contacts = [
+        ContactItem(
+          id: 'c-visible',
+          contactUserId: 'user-normal',
+          username: 'andi_terlihat',
+          displayName: 'Andi Terlihat',
+          isVaulted: false,
+          createdAt: now,
+        ),
+        // isVaulted = true tanpa berada di hiddenContactUserIds lokal
+        ContactItem(
+          id: 'c-vault',
+          contactUserId: 'user-vault-only-flag',
+          username: 'rahasia_vault',
+          displayName: 'Kontak Vault Flag',
+          isVaulted: true,
+          createdAt: now,
+        ),
+      ];
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            sessionVisibilityGateProvider.overrideWithValue(
+              const SessionVisibilityGate(
+                isGuest: true,
+                isDuress: false,
+                vaultedUserIds: {},
+                vaultedRoomIds: {},
+              ),
+            ),
+            userContactsProvider.overrideWith(
+              (ref) => _StubContactsNotifier(contacts, ref),
+            ),
+          ],
+          child: MaterialApp(
+            theme: MekaarTheme.lightTheme(),
+            home: const Scaffold(
+              body: AddGroupMembersSheet(
+                roomId: 'group-1',
+                existingMemberUserIds: {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 200));
+
+      expect(find.text('Andi Terlihat'), findsOneWidget);
+      expect(find.text('Kontak Vault Flag'), findsNothing);
     });
   });
 }
