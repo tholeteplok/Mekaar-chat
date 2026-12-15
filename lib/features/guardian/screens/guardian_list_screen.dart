@@ -228,10 +228,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
                   const SizedBox(height: 24),
                   ElevatedButton.icon(
                     onPressed: () async {
-                      if (GuestSessionGuard.isRestrictedSession(ref)) {
-                        await GuestSessionGuard.triggerSafeSilentClose(ref);
-                        return;
-                      }
                       await ref
                           .read(sosFeatureEnabledProvider.notifier)
                           .setEnabled(true);
@@ -625,10 +621,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
                       ),
                       tooltip: 'Terima undangan Guardian',
                       onPressed: () async {
-                        if (GuestSessionGuard.isRestrictedSession(ref)) {
-                          await GuestSessionGuard.triggerSafeSilentClose(ref);
-                          return;
-                        }
                         try {
                           await ref
                               .read(whoAddedMeProvider.notifier)
@@ -679,11 +671,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
         TextButton(
           onPressed: () async {
             final navigator = Navigator.of(context);
-            if (GuestSessionGuard.isRestrictedSession(ref)) {
-              navigator.pop();
-              await GuestSessionGuard.triggerSafeSilentClose(ref);
-              return;
-            }
             try {
               await ref.read(whoAddedMeProvider.notifier).reject(guardian.id);
             } catch (e) {

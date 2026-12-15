@@ -388,10 +388,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       ),
     );
     if (confirmed == true) {
-      if (GuestSessionGuard.isRestrictedSession(ref)) {
-        await GuestSessionGuard.triggerSafeSilentClose(ref);
-        return;
-      }
       if (_isBlocked) {
         await ref.read(blockProvider.notifier).unblockUser(widget.otherUserId);
       } else {

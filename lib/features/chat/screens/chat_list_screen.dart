@@ -11,7 +11,6 @@ import '../../../core/constants/icons.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/utils/permissions.dart';
@@ -621,10 +620,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           ),
           onPressed: () async {
             Navigator.pop(context);
-            if (GuestSessionGuard.isRestrictedSession(ref)) {
-              await GuestSessionGuard.triggerSafeSilentClose(ref);
-              return;
-            }
             try {
               await ref.read(chatRepositoryProvider).leaveGroup(roomId);
               ref.invalidate(chatRoomsProvider);
