@@ -26,8 +26,6 @@ import 'package:mekaar_chat/features/settings/screens/settings_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/theme_settings_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/chat_theme_settings_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/security_logs_screen.dart';
-import 'package:mekaar_chat/features/settings/screens/duress_pin_screen.dart';
-import 'package:mekaar_chat/features/settings/screens/decoy_pin_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/pin_management_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/profile_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/sound_picker_screen.dart';
@@ -121,8 +119,6 @@ class AppRoutes {
   static const String settings = '/settings';
   static const String themeSettings = '/settings/theme';
   static const String chatThemeSettings = '/settings/theme/chat';
-  static const String duressPin = '/settings/duress';
-  static const String decoyPin = '/settings/decoy-pin';
   static const String soundPicker = '/settings/sound';
   static const String logs = '/logs';
   static const String profile = '/profile';
@@ -292,12 +288,6 @@ class AppRoutes {
         return MekaarPageRoute(builder: (_) => const EmojiStoreScreen());
       case AppRoutes.chatThemeSettings:
         return MekaarPageRoute(builder: (_) => const ChatThemeSettingsScreen());
-
-      case AppRoutes.duressPin:
-        return MekaarPageRoute(builder: (_) => const DuressPinScreen());
-
-      case AppRoutes.decoyPin:
-        return MekaarPageRoute(builder: (_) => const DecoyPinScreen());
 
       case AppRoutes.pinManagement:
         return MekaarPageRoute(builder: (_) => const PinManagementScreen());
