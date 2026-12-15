@@ -68,6 +68,9 @@ class ErrorResolver {
     if (errStr.contains('active_sos_blocked')) {
       return 'Akhiri sesi SOS darurat aktif terlebih dahulu sebelum menghapus akun.';
     }
+    if (errStr.contains('sudah mengirim permintaan chat sebelumnya')) {
+      return 'Anda sudah mengirim permintaan chat sebelumnya. Tunggu persetujuan.';
+    }
 
     // 1. Timeout / Realtime subscribe timeout
     if (errStr.contains('timedout') ||

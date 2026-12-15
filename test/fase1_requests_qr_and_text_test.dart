@@ -18,6 +18,20 @@ import 'package:mekaar_chat/features/chat/screens/contact_qr_scan_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/new_chat_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/send_chat_invite_dialog.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show User;
+
+class _MemoryKvAdapter implements PendingRequestKeyValueAdapter {
+  final Map<String, String> _data = {};
+
+  @override
+  Future<void> delete(String key) async => _data.remove(key);
+
+  @override
+  Future<String?> read(String key) async => _data[key];
+
+  @override
+  Future<void> write(String key, String value) async => _data[key] = value;
+}
 
 class _StubAuthNotifier extends AuthNotifier {
   _StubAuthNotifier(AuthState initial)
@@ -103,7 +117,10 @@ void main() {
     test(
       'pending semu persisten, tolak duplikasi dengan pesan sama, dapat dibatalkan, & menjadi masuk sungguhan saat promosi',
       () async {
-        final store = PseudoPendingRequestStore();
+        final store = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
         final created = await store.createPseudoPending(
           senderId: 'me',
           receiverId: 'u-vault',
@@ -144,6 +161,7 @@ void main() {
         );
         var promotedCount = 0;
         final promoted = await store.promoteToReal(
+          senderId: 'me',
           receiverId: 'u-vault',
           now: now.add(const Duration(days: 2)),
           onPromote: (pseudo) async {
@@ -174,9 +192,29 @@ void main() {
     testWidgets(
       'SendChatInviteDialog di guest membuat pending semu dengan teks sukses & duplikasi identik',
       (tester) async {
+        final store = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              authProvider.overrideWith(
+                (_) => _StubAuthNotifier(
+                  AuthState(
+                    unlockMode: AuthUnlockMode.decoy,
+                    isPinSet: true,
+                    user: User(
+                      id: 'me',
+                      appMetadata: const {},
+                      userMetadata: const {},
+                      aud: 'authenticated',
+                      createdAt: now.toIso8601String(),
+                    ),
+                  ),
+                ),
+              ),
+              pseudoPendingRequestStoreProvider.overrideWithValue(store),
               sessionVisibilityGateProvider.overrideWithValue(
                 const SessionVisibilityGate(
                   isGuest: true,
@@ -220,9 +258,7 @@ void main() {
           findsOneWidget,
         );
         expect(
-          await PseudoPendingRequestStore.instance.hasActivePendingFor(
-            'u-vault',
-          ),
+          await store.hasActivePendingFor('u-vault', senderId: 'me'),
           isTrue,
         );
       },
@@ -249,7 +285,10 @@ void main() {
         expect(realReq.isExpiredAt(now: beforeExpiry), isFalse);
         expect(realReq.isExpiredAt(now: atExpiry), isTrue);
 
-        final store = PseudoPendingRequestStore();
+        final store = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
         await store.createPseudoPending(
           senderId: 'me',
           receiverId: 'u-vault',
@@ -274,7 +313,10 @@ void main() {
     testWidgets(
       'qr_vault_pending_semu_bukan_dialog_atau_accepted',
       (tester) async {
-        final store = PseudoPendingRequestStore();
+        final store = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
         bool? firstHandled;
         Object? secondError;
 

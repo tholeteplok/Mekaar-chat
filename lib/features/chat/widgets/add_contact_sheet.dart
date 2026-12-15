@@ -120,6 +120,7 @@ class _AddContactSheetContentState
           context,
           receiverId: targetUserId,
           receiverUsername: profile['username'] as String? ?? 'User',
+          receiverAvatarUrl: profile['avatar_url'] as String?,
         );
         if (mounted) {
           Navigator.pop(context);
@@ -152,6 +153,7 @@ class _AddContactSheetContentState
           context,
           receiverId: profile['id'] as String,
           receiverUsername: profile['username'] as String? ?? 'User',
+          receiverAvatarUrl: profile['avatar_url'] as String?,
         );
         if (mounted) {
           Navigator.pop(context);

@@ -7,6 +7,7 @@ import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/chat_request_coordination_service.dart';
 import '../../../core/services/pseudo_pending_request_store.dart';
 import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/utils/error_resolver.dart';
@@ -41,14 +42,32 @@ class ContactQrScanScreen extends ConsumerStatefulWidget {
     final senderId = ref.read(authProvider).user?.id ?? 'me';
     final effectiveStore = store ?? PseudoPendingRequestStore.instance;
     try {
-      await effectiveStore.createPseudoPending(
-        senderId: senderId,
-        receiverId: targetUserId,
-        invitationNote: 'Terhubung melalui QR Code',
-        viaQrCode: true,
-        receiverUsername: targetUsername,
-        receiverAvatarUrl: targetAvatarUrl,
-      );
+      if (store == null) {
+        await ref
+            .read(chatRequestCoordinationServiceProvider)
+            .sendOrCreatePendingRequest(
+              receiverId: targetUserId,
+              invitationNote: 'Terhubung melalui QR Code',
+              viaQrCode: true,
+              receiverUsername: targetUsername,
+              receiverAvatarUrl: targetAvatarUrl,
+            );
+      } else {
+        final hasRealPending = await ref
+            .read(chatRequestRepositoryProvider)
+            .hasActiveOutgoingPending(targetUserId);
+        if (hasRealPending) {
+          throw const DuplicateChatRequestException();
+        }
+        await effectiveStore.createPseudoPending(
+          senderId: senderId,
+          receiverId: targetUserId,
+          invitationNote: 'Terhubung melalui QR Code',
+          viaQrCode: true,
+          receiverUsername: targetUsername,
+          receiverAvatarUrl: targetAvatarUrl,
+        );
+      }
       if (context.mounted) {
         MekaarSnackbar.success(
           context,

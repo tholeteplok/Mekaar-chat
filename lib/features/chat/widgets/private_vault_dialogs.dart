@@ -5,6 +5,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/chat_request_coordination_service.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -92,6 +93,12 @@ class PrivateVaultDialogs {
         ref.read(unlockedVaultSlotsProvider.notifier).state = {};
         ref.read(privateVaultUnlockedProvider.notifier).state = false;
       }
+
+      // Promosikan pending semu milik kontak yang baru ditampilkan kembali
+      // menjadi permintaan chat sungguhan berstatus pending (pemicu (a)).
+      await ref
+          .read(chatRequestCoordinationServiceProvider)
+          .promoteEligiblePseudoRequests(onlyReceiverId: contactUserId);
     }
 
     HapticService.trigger(MekaarHapticIntent.selection);

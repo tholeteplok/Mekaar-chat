@@ -3,28 +3,28 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
-import '../../../core/services/pseudo_pending_request_store.dart';
-import '../../../core/services/session_visibility_gate.dart';
+import '../../../core/services/chat_request_coordination_service.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/utils/error_resolver.dart';
-import '../../../data/repositories/chat_request_repository.dart';
-import '../../auth/providers/auth_provider.dart';
 
 class SendChatInviteDialog extends ConsumerStatefulWidget {
   final String receiverId;
   final String receiverUsername;
+  final String? receiverAvatarUrl;
 
   const SendChatInviteDialog({
     super.key,
     required this.receiverId,
     required this.receiverUsername,
+    this.receiverAvatarUrl,
   });
 
   static Future<bool?> show(
     BuildContext context, {
     required String receiverId,
     required String receiverUsername,
+    String? receiverAvatarUrl,
   }) {
     return showDialog<bool>(
       context: context,
@@ -32,6 +32,7 @@ class SendChatInviteDialog extends ConsumerStatefulWidget {
       builder: (_) => SendChatInviteDialog(
         receiverId: receiverId,
         receiverUsername: receiverUsername,
+        receiverAvatarUrl: receiverAvatarUrl,
       ),
     );
   }
@@ -114,21 +115,14 @@ class _SendChatInviteDialogState extends ConsumerState<SendChatInviteDialog> {
     });
 
     try {
-      final gate = ref.read(sessionVisibilityGateProvider);
-      if (gate.isUserHiddenInSession(widget.receiverId)) {
-        final senderId = ref.read(authProvider).user?.id ?? 'me';
-        await PseudoPendingRequestStore.instance.createPseudoPending(
-          senderId: senderId,
-          receiverId: widget.receiverId,
-          invitationNote: note,
-          receiverUsername: widget.receiverUsername,
-        );
-      } else {
-        await ref.read(chatRequestRepositoryProvider).sendChatRequest(
-              receiverId: widget.receiverId,
-              invitationNote: note,
-            );
-      }
+      await ref
+          .read(chatRequestCoordinationServiceProvider)
+          .sendOrCreatePendingRequest(
+            receiverId: widget.receiverId,
+            invitationNote: note,
+            receiverUsername: widget.receiverUsername,
+            receiverAvatarUrl: widget.receiverAvatarUrl,
+          );
 
       if (!mounted) return;
       Navigator.pop(context, true);

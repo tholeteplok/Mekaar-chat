@@ -24,6 +24,15 @@ class SessionVisibilityGate {
     required this.vaultedRoomIds,
   });
 
+  /// Mengembalikan true bila [userId] masih berstatus kontak vault/tersembunyi
+  /// terlepas dari sesi aktif (dipakai gerbang promosi di sesi Master).
+  bool isUserVaulted(String? userId) {
+    if (userId == null) return false;
+    final trimmed = userId.trim();
+    if (trimmed.isEmpty) return false;
+    return vaultedUserIds.contains(trimmed);
+  }
+
   /// Mengembalikan true bila [userId] tidak boleh tampil pada sesi aktif.
   bool isUserHiddenInSession(String? userId) {
     if (isDuress) return true;
