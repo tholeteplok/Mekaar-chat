@@ -623,6 +623,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<bool> verifyAccountPassword(String password) =>
       _authRepository.verifyPassword(password);
 
+  void syncPinLockoutState({
+    required int attempts,
+    required DateTime? lockedUntil,
+  }) {
+    state = state.copyWith(
+      pinAttempts: attempts,
+      pinLockedUntil: lockedUntil,
+    );
+  }
+
   // Setup dynamic PIN
   Future<void> setupPIN(String pin) async {
     state = state.copyWith(isLoading: true, error: null);

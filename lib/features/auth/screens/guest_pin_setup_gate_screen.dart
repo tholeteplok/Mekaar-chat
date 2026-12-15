@@ -12,10 +12,11 @@ import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../providers/auth_provider.dart';
+import '../providers/auto_lock_provider.dart';
 
-/// Layar memblokir penuh (Keputusan #2 = A) bagi pengguna hanya-master untuk
-/// menetapkan PIN kedua satu kali di sesi master.
-/// Teks netral tanpa tombol tutup atau lewati.
+/// Layar penetapan PIN kedua satu kali di sesi utama bagi pengguna lama
+/// yang baru memiliki satu PIN.
+/// Menyediakan jalan keluar untuk mengunci aplikasi kembali ke layar PIN.
 class GuestPinSetupGateScreen extends ConsumerStatefulWidget {
   const GuestPinSetupGateScreen({super.key});
 
@@ -35,10 +36,16 @@ class _GuestPinSetupGateScreenState
   bool _hasError = false;
   bool _obscurePin = true;
   String _statusMessage =
-      'Buat PIN kedua (6 digit) untuk digunakan saat membuka aplikasi di depan orang lain.';
+      'Buat PIN kedua (6 digit) untuk digunakan saat membuka aplikasi di depan orang lain. Jika lupa, PIN kedua tidak dapat dipulihkan dari sesi lain.';
+
+  void _lockAndExit() {
+    if (_isSubmitting) return;
+    HapticService.trigger(MekaarHapticIntent.selection);
+    ref.read(autoLockControllerProvider).lockApplication(ref);
+  }
 
   void _handleKeyPress(String key) {
-    if (_isSubmitting) return;
+    if (_isSubmitting || ref.read(authProvider).isPinLocked) return;
     if (_pin.length >= _pinLength && key != '⌫') return;
 
     if (key == '⌫') {
@@ -64,25 +71,27 @@ class _GuestPinSetupGateScreenState
   }
 
   Future<void> _processPin() async {
+    final authRepo = ref.read(authRepositoryProvider);
+    final verifier = LocalPinVerifierService(authRepo);
+
     if (!_isConfirming) {
-      if (PinPolicyValidator.isWeakPin(_pin)) {
-        HapticService.trigger(MekaarHapticIntent.destructive);
-        setState(() {
-          _pin = '';
-          _hasError = true;
-          _statusMessage = PinPolicyValidator.genericRejectedMessage;
-        });
-        return;
-      }
-      final authRepo = ref.read(authRepositoryProvider);
-      final collidesMaster = await authRepo.validatePIN(_pin);
+      final check = await verifier.validateNewPinForActiveSession(
+        newPin: _pin,
+        isGuestSession: true,
+      );
       if (!mounted) return;
-      if (collidesMaster) {
+
+      if (!check.accepted) {
+        ref.read(authProvider.notifier).syncPinLockoutState(
+              attempts: check.attempts,
+              lockedUntil: check.lockedUntil,
+            );
         HapticService.trigger(MekaarHapticIntent.destructive);
         setState(() {
           _pin = '';
           _hasError = true;
-          _statusMessage = PinPolicyValidator.genericRejectedMessage;
+          _statusMessage =
+              check.errorMessage ?? PinPolicyValidator.genericRejectedMessage;
         });
         return;
       }
@@ -117,8 +126,13 @@ class _GuestPinSetupGateScreenState
 
     try {
       await ref.read(authProvider.notifier).setupDecoyPIN(_pin);
-      await ref.read(authRepositoryProvider).clearPinSetupInProgress();
+      await authRepo.clearPinSetupInProgress();
+      await authRepo.clearPinLockout();
       if (!mounted) return;
+      ref.read(authProvider.notifier).syncPinLockoutState(
+            attempts: 0,
+            lockedUntil: null,
+          );
       HapticService.trigger(MekaarHapticIntent.success);
       MekaarSnackbar.success(context, 'PIN kedua berhasil ditetapkan.');
       final authState = ref.read(authProvider);
@@ -147,9 +161,16 @@ class _GuestPinSetupGateScreenState
     final textPrimary = MekaarColors.textPrimaryOf(context);
     final textSecondary = MekaarColors.textSecondaryOf(context);
     final animationsDisabled = MediaQuery.of(context).disableAnimations;
+    final authState = ref.watch(authProvider);
+    final isLocked = authState.isPinLocked;
 
     return PopScope(
       canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _lockAndExit();
+        }
+      },
       child: MekaarScaffold(
         flat: true,
         body: SafeArea(
@@ -160,7 +181,23 @@ class _GuestPinSetupGateScreenState
               children: [
                 Column(
                   children: [
-                    const SizedBox(height: 16),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        key: const ValueKey('guest_pin_gate_lock_exit_button'),
+                        onPressed: _isSubmitting ? null : _lockAndExit,
+                        icon: Icon(
+                          SolarIconsOutline.lockKeyhole,
+                          size: 18,
+                          color: textSecondary,
+                        ),
+                        label: Text(
+                          'Kunci Aplikasi',
+                          style: TextStyle(color: textSecondary),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
                     Container(
                       width: 68,
                       height: 68,
@@ -193,13 +230,17 @@ class _GuestPinSetupGateScreenState
                           ? Duration.zero
                           : MekaarMotion.fast,
                       child: Text(
-                        _statusMessage,
-                        key: ValueKey(_statusMessage),
+                        isLocked
+                            ? 'Terlalu banyak percobaan salah. Terkunci ${authState.remainingLockMinutes} menit.'
+                            : _statusMessage,
+                        key: ValueKey(isLocked ? 'locked' : _statusMessage),
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontWeight: FontWeight.w500,
                           fontSize: 13,
-                          color: _hasError ? MekaarColors.sosCoral : textSecondary,
+                          color: (isLocked || _hasError)
+                              ? MekaarColors.sosCoral
+                              : textSecondary,
                         ),
                       ),
                     ),
@@ -215,7 +256,7 @@ class _GuestPinSetupGateScreenState
                         size: 22,
                         color: textSecondary,
                       ),
-                      onPressed: _isSubmitting
+                      onPressed: _isSubmitting || isLocked
                           ? null
                           : () => setState(() => _obscurePin = !_obscurePin),
                     ),
@@ -224,7 +265,7 @@ class _GuestPinSetupGateScreenState
                       pinLength: _pinLength,
                       enteredLength: _pin.length,
                       isValidating: _isSubmitting,
-                      hasError: _hasError,
+                      hasError: _hasError || isLocked,
                       obscurePin: _obscurePin,
                       pinText: _pin,
                       dotSize: 20.0,
@@ -234,11 +275,14 @@ class _GuestPinSetupGateScreenState
                     ),
                   ],
                 ),
-                MekaarPinKeypad(
-                  onKeyTap: _handleKeyPress,
-                  disabled: _isSubmitting,
-                  buttonHeight: 68,
-                ),
+                if (!isLocked)
+                  MekaarPinKeypad(
+                    onKeyTap: _handleKeyPress,
+                    disabled: _isSubmitting,
+                    buttonHeight: 68,
+                  )
+                else
+                  const SizedBox(height: 220),
                 const SizedBox(height: 12),
               ],
             ),
