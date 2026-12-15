@@ -19,6 +19,7 @@ import 'package:mekaar_chat/features/chat/screens/chat_requests_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/add_group_members_sheet.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_forward_sheet.dart';
 import 'package:mekaar_chat/features/guardian/providers/guardian_provider.dart';
+import 'package:mekaar_chat/features/guardian/screens/add_guardian_screen.dart';
 import 'package:mekaar_chat/features/guardian/screens/guardian_tracking_screen.dart';
 import 'package:mekaar_chat/features/guardian/widgets/active_trip_card.dart';
 import 'package:mekaar_chat/features/guardian/widgets/guardian_sos_alert_banner.dart';
@@ -612,6 +613,45 @@ void main() {
 
       expect(find.text('Andi Terlihat'), findsOneWidget);
       expect(find.text('Kontak Vault Flag'), findsNothing);
+    });
+  });
+
+  group('Tugas 11 — Mutasi Guardian/Trip dari Guest', () {
+    test('mutasi guardian dan penerima trip menolak kontak vault di guest & menerima di master', () {
+      const guestGate = SessionVisibilityGate(
+        isGuest: true,
+        isDuress: false,
+        vaultedUserIds: {'u-vault'},
+        vaultedRoomIds: {'r-vault'},
+      );
+      const masterGate = SessionVisibilityGate(
+        isGuest: false,
+        isDuress: false,
+        vaultedUserIds: {'u-vault'},
+        vaultedRoomIds: {'r-vault'},
+      );
+
+      expect(
+        AddGuardianScreen.isGuardianTargetAllowed(guestGate, 'u-vault'),
+        isFalse,
+      );
+      expect(
+        AddGuardianScreen.isGuardianTargetAllowed(guestGate, 'u-visible'),
+        isTrue,
+      );
+      expect(
+        AddGuardianScreen.isGuardianTargetAllowed(masterGate, 'u-vault'),
+        isTrue,
+      );
+
+      expect(
+        guestGate.filterRecipientIds(['u-visible', 'u-vault']),
+        ['u-visible'],
+      );
+      expect(
+        masterGate.filterRecipientIds(['u-visible', 'u-vault']),
+        ['u-visible', 'u-vault'],
+      );
     });
   });
 }

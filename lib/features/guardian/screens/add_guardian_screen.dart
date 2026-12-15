@@ -4,6 +4,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/utils/validators.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -16,6 +17,13 @@ import '../../auth/providers/auth_provider.dart';
 
 class AddGuardianScreen extends ConsumerStatefulWidget {
   const AddGuardianScreen({super.key});
+
+  /// Mengembalikan true bila [targetUserId] boleh dijadikan guardian pada sesi aktif.
+  @visibleForTesting
+  static bool isGuardianTargetAllowed(
+    SessionVisibilityGate gate,
+    String targetUserId,
+  ) => !gate.isUserHiddenInSession(targetUserId);
 
   @override
   ConsumerState<AddGuardianScreen> createState() => _AddGuardianScreenState();
@@ -82,6 +90,14 @@ class _AddGuardianScreenState extends ConsumerState<AddGuardianScreen> {
           .searchProfile(query);
       if (targetProfile != null) {
         final targetId = targetProfile['id'] as String;
+        final gate = ref.read(sessionVisibilityGateProvider);
+        if (!AddGuardianScreen.isGuardianTargetAllowed(gate, targetId)) {
+          setState(() => _isLoading = false);
+          if (mounted) {
+            MekaarSnackbar.error(context, 'Pengguna tidak ditemukan.');
+          }
+          return;
+        }
         final myId = ref.read(supabaseServiceProvider).currentUserId;
         if (targetId != myId) {
           final blocked = await ref
