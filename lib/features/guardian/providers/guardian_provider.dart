@@ -1,8 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../data/models/guardian_model.dart';
 import '../../../data/repositories/guardian_repository.dart';
 import '../../auth/providers/auth_provider.dart';
-import '../../chat/providers/private_vault_provider.dart';
 
 enum GuardianLoadStatus { loading, data, error }
 
@@ -174,18 +174,9 @@ String guardianPeerUserId(Guardian guardian, String? currentUserId) {
 }
 
 List<Guardian> _filterGuardiansForActiveMode(Ref ref, List<Guardian> guardians) {
-  final authState = ref.watch(authProvider);
-  if (authState.isDuressActive) return const <Guardian>[];
-  if (!authState.isGuestActive) return guardians;
-
-  final cloakedIds = ref.watch(cloakedContactUserIdsProvider);
-  final currentUserId = authState.user?.id;
-  return guardians.where((guardian) {
-    final peerId = guardianPeerUserId(guardian, currentUserId);
-    return !cloakedIds.contains(peerId) &&
-        !cloakedIds.contains(guardian.guardianId) &&
-        !cloakedIds.contains(guardian.ownerId);
-  }).toList(growable: false);
+  final gate = ref.watch(sessionVisibilityGateProvider);
+  final currentUserId = ref.watch(authProvider.select((s) => s.user?.id));
+  return gate.filterGuardians(guardians, currentUserId: currentUserId);
 }
 
 /// Daftar Guardian saya yang tersaring sesuai jalur sesi aktif:
