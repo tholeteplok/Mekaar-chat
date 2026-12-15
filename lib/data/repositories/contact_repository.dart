@@ -18,6 +18,16 @@ final contactRepositoryProvider = Provider<ContactRepository>((ref) {
   );
 });
 
+class ContactHarvestFetchResult {
+  final List<ContactItem> items;
+  final bool verifiedFromViewWithVaultColumn;
+
+  const ContactHarvestFetchResult({
+    required this.items,
+    required this.verifiedFromViewWithVaultColumn,
+  });
+}
+
 class ContactRepository {
   final SupabaseService _supabaseService;
   final PrivateContactRepository _privateContactRepo;
@@ -30,25 +40,49 @@ class ContactRepository {
   String? get currentUserId => _supabaseService.currentUserId;
   PrivateContactRepository get privateContactRepo => _privateContactRepo;
 
-  /// Mengambil daftar kontak milik pengguna saat ini.
+  /// Mengambil daftar kontak langsung dari `user_contacts_view` tanpa menelan error.
+  /// Hanya menandai `verifiedFromViewWithVaultColumn = true` apabila query view
+  /// sukses dan (kosong atau baris memuat kolom `is_vaulted`).
+  Future<ContactHarvestFetchResult> fetchContactsStrictForHarvest() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) {
+      throw StateError('Pengguna belum masuk.');
+    }
+
+    final response = await _supabaseService.client
+        .from('user_contacts_view')
+        .select()
+        .eq('user_id', userId)
+        .order('created_at', ascending: false);
+
+    final List<dynamic> data = response as List<dynamic>;
+    final hasVaultColumn = data.isEmpty ||
+        data.any(
+          (row) => row is Map && row.containsKey('is_vaulted'),
+        );
+    final items = data
+        .map(
+          (item) => ContactItem.fromJson(
+            item as Map<String, dynamic>,
+            isGuardian: item['is_guardian'] as bool? ?? false,
+          ),
+        )
+        .toList();
+
+    return ContactHarvestFetchResult(
+      items: items,
+      verifiedFromViewWithVaultColumn: hasVaultColumn,
+    );
+  }
+
+  /// Mengambil daftar kontak milik pengguna saat ini (dengan fallback toleran-error untuk UI).
   Future<List<ContactItem>> getContacts() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return [];
 
     try {
-      final response = await _supabaseService.client
-          .from('user_contacts_view')
-          .select()
-          .eq('user_id', userId)
-          .order('created_at', ascending: false);
-
-      final List<dynamic> data = response as List<dynamic>;
-      return data
-          .map((item) => ContactItem.fromJson(
-                item as Map<String, dynamic>,
-                isGuardian: item['is_guardian'] as bool? ?? false,
-              ))
-          .toList();
+      final strict = await fetchContactsStrictForHarvest();
+      return strict.items;
     } catch (_) {
       // Fallback: Jika view belum termigrasi di database, query langsung dari user_contacts & public_profiles
       try {
@@ -185,31 +219,42 @@ class ContactsNotifier extends StateNotifier<AsyncValue<List<ContactItem>>> {
       state = const AsyncValue.loading();
     }
     try {
-      final serverItems = await _repo.getContacts();
       final privateRepo = _repo.privateContactRepo;
       final userId = _repo.currentUserId ?? '';
       final hiddenNotifier = _ref.read(hiddenContactUserIdsProvider.notifier);
 
-      // (a) Panen satu kali bendera `is_vaulted` server ke penyimpanan aman lokal
-      //     (union-merge, tidak pernah menghapus entri lokal yang sudah ada).
+      List<ContactItem> serverItems;
+      // (a) Panen satu kali HANYA dari query view yang terbukti sukses dan memuat kolom `is_vaulted`.
+      //     Kegagalan jaringan/view atau fallback tidak pernah menulis penanda selesai.
       if (userId.isNotEmpty && !(await privateRepo.isVaultedHarvested(userId))) {
-        final newlyHarvested = await privateRepo.harvestCloudVaultFlags(
-          userId: userId,
-          cloudEntries: serverItems
-              .map(
-                (c) => (
-                  contactUserId: c.contactUserId,
-                  isVaulted: c.isVaulted,
-                  vaultSlot: c.vaultSlot,
-                ),
-              )
-              .toList(growable: false),
-        );
-        for (final cid in newlyHarvested) {
-          if (!hiddenNotifier.isHidden(cid)) {
-            await hiddenNotifier.hideContact(cid);
+        try {
+          final harvestFetch = await _repo.fetchContactsStrictForHarvest();
+          serverItems = harvestFetch.items;
+          if (harvestFetch.verifiedFromViewWithVaultColumn) {
+            final newlyHarvested = await privateRepo.harvestCloudVaultFlags(
+              userId: userId,
+              cloudEntries: serverItems
+                  .map(
+                    (c) => (
+                      contactUserId: c.contactUserId,
+                      isVaulted: c.isVaulted,
+                      vaultSlot: c.vaultSlot,
+                    ),
+                  )
+                  .toList(growable: false),
+            );
+            for (final cid in newlyHarvested) {
+              if (!hiddenNotifier.isHidden(cid)) {
+                await hiddenNotifier.hideContact(cid);
+              }
+            }
           }
+        } catch (_) {
+          // Jaringan/view gagal -> fallback ke getContacts() untuk UI tanpa menandai panen selesai.
+          serverItems = await _repo.getContacts();
         }
+      } else {
+        serverItems = await _repo.getContacts();
       }
 
       // Hydrate status vault & slot murni dari penyimpanan lokal (tanpa anti-orphan wipe).
