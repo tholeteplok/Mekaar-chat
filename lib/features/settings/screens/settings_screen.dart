@@ -205,7 +205,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   // SEKSI 2: Keamanan — bagaimana akses saya dilindungi
   // ─────────────────────────────────────────────────
   Widget _buildSecuritySection(BuildContext context, WidgetRef ref) {
-    final isDecoy = ref.watch(authProvider).isDecoyActive;
     final deviceCount = ref.watch(connectedDevicesProvider).devices.length;
 
     return Column(
@@ -214,10 +213,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         const SettingsSectionHeader(title: MekaarCopy.settingsSecuritySection),
         SettingsNavTile(
           icon: SolarIconsOutline.lockKeyhole,
-          title: isDecoy
-              ? MekaarCopy.pinManagementDecoyTitle
-              : MekaarCopy.pinManagementTitle,
-          subtitle: isDecoy ? null : MekaarCopy.pinManagementSubtitle,
+          title: MekaarCopy.pinManagementTitle,
+          subtitle: MekaarCopy.pinManagementSubtitle,
           onTap: () =>
               Navigator.pushNamed(context, AppRoutes.pinManagement),
         ),
@@ -690,10 +687,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         },
       ),
       (
-        title: isDecoy
-            ? MekaarCopy.pinManagementDecoyTitle
-            : MekaarCopy.pinManagementTitle,
-        subtitle: isDecoy ? null : MekaarCopy.pinManagementSubtitle,
+        title: MekaarCopy.pinManagementTitle,
+        subtitle: MekaarCopy.pinManagementSubtitle,
         keywords: 'pin keamanan brankas sandi',
         hiddenInDecoy: false,
         icon: SolarIconsOutline.lockKeyhole,
@@ -1012,18 +1007,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
         if (confirmed != true || !context.mounted) return;
 
-        final isDecoy = ref.read(authProvider).isDecoyActive;
         final verified = await MekaarPinVerificationSheet.verify(
           context,
-          title: isDecoy
-              ? MekaarCopy.autoLockDisableDecoyVerifyTitle
-              : MekaarCopy.autoLockDisablePrimaryVerifyTitle,
-          subtitle: isDecoy
-              ? MekaarCopy.autoLockDisableDecoyVerifySubtitle
-              : MekaarCopy.autoLockDisablePrimaryVerifySubtitle,
+          title: MekaarCopy.autoLockDisableDecoyVerifyTitle,
+          subtitle: MekaarCopy.autoLockDisableDecoyVerifySubtitle,
           allowDuress: false,
           allowDecoy: false,
-          bindToActiveSession: isDecoy,
+          bindToActiveSession: true,
         );
         if (!verified || !context.mounted) return;
       }
