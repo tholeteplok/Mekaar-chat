@@ -13,7 +13,6 @@ typedef SendRealChatRequestFn = Future<ChatRequest> Function({
   required String receiverId,
   required String invitationNote,
   bool viaQrCode,
-  bool forcePending,
 });
 
 /// Layanan koordinasi bersama antara permintaan chat sungguhan dan pending semu:
@@ -118,7 +117,6 @@ class ChatRequestCoordinationService {
       receiverId: receiverId,
       invitationNote: trimmedNote,
       viaQrCode: viaQrCode,
-      forcePending: false,
     );
   }
 
@@ -157,7 +155,6 @@ class ChatRequestCoordinationService {
                 receiverId: pseudo.receiverId,
                 invitationNote: pseudo.invitationNote,
                 viaQrCode: pseudo.viaQrCode,
-                forcePending: true,
               );
             } catch (e) {
               if (isDuplicateError(e)) {

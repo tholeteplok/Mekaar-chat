@@ -317,12 +317,27 @@ void main() {
           secureStorage: _MemoryKvAdapter(),
           legacyStorage: _MemoryKvAdapter(),
         );
-        bool? firstHandled;
-        Object? secondError;
+        var popCount = 0;
 
         await tester.pumpWidget(
           ProviderScope(
             overrides: [
+              authProvider.overrideWith(
+                (_) => _StubAuthNotifier(
+                  AuthState(
+                    unlockMode: AuthUnlockMode.decoy,
+                    isPinSet: true,
+                    user: User(
+                      id: 'me',
+                      appMetadata: const {},
+                      userMetadata: const {},
+                      aud: 'authenticated',
+                      createdAt: now.toIso8601String(),
+                    ),
+                  ),
+                ),
+              ),
+              pseudoPendingRequestStoreProvider.overrideWithValue(store),
               sessionVisibilityGateProvider.overrideWithValue(
                 const SessionVisibilityGate(
                   isGuest: true,
@@ -335,39 +350,36 @@ void main() {
             child: MaterialApp(
               theme: MekaarTheme.lightTheme(),
               home: Scaffold(
-                body: Consumer(
-                  builder: (context, ref, _) => Column(
-                    children: [
-                      ElevatedButton(
-                        onPressed: () async {
-                          firstHandled =
-                              await ContactQrScanScreen.tryHandleHiddenVaultScan(
-                                context,
-                                ref,
-                                targetUserId: 'u-vault',
-                                targetUsername: 'rahasia_vault',
-                                store: store,
-                              );
-                        },
-                        child: const Text('Scan1'),
-                      ),
-                      ElevatedButton(
-                        onPressed: () async {
-                          try {
-                            await ContactQrScanScreen.tryHandleHiddenVaultScan(
-                              context,
-                              ref,
-                              targetUserId: 'u-vault',
-                              targetUsername: 'rahasia_vault',
-                              store: store,
-                            );
-                          } catch (e) {
-                            secondError = e;
-                          }
-                        },
-                        child: const Text('Scan2'),
-                      ),
-                    ],
+                body: Builder(
+                  builder: (rootCtx) => ElevatedButton(
+                    onPressed: () {
+                      Navigator.of(rootCtx).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => Scaffold(
+                            body: Consumer(
+                              builder: (context, ref, _) => Column(
+                                children: [
+                                  ElevatedButton(
+                                    onPressed: () async {
+                                      await ContactQrScanScreen
+                                          .handleResolvedTargetScan(
+                                        context,
+                                        ref,
+                                        targetUserId: 'u-vault',
+                                        targetUsername: 'rahasia_vault',
+                                      );
+                                      popCount++;
+                                    },
+                                    child: const Text('Scan1'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                    child: const Text('BukaScanner'),
                   ),
                 ),
               ),
@@ -375,30 +387,22 @@ void main() {
           ),
         );
 
-        await tester.tap(find.text('Scan1'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 200));
+        await tester.tap(find.text('BukaScanner'));
+        await tester.pumpAndSettle();
 
-        expect(firstHandled, isTrue);
+        await tester.tap(find.text('Scan1'));
+        await tester.pumpAndSettle();
+
+        expect(popCount, 1);
         expect(find.text('Buka Kontak Tersembunyi'), findsNothing);
         expect(
           find.textContaining('Permintaan chat terkirim ke @rahasia_vault'),
           findsOneWidget,
         );
-        final active = await store.listActive();
+        final active = await store.listActive(senderId: 'me');
         expect(active, hasLength(1));
         expect(active.first.status, 'pending');
         expect(active.first.isAccepted, isFalse);
-
-        // Interleaving: QR dipindai lagi saat pending semu masih aktif -> ditolak dengan pesan sama
-        await tester.tap(find.text('Scan2'));
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 200));
-
-        expect(
-          secondError.toString(),
-          contains(PseudoPendingRequestStore.duplicatePendingError),
-        );
       },
     );
   });

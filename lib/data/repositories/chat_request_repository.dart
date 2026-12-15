@@ -37,7 +37,6 @@ class ChatRequestRepository {
     required String receiverId,
     required String invitationNote,
     bool viaQrCode = false,
-    bool forcePending = false,
   }) async {
     final senderId = _supabaseService.currentUserId;
     if (senderId == null) throw Exception('User belum login');
@@ -62,7 +61,7 @@ class ChatRequestRepository {
             'sender_id': senderId,
             'receiver_id': receiverId,
             'invitation_note': invitationNote.trim(),
-            'status': (viaQrCode && !forcePending) ? 'accepted' : 'pending',
+            'status': 'pending',
             'via_qr_code': viaQrCode,
           })
           .select()

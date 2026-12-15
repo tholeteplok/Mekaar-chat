@@ -14,6 +14,7 @@ import 'package:mekaar_chat/data/repositories/chat_request_repository.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/chat_requests_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/contact_qr_scan_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show User;
 
@@ -82,7 +83,6 @@ class _FakeChatRequestRepository extends ChatRequestRepository {
     required String receiverId,
     required String invitationNote,
     bool viaQrCode = false,
-    bool forcePending = false,
   }) async {
     if (failSend) throw Exception('SocketException: Network unreachable');
     if (await hasActiveOutgoingPending(receiverId)) {
@@ -93,7 +93,7 @@ class _FakeChatRequestRepository extends ChatRequestRepository {
       senderId: 'me',
       receiverId: receiverId,
       invitationNote: invitationNote,
-      status: (viaQrCode && !forcePending) ? 'accepted' : 'pending',
+      status: 'pending',
       viaQrCode: viaQrCode,
       createdAt: DateTime.parse('2026-12-15T12:00:00Z'),
       updatedAt: DateTime.parse('2026-12-15T12:00:00Z'),
@@ -703,6 +703,236 @@ void main() {
         expect(find.text('Gagal Memuat Permintaan'), findsOneWidget);
         expect(find.text('Coba Lagi'), findsOneWidget);
         expect(find.text('@vault_user'), findsNothing);
+      },
+    );
+  });
+
+  group('Tugas 2 — QR Kontak Baru/Terlihat & Matriks QR', () {
+    Future<void> pumpQrScannerAndTrigger(
+      WidgetTester tester, {
+      required bool isGuest,
+      required PseudoPendingRequestStore store,
+      required _FakeChatRequestRepository repo,
+      required String targetUserId,
+      required String targetUsername,
+    }) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(
+              (_) => _StubAuthNotifier(
+                AuthState(
+                  unlockMode:
+                      isGuest ? AuthUnlockMode.decoy : AuthUnlockMode.master,
+                  isPinSet: true,
+                  user: testUser,
+                ),
+              ),
+            ),
+            sessionVisibilityGateProvider.overrideWithValue(
+              SessionVisibilityGate(
+                isGuest: isGuest,
+                isDuress: false,
+                vaultedUserIds: const {'u-vault'},
+                vaultedRoomIds: const {},
+              ),
+            ),
+            pseudoPendingRequestStoreProvider.overrideWithValue(store),
+            chatRequestRepositoryProvider.overrideWithValue(repo),
+          ],
+          child: MaterialApp(
+            theme: MekaarTheme.lightTheme(),
+            home: Scaffold(
+              body: Builder(
+                builder: (rootCtx) => ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(rootCtx).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => Scaffold(
+                          body: Consumer(
+                            builder: (ctx, ref, _) => ElevatedButton(
+                              onPressed: () =>
+                                  ContactQrScanScreen.handleResolvedTargetScan(
+                                    ctx,
+                                    ref,
+                                    targetUserId: targetUserId,
+                                    targetUsername: targetUsername,
+                                  ),
+                              child: const Text('TriggerScan'),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('OpenScanner'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OpenScanner'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('TriggerScan'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+      'qr_kontak_baru_pending_bukan_accepted_tanpa_room',
+      (tester) async {
+        final store = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
+        final repo = _FakeChatRequestRepository();
+
+        await pumpQrScannerAndTrigger(
+          tester,
+          isGuest: false,
+          store: store,
+          repo: repo,
+          targetUserId: 'u-baru',
+          targetUsername: 'kontak_baru',
+        );
+
+        // Pemindai tertutup, snackbar sukses seragam tampil
+        expect(find.text('TriggerScan'), findsNothing);
+        expect(
+          find.text('Permintaan chat terkirim ke @kontak_baru. Menunggu persetujuan.'),
+          findsOneWidget,
+        );
+        expect(repo.outgoing, hasLength(1));
+        expect(repo.outgoing.first.status, 'pending');
+        expect(repo.outgoing.first.isAccepted, isFalse);
+        expect(repo.outgoing.first.viaQrCode, isTrue);
+      },
+    );
+
+    testWidgets(
+      'qr_kontak_terlihat_sama_dengan_qr_vault_guest',
+      (tester) async {
+        // 1. Kontak terlihat di guest -> pending sungguhan
+        final store1 = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
+        final repo1 = _FakeChatRequestRepository();
+        await pumpQrScannerAndTrigger(
+          tester,
+          isGuest: true,
+          store: store1,
+          repo: repo1,
+          targetUserId: 'u-terlihat',
+          targetUsername: 'sama_user',
+        );
+        expect(
+          find.text('Permintaan chat terkirim ke @sama_user. Menunggu persetujuan.'),
+          findsOneWidget,
+        );
+        expect(repo1.outgoing.single.status, 'pending');
+
+        // 2. Kontak vault di guest -> pending semu dengan pesan sukses identik
+        final store2 = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
+        final repo2 = _FakeChatRequestRepository();
+        await pumpQrScannerAndTrigger(
+          tester,
+          isGuest: true,
+          store: store2,
+          repo: repo2,
+          targetUserId: 'u-vault',
+          targetUsername: 'sama_user',
+        );
+        expect(
+          find.text('Permintaan chat terkirim ke @sama_user. Menunggu persetujuan.'),
+          findsOneWidget,
+        );
+        final pseudoList = await store2.listActive(senderId: 'me');
+        expect(pseudoList.single.status, 'pending');
+      },
+    );
+
+    testWidgets(
+      'matriks_qr_3x2_dan_duplikasi_serta_kegagalan_menutup_pemindai',
+      (tester) async {
+        final targets = [
+          ('u-vault', 'vault_u'),
+          ('u-baru', 'baru_u'),
+          ('u-terlihat', 'terlihat_u'),
+        ];
+
+        for (final isGuest in [false, true]) {
+          for (final target in targets) {
+            final store = PseudoPendingRequestStore(
+              secureStorage: _MemoryKvAdapter(),
+              legacyStorage: _MemoryKvAdapter(),
+            );
+            final repo = _FakeChatRequestRepository();
+
+            await pumpQrScannerAndTrigger(
+              tester,
+              isGuest: isGuest,
+              store: store,
+              repo: repo,
+              targetUserId: target.$1,
+              targetUsername: target.$2,
+            );
+
+            // Pemindai tertutup, snackbar sukses identik
+            expect(find.text('TriggerScan'), findsNothing);
+            expect(
+              find.text(
+                'Permintaan chat terkirim ke @${target.$2}. Menunggu persetujuan.',
+              ),
+              findsOneWidget,
+            );
+
+            // Pindai ulang target yang sama -> ditolak duplikasi dengan pesan persis & pemindai tertutup
+            await pumpQrScannerAndTrigger(
+              tester,
+              isGuest: isGuest,
+              store: store,
+              repo: repo,
+              targetUserId: target.$1,
+              targetUsername: target.$2,
+            );
+            expect(find.text('TriggerScan'), findsNothing);
+            expect(
+              find.text(
+                'Gagal mengirim undangan: Anda sudah mengirim permintaan chat sebelumnya. Tunggu persetujuan.',
+              ),
+              findsOneWidget,
+            );
+          }
+        }
+
+        // Kegagalan jaringan saat QR -> pemindai tertutup & snackbar gagal
+        final failStore = PseudoPendingRequestStore(
+          secureStorage: _MemoryKvAdapter(),
+          legacyStorage: _MemoryKvAdapter(),
+        );
+        final failRepo = _FakeChatRequestRepository()..failSend = true;
+        await pumpQrScannerAndTrigger(
+          tester,
+          isGuest: false,
+          store: failStore,
+          repo: failRepo,
+          targetUserId: 'u-baru',
+          targetUsername: 'baru_u',
+        );
+        expect(find.text('TriggerScan'), findsNothing);
+        expect(
+          find.textContaining('Gagal mengirim undangan:'),
+          findsOneWidget,
+        );
+        expect(
+          find.textContaining('Permintaan chat terkirim'),
+          findsNothing,
+        );
       },
     );
   });
