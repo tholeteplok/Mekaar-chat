@@ -2021,6 +2021,40 @@ class AuthRepository {
     } catch (_) {}
   }
 
+  /// Varian ketat [setPIN]: menulis hash ter-scope ke secure storage, membaca ulang,
+  /// dan melempar [StateError] bila gagal atau tidak sama persis.
+  Future<void> setPINStrict(String pin) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Pengguna belum masuk.');
+    }
+    final pinHash = await _hashPIN(pin);
+    final key = _scopedKey('pin_hash', userId);
+    await _secureStorage
+        .write(key: key, value: pinHash)
+        .timeout(const Duration(seconds: 2));
+    final readBack = await _secureStorage
+        .read(key: key)
+        .timeout(const Duration(seconds: 2));
+    if (readBack != pinHash) {
+      throw StateError('Verifikasi penulisan PIN utama gagal.');
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kLastLocalAuthUserKey, userId);
+    } catch (_) {}
+    try {
+      await _setFastPinCache(userId, true);
+    } catch (_) {}
+    try {
+      await _supabaseService.client
+          .from('profiles')
+          .update({'has_pin': true})
+          .eq('id', userId);
+    } catch (_) {}
+  }
+
   Future<void> markPinSetupInProgress() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return;
@@ -2359,6 +2393,58 @@ class AuthRepository {
     } catch (_) {}
   }
 
+  /// Varian ketat [setDecoyPIN]: menulis hash ter-scope, membaca ulang,
+  /// dan melempar [StateError] bila gagal atau tidak sama persis.
+  Future<void> setDecoyPINStrict(String pin) async {
+    final pinHash = await _hashPIN(pin);
+    final key = _scopedKey('decoy_pin_hash');
+    await _secureStorage
+        .write(key: key, value: pinHash)
+        .timeout(const Duration(seconds: 2));
+    final readBack = await _secureStorage
+        .read(key: key)
+        .timeout(const Duration(seconds: 2));
+    if (readBack != pinHash) {
+      throw StateError('Verifikasi penulisan PIN kedua gagal.');
+    }
+  }
+
+  /// Membaca hash PIN efektif sesi aktif (termasuk fallback legacy terbukti milik akun)
+  /// untuk keperluan snapshot pemulihan. Kegagalan baca diteruskan.
+  Future<String?> readPinHashForSnapshot({required bool guest}) {
+    final baseKey = guest ? 'decoy_pin_hash' : 'pin_hash';
+    return _readScopedSecureKey(baseKey);
+  }
+
+  /// Memulihkan hash PIN ter-scope dari snapshot secara ketat (tulis/hapus + baca ulang).
+  Future<void> restorePinHashStrict({
+    required bool guest,
+    required String? hash,
+  }) async {
+    final key = _scopedKey(guest ? 'decoy_pin_hash' : 'pin_hash');
+    if (hash == null) {
+      await _secureStorage
+          .delete(key: key)
+          .timeout(const Duration(seconds: 2));
+      final readBack = await _secureStorage
+          .read(key: key)
+          .timeout(const Duration(seconds: 2));
+      if (readBack != null && readBack.isNotEmpty) {
+        throw StateError('Verifikasi penghapusan hash PIN snapshot gagal.');
+      }
+    } else {
+      await _secureStorage
+          .write(key: key, value: hash)
+          .timeout(const Duration(seconds: 2));
+      final readBack = await _secureStorage
+          .read(key: key)
+          .timeout(const Duration(seconds: 2));
+      if (readBack != hash) {
+        throw StateError('Verifikasi pemulihan hash PIN snapshot gagal.');
+      }
+    }
+  }
+
   Future<bool> isDecoyEnabled() async {
     try {
       final local = await _readScopedSecureKey('decoy_pin_hash');
@@ -2442,6 +2528,19 @@ class AuthRepository {
       }
     } catch (_) {}
     return DateTime.now().toUtc();
+  }
+
+  /// Varian ketat [getServerTime]: tidak pernah jatuh ke jam klien; melempar
+  /// bila Supabase belum terinisialisasi atau RPC gagal/tidak valid.
+  Future<DateTime> getServerTimeStrict() async {
+    if (!SupabaseService.isInitialized) {
+      throw StateError('Supabase belum terinisialisasi untuk membaca waktu server.');
+    }
+    final res = await _supabaseService.client.rpc('get_server_time');
+    if (res is! String || res.trim().isEmpty) {
+      throw StateError('Respons get_server_time dari server tidak valid.');
+    }
+    return DateTime.parse(res).toUtc();
   }
 
   // ── Persistent PIN Lockout & 2FA State ──────────────────────

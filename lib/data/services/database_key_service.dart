@@ -390,6 +390,60 @@ class DatabaseKeyService {
     );
   }
 
+  /// Membaca payload mentah kunci pinless brankas master ter-scope untuk snapshot.
+  /// Kegagalan baca diteruskan.
+  Future<String?> readPinlessMasterVaultUnlockSnapshot({String? userId}) {
+    return _secureStorage.read(
+      key: _pinlessStorageKeyFor(userId: userId),
+    );
+  }
+
+  /// Memulihkan payload pinless brankas master secara ketat (tulis/hapus + baca ulang).
+  Future<void> restorePinlessMasterVaultUnlockStrict({
+    String? userId,
+    required String? payload,
+  }) async {
+    final key = _pinlessStorageKeyFor(userId: userId);
+    if (payload == null) {
+      await _secureStorage.delete(key: key);
+      final readBack = await _secureStorage.read(key: key);
+      if (readBack != null && readBack.isNotEmpty) {
+        throw StateError('Verifikasi penghapusan snapshot pinless gagal.');
+      }
+    } else {
+      await _secureStorage.write(key: key, value: payload);
+      final readBack = await _secureStorage.read(key: key);
+      if (readBack != payload) {
+        throw StateError('Verifikasi pemulihan snapshot pinless gagal.');
+      }
+    }
+  }
+
+  /// Varian ketat [storePinlessMasterVaultUnlock]: menyimpan lalu membaca ulang
+  /// dan memastikan JSON memuat `db_key` serta `aegis_key_b64` non-kosong.
+  Future<void> storePinlessMasterVaultUnlockStrict(
+    String masterPin, {
+    String? userId,
+  }) async {
+    await storePinlessMasterVaultUnlock(masterPin, userId: userId);
+    final raw = await readPinlessMasterVaultUnlockSnapshot(userId: userId);
+    if (raw == null || raw.isEmpty) {
+      throw StateError('Snapshot pinless kosong setelah penyimpanan.');
+    }
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) {
+      throw StateError('Format JSON pinless tidak valid.');
+    }
+    final dbKey = decoded['db_key'];
+    final aegisKey = decoded['aegis_key_b64'];
+    if (dbKey is! String ||
+        dbKey.isEmpty ||
+        aegisKey is! String ||
+        aegisKey.isEmpty) {
+      throw StateError('Kunci pinless tidak lengkap setelah penyimpanan.');
+    }
+  }
+
   /// Memeriksa apakah material buka-otomatis Brankas Master tersedia di Keystore.
   Future<bool> hasPinlessMasterVaultUnlock({String? userId}) async {
     try {
