@@ -5,6 +5,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -101,24 +102,28 @@ class _AddContactSheetContentState
         return;
       }
 
-      // Cegah existence oracle: di Mode Tamu/Duress, kontak vault terselubung
-      // diperlakukan identik seperti akun tidak ditemukan.
       final targetUserId = profile['id'] as String;
-      if (ref.read(authProvider).isDecoyActive &&
-          VaultIsolationHelper.isContactCloaked(ref, targetUserId)) {
-        setState(() {
-          _isSearching = false;
-          _errorMessage = 'Pengguna tidak ditemukan';
-        });
-        return;
-      }
-
       final myId = ref.read(supabaseServiceProvider).currentUserId;
       if (profile['id'] == myId) {
         setState(() {
           _isSearching = false;
           _errorMessage = 'Tidak bisa memulai chat dengan diri sendiri';
         });
+        return;
+      }
+
+      // Di sesi Guest, akun yang sudah kontak vault menghasilkan pending semu
+      // tanpa membocorkan keberadaan kontak vault maupun dialog buka vault.
+      final gate = ref.read(sessionVisibilityGateProvider);
+      if (gate.isUserHiddenInSession(targetUserId)) {
+        await SendChatInviteDialog.show(
+          context,
+          receiverId: targetUserId,
+          receiverUsername: profile['username'] as String? ?? 'User',
+        );
+        if (mounted) {
+          Navigator.pop(context);
+        }
         return;
       }
 

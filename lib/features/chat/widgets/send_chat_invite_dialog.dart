@@ -3,10 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
+import '../../../core/services/pseudo_pending_request_store.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../data/repositories/chat_request_repository.dart';
+import '../../auth/providers/auth_provider.dart';
 
 class SendChatInviteDialog extends ConsumerStatefulWidget {
   final String receiverId;
@@ -111,10 +114,21 @@ class _SendChatInviteDialogState extends ConsumerState<SendChatInviteDialog> {
     });
 
     try {
-      await ref.read(chatRequestRepositoryProvider).sendChatRequest(
-            receiverId: widget.receiverId,
-            invitationNote: note,
-          );
+      final gate = ref.read(sessionVisibilityGateProvider);
+      if (gate.isUserHiddenInSession(widget.receiverId)) {
+        final senderId = ref.read(authProvider).user?.id ?? 'me';
+        await PseudoPendingRequestStore.instance.createPseudoPending(
+          senderId: senderId,
+          receiverId: widget.receiverId,
+          invitationNote: note,
+          receiverUsername: widget.receiverUsername,
+        );
+      } else {
+        await ref.read(chatRequestRepositoryProvider).sendChatRequest(
+              receiverId: widget.receiverId,
+              invitationNote: note,
+            );
+      }
 
       if (!mounted) return;
       Navigator.pop(context, true);

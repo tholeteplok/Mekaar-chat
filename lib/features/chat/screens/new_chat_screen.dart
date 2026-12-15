@@ -8,6 +8,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
@@ -182,18 +183,12 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
   Widget build(BuildContext context) {
     final authState = ref.watch(authProvider);
     final isGuest = authState.isGuestActive || authState.isDuressActive;
+    final gate = ref.watch(sessionVisibilityGateProvider);
     final contactsAsync = ref.watch(userContactsProvider);
-    final hiddenContactUserIds = ref.watch(hiddenContactUserIdsProvider);
 
     final availableContacts = contactsAsync.maybeWhen(
       data: (items) {
-        final list = items.where((c) {
-          if (isGuest) {
-            if (c.isVaulted) return false;
-            if (hiddenContactUserIds.contains(c.contactUserId)) return false;
-          }
-          return true;
-        }).toList();
+        final list = gate.filterContacts(items).toList();
         list.sort(
           (a, b) => a.effectiveName.toLowerCase().compareTo(b.effectiveName.toLowerCase()),
         );
