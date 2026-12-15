@@ -81,11 +81,12 @@ class AuthRepository {
   /// Memaksa pengambilan ID Token Google segar tanpa menukar sesi Supabase aktif
   /// untuk re-autentikasi penghapusan akun (T-E1-4).
   /// Verifikasi bahwa ID Token Google segar berasal dari akun Google yang sama
-  /// dengan user Supabase aktif (mencocokkan Google `sub`/identity ID dan email)
-  /// tanpa pernah memanggil `signInWithIdToken` atau menukar sesi.
+  /// dengan user Supabase aktif (wajib ada identitas Google dengan `sub` yang cocok
+  /// serta klaim `exp` belum kedaluwarsa) tanpa pernah memanggil `signInWithIdToken`.
   static void verifyGoogleIdTokenMatchesUser({
     required String idToken,
     required User? activeUser,
+    DateTime? nowUtc,
   }) {
     if (activeUser == null) {
       throw StateError('Tidak ada sesi akun aktif untuk verifikasi Google.');
@@ -107,6 +108,24 @@ class AuthRepository {
       throw StateError('Token Google tidak dapat dibaca.');
     }
 
+    final rawExp = payload['exp'];
+    final int? expSeconds = rawExp is num
+        ? rawExp.toInt()
+        : int.tryParse(rawExp?.toString() ?? '');
+    if (expSeconds == null || expSeconds <= 0) {
+      throw StateError('Token Google tidak memiliki waktu kedaluwarsa (exp).');
+    }
+    final expiresAt = DateTime.fromMillisecondsSinceEpoch(
+      expSeconds * 1000,
+      isUtc: true,
+    );
+    final effectiveNow = (nowUtc ?? DateTime.now()).toUtc();
+    if (!expiresAt.isAfter(effectiveNow)) {
+      throw StateError(
+        'Token Google sudah kedaluwarsa. Silakan verifikasi ulang.',
+      );
+    }
+
     final tokenSub = payload['sub']?.toString().trim() ?? '';
     final tokenEmail = payload['email']?.toString().trim().toLowerCase() ?? '';
     if (tokenSub.isEmpty) {
@@ -116,28 +135,31 @@ class AuthRepository {
     final googleIdentities = (activeUser.identities ?? const <UserIdentity>[])
         .where((id) => id.provider == 'google')
         .toList();
+    if (googleIdentities.isEmpty) {
+      throw StateError(
+        'Akun aktif tidak memiliki identitas Google yang terhubung.',
+      );
+    }
 
-    if (googleIdentities.isNotEmpty) {
-      final expectedSubs = <String>{};
-      for (final identity in googleIdentities) {
-        if (identity.id.trim().isNotEmpty) {
-          expectedSubs.add(identity.id.trim());
-        }
-        final dataSub = identity.identityData?['sub']?.toString().trim();
-        if (dataSub != null && dataSub.isNotEmpty) {
-          expectedSubs.add(dataSub);
-        }
-        final providerId =
-            identity.identityData?['provider_id']?.toString().trim();
-        if (providerId != null && providerId.isNotEmpty) {
-          expectedSubs.add(providerId);
-        }
+    final expectedSubs = <String>{};
+    for (final identity in googleIdentities) {
+      if (identity.id.trim().isNotEmpty) {
+        expectedSubs.add(identity.id.trim());
       }
-      if (expectedSubs.isNotEmpty && !expectedSubs.contains(tokenSub)) {
-        throw StateError(
-          'Akun Google yang dipilih tidak cocok dengan akun aktif.',
-        );
+      final dataSub = identity.identityData?['sub']?.toString().trim();
+      if (dataSub != null && dataSub.isNotEmpty) {
+        expectedSubs.add(dataSub);
       }
+      final providerId =
+          identity.identityData?['provider_id']?.toString().trim();
+      if (providerId != null && providerId.isNotEmpty) {
+        expectedSubs.add(providerId);
+      }
+    }
+    if (expectedSubs.isEmpty || !expectedSubs.contains(tokenSub)) {
+      throw StateError(
+        'Akun Google yang dipilih tidak cocok dengan akun aktif.',
+      );
     }
 
     final activeEmail = activeUser.email?.trim().toLowerCase() ?? '';
@@ -146,11 +168,6 @@ class AuthRepository {
         tokenEmail != activeEmail) {
       throw StateError(
         'Akun Google yang dipilih tidak cocok dengan akun aktif.',
-      );
-    }
-    if (googleIdentities.isEmpty && activeEmail.isEmpty) {
-      throw StateError(
-        'Akun aktif tidak memiliki identitas Google atau email yang dapat dicocokkan.',
       );
     }
   }
