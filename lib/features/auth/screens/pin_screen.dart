@@ -303,7 +303,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               if (!mounted) return;
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
-              autoLock.markAppUnlocked();
+              autoLock.markAppUnlocked(ref: ref);
               final pendingRoutes = autoLock.consumePendingRoutes(
                 isMasterAuth: true,
               );

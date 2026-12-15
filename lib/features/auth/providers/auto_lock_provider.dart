@@ -11,37 +11,35 @@ import '../../chat/providers/private_vault_provider.dart';
 import 'auth_provider.dart';
 
 /// Opsi batas waktu kunci otomatis aplikasi (Auto-Lock Timeout).
+/// Wajib aktif dengan batas maksimal 15 menit (900 detik); opsi Nonaktif dihapus.
 enum AutoLockTimeout {
   system(
     keyName: 'system',
     label: 'Saat Layar Terkunci',
-    description: 'Aplikasi terkunci seketika saat layar ponsel mati atau terkunci.',
+    description:
+        'Aplikasi terkunci seketika saat layar ponsel mati atau terkunci.',
     duration: Duration.zero,
   ),
   thirtySeconds(
     keyName: '30s',
     label: '30 Detik',
-    description: 'Terkunci jika aplikasi berada di latar belakang selama 30 detik.',
+    description:
+        'Terkunci setelah 30 detik tidak aktif atau berada di latar belakang.',
     duration: Duration(seconds: 30),
   ),
   oneMinute(
     keyName: '1m',
     label: '1 Menit',
-    description: 'Terkunci jika aplikasi berada di latar belakang selama 1 menit.',
+    description:
+        'Terkunci setelah 1 menit tidak aktif atau berada di latar belakang.',
     duration: Duration(minutes: 1),
   ),
   custom(
     keyName: 'custom',
     label: 'Kustom',
-    description: 'Atur sendiri batas waktu kunci otomatis aplikasi.',
-    duration: Duration(minutes: 5),
-  ),
-  off(
-    keyName: 'off',
-    label: 'Nonaktif (Tanpa Kunci)',
     description:
-        'Aplikasi tidak meminta PIN saat dibuka maupun saat di latar belakang.',
-    duration: null,
+        'Atur sendiri batas waktu kunci otomatis aplikasi (maks. 15 menit).',
+    duration: Duration(minutes: 5),
   );
 
   final String keyName;
@@ -57,13 +55,26 @@ enum AutoLockTimeout {
   });
 
   static AutoLockTimeout fromKey(String? key) {
-    if (key == null) return AutoLockTimeout.thirtySeconds;
-    if (key == '5m') return AutoLockTimeout.custom;
+    if (key == null) return AutoLockTimeout.oneMinute;
+    if (key == '5m' || key == 'off') return AutoLockTimeout.custom;
     return AutoLockTimeout.values.firstWhere(
       (e) => e.keyName == key,
-      orElse: () => AutoLockTimeout.thirtySeconds,
+      orElse: () => AutoLockTimeout.oneMinute,
     );
   }
+}
+
+/// Kontrak satu rangkaian peristiwa lifecycle auto-lock (dipakai bersama
+/// oleh implementasi Dart saat ini dan protokol v2 Rust nanti).
+enum AutoLockLifecycleEvent {
+  foregroundIdleExpired,
+  appBackgrounded,
+  appResumed,
+  callStarted,
+  callEnded,
+  sosStarted,
+  sosEnded,
+  processColdStart,
 }
 
 /// Notifier untuk mengelola preferensi Auto-Lock Timeout pengguna.
@@ -71,6 +82,10 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout> {
   static const String prefKey = 'mekaar_auto_lock_timeout';
   static const String customDurationSecondsKey =
       'mekaar_auto_lock_custom_seconds';
+  static const String clampedNoticePrefKey =
+      'mekaar_auto_lock_clamped_notice_v1';
+  static const int minCustomSeconds = 5;
+  static const int maxCustomSeconds = 900; // 15 menit
   static const Duration defaultCustomDuration = Duration(minutes: 5);
 
   final SharedPreferences? _prefs;
@@ -79,19 +94,55 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout> {
       ValueNotifier<Duration>(defaultCustomDuration);
   late final Future<void> initialized;
 
-  AutoLockTimeoutNotifier([this._prefs]) : super(AutoLockTimeout.thirtySeconds) {
+  AutoLockTimeoutNotifier([this._prefs]) : super(AutoLockTimeout.oneMinute) {
     if (_prefs != null) {
-      final saved = AutoLockTimeout.fromKey(_prefs.getString(prefKey));
-      final savedSeconds = _prefs.getInt(customDurationSecondsKey);
-      final loadedCustom = (savedSeconds != null && savedSeconds >= 5)
-          ? Duration(seconds: savedSeconds)
-          : defaultCustomDuration;
-      _customDuration = loadedCustom;
-      customDurationListenable.value = loadedCustom;
-      state = saved;
+      _applyLoadedPrefs(_prefs);
       initialized = Future.value();
     } else {
       initialized = _load();
+    }
+  }
+
+  void _applyLoadedPrefs(SharedPreferences prefs) {
+    final savedKey = prefs.getString(prefKey);
+    final savedSeconds = prefs.getInt(customDurationSecondsKey);
+
+    if (savedKey == 'off') {
+      // Migrasi dari Nonaktif -> 15 menit (900 detik) + catat notifikasi.
+      const clamped = Duration(seconds: maxCustomSeconds);
+      _customDuration = clamped;
+      customDurationListenable.value = clamped;
+      state = AutoLockTimeout.custom;
+      unawaited(prefs.setString(prefKey, AutoLockTimeout.custom.keyName));
+      unawaited(prefs.setInt(customDurationSecondsKey, maxCustomSeconds));
+      unawaited(prefs.setBool(clampedNoticePrefKey, true));
+      return;
+    }
+
+    final loaded = AutoLockTimeout.fromKey(savedKey);
+    int? sanitizedSeconds;
+    bool wasClamped = false;
+    if (savedSeconds != null) {
+      if (savedSeconds > maxCustomSeconds) {
+        sanitizedSeconds = maxCustomSeconds;
+        wasClamped = true;
+      } else if (savedSeconds < minCustomSeconds) {
+        sanitizedSeconds = minCustomSeconds;
+      } else {
+        sanitizedSeconds = savedSeconds;
+      }
+    }
+
+    final loadedCustom = sanitizedSeconds != null
+        ? Duration(seconds: sanitizedSeconds)
+        : defaultCustomDuration;
+    _customDuration = loadedCustom;
+    customDurationListenable.value = loadedCustom;
+    state = loaded;
+
+    if (wasClamped) {
+      unawaited(prefs.setInt(customDurationSecondsKey, maxCustomSeconds));
+      unawaited(prefs.setBool(clampedNoticePrefKey, true));
     }
   }
 
@@ -115,17 +166,17 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout> {
 
   Future<void> _load() async {
     final prefs = _prefs ?? await SharedPreferences.getInstance();
-    final savedKey = prefs.getString(prefKey);
-    final loaded = AutoLockTimeout.fromKey(savedKey);
-    final savedSeconds = prefs.getInt(customDurationSecondsKey);
-    final loadedCustom = (savedSeconds != null && savedSeconds >= 5)
-        ? Duration(seconds: savedSeconds)
-        : defaultCustomDuration;
-    _customDuration = loadedCustom;
-    if (mounted) {
-      customDurationListenable.value = loadedCustom;
-      state = loaded;
+    if (!mounted) return;
+    _applyLoadedPrefs(prefs);
+  }
+
+  Future<bool> consumeClampedNotice() async {
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    final pending = prefs.getBool(clampedNoticePrefKey) ?? false;
+    if (pending) {
+      await prefs.remove(clampedNoticePrefKey);
     }
+    return pending;
   }
 
   Future<void> setTimeout(AutoLockTimeout timeout) async {
@@ -135,7 +186,8 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout> {
   }
 
   Future<void> setCustomDuration(Duration duration) async {
-    final clampedSeconds = duration.inSeconds.clamp(5, 86400);
+    final clampedSeconds =
+        duration.inSeconds.clamp(minCustomSeconds, maxCustomSeconds);
     final sanitized = Duration(seconds: clampedSeconds);
     _customDuration = sanitized;
     customDurationListenable.value = sanitized;
@@ -158,18 +210,27 @@ final autoLockTimeoutProvider =
   return AutoLockTimeoutNotifier();
 });
 
-/// Controller terpusat untuk memantau lifecycle background dan mengeksekusi Auto-Lock.
+/// Controller terpusat untuk memantau lifecycle foreground/background dan mengeksekusi Auto-Lock.
 class AutoLockController {
   DateTime? _lastPausedAt;
+  DateTime? _lastActivityAt;
+  Timer? _foregroundIdleTimer;
   bool _isLockScreenActive = false;
   bool _isIncomingCallVaultUnlocking = false;
+  bool _isInActiveCall = false;
+  bool _isSosActive = false;
   bool _deferredLockRequested = false;
+  bool _pendingLockAfterCall = false;
   final List<NotificationRoute> _pendingRoutes = <NotificationRoute>[];
   static const int _maxPendingRoutes = 10;
 
   bool get isLockScreenActive => _isLockScreenActive;
   bool get isIncomingCallVaultUnlocking => _isIncomingCallVaultUnlocking;
+  bool get isInActiveCall => _isInActiveCall;
+  bool get isSosActive => _isSosActive;
   bool get hasDeferredLockRequest => _deferredLockRequested;
+  bool get hasPendingLockAfterCall => _pendingLockAfterCall;
+  DateTime? get lastActivityAt => _lastActivityAt;
 
   void setIncomingCallVaultUnlocking(bool active) {
     _isIncomingCallVaultUnlocking = active;
@@ -181,13 +242,20 @@ class AutoLockController {
     return requested;
   }
 
-  /// Mengevaluasi apakah penguncian layar harus ditunda saat ada sesi buka-Vault panggilan masuk.
-  /// Mengembalikan `true` jika penguncian ditahan.
+  /// Mengevaluasi apakah penguncian layar harus ditunda saat ada sesi buka-Vault panggilan masuk
+  /// atau panggilan aktif sedang berlangsung.
   bool deferLockIfUnlockingVault() {
-    if (!_isIncomingCallVaultUnlocking) return false;
-    _deferredLockRequested = true;
-    return true;
+    if (_isIncomingCallVaultUnlocking) {
+      _deferredLockRequested = true;
+      return true;
+    }
+    if (_isInActiveCall) {
+      _pendingLockAfterCall = true;
+      return true;
+    }
+    return false;
   }
+
   NotificationRoute? get pendingNotificationRoute =>
       _pendingRoutes.isNotEmpty ? _pendingRoutes.last : null;
   List<NotificationRoute> get pendingNotificationRoutes =>
@@ -195,17 +263,163 @@ class AutoLockController {
 
   void markPinScreenActive(bool active) {
     _isLockScreenActive = active;
+    if (active) {
+      _foregroundIdleTimer?.cancel();
+      _foregroundIdleTimer = null;
+    }
   }
 
   /// Menandai aplikasi resmi terbuka oleh autentikasi valid dan menghapus stempel pause
   /// agar rute notifikasi tertunda tidak mengunci ulang aplikasi saat replay.
-  void markAppUnlocked() {
+  void markAppUnlocked({WidgetRef? ref, ProviderContainer? container}) {
     _isLockScreenActive = false;
     _lastPausedAt = null;
+    _pendingLockAfterCall = false;
+    recordUserActivity(ref: ref, container: container);
   }
 
   void onAppPaused() {
-    _lastPausedAt = DateTime.now().toUtc();
+    handleLifecycleEvent(AutoLockLifecycleEvent.appBackgrounded);
+  }
+
+  /// Mencatat aktivitas pengguna di latar depan dan menjadwalkan ulang timer idle.
+  void recordUserActivity({WidgetRef? ref, ProviderContainer? container}) {
+    _lastActivityAt = DateTime.now().toUtc();
+    if (_isLockScreenActive || _lastPausedAt != null) {
+      _foregroundIdleTimer?.cancel();
+      _foregroundIdleTimer = null;
+      return;
+    }
+
+    AutoLockTimeoutNotifier? notifier;
+    if (ref != null) {
+      notifier = ref.read(autoLockTimeoutProvider.notifier);
+    } else if (container != null) {
+      notifier = container.read(autoLockTimeoutProvider.notifier);
+    }
+    if (notifier == null) return;
+
+    final timeout = notifier.enforcedTimeout;
+    final duration = notifier.enforcedDuration;
+    _foregroundIdleTimer?.cancel();
+    _foregroundIdleTimer = null;
+
+    if (timeout == AutoLockTimeout.system ||
+        duration == null ||
+        duration <= Duration.zero) {
+      return;
+    }
+
+    _foregroundIdleTimer = Timer(duration, () {
+      unawaited(
+        handleLifecycleEvent(
+          AutoLockLifecycleEvent.foregroundIdleExpired,
+          ref: ref,
+          container: container,
+        ),
+      );
+    });
+  }
+
+  /// Kontrak tunggal pemrosesan event lifecycle auto-lock.
+  Future<void> handleLifecycleEvent(
+    AutoLockLifecycleEvent event, {
+    WidgetRef? ref,
+    ProviderContainer? container,
+  }) async {
+    switch (event) {
+      case AutoLockLifecycleEvent.processColdStart:
+        _isLockScreenActive = true;
+        _foregroundIdleTimer?.cancel();
+        _foregroundIdleTimer = null;
+        return;
+
+      case AutoLockLifecycleEvent.appBackgrounded:
+        _lastPausedAt = DateTime.now().toUtc();
+        _foregroundIdleTimer?.cancel();
+        _foregroundIdleTimer = null;
+        return;
+
+      case AutoLockLifecycleEvent.appResumed:
+        final pausedAt = _lastPausedAt;
+        _lastPausedAt = null;
+        if (pausedAt == null || _isLockScreenActive) {
+          recordUserActivity(ref: ref, container: container);
+          return;
+        }
+        final notifier = ref != null
+            ? ref.read(autoLockTimeoutProvider.notifier)
+            : container?.read(autoLockTimeoutProvider.notifier);
+        if (notifier == null) return;
+        final timeout = notifier.enforcedTimeout;
+        final effectiveDuration = notifier.enforcedDuration;
+        final elapsed = DateTime.now().toUtc().difference(pausedAt);
+
+        final shouldLock = timeout == AutoLockTimeout.system ||
+            (effectiveDuration != null && elapsed >= effectiveDuration);
+        if (shouldLock) {
+          _attemptLock(ref: ref, container: container);
+        } else {
+          recordUserActivity(ref: ref, container: container);
+        }
+        return;
+
+      case AutoLockLifecycleEvent.foregroundIdleExpired:
+        if (_isLockScreenActive || _lastPausedAt != null) return;
+        _attemptLock(ref: ref, container: container);
+        return;
+
+      case AutoLockLifecycleEvent.callStarted:
+        _isInActiveCall = true;
+        return;
+
+      case AutoLockLifecycleEvent.callEnded:
+        _isInActiveCall = false;
+        if (_pendingLockAfterCall) {
+          _pendingLockAfterCall = false;
+          _attemptLock(ref: ref, container: container);
+        } else {
+          recordUserActivity(ref: ref, container: container);
+        }
+        return;
+
+      case AutoLockLifecycleEvent.sosStarted:
+        _isSosActive = true;
+        return;
+
+      case AutoLockLifecycleEvent.sosEnded:
+        _isSosActive = false;
+        return;
+    }
+  }
+
+  void _attemptLock({WidgetRef? ref, ProviderContainer? container}) {
+    if (_isLockScreenActive) return;
+    if (_isIncomingCallVaultUnlocking) {
+      _deferredLockRequested = true;
+      return;
+    }
+    if (_isInActiveCall) {
+      _pendingLockAfterCall = true;
+      return;
+    }
+    // Jangan menahan layar SOS yang sedang aktif.
+    if (_isSosActive) {
+      return;
+    }
+
+    final authState = ref != null
+        ? ref.read(authProvider)
+        : container?.read(authProvider);
+    if (authState == null || authState.user == null || !authState.isPinSet) {
+      return;
+    }
+
+    if (ref != null) {
+      lockApplication(ref);
+    } else if (container != null) {
+      lockApplicationWithContainer(container);
+    }
   }
 
   String _routeTargetKey(NotificationRoute route) {
@@ -217,8 +431,6 @@ class AutoLockController {
     return '${route.type.name}:$target';
   }
 
-  /// Menambahkan rute notifikasi ke antrean tertunda saat aplikasi terkunci
-  /// (dengan deduplikasi target rute agar antrean tetap rapi).
   void enqueuePendingRoute(NotificationRoute route) {
     final key = _routeTargetKey(route);
     _pendingRoutes.removeWhere((existing) => _routeTargetKey(existing) == key);
@@ -228,17 +440,13 @@ class AutoLockController {
     _pendingRoutes.add(route);
   }
 
-  /// Mendaftarkan rute notifikasi yang tertahan saat aplikasi terkunci.
   void setPendingRoute(NotificationRoute route) => enqueuePendingRoute(route);
 
-  /// Mengambil rute terakhir yang tertunda jika PIN master sukses, atau membuang seluruhnya jika duress/decoy.
   NotificationRoute? consumePendingRoute({required bool isMasterAuth}) {
     final routes = consumePendingRoutes(isMasterAuth: isMasterAuth);
     return routes.isNotEmpty ? routes.last : null;
   }
 
-  /// Mengambil seluruh antrean rute tertunda berurutan jika PIN master sukses,
-  /// atau membuang seluruh antrean secara senyap jika duress/decoy.
   List<NotificationRoute> consumePendingRoutes({required bool isMasterAuth}) {
     if (_pendingRoutes.isEmpty) return const <NotificationRoute>[];
     final snapshot = List<NotificationRoute>.from(_pendingRoutes);
@@ -258,7 +466,6 @@ class AutoLockController {
     final authState = container.read(authProvider);
     if (!authState.isPinSet) return false;
 
-    // Evaluasi batas waktu latar belakang (selalu tegakkan nilai persisten Master)
     final pausedAt = _lastPausedAt;
     if (pausedAt != null) {
       final notifier = container.read(autoLockTimeoutProvider.notifier);
@@ -307,43 +514,18 @@ class AutoLockController {
   }
 
   /// Mengevaluasi apakah aplikasi perlu dikunci saat kembali aktif (resumed).
-  Future<void> handleAppResumed(WidgetRef ref) async {
-    final pausedAt = _lastPausedAt;
-    _lastPausedAt = null;
-
-    if (pausedAt == null || _isLockScreenActive) return;
-
-    final notifier = ref.read(autoLockTimeoutProvider.notifier);
-    final timeout = notifier.enforcedTimeout;
-    if (timeout == AutoLockTimeout.off) return;
-
-    final now = DateTime.now().toUtc();
-    final elapsed = now.difference(pausedAt);
-
-    bool shouldLock = false;
-    final effectiveDuration = notifier.enforcedDuration;
-    if (timeout == AutoLockTimeout.system) {
-      // Saat layar mati atau dialihkan ke system background, anggap terkunci
-      shouldLock = true;
-    } else if (effectiveDuration != null) {
-      shouldLock = elapsed >= effectiveDuration;
-    }
-
-    if (shouldLock) {
-      if (deferLockIfUnlockingVault()) return;
-      final authState = ref.read(authProvider);
-      // Hanya kunci jika pengguna sudah login dan memiliki PIN
-      if (authState.user != null && authState.isPinSet) {
-        lockApplication(ref);
-      }
-    }
-  }
+  Future<void> handleAppResumed(WidgetRef ref) => handleLifecycleEvent(
+        AutoLockLifecycleEvent.appResumed,
+        ref: ref,
+      );
 
   /// Mengunci aplikasi secara instan menggunakan ProviderContainer
   void lockApplicationWithContainer(ProviderContainer container) {
     if (_isLockScreenActive) return;
     if (deferLockIfUnlockingVault()) return;
 
+    _foregroundIdleTimer?.cancel();
+    _foregroundIdleTimer = null;
     container.read(unlockedVaultSlotsProvider.notifier).state = {};
     container.read(privateVaultUnlockedProvider.notifier).state = false;
     VideoPlaybackLifecycleService.instance.notifyInterruption(
@@ -367,7 +549,8 @@ class AutoLockController {
     if (_isLockScreenActive) return;
     if (deferLockIfUnlockingVault()) return;
 
-    // 1. Segel brankas dari memori (RAM) dan bersihkan override sesi tamu
+    _foregroundIdleTimer?.cancel();
+    _foregroundIdleTimer = null;
     ref.read(unlockedVaultSlotsProvider.notifier).state = {};
     ref.read(privateVaultUnlockedProvider.notifier).state = false;
     VideoPlaybackLifecycleService.instance.notifyInterruption(
@@ -375,7 +558,6 @@ class AutoLockController {
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
 
-    // 2. Arahkan navigator ke PinScreen
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {
       _isLockScreenActive = true;

@@ -22,8 +22,6 @@ import '../../../core/constants/theme_preference.dart';
 import '../../../core/constants/webrtc_config.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
-import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
-import '../../../data/services/database_key_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../chat/providers/whats_new_feed_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
@@ -872,19 +870,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ...options.map((opt) {
                     final selected = opt == current;
                     final isCustom = opt == AutoLockTimeout.custom;
-                    final isOff = opt == AutoLockTimeout.off;
                     final displayTitle = isCustom && selected
                         ? 'Kustom (${MekaarCustomDurationPickerSheet.formatDuration(customDuration)})'
                         : opt.label;
                     final displayDescription = isCustom && selected
-                        ? 'Terkunci jika aplikasi berada di latar belakang selama ${MekaarCustomDurationPickerSheet.formatDuration(customDuration)}.'
+                        ? 'Terkunci setelah ${MekaarCustomDurationPickerSheet.formatDuration(customDuration)} tidak aktif atau di latar belakang.'
                         : opt.description;
 
                     return ListTile(
                       leading: Icon(
-                        isOff
-                            ? SolarIconsOutline.lockUnlocked
-                            : SolarIconsOutline.clockCircle,
+                        SolarIconsOutline.clockCircle,
                         color: selected
                             ? MekaarColors.primaryOf(sheetContext)
                             : null,
@@ -947,60 +942,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return;
     }
 
-    if (selectedOption == AutoLockTimeout.off) {
-      final currentTimeout = ref.read(autoLockTimeoutProvider);
-      if (currentTimeout != AutoLockTimeout.off) {
-        final confirmed = await MekaarDialog.showConfirmation<bool>(
-          context: context,
-          isDestructive: true,
-          icon: const Icon(
-            SolarIconsBold.shieldWarning,
-            color: MekaarColors.warnAmber,
-            size: 28,
-          ),
-          title: MekaarCopy.autoLockDisableDialogTitle,
-          message: MekaarCopy.autoLockDisableDialogMessage,
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text(MekaarCopy.autoLockDisableKeepActiveAction),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: MekaarColors.sosRed,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text(MekaarCopy.autoLockDisableProceedAction),
-            ),
-          ],
-        );
-
-        if (confirmed != true || !context.mounted) return;
-
-        final verified = await MekaarPinVerificationSheet.verify(
-          context,
-          title: MekaarCopy.autoLockDisableDecoyVerifyTitle,
-          subtitle: MekaarCopy.autoLockDisableDecoyVerifySubtitle,
-          allowDuress: false,
-          allowDecoy: false,
-          bindToActiveSession: true,
-        );
-        if (!verified || !context.mounted) return;
-      }
-
-      await ref
-          .read(autoLockTimeoutProvider.notifier)
-          .setTimeout(AutoLockTimeout.off);
-      if (context.mounted) {
-        MekaarSnackbar.warning(
-          context,
-          MekaarCopy.autoLockDisabledSnackbar,
-        );
-      }
-      return;
-    }
-
     await ref.read(autoLockTimeoutProvider.notifier).setTimeout(selectedOption);
     if (context.mounted) {
       MekaarSnackbar.success(
@@ -1014,26 +955,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     Duration initialDuration,
   ) {
+    final clampedInitial = Duration(
+      seconds: initialDuration.inSeconds.clamp(
+        AutoLockTimeoutNotifier.minCustomSeconds,
+        AutoLockTimeoutNotifier.maxCustomSeconds,
+      ),
+    );
     return MekaarCustomDurationPickerSheet.show(
       context: context,
       title: MekaarCopy.customAutoLockTitle,
-      subtitle: MekaarCopy.customAutoLockSubtitle,
+      subtitle: 'Maksimal 15 menit tidak aktif sebelum aplikasi terkunci.',
       headerIcon: SolarIconsBold.clockCircle,
       units: const [
         MekaarDurationUnit.second,
         MekaarDurationUnit.minute,
-        MekaarDurationUnit.hour,
       ],
-      initialDuration: initialDuration,
+      initialDuration: clampedInitial,
       minFor: (unit) => unit == MekaarDurationUnit.second ? 5 : 1,
       maxFor: (unit) {
         switch (unit) {
           case MekaarDurationUnit.second:
             return 59;
           case MekaarDurationUnit.minute:
-            return 59;
+            return 15;
           case MekaarDurationUnit.hour:
-            return 24;
           case MekaarDurationUnit.day:
             return 1;
         }
@@ -1043,15 +988,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           case MekaarDurationUnit.second:
             return const [10, 15, 30, 45];
           case MekaarDurationUnit.minute:
-            return const [2, 5, 10, 15, 30];
+            return const [2, 5, 10, 15];
           case MekaarDurationUnit.hour:
-            return const [1, 2, 6, 12];
           case MekaarDurationUnit.day:
             return const [];
         }
       },
       descriptionBuilder: (duration) =>
-          'Aplikasi akan meminta PIN otomatis setelah berada di latar belakang selama ${MekaarCustomDurationPickerSheet.formatDuration(duration)}.',
+          'Aplikasi akan meminta PIN otomatis setelah tidak aktif selama ${MekaarCustomDurationPickerSheet.formatDuration(duration)}.',
     );
   }
 

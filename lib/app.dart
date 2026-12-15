@@ -14,6 +14,7 @@ import 'core/widgets/screen_protection_widgets.dart';
 import 'data/repositories/screen_protection_repository.dart';
 import 'features/auth/providers/auth_provider.dart';
 import 'features/auth/providers/auto_lock_provider.dart';
+import 'features/sos/providers/sos_provider.dart';
 import 'features/chat/providers/screen_protection_provider.dart';
 import 'data/services/aegis_memory_guard_service.dart';
 import 'data/services/database_key_service.dart';
@@ -240,6 +241,33 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       NotificationService.maskingEnabled =
           ref.read(notificationMaskingProvider.notifier).enforcedValue;
     });
+    // Kontrak lifecycle panggilan & SOS untuk auto-lock.
+    ref.listen<bool>(
+      activeCallOverlayProvider.select((s) => s.hasActiveSession),
+      (_, hasCall) {
+        unawaited(
+          ref.read(autoLockControllerProvider).handleLifecycleEvent(
+                hasCall
+                    ? AutoLockLifecycleEvent.callStarted
+                    : AutoLockLifecycleEvent.callEnded,
+                ref: ref,
+              ),
+        );
+      },
+    );
+    ref.listen<bool>(
+      sosProvider.select((s) => s.status == SOSStatus.active),
+      (_, isSos) {
+        unawaited(
+          ref.read(autoLockControllerProvider).handleLifecycleEvent(
+                isSos
+                    ? AutoLockLifecycleEvent.sosStarted
+                    : AutoLockLifecycleEvent.sosEnded,
+                ref: ref,
+              ),
+        );
+      },
+    );
 
     // Tema otomatis berbasis waktu: MaterialApp menerima ThemeData final
     // yang sudah di-resolve (light/dark + palet sesuai preferensi).
@@ -248,7 +276,15 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     // Tipografi sistem aplikasi di-lock ke default enterprise 'Plus Jakarta Sans'
     MekaarTypography.fontFamily = AppFontFamily.defaultFontKey;
 
-    return MaterialApp(
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) =>
+          ref.read(autoLockControllerProvider).recordUserActivity(ref: ref),
+      onPointerMove: (_) =>
+          ref.read(autoLockControllerProvider).recordUserActivity(ref: ref),
+      onPointerSignal: (_) =>
+          ref.read(autoLockControllerProvider).recordUserActivity(ref: ref),
+      child: MaterialApp(
       navigatorKey: AppNavigator.navigatorKey,
       navigatorObservers: [AppNavigator.observer, _popupObserver],
       title: 'Mekaar',
@@ -301,6 +337,7 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
           ),
         );
       },
+    ),
     );
   }
 }

@@ -8,7 +8,6 @@ import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_wordmark.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/e2ee_service.dart';
-import '../../../data/models/sos_session_model.dart';
 import '../../chat/providers/call_state_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../providers/auth_provider.dart';
@@ -87,9 +86,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       final isCallActive = ref.read(activeCallOverlayProvider).hasActiveSession;
       final isVaultLocked = authState.user != null &&
           authState.isPinSet &&
-          ref.read(pinLockEnabledProvider) &&
-          ref.read(autoLockTimeoutProvider.notifier).enforcedTimeout !=
-              AutoLockTimeout.off;
+          ref.read(pinLockEnabledProvider);
 
       final decision = DeepLinkService.evaluateRecoveryNavigation(
         isDuress: false,
@@ -202,9 +199,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
       if (!mounted) return;
       final isPinLockEnabled = ref.read(pinLockEnabledProvider);
-      final isAutoLockOff =
-          ref.read(autoLockTimeoutProvider.notifier).enforcedTimeout ==
-              AutoLockTimeout.off;
 
       // Cek apakah E2EE memerlukan restore (perangkat baru / reinstall).
       // Jika ya, PAKSA layar PIN meskipun PIN Lock dinonaktifkan,
@@ -220,7 +214,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       if (!mounted) return;
 
       if (isPinSet) {
-        if ((isPinLockEnabled && !isAutoLockOff) || e2eeNeedsRestore) {
+        if (isPinLockEnabled || e2eeNeedsRestore) {
           // Go to validation screen (1x input)
           Navigator.pushReplacementNamed(
             context,

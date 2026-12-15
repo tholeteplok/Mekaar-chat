@@ -376,13 +376,13 @@ void main() {
       // Tamu mengubah pengaturan di UI
       await container
           .read(autoLockTimeoutProvider.notifier)
-          .setTimeout(AutoLockTimeout.off);
+          .setTimeout(AutoLockTimeout.custom);
       await container.read(screenshotBlockProvider.notifier).toggle(false);
       await container.read(stealthChatPreviewProvider.notifier).setEnabled(false);
       await container.read(notificationMaskingProvider.notifier).setEnabled(false);
 
       // Tampilan RAM berubah agar tamu tidak curiga
-      expect(container.read(autoLockTimeoutProvider), AutoLockTimeout.off);
+      expect(container.read(autoLockTimeoutProvider), AutoLockTimeout.custom);
       expect(container.read(screenshotBlockProvider), isFalse);
       expect(container.read(stealthChatPreviewProvider), isFalse);
       expect(container.read(notificationMaskingProvider), isFalse);
