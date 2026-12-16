@@ -342,6 +342,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget _buildNotificationSection(BuildContext context, WidgetRef ref) {
     final prefsAsync = ref.watch(notificationPreferencesProvider);
     final hapticsEnabled = prefsAsync.valueOrNull?.hapticsEnabled ?? true;
+    final lockedNotifEnabled =
+        prefsAsync.valueOrNull?.lockedNotificationsEnabled ?? true;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -374,6 +376,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           onChanged: (value) => ref
               .read(notificationMaskingProvider.notifier)
               .setEnabled(value),
+        ),
+        const SettingsDivider(),
+        SettingsSwitchTile(
+          icon: SolarIconsOutline.lockKeyhole,
+          title: MekaarCopy.lockedNotificationsTitle,
+          subtitle: MekaarCopy.lockedNotificationsSubtitle,
+          value: lockedNotifEnabled,
+          onChanged: prefsAsync.hasValue
+              ? (value) => ref
+                    .read(notificationPreferencesProvider.notifier)
+                    .toggleLockedNotifications(value)
+              : null,
         ),
         const SettingsDivider(),
         SettingsSwitchTile(
@@ -773,6 +787,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         onTap: () => ref
             .read(stealthChatPreviewProvider.notifier)
             .setEnabled(!ref.read(stealthChatPreviewProvider)),
+      ),
+      (
+        title: MekaarCopy.lockedNotificationsTitle,
+        subtitle: MekaarCopy.lockedNotificationsSubtitle,
+        keywords: 'notifikasi terkunci kunci pin senyap sos',
+        icon: SolarIconsOutline.lockKeyhole,
+        iconColor: null,
+        onTap: () {
+          final current =
+              ref.read(notificationPreferencesProvider).valueOrNull?.lockedNotificationsEnabled ??
+              true;
+          ref
+              .read(notificationPreferencesProvider.notifier)
+              .toggleLockedNotifications(!current);
+        },
       ),
       (
         title: MekaarCopy.themeSettingsTitle,

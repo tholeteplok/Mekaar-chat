@@ -4,8 +4,20 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/haptic_service.dart';
 import '../models/notification_preferences.dart';
+import '../services/push_notification_service.dart';
+import '../services/supabase_service.dart';
 
 class NotificationPreferencesRepository {
+  String _lockedNotifKey() {
+    try {
+      final uid = SupabaseService().currentUserId;
+      if (uid != null && uid.isNotEmpty) {
+        return '${NotificationPreferences.lockedNotificationsEnabledKey}_$uid';
+      }
+    } catch (_) {}
+    return NotificationPreferences.lockedNotificationsEnabledKey;
+  }
+
   Future<NotificationPreferences> load() async {
     final preferences = await SharedPreferences.getInstance();
     await _migrateLegacyPreferences(preferences);
@@ -13,6 +25,13 @@ class NotificationPreferencesRepository {
     final haptics =
         preferences.getBool(NotificationPreferences.hapticsEnabledKey) ?? true;
     HapticService.updateEnabled(haptics);
+
+    final lockedEnabled = preferences.getBool(_lockedNotifKey()) ??
+        preferences.getBool(
+          NotificationPreferences.lockedNotificationsEnabledKey,
+        ) ??
+        true;
+    await PushNotificationService.syncLockedNotificationsEnabled(lockedEnabled);
 
     return NotificationPreferences(
       messageSound: _validatedPath(
@@ -43,6 +62,7 @@ class NotificationPreferencesRepository {
           preferences.getBool(NotificationPreferences.callSoundEnabledKey) ??
           true,
       hapticsEnabled: haptics,
+      lockedNotificationsEnabled: lockedEnabled,
     );
   }
 
@@ -81,8 +101,19 @@ class NotificationPreferencesRepository {
         NotificationPreferences.hapticsEnabledKey,
         value.hapticsEnabled,
       ),
+      preferences.setBool(
+        _lockedNotifKey(),
+        value.lockedNotificationsEnabled,
+      ),
+      preferences.setBool(
+        NotificationPreferences.lockedNotificationsEnabledKey,
+        value.lockedNotificationsEnabled,
+      ),
     ]);
     HapticService.updateEnabled(value.hapticsEnabled);
+    await PushNotificationService.syncLockedNotificationsEnabled(
+      value.lockedNotificationsEnabled,
+    );
   }
 
   Future<void> _migrateLegacyPreferences(SharedPreferences preferences) async {

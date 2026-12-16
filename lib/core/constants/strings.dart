@@ -256,6 +256,10 @@ abstract final class MekaarCopy {
   static const String notificationMaskingTitle = 'Samarkan Notifikasi Darurat';
   static const String notificationMaskingSubtitle =
       'Samarkan rincian nama pengirim & pesan saat darurat';
+  static const String lockedNotificationsTitle =
+      'Notifikasi saat aplikasi terkunci';
+  static const String lockedNotificationsSubtitle =
+      'Pesan dan panggilan tidak akan muncul saat aplikasi terkunci. Peringatan SOS tetap berbunyi.';
   static const String hapticsTitle = 'Getaran';
   static const String hapticsSubtitle =
       'Getaran pesan masuk & respons sentuhan';

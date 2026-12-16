@@ -62,6 +62,10 @@ class NotificationPreferencesNotifier
 
   Future<void> toggleHaptics(bool enabled) =>
       update((current) => current.copyWith(hapticsEnabled: enabled));
+
+  Future<void> toggleLockedNotifications(bool enabled) => update(
+        (current) => current.copyWith(lockedNotificationsEnabled: enabled),
+      );
 }
 
 final notificationPreferencesProvider =

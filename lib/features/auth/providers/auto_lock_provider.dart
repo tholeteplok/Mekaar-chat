@@ -7,6 +7,7 @@ import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/push_notification_service.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import 'auth_provider.dart';
 
@@ -275,6 +276,7 @@ class AutoLockController {
     _isLockScreenActive = false;
     _lastPausedAt = null;
     _pendingLockAfterCall = false;
+    unawaited(PushNotificationService.syncAppLocked(false));
     recordUserActivity(ref: ref, container: container);
   }
 
@@ -538,6 +540,7 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
+    unawaited(PushNotificationService.syncAppLocked(true));
 
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {
@@ -563,6 +566,7 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
+    unawaited(PushNotificationService.syncAppLocked(true));
 
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {

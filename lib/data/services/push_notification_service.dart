@@ -635,6 +635,73 @@ class PushNotificationService {
     }
   }
 
+  static const String _prefAppLocked = 'mekaar_app_locked_v1';
+  static const String _prefLockedNotificationsEnabled =
+      'locked_notifications_enabled_v1';
+
+  /// Menyinkronkan saklar "Notifikasi saat aplikasi terkunci" (bawaan Aktif)
+  /// ke SharedPreferences & layer native Android agar terbaca sebelum sesi aktif diketahui.
+  static Future<void> syncLockedNotificationsEnabled(bool enabled) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefLockedNotificationsEnabled, enabled);
+    } catch (_) {}
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _callIntentChannel.invokeMethod('syncLockedNotificationsEnabled', {
+          'enabled': enabled,
+        });
+      } catch (e) {
+        if (e is! MissingPluginException &&
+            !e.toString().contains('MissingPluginException')) {
+          _logger.w(
+            'Gagal menyinkronkan saklar notifikasi terkunci ke native: $e',
+          );
+        }
+      }
+    }
+  }
+
+  static Future<bool> getLockedNotificationsEnabled() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_prefLockedNotificationsEnabled) ?? true;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// Menyinkronkan status kunci aplikasi ke layer native Android (`AegisNativeBridge.syncAppLocked`).
+  static Future<void> syncAppLocked(bool locked) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_prefAppLocked, locked);
+    } catch (_) {}
+
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await _callIntentChannel.invokeMethod('syncAppLocked', {
+          'locked': locked,
+        });
+      } catch (e) {
+        if (e is! MissingPluginException &&
+            !e.toString().contains('MissingPluginException')) {
+          _logger.w('Gagal menyinkronkan status kunci aplikasi ke native: $e');
+        }
+      }
+    }
+  }
+
+  static Future<bool> isAppLockedPersisted() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      return prefs.getBool(_prefAppLocked) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Menangani push FCM check-in rute dari server (`trip_confirm` / `trip_delayed`) (`SG-01` & `EF-04`).
   static Future<void> _handleTripPush({
     required String type,
