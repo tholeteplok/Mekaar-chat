@@ -32,6 +32,25 @@ class DeepLinkService {
     _pendingRecoveryQueuedAtUtc = (nowUtc ?? DateTime.now()).toUtc();
   }
 
+  /// Mengintip apakah ada pemulihan kata sandi tertunda yang masih valid
+  /// tanpa mengonsumsinya; bila sudah melewati [maxAge], buang diam-diam.
+  static bool peekPendingPasswordRecovery({
+    DateTime? nowUtc,
+    Duration maxAge = const Duration(hours: 1),
+  }) {
+    if (!_pendingPasswordRecovery) return false;
+    final queuedAt = _pendingRecoveryQueuedAtUtc;
+    if (queuedAt != null) {
+      final now = (nowUtc ?? DateTime.now()).toUtc();
+      if (now.difference(queuedAt) > maxAge) {
+        _pendingPasswordRecovery = false;
+        _pendingRecoveryQueuedAtUtc = null;
+        return false;
+      }
+    }
+    return true;
+  }
+
   /// Konsumsi flag pemulihan kata sandi tertunda sekali saja.
   /// Bila sudah melewati [maxAge] sebelum PIN dimasukkan, buang diam-diam.
   static bool consumePendingPasswordRecovery({

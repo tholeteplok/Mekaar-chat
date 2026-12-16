@@ -8,6 +8,7 @@ import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
+import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../main.dart';
 import '../providers/auth_provider.dart';
@@ -56,6 +57,8 @@ class _NewDeviceOnboardingScreenState
     final authState = ref.read(authProvider);
     if (authState.needsUsername) {
       Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+    } else if (DeepLinkService.consumePendingPasswordRecovery()) {
+      Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
     } else {
       final pendingRoutes =
           ref.read(autoLockControllerProvider).consumePendingRoutes();

@@ -308,12 +308,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
               autoLock.markAppUnlocked(ref: ref);
-              final hasPendingRecovery =
-                  DeepLinkService.consumePendingPasswordRecovery();
 
-              if (hasPendingRecovery) {
-                Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
-              } else if (await shouldShowNewDeviceOnboarding(
+              if (await shouldShowNewDeviceOnboarding(
                 authState: authState,
               )) {
                 if (!mounted) return;
@@ -323,6 +319,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                 );
               } else if (authState.needsUsername) {
                 Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+              } else if (DeepLinkService.consumePendingPasswordRecovery()) {
+                Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
               } else {
                 final pendingRoutes = autoLock.consumePendingRoutes();
                 Navigator.pushReplacementNamed(context, AppRoutes.home);
@@ -402,7 +400,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
 
           final autoLock = ref.read(autoLockControllerProvider);
           autoLock.markAppUnlocked(ref: ref);
-          final isMasterAuth = !isDecoy;
           unawaited(
             PushNotificationService.ingestNativeOpaqueEnvelopes()
                 .then((_) async {
@@ -414,8 +411,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               );
             }),
           );
-          final hasPendingRecovery =
-              DeepLinkService.consumePendingPasswordRecovery();
+          // PIN unlocked; lanjutkan sinkronisasi antrean buram & migrasi Fase 3.
 
           final migration =
               await Fase3MigrationService.instance.runPostUnlockMigration(
@@ -443,8 +439,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               context,
               AppRoutes.guestPinSetupGate,
             );
-          } else if (hasPendingRecovery && isMasterAuth) {
-            Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
           } else if (await shouldShowNewDeviceOnboarding(
             authState: authState,
           )) {
@@ -455,6 +449,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             );
           } else if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+          } else if (DeepLinkService.consumePendingPasswordRecovery()) {
+            Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
           } else {
             final pendingRoutes = autoLock.consumePendingRoutes();
             Navigator.pushReplacementNamed(context, AppRoutes.home);

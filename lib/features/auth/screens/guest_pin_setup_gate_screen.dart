@@ -11,6 +11,7 @@ import '../../../core/widgets/mekaar_pin_dots_indicator.dart';
 import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../../data/services/deep_link_service.dart';
 import '../../../main.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
@@ -139,6 +140,8 @@ class _GuestPinSetupGateScreenState
       final authState = ref.read(authProvider);
       if (authState.needsUsername) {
         Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+      } else if (DeepLinkService.consumePendingPasswordRecovery()) {
+        Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
       } else {
         final pendingRoutes =
             ref.read(autoLockControllerProvider).consumePendingRoutes();
