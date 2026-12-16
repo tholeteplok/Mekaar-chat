@@ -708,7 +708,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
 
                         // Subtitle
                         Text(
-                          'Bicara Bebas, Tetap Aman',
+                          'Privasimu, pilihanmu',
                           style: MekaarTypography.bodyMD.copyWith(
                             color: MekaarColors.textSecondaryOf(context),
                             fontWeight: FontWeight.w500,

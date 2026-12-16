@@ -285,7 +285,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
               FadeTransition(
                 opacity: _fadeAnimation,
                 child: Text(
-                  'Bicara bebas. Tetap aman.',
+                  'Privasimu, pilihanmu',
                   style: TextStyle(
                     fontSize: 14,
                     color: MekaarColors.textSecondaryOf(context),

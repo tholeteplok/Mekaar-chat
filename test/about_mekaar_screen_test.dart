@@ -33,7 +33,7 @@ void main() {
 
       // Brand & Version
       expect(find.text('Mekaar'), findsOneWidget);
-      expect(find.text('Bicara Bebas, Tetap Aman'), findsOneWidget);
+      expect(find.text('Privasimu, pilihanmu'), findsOneWidget);
       expect(find.text('v3.0.0'), findsOneWidget);
 
       // 3 Menu Utama Terpadu (Tanpa duplikasi Filosofi & Fitur)
@@ -91,6 +91,21 @@ void main() {
       expect(find.text('Pelindung Layar Bidirectional'), findsOneWidget);
       expect(
           find.text('Pemusnahan Jejak & Scheduled Wipe'), findsOneWidget);
+    });
+
+    testWidgets('tagline_baru_tiga_permukaan', (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: const AboutMekaarScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Privasimu, pilihanmu'), findsOneWidget);
+      expect(find.textContaining('Bicara'), findsNothing);
     });
   });
 }

@@ -88,7 +88,7 @@ void main() {
       expect(find.byType(SplashScreen), findsOneWidget);
       expect(find.byType(MekaarScaffold), findsOneWidget);
       expect(find.byType(MekaarWordmark), findsOneWidget);
-      expect(find.text('Bicara bebas. Tetap aman.'), findsOneWidget);
+      expect(find.text('Privasimu, pilihanmu'), findsOneWidget);
 
       // Verifikasi MekaarScaffold menggunakan flat: true dan forceDark: false
       final scaffoldWidget = tester.widget<MekaarScaffold>(find.byType(MekaarScaffold));
@@ -104,7 +104,7 @@ void main() {
       expect(canvasContainer.color, equals(lightTheme.scaffoldBackgroundColor));
 
       // Verifikasi warna teks tagline menggunakan textSecondaryLight
-      final taglineText = tester.widget<Text>(find.text('Bicara bebas. Tetap aman.'));
+      final taglineText = tester.widget<Text>(find.text('Privasimu, pilihanmu'));
       expect(taglineText.style?.color, equals(MekaarColors.textSecondaryLight));
 
       // Tuntaskan timer navigasi 800ms
@@ -126,7 +126,7 @@ void main() {
       expect(find.byType(SplashScreen), findsOneWidget);
       expect(find.byType(MekaarScaffold), findsOneWidget);
       expect(find.byType(MekaarWordmark), findsOneWidget);
-      expect(find.text('Bicara bebas. Tetap aman.'), findsOneWidget);
+      expect(find.text('Privasimu, pilihanmu'), findsOneWidget);
 
       // Verifikasi MekaarScaffold menggunakan flat: true dan forceDark: false
       final scaffoldWidget = tester.widget<MekaarScaffold>(find.byType(MekaarScaffold));
@@ -142,7 +142,7 @@ void main() {
       expect(canvasContainer.color, equals(darkTheme.scaffoldBackgroundColor));
 
       // Verifikasi warna teks tagline menggunakan textSecondaryDark
-      final taglineText = tester.widget<Text>(find.text('Bicara bebas. Tetap aman.'));
+      final taglineText = tester.widget<Text>(find.text('Privasimu, pilihanmu'));
       expect(taglineText.style?.color, equals(MekaarColors.textSecondaryDark));
 
       // Tuntaskan timer navigasi 800ms
