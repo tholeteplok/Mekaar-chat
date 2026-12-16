@@ -662,64 +662,67 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                 const SizedBox(height: 280),
               ],
 
-              // ── Section Bottom: SOS Bar (100% Center Horizontal) ──
-              Consumer(
-                builder: (context, ref, _) {
-                  if (_isSetupMode) {
-                    return const SizedBox.shrink();
-                  }
-                  final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
-                  final myGuardians = ref.watch(guardianProvider);
-                  final showSosFab = shouldShowSosFab(
-                    isSosEnabled: isSosEnabled,
-                    guardians: myGuardians,
-                    isDecoy: false,
-                    isDuress: false,
-                  );
-                  if (!showSosFab) {
-                    return const SizedBox.shrink();
-                  }
-                  final isSosActive =
-                      ref.watch(sosProvider).status == SOSStatus.active;
-                  return Center(
-                    child: MergeSemantics(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          SOSButton(
-                            key: const ValueKey('pin_sos_fab'),
-                            onPressed: () => triggerSosFromQuickButton(
-                              context: context,
-                              ref: ref,
-                              isMounted: () => mounted,
-                              isPinScreen: true,
+              // ── Section Bottom: SOS Bar (ruang tetap 54dp agar keypad statis) ──
+              SizedBox(
+                height: 54,
+                child: Consumer(
+                  builder: (context, ref, _) {
+                    if (_isSetupMode) {
+                      return const SizedBox.shrink();
+                    }
+                    final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
+                    final myGuardians = ref.watch(guardianProvider);
+                    final showSosFab = shouldShowSosFab(
+                      isSosEnabled: isSosEnabled,
+                      guardians: myGuardians,
+                      isDecoy: false,
+                      isDuress: false,
+                    );
+                    if (!showSosFab) {
+                      return const SizedBox.shrink();
+                    }
+                    final isSosActive =
+                        ref.watch(sosProvider).status == SOSStatus.active;
+                    return Center(
+                      child: MergeSemantics(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            SOSButton(
+                              key: const ValueKey('pin_sos_fab'),
+                              onPressed: () => triggerSosFromQuickButton(
+                                context: context,
+                                ref: ref,
+                                isMounted: () => mounted,
+                                isPinScreen: true,
+                              ),
+                              isActive: isSosActive,
+                              size: 54,
                             ),
-                            isActive: isSosActive,
-                            size: 54,
-                          ),
-                          const SizedBox(width: 14),
-                          Flexible(
-                            child: Text(
-                              isSosActive
-                                  ? 'Sesi darurat SOS sedang aktif'
-                                  : MekaarCopy.discreetEmergencyAction,
-                              style: TextStyle(
-                                color: isSosActive
-                                    ? MekaarColors.sosRed
-                                    : MekaarColors.sosCoral,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: 0.1,
+                            const SizedBox(width: 14),
+                            Flexible(
+                              child: Text(
+                                isSosActive
+                                    ? 'Sesi darurat SOS sedang aktif'
+                                    : MekaarCopy.discreetEmergencyAction,
+                                style: TextStyle(
+                                  color: isSosActive
+                                      ? MekaarColors.sosRed
+                                      : MekaarColors.sosCoral,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.1,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ],
           ),
