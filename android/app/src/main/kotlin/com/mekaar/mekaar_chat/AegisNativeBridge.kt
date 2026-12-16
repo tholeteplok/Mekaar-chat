@@ -21,12 +21,16 @@ object AegisNativeBridge {
     private const val PREFS_VAULT = "mekaar_vault_sync"
     private const val PREFS_NAME_MAP = "mekaar_notif_name_map"
     private const val PREFS_INTENT_AUTH = "mekaar_intent_auth"
+    private const val PREFS_OPAQUE_QUEUE = "mekaar_opaque_queue_v1"
+    private const val KEY_OPAQUE_ENVELOPES = "envelopes_v1"
     private const val KEY_INTENT_NONCE = "in_v1"
     const val EXTRA_INTENT_NONCE = "com.mekaar.mekaar_chat.EXTRA_INTERNAL_NONCE"
     private const val KEY_HIDDEN_ROOMS = "hidden_rooms_set"
     private const val KEY_HIDDEN_CONTACTS = "hidden_contacts_set"
     private const val KEY_VAULT_UNLOCKED = "vault_unlocked"
     private const val KEY_CALL_ACTIVE = "call_active_flag"
+    private const val KEY_APP_LOCKED = "app_locked_v1"
+    private const val KEY_LOCKED_NOTIF_ENABLED = "locked_notif_enabled_v1"
     private const val KEY_SESSION_MODE = "session_unlock_mode"
     private const val KEY_SESSION_MODE_V2 = "sm_v2"
     private const val CODE_MODE_MASTER = "0"
@@ -397,6 +401,82 @@ object AegisNativeBridge {
             .getBoolean(KEY_CALL_ACTIVE, false)
     }
 
+    fun syncAppLocked(context: Context, locked: Boolean) {
+        context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_APP_LOCKED, locked)
+            .apply()
+        if (locked) {
+            MekaarMessageNotificationManager.clearUnreadState(context)
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+                nm.cancelAll()
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun isAppLocked(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            .getBoolean(KEY_APP_LOCKED, false)
+    }
+
+    fun syncLockedNotificationsEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_LOCKED_NOTIF_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isLockedNotificationsEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            .getBoolean(KEY_LOCKED_NOTIF_ENABLED, true)
+    }
+
+    /**
+     * Menyimpan amplop push pesan buram (kontrak D-17: tanpa nama, tanpa isi plaintext,
+     * tanpa label sesi/vault) saat aplikasi terkunci & saklar notifikasi terkunci Nonaktif.
+     */
+    fun enqueueOpaquePushEnvelope(context: Context, data: Map<String, String>) {
+        try {
+            val prefs = context.getSharedPreferences(PREFS_OPAQUE_QUEUE, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_OPAQUE_ENVELOPES, null)
+            val arr = if (!raw.isNullOrBlank()) org.json.JSONArray(raw) else org.json.JSONArray()
+
+            val envelopeId = data["messageId"] ?: data["id"] ?: java.util.UUID.randomUUID().toString()
+            for (i in 0 until arr.length()) {
+                val existing = arr.optJSONObject(i)
+                if (existing != null && existing.optString("envelope_id") == envelopeId) {
+                    return
+                }
+            }
+
+            val senderChain = data["senderId"] ?: data["sender_id"] ?: "unknown"
+            val msgIndex = (data["messageIndex"] ?: data["message_index"])?.toIntOrNull() ?: 0
+            val ciphertext = data["ciphertext"] ?: data["encryptedPayload"] ?: data["encrypted_payload"] ?: ""
+
+            val obj = JSONObject().apply {
+                put("envelope_id", envelopeId)
+                put("received_at_ms", System.currentTimeMillis())
+                put("sender_chain_key", senderChain)
+                put("message_index", msgIndex)
+                put("ciphertext_b64", ciphertext)
+            }
+            arr.put(obj)
+            prefs.edit().putString(KEY_OPAQUE_ENVELOPES, arr.toString()).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun consumeOpaquePushEnvelopes(context: Context): String {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_OPAQUE_QUEUE, Context.MODE_PRIVATE)
+            val raw = prefs.getString(KEY_OPAQUE_ENVELOPES, null) ?: "[]"
+            prefs.edit().remove(KEY_OPAQUE_ENVELOPES).apply()
+            raw
+        } catch (_: Exception) {
+            "[]"
+        }
+    }
+
     /**
      * Menghapus seluruh state native (vault sync & peta nama notifikasi) saat logout/hapus akun.
      */
@@ -426,6 +506,15 @@ object AegisNativeBridge {
         roomId: String?,
         senderId: String?
     ): Boolean {
+        if (isAppLocked(context)) {
+            if (type == "sos" || type == "sos_ended" || type == "device_command") {
+                return false
+            }
+            if (type == "message" || type == "call") {
+                return !isLockedNotificationsEnabled(context)
+            }
+            return false
+        }
         val mode = getSessionMode(context)
         if (mode == "duress") {
             return type != "device_command"

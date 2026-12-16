@@ -99,6 +99,19 @@ class MainActivity : FlutterActivity() {
                         MekaarCallNotificationManager.cancelIncomingCall(this@MainActivity, callId)
                         result.success(true)
                     }
+                    "syncAppLocked" -> {
+                        val locked = call.argument<Boolean>("locked") ?: false
+                        AegisNativeBridge.syncAppLocked(this@MainActivity, locked)
+                        result.success(true)
+                    }
+                    "syncLockedNotificationsEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        AegisNativeBridge.syncLockedNotificationsEnabled(this@MainActivity, enabled)
+                        result.success(true)
+                    }
+                    "consumeNativeOpaqueEnvelopes" -> {
+                        result.success(AegisNativeBridge.consumeOpaquePushEnvelopes(this@MainActivity))
+                    }
                     "consumePendingDeclinedCalls" -> {
                         val declinedIds = mutableListOf<String>()
                         try {

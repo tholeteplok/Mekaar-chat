@@ -174,6 +174,13 @@ class MekaarFirebaseMessagingReceiver : FlutterFirebaseMessagingReceiver() {
                 val messageId = data["messageId"] ?: data["id"]
                 val roomId = data["roomId"] ?: data["room_id"]
                 val senderId = data["senderId"] ?: data["sender_id"]
+                if (AegisNativeBridge.isAppLocked(context) &&
+                    !AegisNativeBridge.isLockedNotificationsEnabled(context)
+                ) {
+                    AegisNativeBridge.enqueueOpaquePushEnvelope(context, data)
+                    AegisNativeBridge.debugLog(context, TAG, "Pesan saat terkunci (saklar Nonaktif) diantrekan buram secara senyap.")
+                    return
+                }
                 if (AegisNativeBridge.shouldSuppressPush(context, "message", roomId, senderId)) {
                     AegisNativeBridge.debugLog(context, TAG, "Notifikasi pesan dilewati sesuai kebijakan aktif.")
                     return
