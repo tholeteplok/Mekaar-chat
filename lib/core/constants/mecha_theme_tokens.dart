@@ -96,3 +96,48 @@ class MechaChamferClipper extends CustomClipper<Path> {
         oldClipper.sharpTopLeft != sharpTopLeft;
   }
 }
+
+/// Painter garis tepi panel chamfer simetris untuk chip, lencana, dan kartu Mecha.
+class MechaChamferBorderPainter extends CustomPainter {
+  final double chamfer;
+  final Color borderColor;
+  final double strokeWidth;
+  final Color? fillColor;
+
+  const MechaChamferBorderPainter({
+    this.chamfer = MechaThemeTokens.cardInnerChamfer,
+    required this.borderColor,
+    this.strokeWidth = 1.0,
+    this.fillColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = MechaThemeTokens.buildChamferPath(size, chamfer: chamfer);
+    if (fillColor != null) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = fillColor!
+          ..style = PaintingStyle.fill,
+      );
+    }
+    if (strokeWidth > 0 && borderColor.a > 0) {
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = borderColor
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = strokeWidth,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant MechaChamferBorderPainter oldDelegate) {
+    return oldDelegate.chamfer != chamfer ||
+        oldDelegate.borderColor != borderColor ||
+        oldDelegate.strokeWidth != strokeWidth ||
+        oldDelegate.fillColor != fillColor;
+  }
+}

@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/mecha_theme_tokens.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_container.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_painter.dart';
+import 'package:mekaar_chat/core/widgets/chat_date_separator.dart';
+import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
+import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
 
 void main() {
   group('Mecha Theme Redesign — Tugas 1 (Token, Resolver, Path, Clip)', () {
@@ -220,6 +224,158 @@ void main() {
         ),
       );
       expect(find.byType(ClipPath), findsOneWidget);
+    });
+  });
+
+  group('Mecha Theme Redesign — Tugas 2 (Chip tanggal + kartu panggilan)', () {
+    testWidgets('ChatDateSeparator Mecha memakai ClipPath tanpa BorderRadius pil; non-Mecha tetap pil', (
+      tester,
+    ) async {
+      final sampleDate = DateTime.utc(2026, 12, 15, 12, 0);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                ChatDateSeparator(date: sampleDate, isMecha: true),
+                ChatDateSeparator(date: sampleDate, isMecha: false),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final mechaFinder = find.byWidgetPredicate(
+        (w) => w is ChatDateSeparator && w.isMecha,
+      );
+      final nonMechaFinder = find.byWidgetPredicate(
+        (w) => w is ChatDateSeparator && !w.isMecha,
+      );
+
+      expect(
+        find.descendant(of: mechaFinder, matching: find.byType(ClipPath)),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: mechaFinder,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                (w.decoration! as BoxDecoration).borderRadius != null,
+          ),
+        ),
+        findsNothing,
+      );
+
+      expect(
+        find.descendant(of: nonMechaFinder, matching: find.byType(ClipPath)),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: nonMechaFinder,
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                (w.decoration! as BoxDecoration).borderRadius != null,
+          ),
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('CallHistoryBubble Mecha tailless simetris & kartu dalam ber-ClipPath chamfer 8 dp', (
+      tester,
+    ) async {
+      final call = CallModel(
+        id: 'c1',
+        roomId: 'r1',
+        callerId: 'u2',
+        receiverId: 'u1',
+        callType: 'video',
+        status: 'missed',
+        createdAt: DateTime.utc(2026, 12, 15, 12, 53),
+        updatedAt: DateTime.utc(2026, 12, 15, 12, 53),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  final mechaSpec = ChatPresetResolver.getBubbleSpec(
+                    ChatThemePreference.mecha,
+                    context,
+                    isMe: false,
+                  );
+                  final mekaarSpec = ChatPresetResolver.getBubbleSpec(
+                    ChatThemePreference.mekaar,
+                    context,
+                    isMe: false,
+                  );
+                  return Column(
+                    children: [
+                      CallHistoryBubble(
+                        key: const Key('mecha_call'),
+                        call: call,
+                        isMe: false,
+                        bubbleSpec: mechaSpec,
+                      ),
+                      CallHistoryBubble(
+                        key: const Key('mekaar_call'),
+                        call: call,
+                        isMe: false,
+                        bubbleSpec: mekaarSpec,
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+
+      final mechaBubbleContainer = tester.widget<ThemedBubbleContainer>(
+        find.descendant(
+          of: find.byKey(const Key('mecha_call')),
+          matching: find.byType(ThemedBubbleContainer),
+        ),
+      );
+      expect(mechaBubbleContainer.spec.tailType, BubbleTailType.none);
+      final symPath = ThemedBubblePainter(
+        spec: mechaBubbleContainer.spec,
+        isMe: false,
+      ).buildUnifiedPath(const Size(120, 60));
+      expect(symPath.contains(const Offset(1, 1)), isFalse);
+      expect(symPath.contains(const Offset(119, 1)), isFalse);
+      expect(symPath.contains(const Offset(119, 59)), isFalse);
+      expect(symPath.contains(const Offset(1, 59)), isFalse);
+
+      final mechaInnerCard = tester.widget<Container>(
+        find.descendant(
+          of: find.byKey(const Key('mecha_call')),
+          matching: find.byKey(const Key('call_history_inner_card')),
+        ),
+      );
+      expect(mechaInnerCard.decoration, isNull);
+
+      final nonMechaInnerCard = tester.widget<Container>(
+        find.descendant(
+          of: find.byKey(const Key('mekaar_call')),
+          matching: find.byKey(const Key('call_history_inner_card')),
+        ),
+      );
+      expect(
+        (nonMechaInnerCard.decoration! as BoxDecoration).borderRadius,
+        isNotNull,
+      );
     });
   });
 }
