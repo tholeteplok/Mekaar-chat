@@ -308,9 +308,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
               autoLock.markAppUnlocked(ref: ref);
-              final pendingRoutes = autoLock.consumePendingRoutes(
-                isMasterAuth: true,
-              );
               final hasPendingRecovery =
                   DeepLinkService.consumePendingPasswordRecovery();
 
@@ -327,6 +324,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               } else if (authState.needsUsername) {
                 Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
               } else {
+                final pendingRoutes = autoLock.consumePendingRoutes();
                 Navigator.pushReplacementNamed(context, AppRoutes.home);
                 if (pendingRoutes.isNotEmpty) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -416,9 +414,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               );
             }),
           );
-          final pendingRoutes = autoLock.consumePendingRoutes(
-            isMasterAuth: isMasterAuth,
-          );
           final hasPendingRecovery =
               DeepLinkService.consumePendingPasswordRecovery();
 
@@ -461,6 +456,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           } else if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
           } else {
+            final pendingRoutes = autoLock.consumePendingRoutes();
             Navigator.pushReplacementNamed(context, AppRoutes.home);
             if (pendingRoutes.isNotEmpty) {
               WidgetsBinding.instance.addPostFrameCallback((_) {

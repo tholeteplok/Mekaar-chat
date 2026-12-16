@@ -23,7 +23,7 @@ import '../../core/widgets/mekaar_in_app_notification_banner.dart';
 /// Jenis navigasi yang dihasilkan dari tap notifikasi.
 enum NotificationRouteType { message, call, sos }
 
-enum PostUnlockRouteTarget { openRoute, chatListSilent }
+enum PostUnlockRouteTarget { openRoute, chatListSilent, deferVaultSosSilent }
 
 /// Payload terstruktur untuk navigasi saat notifikasi diketuk.
 ///
@@ -152,6 +152,7 @@ class NotificationService {
   static PostUnlockRouteTarget resolvePostUnlockNotificationTarget({
     required NotificationRoute route,
     required SessionVisibilityGate gate,
+    bool isCallStillRinging = true,
   }) {
     if (route.type == NotificationRouteType.message) {
       if (gate.isRoomHiddenInSession(
@@ -163,11 +164,23 @@ class NotificationService {
       return PostUnlockRouteTarget.openRoute;
     }
     if (route.type == NotificationRouteType.call) {
+      if (!route.isOutgoingCallback && !isCallStillRinging) {
+        return PostUnlockRouteTarget.chatListSilent;
+      }
       if (gate.isRoomHiddenInSession(
         roomId: route.roomId,
         otherUserId: route.callerId,
       )) {
         return PostUnlockRouteTarget.chatListSilent;
+      }
+      return PostUnlockRouteTarget.openRoute;
+    }
+    if (route.type == NotificationRouteType.sos) {
+      if (gate.isRoomHiddenInSession(
+        roomId: route.roomId,
+        otherUserId: route.userId,
+      )) {
+        return PostUnlockRouteTarget.deferVaultSosSilent;
       }
       return PostUnlockRouteTarget.openRoute;
     }

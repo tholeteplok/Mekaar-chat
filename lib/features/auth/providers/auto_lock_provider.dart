@@ -446,16 +446,21 @@ class AutoLockController {
 
   void setPendingRoute(NotificationRoute route) => enqueuePendingRoute(route);
 
-  NotificationRoute? consumePendingRoute({required bool isMasterAuth}) {
-    final routes = consumePendingRoutes(isMasterAuth: isMasterAuth);
+  bool get hasPendingRoutes => _pendingRoutes.isNotEmpty;
+
+  List<NotificationRoute> peekPendingRoutes() =>
+      List<NotificationRoute>.unmodifiable(_pendingRoutes);
+
+  NotificationRoute? consumePendingRoute() {
+    final routes = consumePendingRoutes();
     return routes.isNotEmpty ? routes.last : null;
   }
 
-  List<NotificationRoute> consumePendingRoutes({required bool isMasterAuth}) {
+  List<NotificationRoute> consumePendingRoutes() {
     if (_pendingRoutes.isEmpty) return const <NotificationRoute>[];
     final snapshot = List<NotificationRoute>.from(_pendingRoutes);
     _pendingRoutes.clear();
-    return isMasterAuth ? snapshot : const <NotificationRoute>[];
+    return snapshot;
   }
 
   /// Menghapus rute notifikasi tertunda hanya untuk room di dalam [roomIds].

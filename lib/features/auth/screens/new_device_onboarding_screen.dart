@@ -9,7 +9,9 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../main.dart';
 import '../providers/auth_provider.dart';
+import '../providers/auto_lock_provider.dart';
 
 /// Mengevaluasi apakah akun yang masuk memerlukan alur perangkat baru:
 /// pemicu terdefinisi saat akun masuk sudah pernah terdaftar (`hasUsername`
@@ -55,7 +57,16 @@ class _NewDeviceOnboardingScreenState
     if (authState.needsUsername) {
       Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
     } else {
+      final pendingRoutes =
+          ref.read(autoLockControllerProvider).consumePendingRoutes();
       Navigator.pushReplacementNamed(context, AppRoutes.home);
+      if (pendingRoutes.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          for (final route in pendingRoutes) {
+            handleNotificationRoute(route, bypassLockCheck: true);
+          }
+        });
+      }
     }
   }
 
