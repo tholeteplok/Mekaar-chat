@@ -9,7 +9,6 @@ import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../providers/sos_provider.dart';
 
 /// EmergencyActiveBanner — Banner keadaan SOS aktif sentral persisten yang dipasang
@@ -28,12 +27,6 @@ class EmergencyActiveBanner extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    // Mode duress/decoy adalah mode senyap (stealth): jangan tampilkan banner darurat.
-    final isStealthOrDecoy = ref.watch(authProvider).isDecoyActive;
-    if (isStealthOrDecoy) {
-      return const SizedBox.shrink();
-    }
-
     final sosState = ref.watch(sosProvider);
     final isActive = sosState.status == SOSStatus.active;
     final isQueued = sosState.status == SOSStatus.queuedOffline;

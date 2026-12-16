@@ -350,14 +350,14 @@ void main() {
 
   group('Audit Kriptografi Gelombang 3 — K-04 Fase 2 Penghapusan Verifier Server & Hard-Reject', () {
     test(
-      'K-04 Fase 2: setPIN & setDuressPIN hanya sinkron boolean has_pin/duress_enabled tanpa mengunggah hash ke profiles',
+      'K-04 Fase 2: setPIN hanya sinkron boolean has_pin tanpa mengunggah hash ke profiles',
       () async {
         const userId = '33333333-3333-4333-8333-333333333333';
         final fakeSupabase = _FakeSupabaseService(userId);
         final authRepo = AuthRepository(fakeSupabase);
 
         await authRepo.setPIN('135790');
-        await authRepo.setDuressPIN('246801');
+        await authRepo.setDecoyPIN('246801');
 
         expect(fakeSupabase.profileUpdates, isNotEmpty);
         for (final update in fakeSupabase.profileUpdates) {
@@ -368,19 +368,15 @@ void main() {
           fakeSupabase.profileUpdates.any((u) => u['has_pin'] == true),
           isTrue,
         );
-        expect(
-          fakeSupabase.profileUpdates.any((u) => u['duress_enabled'] == true),
-          isTrue,
-        );
 
         expect(await authRepo.validatePIN('135790'), isTrue);
-        expect(await authRepo.validateDuressPIN('246801'), isTrue);
-        expect(await authRepo.isDuressEnabled(), isTrue);
+        expect(await authRepo.validateDecoyPIN('246801'), isTrue);
+        expect(await authRepo.isDecoyEnabled(), isTrue);
       },
     );
 
     test(
-      'K-04 Fase 2: validatePIN, validateDuressPIN, dan validateDecoyPIN menolak keras hash SHA-256 legacy tanpa salt',
+      'K-04 Fase 2: validatePIN dan validateDecoyPIN menolak keras hash SHA-256 legacy tanpa salt',
       () async {
         const userId = '44444444-4444-4444-8444-444444444444';
         const pin = '112233';
@@ -391,7 +387,6 @@ void main() {
         });
         FlutterSecureStorage.setMockInitialValues({
           'pin_hash': legacySha256,
-          'duress_pin_hash': legacySha256,
           'decoy_pin_hash': legacySha256,
         });
 
@@ -400,7 +395,6 @@ void main() {
 
         expect(await authRepo.hasLegacyUnsaltedPinHash(), isTrue);
         expect(await authRepo.validatePIN(pin), isFalse);
-        expect(await authRepo.validateDuressPIN(pin), isFalse);
         expect(await authRepo.validateDecoyPIN(pin), isFalse);
       },
     );
@@ -413,7 +407,7 @@ void main() {
         final authRepo = AuthRepository(fakeSupabase);
 
         expect(await authRepo.isPINSet(), isFalse);
-        expect(await authRepo.isDuressEnabled(), isFalse);
+        expect(await authRepo.isDecoyEnabled(), isFalse);
       },
     );
   });

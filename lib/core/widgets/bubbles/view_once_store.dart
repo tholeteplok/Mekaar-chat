@@ -30,4 +30,20 @@ class ViewOnceStore {
       await prefs.setStringList(_key, _memory.toList());
     } catch (_) {}
   }
+
+  /// Menghapus penanda view-once hanya untuk daftar [messageIds] tertentu (saat reset per room).
+  static Future<void> removeViewedIds(Iterable<String> messageIds) async {
+    await _ensureLoaded();
+    var changed = false;
+    for (final id in messageIds) {
+      if (_memory.remove(id)) {
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_key, _memory.toList());
+    } catch (_) {}
+  }
 }

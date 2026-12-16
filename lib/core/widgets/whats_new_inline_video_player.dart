@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
@@ -44,12 +45,26 @@ class WhatsNewInlineVideoCoordinator {
   }
 }
 
+/// Menghitung sisa durasi video yang dijepit ke `[0..duration]` dan dibulatkan
+/// ke atas ke detik penuh (0→total, 5→total-5, 11.2/12→1, >=total→0).
+Duration computeRemainingVideoDuration({
+  required Duration duration,
+  required Duration position,
+}) {
+  if (duration <= Duration.zero) return Duration.zero;
+  final clampedMs = position.inMilliseconds.clamp(0, duration.inMilliseconds);
+  final remainingMs = duration.inMilliseconds - clampedMs;
+  if (remainingMs <= 0) return Duration.zero;
+  return Duration(seconds: (remainingMs + 999) ~/ 1000);
+}
+
 /// Abstraksi adapter pemutaran inline agar widget test dapat memverifikasi
 /// `play()`/`pause()` secara deterministik tanpa plugin platform.
 abstract class WhatsNewInlinePlaybackAdapter {
   bool get isInitialized;
   Duration get duration;
   Size get size;
+  ValueListenable<Duration> get positionListenable;
 
   Future<void> initialize();
   Future<void> setVolume(double volume);
@@ -65,9 +80,22 @@ typedef WhatsNewInlineAdapterFactory =
 
 class _VideoPlayerInlineAdapter implements WhatsNewInlinePlaybackAdapter {
   final VideoPlayerController _controller;
+  final ValueNotifier<Duration> _positionNotifier =
+      ValueNotifier<Duration>(Duration.zero);
+  bool _disposed = false;
 
   _VideoPlayerInlineAdapter(File file)
-      : _controller = VideoPlayerController.file(file);
+      : _controller = VideoPlayerController.file(file) {
+    _controller.addListener(_onControllerTick);
+  }
+
+  void _onControllerTick() {
+    if (_disposed) return;
+    final pos = _controller.value.position;
+    if (_positionNotifier.value != pos) {
+      _positionNotifier.value = pos;
+    }
+  }
 
   @override
   bool get isInitialized => _controller.value.isInitialized;
@@ -77,6 +105,9 @@ class _VideoPlayerInlineAdapter implements WhatsNewInlinePlaybackAdapter {
 
   @override
   Size get size => _controller.value.size;
+
+  @override
+  ValueListenable<Duration> get positionListenable => _positionNotifier;
 
   @override
   Future<void> initialize() => _controller.initialize();
@@ -94,7 +125,12 @@ class _VideoPlayerInlineAdapter implements WhatsNewInlinePlaybackAdapter {
   Future<void> pause() => _controller.pause();
 
   @override
-  Future<void> dispose() => _controller.dispose();
+  Future<void> dispose() {
+    _disposed = true;
+    _controller.removeListener(_onControllerTick);
+    _positionNotifier.dispose();
+    return _controller.dispose();
+  }
 
   @override
   Widget buildView(BuildContext context) {
@@ -164,6 +200,7 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
   bool _reduceMotion = false;
   bool _hasStartedInit = false;
   bool _visibilityCheckScheduled = false;
+  Duration _frozenPosition = Duration.zero;
 
   WhatsNewInlineVideoCoordinator get _coordinator =>
       widget.coordinator ?? WhatsNewInlineVideoCoordinator.instance;
@@ -296,6 +333,7 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
     _adapter = null;
     _isInitialized = false;
     _isPlaying = false;
+    _frozenPosition = Duration.zero;
     if (adapter != null) {
       unawaited(adapter.dispose());
     }
@@ -377,6 +415,9 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
     }
     final adapter = _adapter;
     final wasPlaying = _isPlaying;
+    if (adapter != null && _isInitialized) {
+      _frozenPosition = adapter.positionListenable.value;
+    }
     _isPlaying = false;
     if (adapter != null && _isInitialized) {
       await adapter.pause();
@@ -414,65 +455,68 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
     final primary = MekaarColors.primaryOf(context);
     final isEn = Localizations.localeOf(context).languageCode == 'en';
     final adapter = _adapter;
-    final duration = (_isInitialized && adapter != null)
+    final totalDuration = (_isInitialized && adapter != null)
         ? adapter.duration
         : Duration.zero;
-    final badgeText = duration > Duration.zero
-        ? formatVideoDuration(duration)
-        : 'Video';
 
-    return Semantics(
-      button: true,
-      excludeSemantics: true,
-      label: widget.semanticLabel ??
-          (isEn ? 'Play video in fullscreen' : 'Putar video layar penuh'),
-      onTap: _handleOpenFullscreen,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (_isInitialized && adapter != null)
-            adapter.buildView(context)
-          else
-            ColoredBox(
-              color: MekaarColors.surface2Of(context),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: primary,
-                        shape: BoxShape.circle,
-                      ),
-                      child: SizedBox(
-                        width: 52,
-                        height: 52,
-                        child: Icon(
-                          MekaarIcons.playBold,
-                          color: MekaarColors.pickContrastingInk(
-                            primary,
-                            null,
-                            Colors.white,
-                            MekaarColors.nearBlackInk,
+    final fullscreenLabel = widget.semanticLabel ??
+        (isEn ? 'Play video in fullscreen' : 'Putar video layar penuh');
+    final toggleLabel = _isPlaying
+        ? (isEn ? 'Pause preview' : 'Jeda pratinjau')
+        : (isEn ? 'Play preview' : 'Putar pratinjau');
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ExcludeSemantics(
+          child: (_isInitialized && adapter != null)
+              ? adapter.buildView(context)
+              : ColoredBox(
+                  color: MekaarColors.surface2Of(context),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: primary,
+                            shape: BoxShape.circle,
                           ),
-                          size: 26,
+                          child: SizedBox(
+                            width: 52,
+                            height: 52,
+                            child: Icon(
+                              MekaarIcons.playBold,
+                              color: MekaarColors.pickContrastingInk(
+                                primary,
+                                null,
+                                Colors.white,
+                                MekaarColors.nearBlackInk,
+                              ),
+                              size: 26,
+                            ),
+                          ),
                         ),
-                      ),
+                        const SizedBox(height: 8),
+                        Text(
+                          isEn ? 'Play Video' : 'Putar Video',
+                          style: MekaarTypography.labelMD.copyWith(
+                            color: MekaarColors.textPrimaryOf(context),
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 8),
-                    Text(
-                      isEn ? 'Play Video' : 'Putar Video',
-                      style: MekaarTypography.labelMD.copyWith(
-                        color: MekaarColors.textPrimaryOf(context),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              ),
-            ),
+        ),
 
-          // Area ketuk utama -> buka pemutar video internal layar penuh
-          Positioned.fill(
+        // Area ketuk utama -> buka pemutar video internal layar penuh
+        Positioned.fill(
+          child: Semantics(
+            button: true,
+            excludeSemantics: true,
+            label: fullscreenLabel,
+            onTap: _handleOpenFullscreen,
             child: Material(
               color: Colors.transparent,
               child: InkWell(
@@ -481,11 +525,13 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
               ),
             ),
           ),
+        ),
 
-          // Lencana durasi di kiri bawah
-          Positioned(
-            left: 10,
-            bottom: 10,
+        // Lencana durasi di kiri bawah
+        Positioned(
+          left: 10,
+          bottom: 10,
+          child: ExcludeSemantics(
             child: IgnorePointer(
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -506,30 +552,58 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
                         color: Colors.white,
                       ),
                       const SizedBox(width: 4),
-                      Text(
-                        badgeText,
-                        style: MekaarTypography.labelSM.copyWith(
-                          color: Colors.white,
+                      if (_isInitialized &&
+                          adapter != null &&
+                          totalDuration > Duration.zero)
+                        ValueListenableBuilder<Duration>(
+                          valueListenable: adapter.positionListenable,
+                          builder: (_, position, __) {
+                            if (_isPlaying) {
+                              _frozenPosition = position;
+                            }
+                            final effectivePos =
+                                _isPlaying ? position : _frozenPosition;
+                            final remaining = computeRemainingVideoDuration(
+                              duration: totalDuration,
+                              position: effectivePos,
+                            );
+                            return Text(
+                              formatVideoDuration(remaining),
+                              style: MekaarTypography.labelSM.copyWith(
+                                color: Colors.white,
+                              ),
+                            );
+                          },
+                        )
+                      else
+                        Text(
+                          'Video',
+                          style: MekaarTypography.labelSM.copyWith(
+                            color: Colors.white,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
               ),
             ),
           ),
+        ),
 
-          // Tombol jeda/putar mini di kanan bawah saat video aktif terinisialisasi
-          if (_isInitialized)
-            Positioned(
-              right: 4,
-              bottom: 4,
+        // Tombol jeda/putar mini di kanan bawah saat video aktif terinisialisasi
+        if (_isInitialized)
+          Positioned(
+            right: 4,
+            bottom: 4,
+            child: Semantics(
+              button: true,
+              excludeSemantics: true,
+              label: toggleLabel,
+              onTap: _toggleInlinePlayPause,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 child: IconButton(
-                  tooltip: _isPlaying
-                      ? (isEn ? 'Pause preview' : 'Jeda pratinjau')
-                      : (isEn ? 'Play preview' : 'Putar pratinjau'),
+                  tooltip: toggleLabel,
                   onPressed: _toggleInlinePlayPause,
                   icon: DecoratedBox(
                     decoration: BoxDecoration(
@@ -548,8 +622,8 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }

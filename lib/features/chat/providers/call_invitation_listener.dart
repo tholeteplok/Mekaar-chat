@@ -3,9 +3,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/navigation/app_navigator.dart';
+import '../../../core/services/locked_notification_policy.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/auto_lock_provider.dart';
+import '../../settings/providers/notification_preferences_provider.dart';
 import '../../../data/repositories/call_repository.dart';
-import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
 import 'chat_provider.dart';
@@ -23,7 +26,39 @@ class CallInvitationListener {
   final Logger _log = Logger();
   bool _disposed = false;
 
+  @visibleForTesting
+  void Function(Map<String, dynamic> args)? debugIncomingCallScreenSink;
+
   CallInvitationListener(this._ref);
+
+  /// Menentukan apakah panggilan masuk harus dibungkam di sesi aktif:
+  /// - Duress: bungkam total.
+  /// - Guest: bungkam senyap bila kontak/room termasuk vault; berdering normal untuk kontak terlihat.
+  /// - Master: tidak dibungkam.
+  @visibleForTesting
+  static bool shouldSuppressIncomingCall({
+    required SessionVisibilityGate gate,
+    required String? roomId,
+    required String? callerId,
+  }) {
+    if (gate.isDuress) return true;
+    if (!gate.isGuest) return false;
+    return gate.isRoomHiddenInSession(roomId: roomId, otherUserId: callerId);
+  }
+
+  /// Menentukan apakah banner missed-call harus dibungkam di sesi aktif:
+  /// - Guest / Duress: bungkam total bila kontak/room termasuk vault.
+  /// - Master: tetap lanjut ke kebijakan penyamaran vault yang berjalan.
+  @visibleForTesting
+  static bool shouldSuppressMissedCallNotification({
+    required SessionVisibilityGate gate,
+    required String? roomId,
+    required String? callerId,
+  }) {
+    if (gate.isDuress) return true;
+    if (!gate.isGuest) return false;
+    return gate.isRoomHiddenInSession(roomId: roomId, otherUserId: callerId);
+  }
 
   /// Dipanggil oleh `AppRealtimeListener` saat ada INSERT di tabel calls.
   void handleInsertCall(PostgresChangePayload payload) {
@@ -84,6 +119,15 @@ class CallInvitationListener {
         if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
           NotificationDedupService.markNotified(dedupKey);
 
+          final gate = _ref.read(sessionVisibilityGateProvider);
+          if (shouldSuppressMissedCallNotification(
+            gate: gate,
+            roomId: roomId,
+            callerId: callerId,
+          )) {
+            return;
+          }
+
           final chatRepo = _ref.read(chatRepositoryProvider);
           String callerName = 'Seseorang';
           if (callerId != null && callerId.isNotEmpty) {
@@ -104,13 +148,31 @@ class CallInvitationListener {
             roomId: roomId,
             otherUserId: callerId,
           );
+          final authState = _ref.read(authProvider);
+          final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
+          final lockedEnabled = _ref
+              .read(notificationPreferencesProvider)
+              .valueOrNull
+              ?.lockedNotificationsEnabled;
+          final policyAction = LockedNotificationPolicy.evaluate(
+            isLocked: isLocked,
+            lockedNotificationsEnabled: lockedEnabled,
+            kind: LockedNotificationKind.call,
+            isVaultRestricted: isVaultLocked,
+            sessionMode: authState.isGuestActive ? 'decoy' : 'master',
+          );
+          if (policyAction == LockedNotificationAction.suppressSilent) {
+            return;
+          }
+          final isMasked =
+              isVaultLocked || policyAction == LockedNotificationAction.showGeneric;
 
           await NotificationService.showMissedCallNotification(
-            callerName: isVaultLocked ? 'Mekaar' : callerName,
+            callerName: isMasked ? 'Mekaar' : callerName,
             callType: callType,
             roomId: roomId,
             callId: callId,
-            callerId: isVaultLocked ? null : callerId,
+            callerId: isMasked ? null : callerId,
           );
         }
       }
@@ -121,20 +183,22 @@ class CallInvitationListener {
   Future<void> processIncomingCallRecord(Map<String, dynamic> newRow) async {
     if (_disposed) return;
 
-    // Zero-Leak Decoy: Bungkam panggilan masuk jika ponsel sedang dalam mode Decoy/Tamu/Duress
-    final authState = _ref.read(authProvider);
-    final isDecoy = authState.isDecoyActive || LocalMessageDatabase.instance.isDecoy;
-    if (isDecoy) {
-      _log.i('[CALL_INVITE] Mode Decoy aktif: panggilan masuk dibungkam demi stealth & privasi.');
-      return;
-    }
-
+    final gate = _ref.read(sessionVisibilityGateProvider);
     final callId = newRow['id'] as String?;
     final roomId = newRow['room_id'] as String?;
     final callerId = newRow['caller_id'] as String?;
     final receiverId = newRow['receiver_id'] as String?;
     final callType = newRow['call_type'] as String? ?? 'voice';
     final status = newRow['status'] as String?;
+
+    if (shouldSuppressIncomingCall(
+      gate: gate,
+      roomId: roomId,
+      callerId: callerId,
+    )) {
+      _log.i('[CALL_INVITE] Panggilan masuk dibungkam oleh gerbang visibilitas sesi.');
+      return;
+    }
 
     final currentUserId = _ref.read(supabaseServiceProvider).currentUserId;
     _log.i(
@@ -230,72 +294,108 @@ class CallInvitationListener {
     );
     final callerSlot = VaultIsolationHelper.getContactVaultSlot(_ref, callerId);
 
-    // 1. Tampilkan layar panggilan masuk langsung ke UI (decoupling dari notifikasi/audio)
-    void navigateToIncomingScreen(BuildContext ctx) {
-      Navigator.of(ctx).push(
-        // PENGECAHAN TRANSISI: layar panggilan masuk sengaja memakai
-        // MaterialPageRoute (platform-feel ala dialer OS).
-        MaterialPageRoute(
-          builder: (_) => IncomingCallScreen(
-            callId: callId,
-            roomId: roomId,
-            callerId: callerId,
-            callerName: callerName,
-            callerAvatarUrl: callerAvatarUrl,
-            callType: callType,
-            isVaultLocked: isVaultLocked,
-            callerSlot: callerSlot,
-          ),
-        ),
-      );
+    final authState = _ref.read(authProvider);
+    final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
+    final lockedEnabled = _ref
+        .read(notificationPreferencesProvider)
+        .valueOrNull
+        ?.lockedNotificationsEnabled;
+    final policyAction = LockedNotificationPolicy.evaluate(
+      isLocked: isLocked,
+      lockedNotificationsEnabled: lockedEnabled,
+      kind: LockedNotificationKind.call,
+      isVaultRestricted: isVaultLocked,
+      sessionMode: authState.isGuestActive ? 'decoy' : 'master',
+    );
+    if (policyAction == LockedNotificationAction.suppressSilent) {
+      return;
     }
 
-    final guard = _ref.read(incomingCallPresentationGuardProvider);
-    if (guard.tryClaim(callId)) {
-      final context = AppNavigator.currentContext;
-      if (context != null && context.mounted) {
-        _log.i('[CALL_INVITE] Membuka IncomingCallScreen untuk callId=$callId (isVaultLocked: $isVaultLocked)');
-        navigateToIncomingScreen(context);
-      } else {
-        _log.w(
-          '[CALL_INVITE] PERINGATAN: AppNavigator.currentContext bernilai null atau unmounted! '
-          'Mencoba via addPostFrameCallback...',
+    final isMasked =
+        isVaultLocked || policyAction == LockedNotificationAction.showGeneric;
+
+    // 1. Layar panggilan masuk tidak pernah menimpa layar PIN (decoupled saat terkunci)
+    if (!isLocked) {
+      void navigateToIncomingScreen(BuildContext ctx) {
+        Navigator.of(ctx).push(
+          // PENGECAHAN TRANSISI: layar panggilan masuk sengaja memakai
+          // MaterialPageRoute (platform-feel ala dialer OS).
+          MaterialPageRoute(
+            builder: (_) => IncomingCallScreen(
+              callId: callId,
+              roomId: roomId,
+              callerId: callerId,
+              callerName: callerName,
+              callerAvatarUrl: callerAvatarUrl,
+              callType: callType,
+              isVaultLocked: isVaultLocked,
+              callerSlot: callerSlot,
+            ),
+          ),
         );
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          final retryContext = AppNavigator.currentContext;
-          if (retryContext != null && retryContext.mounted) {
-            _log.i(
-              '[CALL_INVITE] Membuka IncomingCallScreen (via post-frame retry) untuk callId=$callId (isVaultLocked: $isVaultLocked)',
-            );
-            navigateToIncomingScreen(retryContext);
+      }
+
+      final guard = _ref.read(incomingCallPresentationGuardProvider);
+      if (guard.tryClaim(callId)) {
+        if (debugIncomingCallScreenSink != null) {
+          debugIncomingCallScreenSink!(<String, dynamic>{
+            'callId': callId,
+            'roomId': roomId,
+            'callerId': callerId,
+            'callerName': callerName,
+            'callType': callType,
+            'isVaultLocked': isVaultLocked,
+            'callerSlot': callerSlot,
+          });
+        } else {
+          final context = AppNavigator.currentContext;
+          if (context != null && context.mounted) {
+            _log.i('[CALL_INVITE] Membuka IncomingCallScreen untuk callId=$callId (isVaultLocked: $isVaultLocked)');
+            navigateToIncomingScreen(context);
           } else {
-            guard.release(callId);
-            _log.e(
-              '[CALL_INVITE] GAGAL TOTAL: Tidak ada context aktif untuk membuka IncomingCallScreen',
+            _log.w(
+              '[CALL_INVITE] PERINGATAN: AppNavigator.currentContext bernilai null atau unmounted! '
+              'Mencoba via addPostFrameCallback...',
             );
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final retryContext = AppNavigator.currentContext;
+              if (retryContext != null && retryContext.mounted) {
+                _log.i(
+                  '[CALL_INVITE] Membuka IncomingCallScreen (via post-frame retry) untuk callId=$callId (isVaultLocked: $isVaultLocked)',
+                );
+                navigateToIncomingScreen(retryContext);
+              } else {
+                guard.release(callId);
+                _log.e(
+                  '[CALL_INVITE] GAGAL TOTAL: Tidak ada context aktif untuk membuka IncomingCallScreen',
+                );
+              }
+            });
           }
-        });
+        }
       }
     }
 
-    // 2. Bunyikan ringtone & tampilkan notifikasi secara terpisah (disamarkan jika vault terkunci)
+    // 2. Bunyikan ringtone & tampilkan notifikasi secara terpisah (disamarkan jika vault/layar terkunci)
     // Terapkan deduplikasi seragam `call_` lintas jalur agar tidak berdering ganda (N-09)
     final notifyDedupKey = 'call_$callId';
     if (!NotificationDedupService.isDuplicate(notifyDedupKey)) {
       NotificationDedupService.markNotified(notifyDedupKey);
-      final notificationCallerName = isVaultLocked ? 'Mekaar' : callerName;
-      final notificationAvatarUrl = isVaultLocked ? null : callerAvatarUrl;
+      final notificationCallerName = isMasked ? 'Mekaar' : callerName;
+      final notificationAvatarUrl = isMasked ? null : callerAvatarUrl;
 
-      NotificationService.showIncomingCallNotification(
-        callerName: notificationCallerName,
-        callType: callType,
-        roomId: roomId,
-        callId: callId,
-        callerId: callerId,
-        callerAvatarUrl: notificationAvatarUrl,
-      ).catchError((e) {
+      try {
+        await NotificationService.showIncomingCallNotification(
+          callerName: notificationCallerName,
+          callType: callType,
+          roomId: roomId,
+          callId: callId,
+          callerId: isMasked ? null : callerId,
+          callerAvatarUrl: notificationAvatarUrl,
+        );
+      } catch (e) {
         _log.e('[CALL_INVITE] Gagal menyalakan notifikasi/ringtone panggilan masuk: $e');
-      });
+      }
     }
   }
 
@@ -343,6 +443,15 @@ class CallInvitationListener {
         if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
           NotificationDedupService.markNotified(dedupKey);
 
+          final gate = _ref.read(sessionVisibilityGateProvider);
+          if (shouldSuppressMissedCallNotification(
+            gate: gate,
+            roomId: roomId,
+            callerId: callerId,
+          )) {
+            continue;
+          }
+
           final chatRepo = _ref.read(chatRepositoryProvider);
           String callerName = 'Seseorang';
           try {
@@ -361,13 +470,31 @@ class CallInvitationListener {
             roomId: roomId,
             otherUserId: callerId,
           );
+          final authState = _ref.read(authProvider);
+          final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
+          final lockedEnabled = _ref
+              .read(notificationPreferencesProvider)
+              .valueOrNull
+              ?.lockedNotificationsEnabled;
+          final policyAction = LockedNotificationPolicy.evaluate(
+            isLocked: isLocked,
+            lockedNotificationsEnabled: lockedEnabled,
+            kind: LockedNotificationKind.call,
+            isVaultRestricted: isVaultLocked,
+            sessionMode: authState.isGuestActive ? 'decoy' : 'master',
+          );
+          if (policyAction == LockedNotificationAction.suppressSilent) {
+            continue;
+          }
+          final isMasked =
+              isVaultLocked || policyAction == LockedNotificationAction.showGeneric;
 
           await NotificationService.showMissedCallNotification(
-            callerName: isVaultLocked ? 'Mekaar' : callerName,
+            callerName: isMasked ? 'Mekaar' : callerName,
             callType: callType,
             roomId: roomId,
             callId: callId,
-            callerId: isVaultLocked ? null : callerId,
+            callerId: isMasked ? null : callerId,
           );
         }
       }

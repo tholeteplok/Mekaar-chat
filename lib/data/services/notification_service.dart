@@ -15,12 +15,15 @@ import '../repositories/trip_repository.dart';
 import '../services/supabase_service.dart';
 import 'alarm_service.dart';
 import '../../core/navigation/app_navigator.dart';
+import '../../core/services/session_visibility_gate.dart';
 import '../../core/services/haptic_service.dart';
 import '../../core/utils/call_history_presenter.dart';
 import '../../core/widgets/mekaar_in_app_notification_banner.dart';
 
 /// Jenis navigasi yang dihasilkan dari tap notifikasi.
 enum NotificationRouteType { message, call, sos }
+
+enum PostUnlockRouteTarget { openRoute, chatListSilent, deferVaultSosSilent }
 
 /// Payload terstruktur untuk navigasi saat notifikasi diketuk.
 ///
@@ -146,11 +149,52 @@ Future<void> notificationTapBackground(NotificationResponse response) async {
 }
 
 class NotificationService {
+  static PostUnlockRouteTarget resolvePostUnlockNotificationTarget({
+    required NotificationRoute route,
+    required SessionVisibilityGate gate,
+    bool isCallStillRinging = true,
+  }) {
+    if (route.type == NotificationRouteType.message) {
+      if (gate.isRoomHiddenInSession(
+        roomId: route.roomId,
+        otherUserId: route.otherUserId,
+      )) {
+        return PostUnlockRouteTarget.chatListSilent;
+      }
+      return PostUnlockRouteTarget.openRoute;
+    }
+    if (route.type == NotificationRouteType.call) {
+      if (!route.isOutgoingCallback && !isCallStillRinging) {
+        return PostUnlockRouteTarget.chatListSilent;
+      }
+      if (gate.isRoomHiddenInSession(
+        roomId: route.roomId,
+        otherUserId: route.callerId,
+      )) {
+        return PostUnlockRouteTarget.chatListSilent;
+      }
+      return PostUnlockRouteTarget.openRoute;
+    }
+    if (route.type == NotificationRouteType.sos) {
+      if (gate.isRoomHiddenInSession(
+        roomId: route.roomId,
+        otherUserId: route.userId,
+      )) {
+        return PostUnlockRouteTarget.deferVaultSosSilent;
+      }
+      return PostUnlockRouteTarget.openRoute;
+    }
+    return PostUnlockRouteTarget.openRoute;
+  }
   static const int incomingCallNotificationId = 7001;
   static const int sosNotificationId = 999;
   static const int maskedVictimNotificationId = 888;
   static const String actionCallAccept = 'call_accept';
   static const String actionCallDecline = 'call_decline';
+
+  @visibleForTesting
+  static Future<void> Function(Map<String, dynamic> event)?
+      debugNotificationSink;
   static const String messageChannelId = 'mekaar_message_channel_v3';
   static const String groupMessageChannelId = 'mekaar_group_message_channel_v1';
   static const String incomingCallChannelId = 'mekaar_calls_channel_v2';
@@ -523,6 +567,33 @@ class NotificationService {
     }
   }
 
+  /// Membatalkan seluruh notifikasi non-SOS (pesan, panggilan, trip) + dering panggilan
+  /// tanpa pernah memanggil `cancelAll()` atau mematikan alarm SOS aktif.
+  static Future<void> cancelNonSosNotifications() async {
+    await AlarmService.stopCallRingtone();
+    final idsToCancel = <int>{
+      ..._activeMessageNotificationIds,
+      ..._activeCallNotificationIds,
+      ..._activeTripNotificationIds,
+      incomingCallNotificationId,
+    };
+    _activeMessageNotificationIds.clear();
+    _activeCallNotificationIds.clear();
+    _activeTripNotificationIds.clear();
+    for (final id in idsToCancel) {
+      if (id == sosNotificationId || id == maskedVictimNotificationId) {
+        continue;
+      }
+      await _safeCancelNotification(id);
+    }
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await const MethodChannel('com.mekaar.mekaar_chat/call_intent')
+            .invokeMethod('cancelNonSosNotifications');
+      } catch (_) {}
+    }
+  }
+
   /// Sapu bersih seluruh notifikasi aktif di tray OS (misal saat Mode Duress diaktifkan).
   static Future<void> cancelAllNotifications() async {
     await AlarmService.stopCallRingtone();
@@ -810,6 +881,20 @@ class NotificationService {
     bool isVaultLocked = false,
     bool allowInAppBanner = true,
   }) async {
+    if (debugNotificationSink != null) {
+      await debugNotificationSink!(<String, dynamic>{
+        'kind': 'message',
+        'title': title,
+        'body': body,
+        'roomId': roomId,
+        'groupName': groupName,
+        'senderName': senderName,
+        'isVaultLocked': isVaultLocked,
+        'isGroup': isGroup,
+        'route': route?.toJson(),
+      });
+      return;
+    }
     // 1. Jika ini notifikasi grup, hormati preferensi switch on/off grup pengguna
     if (isGroup) {
       try {
@@ -1189,6 +1274,19 @@ class NotificationService {
     String? callerAvatarUrl,
     NotificationRoute? route,
   }) async {
+    if (debugNotificationSink != null) {
+      await debugNotificationSink!(<String, dynamic>{
+        'kind': 'call',
+        'callerName': callerName,
+        'callType': callType,
+        'roomId': roomId,
+        'callId': callId,
+        'callerId': callerId,
+        'callerAvatarUrl': callerAvatarUrl,
+        'route': route?.toJson(),
+      });
+      return;
+    }
     await AlarmService.startCallRingtone();
     final notificationId = getIncomingCallNotificationId(callId);
     _activeCallNotificationIds.add(notificationId);
@@ -1296,6 +1394,16 @@ class NotificationService {
     Map<String, dynamic>? data,
     NotificationRoute? route,
   }) async {
+    if (debugNotificationSink != null) {
+      await debugNotificationSink!(<String, dynamic>{
+        'kind': 'sos',
+        'title': title,
+        'body': body,
+        'data': data,
+        'route': route?.toJson(),
+      });
+      return;
+    }
     final isMasked = maskingEnabled;
     final isVictim = data != null && data['role'] == 'victim';
 

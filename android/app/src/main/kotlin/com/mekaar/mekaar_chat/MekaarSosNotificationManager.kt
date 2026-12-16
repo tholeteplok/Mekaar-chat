@@ -53,21 +53,34 @@ object MekaarSosNotificationManager {
     fun showSosAlert(context: Context, data: Map<String, String>) {
         createChannel(context)
 
+        val isAppLocked = AegisNativeBridge.isAppLocked(context)
         val userId = data["userId"] ?: data["user_id"] ?: ""
-        val victimName = AegisNativeBridge.resolveSenderName(context, userId)
-            ?: data["victimName"]
-            ?: data["victim_name"]
-            ?: data["senderName"]
-            ?: data["sender_name"]
-            ?: "Seseorang"
+        val victimName = if (isAppLocked) {
+            "Mekaar"
+        } else {
+            AegisNativeBridge.resolveSenderName(context, userId)
+                ?: data["victimName"]
+                ?: data["victim_name"]
+                ?: data["senderName"]
+                ?: data["sender_name"]
+                ?: "Seseorang"
+        }
         val sessionId = data["sessionId"]
             ?: data["session_id"]
             ?: data["alertId"]
             ?: data["alert_id"]
             ?: System.currentTimeMillis().toString()
-        val title = data["title"]?.takeIf { it.isNotBlank() } ?: "🚨 DARURAT — $victimName"
-        val body = data["body"]?.takeIf { it.isNotBlank() }
-            ?: "$victimName memicu sinyal darurat SOS! Tap untuk melihat lokasi."
+        val title = if (isAppLocked) {
+            "🚨 Peringatan Darurat SOS"
+        } else {
+            data["title"]?.takeIf { it.isNotBlank() } ?: "🚨 DARURAT — $victimName"
+        }
+        val body = if (isAppLocked) {
+            "Ada peringatan darurat SOS. Buka aplikasi untuk melihat detail."
+        } else {
+            data["body"]?.takeIf { it.isNotBlank() }
+                ?: "$victimName memicu sinyal darurat SOS! Tap untuk melihat lokasi."
+        }
         val lat = data["latitude"] ?: data["lat"] ?: ""
         val lng = data["longitude"] ?: data["lng"] ?: ""
 

@@ -9,6 +9,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/account_reauth_gate.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
@@ -20,7 +21,6 @@ import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_tab_header.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../widgets/settings_tiles.dart';
@@ -44,11 +44,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   Future<void> _handlePickAndUploadAvatar(ImageSource source) async {
     if (_isUploadingAvatar) return;
-
-    if (GuestSessionGuard.isRestrictedSession(ref)) {
-      await GuestSessionGuard.triggerSafeSilentClose(ref);
-      return;
-    }
 
     setState(() => _isUploadingAvatar = true);
 
@@ -82,11 +77,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   Future<void> _handleDeleteAvatar() async {
     if (_isUploadingAvatar) return;
-
-    if (GuestSessionGuard.isRestrictedSession(ref)) {
-      await GuestSessionGuard.triggerSafeSilentClose(ref);
-      return;
-    }
 
     setState(() => _isUploadingAvatar = true);
 
@@ -211,14 +201,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     FocusManager.instance.primaryFocus?.unfocus();
     final newName = _displayNameController.text.trim();
     setState(() => _isEditingDisplayName = false);
-    if (GuestSessionGuard.isRestrictedSession(ref)) {
-      _displayNameController.text =
-          ref.read(authProvider).profile?.displayName ??
-          ref.read(authProvider).profile?.fullName ??
-          '';
-      await GuestSessionGuard.triggerSafeSilentClose(ref);
-      return;
-    }
     try {
       await ref.read(authProvider.notifier).updateDisplayName(newName);
       if (mounted) {
@@ -243,11 +225,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       return;
     }
     setState(() => _isEditingBio = false);
-    if (GuestSessionGuard.isRestrictedSession(ref)) {
-      _bioController.text = ref.read(authProvider).profile?.bio ?? '';
-      await GuestSessionGuard.triggerSafeSilentClose(ref);
-      return;
-    }
     try {
       await ref.read(authProvider.notifier).updateBio(newBio);
       if (mounted) {
@@ -269,10 +246,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       confirmLabel: 'Keluar',
       confirmColor: MekaarColors.sosRed,
       onConfirm: () async {
-        if (GuestSessionGuard.isRestrictedSession(ref)) {
-          await GuestSessionGuard.triggerSafeSilentClose(ref);
-          return;
-        }
         final nav = Navigator.of(context);
         await ref.read(authProvider.notifier).logout();
         nav.pushNamedAndRemoveUntil(AppRoutes.login, (route) => false);
@@ -281,11 +254,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
   }
 
   Future<void> _confirmDeleteAccount() async {
-    if (GuestSessionGuard.isRestrictedSession(ref)) {
-      await GuestSessionGuard.triggerSafeSilentClose(ref);
-      return;
-    }
-
     final confirmed = await MekaarDialog.showConfirmation<bool>(
       context: context,
       title: MekaarCopy.deleteAccountConfirmTitle,
@@ -318,70 +286,40 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       bindToActiveSession: true,
     );
 
-    if (!pinVerified || !mounted || ref.read(authProvider).isDecoyActive) {
+    if (!pinVerified || !mounted) {
       return;
     }
 
     final authNotifier = ref.read(authProvider.notifier);
-    if (authNotifier.isGoogleOnlyAccount) {
-      final confirmGoogle = await MekaarDialog.showConfirmation<bool>(
-        context: context,
-        title: MekaarCopy.deleteAccountGoogleTitle,
-        message: MekaarCopy.deleteAccountGoogleMessage,
-        isDestructive: true,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: MekaarColors.sosDeep,
-              foregroundColor: Colors.white,
-            ),
-            onPressed: () => Navigator.pop(context, true),
-            child: const Text(MekaarCopy.deleteAccountGoogleAction),
-          ),
-        ],
-      );
+    final reauth = await AccountReauthGate.verify(
+      context,
+      ref,
+      title: authNotifier.isGoogleOnlyAccount
+          ? MekaarCopy.deleteAccountGoogleTitle
+          : MekaarCopy.deleteAccountPasswordTitle,
+      passwordMessage: MekaarCopy.deleteAccountPasswordMessage,
+      googleMessage: MekaarCopy.deleteAccountGoogleMessage,
+      confirmLabel: authNotifier.isGoogleOnlyAccount
+          ? MekaarCopy.deleteAccountGoogleAction
+          : MekaarCopy.deleteAccountPasswordAction,
+    );
 
-      if (confirmGoogle != true || !mounted) return;
-
-      try {
-        final googleIdToken = await authNotifier.reauthenticateWithGoogle();
-        if (googleIdToken == null || googleIdToken.isEmpty || !mounted) {
-          return;
-        }
-        final nav = Navigator.of(context);
-        await authNotifier.deleteAccountWithVerification(
-          googleIdToken: googleIdToken,
-        );
-        nav.pushNamedAndRemoveUntil(AppRoutes.login, (route) => false);
-      } catch (e) {
-        if (mounted) {
-          MekaarSnackbar.error(
-            context,
-            'Gagal menghapus akun: ${ErrorResolver.resolve(e)}',
-          );
-        }
+    if (!reauth.verified || !mounted) {
+      if (!reauth.cancelled && mounted && reauth.errorMessage != null) {
+        MekaarSnackbar.error(context, reauth.errorMessage!);
       }
       return;
     }
 
-    final password = await MekaarDialog.showPasswordPrompt(
-      context: context,
-      title: MekaarCopy.deleteAccountPasswordTitle,
-      message: MekaarCopy.deleteAccountPasswordMessage,
-      hintText: MekaarCopy.deleteAccountPasswordHint,
-      confirmLabel: MekaarCopy.deleteAccountPasswordAction,
-      isDestructive: true,
-    );
-
-    if (password == null || password.isEmpty || !mounted) return;
-
     try {
       final nav = Navigator.of(context);
-      await authNotifier.deleteAccount(password: password);
+      if (reauth.googleIdToken != null && reauth.googleIdToken!.isNotEmpty) {
+        await authNotifier.deleteAccountWithVerification(
+          googleIdToken: reauth.googleIdToken,
+        );
+      } else if (reauth.password != null && reauth.password!.isNotEmpty) {
+        await authNotifier.deleteAccount(password: reauth.password!);
+      }
       nav.pushNamedAndRemoveUntil(AppRoutes.login, (route) => false);
     } catch (e) {
       if (mounted) {
@@ -398,18 +336,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
 
   Future<void> _saveAllChanges() async {
     FocusManager.instance.primaryFocus?.unfocus();
-    if (GuestSessionGuard.isRestrictedSession(ref)) {
-      setState(() {
-        _isEditingDisplayName = false;
-        _isEditingBio = false;
-      });
-      final profile = ref.read(authProvider).profile;
-      _displayNameController.text =
-          profile?.displayName ?? profile?.fullName ?? '';
-      _bioController.text = profile?.bio ?? '';
-      await GuestSessionGuard.triggerSafeSilentClose(ref);
-      return;
-    }
     if (_isEditingDisplayName) {
       await _saveDisplayName();
     }
@@ -657,20 +583,18 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                       ],
                     ),
 
-                    if (!authState.isGuestActive) ...[
-                      const SizedBox(height: MekaarSpacing.xxl),
-                      CustomCard(
-                        padding: EdgeInsets.zero,
-                        child: SettingsNavTile(
-                          key: const ValueKey('profile_delete_account_tile'),
-                          icon: MekaarIcons.delete,
-                          isDestructive: true,
-                          title: MekaarCopy.deleteAccountTitle,
-                          subtitle: MekaarCopy.deleteAccountSubtitle,
-                          onTap: _confirmDeleteAccount,
-                        ),
+                    const SizedBox(height: MekaarSpacing.xxl),
+                    CustomCard(
+                      padding: EdgeInsets.zero,
+                      child: SettingsNavTile(
+                        key: const ValueKey('profile_delete_account_tile'),
+                        icon: MekaarIcons.delete,
+                        isDestructive: true,
+                        title: MekaarCopy.deleteAccountTitle,
+                        subtitle: MekaarCopy.deleteAccountSubtitle,
+                        onTap: _confirmDeleteAccount,
                       ),
-                    ],
+                    ),
 
                     const SizedBox(height: 40),
                   ],

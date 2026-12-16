@@ -4,45 +4,90 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/contact_model.dart';
 import '../services/local_message_database.dart';
 import '../services/supabase_service.dart';
+import 'private_contact_repository.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../../features/chat/providers/chat_provider.dart';
 import '../../features/chat/providers/private_vault_provider.dart';
 
 final contactRepositoryProvider = Provider<ContactRepository>((ref) {
   final supabaseService = ref.watch(supabaseServiceProvider);
-  return ContactRepository(supabaseService);
+  final privateContactRepo = ref.watch(privateContactRepositoryProvider);
+  return ContactRepository(
+    supabaseService,
+    privateContactRepo: privateContactRepo,
+  );
 });
+
+class ContactHarvestFetchResult {
+  final List<ContactItem> items;
+  final bool verifiedFromViewWithVaultColumn;
+
+  const ContactHarvestFetchResult({
+    required this.items,
+    required this.verifiedFromViewWithVaultColumn,
+  });
+}
 
 class ContactRepository {
   final SupabaseService _supabaseService;
+  final PrivateContactRepository _privateContactRepo;
 
-  ContactRepository(this._supabaseService);
+  ContactRepository(
+    this._supabaseService, {
+    PrivateContactRepository? privateContactRepo,
+  }) : _privateContactRepo = privateContactRepo ?? PrivateContactRepository();
 
-  /// Mengambil daftar kontak milik pengguna saat ini.
+  String? get currentUserId => _supabaseService.currentUserId;
+  PrivateContactRepository get privateContactRepo => _privateContactRepo;
+
+  /// Mengambil daftar kontak langsung dari `user_contacts_view` dengan daftar
+  /// kolom eksplisit yang menyebut `is_vaulted` dan `vault_slot`, tanpa menelan error.
+  /// Query sukses membuktikan kedua kolom ada di view (termasuk saat hasil kosong).
+  Future<ContactHarvestFetchResult> fetchContactsStrictForHarvest() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) {
+      throw StateError('Pengguna belum masuk.');
+    }
+
+    final response = await _supabaseService.client
+        .from('user_contacts_view')
+        .select(
+          'id, user_id, contact_user_id, alias_name, is_vaulted, vault_slot, '
+          'created_at, username, full_name, display_name, avatar_url, bio, is_guardian',
+        )
+        .eq('user_id', userId)
+        .order('created_at', ascending: false);
+
+    final List<dynamic> data = response as List<dynamic>;
+    final items = data
+        .map(
+          (item) => ContactItem.fromJson(
+            item as Map<String, dynamic>,
+            isGuardian: item['is_guardian'] as bool? ?? false,
+          ),
+        )
+        .toList();
+
+    return ContactHarvestFetchResult(
+      items: items,
+      verifiedFromViewWithVaultColumn: true,
+    );
+  }
+
+  /// Mengambil daftar kontak milik pengguna saat ini (dengan fallback toleran-error untuk UI).
   Future<List<ContactItem>> getContacts() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return [];
 
     try {
-      final response = await _supabaseService.client
-          .from('user_contacts_view')
-          .select()
-          .eq('user_id', userId)
-          .order('created_at', ascending: false);
-
-      final List<dynamic> data = response as List<dynamic>;
-      return data
-          .map((item) => ContactItem.fromJson(
-                item as Map<String, dynamic>,
-                isGuardian: item['is_guardian'] as bool? ?? false,
-              ))
-          .toList();
+      final strict = await fetchContactsStrictForHarvest();
+      return strict.items;
     } catch (_) {
       // Fallback: Jika view belum termigrasi di database, query langsung dari user_contacts & public_profiles
       try {
         final fallback = await _supabaseService.client
             .from('user_contacts')
-            .select('id, contact_user_id, alias_name, is_vaulted, created_at')
+            .select('id, contact_user_id, alias_name, created_at')
             .eq('user_id', userId)
             .order('created_at', ascending: false);
 
@@ -65,7 +110,7 @@ class ContactRepository {
               avatarUrl: profile['avatar_url'] as String?,
               bio: profile['bio'] as String?,
               aliasName: row['alias_name'] as String?,
-              isVaulted: row['is_vaulted'] as bool? ?? false,
+              isVaulted: false,
               createdAt: row['created_at'] != null
                   ? DateTime.parse(row['created_at'] as String)
                   : DateTime.now(),
@@ -132,66 +177,29 @@ class ContactRepository {
     });
   }
 
-  /// Memperbarui status vault & slot kontak di cloud (Supabase)
+  /// Memperbarui status vault & slot kontak secara lokal-saja (pensiun `is_vaulted` cloud).
   Future<void> updateContactVaultStatus(
     String contactUserId,
     bool isVaulted, {
     int vaultSlot = 1,
   }) async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null) return;
-
-    try {
-      await _supabaseService.client.rpc(
-        'set_contact_vault_status',
-        params: {
-          'p_contact_user_id': contactUserId,
-          'p_is_vaulted': isVaulted,
-          'p_vault_slot': vaultSlot,
-        },
-      );
-    } catch (_) {
-      // Fallback update langsung ke tabel jika RPC belum diaplikasikan
-      try {
-        await _supabaseService.client
-            .from('user_contacts')
-            .update({
-              'is_vaulted': isVaulted,
-              'vault_slot': vaultSlot,
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-            })
-            .eq('user_id', userId)
-            .eq('contact_user_id', contactUserId);
-      } catch (_) {}
+    if (isVaulted) {
+      await _privateContactRepo.hideContact(contactUserId);
+      await _privateContactRepo.setContactVaultSlot(contactUserId, vaultSlot);
+    } else {
+      await _privateContactRepo.removeHiddenContact(contactUserId);
+      await _privateContactRepo.removeContactVaultSlot(contactUserId);
     }
   }
 
-  /// Menghapus slot vault terpilih (mengeluarkan seluruh kontak di slot tersebut dari vault)
+  /// Menghapus slot vault terpilih secara lokal-saja (tanpa menulis ke cloud).
   Future<void> deleteVaultSlot(int vaultSlot) async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null) return;
-
-    try {
-      await _supabaseService.client.rpc(
-        'delete_vault_slot',
-        params: {
-          'p_vault_slot': vaultSlot,
-        },
-      );
-    } catch (_) {
-      // Fallback update langsung ke tabel jika RPC belum diaplikasikan
-      try {
-        await _supabaseService.client
-            .from('user_contacts')
-            .update({
-              'is_vaulted': false,
-              'vault_slot': 1,
-              'updated_at': DateTime.now().toUtc().toIso8601String(),
-            })
-            .eq('user_id', userId)
-            .eq('vault_slot', vaultSlot)
-            .eq('is_vaulted', true);
-      } catch (_) {}
+    final slots = await _privateContactRepo.getContactVaultSlots();
+    for (final entry in slots.entries) {
+      if (entry.value == vaultSlot) {
+        await _privateContactRepo.removeHiddenContact(entry.key);
+        await _privateContactRepo.removeContactVaultSlot(entry.key);
+      }
     }
   }
 }
@@ -210,28 +218,59 @@ class ContactsNotifier extends StateNotifier<AsyncValue<List<ContactItem>>> {
       state = const AsyncValue.loading();
     }
     try {
-      final items = await _repo.getContacts();
-      state = AsyncValue.data(items);
-
-      // Sinkronisasi status fail-safe ke storage lokal (anti-leak saat install ulang / clear data)
-      final vaultedContactIds = items
-          .where((item) => item.isVaulted)
-          .map((item) => item.contactUserId)
-          .toSet();
+      final privateRepo = _repo.privateContactRepo;
+      final userId = _repo.currentUserId ?? '';
       final hiddenNotifier = _ref.read(hiddenContactUserIdsProvider.notifier);
-      if (vaultedContactIds.isNotEmpty) {
-        for (final cid in vaultedContactIds) {
-          if (!hiddenNotifier.isHidden(cid)) {
-            await hiddenNotifier.hideContact(cid);
+
+      List<ContactItem> serverItems;
+      // (a) Panen satu kali HANYA dari query view yang terbukti sukses dan memuat kolom `is_vaulted`.
+      //     Kegagalan jaringan/view atau fallback tidak pernah menulis penanda selesai.
+      if (userId.isNotEmpty && !(await privateRepo.isVaultedHarvested(userId))) {
+        try {
+          final harvestFetch = await _repo.fetchContactsStrictForHarvest();
+          serverItems = harvestFetch.items;
+          if (harvestFetch.verifiedFromViewWithVaultColumn) {
+            final newlyHarvested = await privateRepo.harvestCloudVaultFlags(
+              userId: userId,
+              cloudEntries: serverItems
+                  .map(
+                    (c) => (
+                      contactUserId: c.contactUserId,
+                      isVaulted: c.isVaulted,
+                      vaultSlot: c.vaultSlot,
+                    ),
+                  )
+                  .toList(growable: false),
+            );
+            for (final cid in newlyHarvested) {
+              if (!hiddenNotifier.isHidden(cid)) {
+                await hiddenNotifier.hideContact(cid);
+              }
+            }
           }
+        } catch (_) {
+          // Jaringan/view gagal -> fallback ke getContacts() untuk UI tanpa menandai panen selesai.
+          serverItems = await _repo.getContacts();
         }
+      } else {
+        serverItems = await _repo.getContacts();
       }
-      // Bersihkan kontak yang status isVaulted-nya telah dinonaktifkan di cloud (anti-orphan)
-      for (final item in items) {
-        if (!item.isVaulted && hiddenNotifier.isHidden(item.contactUserId)) {
-          await hiddenNotifier.removeContact(item.contactUserId);
-        }
-      }
+
+      // Hydrate status vault & slot murni dari penyimpanan lokal (tanpa anti-orphan wipe).
+      final localHidden = await privateRepo.getHiddenContactUserIds();
+      final localSlots = await privateRepo.getContactVaultSlots();
+      final hydrated = serverItems.map((item) {
+        final isLocalHidden =
+            localHidden.contains(item.contactUserId) ||
+            hiddenNotifier.isHidden(item.contactUserId);
+        final localSlot = localSlots[item.contactUserId] ?? item.vaultSlot;
+        return item.copyWith(
+          isVaulted: isLocalHidden,
+          vaultSlot: localSlot,
+        );
+      }).toList();
+
+      state = AsyncValue.data(hydrated);
     } catch (e, st) {
       if (!state.hasValue) {
         state = AsyncValue.error(e, st);

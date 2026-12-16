@@ -21,10 +21,12 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/theme_preference.dart';
 import '../../../core/constants/webrtc_config.dart';
 import '../../../core/providers/theme_provider.dart';
+import '../../../core/services/account_reauth_gate.dart';
+import '../../../core/widgets/mekaar_change_pin_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
-import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/services/session_reset_service.dart';
 import '../../chat/providers/whats_new_feed_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
 import '../../guardian/providers/guardian_provider.dart';
@@ -205,7 +207,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   // SEKSI 2: Keamanan — bagaimana akses saya dilindungi
   // ─────────────────────────────────────────────────
   Widget _buildSecuritySection(BuildContext context, WidgetRef ref) {
-    final isDecoy = ref.watch(authProvider).isDecoyActive;
     final deviceCount = ref.watch(connectedDevicesProvider).devices.length;
 
     return Column(
@@ -214,12 +215,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         const SettingsSectionHeader(title: MekaarCopy.settingsSecuritySection),
         SettingsNavTile(
           icon: SolarIconsOutline.lockKeyhole,
-          title: isDecoy
-              ? MekaarCopy.pinManagementDecoyTitle
-              : MekaarCopy.pinManagementTitle,
-          subtitle: isDecoy ? null : MekaarCopy.pinManagementSubtitle,
+          title: MekaarCopy.pinManagementTitle,
+          subtitle: MekaarCopy.pinManagementSubtitle,
           onTap: () =>
               Navigator.pushNamed(context, AppRoutes.pinManagement),
+        ),
+        const SettingsDivider(),
+        SettingsNavTile(
+          icon: SolarIconsOutline.restart,
+          iconColor: MekaarColors.sosCoral,
+          title: MekaarCopy.sessionResetTitle,
+          subtitle: MekaarCopy.sessionResetSubtitle,
+          onTap: () => _handleSessionReset(context, ref),
         ),
         const SettingsDivider(),
         ValueListenableBuilder<Duration>(
@@ -237,25 +244,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             );
           },
         ),
-        if (!isDecoy) ...[
-          const SettingsDivider(),
-          SettingsNavTile(
-            icon: SolarIconsOutline.shieldKeyhole,
-            iconColor: MekaarColors.guardianTeal,
-            title: MekaarCopy.twoStepVerificationTitle,
-            valueText: ref.watch(twoFaProvider) ? 'Aktif' : 'Nonaktif',
-            onTap: () => _handleTwoFactor(context, ref),
-          ),
-          const SettingsDivider(),
-          SettingsNavTile(
-            icon: SolarIconsOutline.smartphone,
-            title: MekaarCopy.connectedDevicesTitle,
-            subtitle: MekaarCopy.connectedDevicesSubtitle,
-            valueText: deviceCount > 0 ? '$deviceCount' : null,
-            onTap: () =>
-                Navigator.pushNamed(context, AppRoutes.connectedDevices),
-          ),
-        ],
+        const SettingsDivider(),
+        SettingsNavTile(
+          icon: SolarIconsOutline.shieldKeyhole,
+          iconColor: MekaarColors.guardianTeal,
+          title: MekaarCopy.twoStepVerificationTitle,
+          valueText: ref.watch(twoFaProvider) ? 'Aktif' : 'Nonaktif',
+          onTap: () => _handleTwoFactor(context, ref),
+        ),
+        const SettingsDivider(),
+        SettingsNavTile(
+          icon: SolarIconsOutline.smartphone,
+          title: MekaarCopy.connectedDevicesTitle,
+          subtitle: MekaarCopy.connectedDevicesSubtitle,
+          valueText: deviceCount > 0 ? '$deviceCount' : null,
+          onTap: () =>
+              Navigator.pushNamed(context, AppRoutes.connectedDevices),
+        ),
         const SettingsDivider(),
         SettingsSwitchTile(
           icon: SolarIconsOutline.monitorCamera,
@@ -337,6 +342,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget _buildNotificationSection(BuildContext context, WidgetRef ref) {
     final prefsAsync = ref.watch(notificationPreferencesProvider);
     final hapticsEnabled = prefsAsync.valueOrNull?.hapticsEnabled ?? true;
+    final lockedNotifEnabled =
+        prefsAsync.valueOrNull?.lockedNotificationsEnabled ?? true;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -369,6 +376,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           onChanged: (value) => ref
               .read(notificationMaskingProvider.notifier)
               .setEnabled(value),
+        ),
+        const SettingsDivider(),
+        SettingsSwitchTile(
+          icon: SolarIconsOutline.lockKeyhole,
+          title: MekaarCopy.lockedNotificationsTitle,
+          subtitle: MekaarCopy.lockedNotificationsSubtitle,
+          value: lockedNotifEnabled,
+          onChanged: prefsAsync.hasValue
+              ? (value) => ref
+                    .read(notificationPreferencesProvider.notifier)
+                    .toggleLockedNotifications(value)
+              : null,
         ),
         const SettingsDivider(),
         SettingsSwitchTile(
@@ -431,10 +450,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   // SEKSI 6: Informasi
   // ─────────────────────────────────────────────────
   Widget _buildAboutSection(BuildContext context) {
-    final authState = ref.watch(authProvider);
     final feedState = ref.watch(whatsNewFeedProvider);
-    final showWhatsNew =
-        authState.vaultSpace != VaultSpace.duress && feedState.hasVisibleFeed;
+    final showWhatsNew = feedState.hasVisibleFeed;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -469,7 +486,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   // ─────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    final isDecoy = ref.watch(authProvider).isDecoyActive;
     final trimmedQuery = _searchQuery.trim();
 
     return Scaffold(
@@ -530,7 +546,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   }
                 },
                 child: trimmedQuery.isNotEmpty
-                    ? _buildSearchResults(context, ref, trimmedQuery, isDecoy)
+                    ? _buildSearchResults(context, ref, trimmedQuery)
                     : SingleChildScrollView(
                         physics: const BouncingScrollPhysics(
                           parent: AlwaysScrollableScrollPhysics(),
@@ -541,14 +557,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           // ── Header Profil (tanpa header 'Akun') ──
                           _buildAccountHeader(context, ref),
 
-                          // ── 1. Privasi (tersembunyi saat decoy/duress) ──
-                          if (!isDecoy) ...[_buildPrivacySection(context, ref)],
+                          // ── 1. Privasi ──
+                          _buildPrivacySection(context, ref),
 
                           // ── 2. Keamanan ──
                           _buildSecuritySection(context, ref),
 
-                          // ── 3. Keselamatan & Guardian (tersembunyi saat decoy/duress) ──
-                          if (!isDecoy) ...[_buildSafetySection(context, ref)],
+                          // ── 3. Keselamatan & Guardian ──
+                          _buildSafetySection(context, ref),
 
                           // ── 4. Notifikasi & Suara ──
                           _buildNotificationSection(context, ref),
@@ -575,7 +591,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     WidgetRef ref,
     String query,
-    bool isDecoy,
   ) {
     final q = query.toLowerCase();
     final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
@@ -583,7 +598,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       String title,
       String? subtitle,
       String keywords,
-      bool hiddenInDecoy,
       IconData icon,
       Color? iconColor,
       VoidCallback onTap,
@@ -592,7 +606,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.lastSeenTitle,
         subtitle: ref.watch(lastSeenPrivacyProvider).label,
         keywords: 'privasi online status terakhir dilihat',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.user,
         iconColor: null,
         onTap: () => _showLastSeenSheet(context, ref),
@@ -601,7 +614,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.avatarPrivacyTitle,
         subtitle: ref.watch(avatarPrivacyProvider).label,
         keywords: 'privasi foto profil avatar gambar',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.userCircle,
         iconColor: null,
         onTap: () => _showAudiencePrivacySheet(
@@ -616,7 +628,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.bioPrivacyTitle,
         subtitle: ref.watch(bioPrivacyProvider).label,
         keywords: 'privasi bio status info profil',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.documentText,
         iconColor: null,
         onTap: () => _showAudiencePrivacySheet(
@@ -631,7 +642,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.defaultDisappearingTitle,
         subtitle: MekaarCopy.defaultDisappearingSubtitle,
         keywords: 'timer pesan menghilang default otomatis hapus',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.stopwatch,
         iconColor: null,
         onTap: () => _showDefaultDisappearingSheet(context, ref),
@@ -640,7 +650,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.readReceiptsTitle,
         subtitle: null,
         keywords: 'centang biru bukti baca privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.checkCircle,
         iconColor: null,
         onTap: () => ref
@@ -651,7 +660,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.chatInvitationsTitle,
         subtitle: null,
         keywords: 'undangan permintaan chat kontak privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.userCheck,
         iconColor: null,
         onTap: () => _showChatInvitationModeSheet(context, ref),
@@ -660,7 +668,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.nearbyFriendsTitle,
         subtitle: null,
         keywords: 'teman sekitar radar lokasi privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.radar2,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => _showNearbyFriendsPrivacySheet(context, ref),
@@ -669,7 +676,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.blockedListTitle,
         subtitle: null,
         keywords: 'daftar blokir kontak privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.userBlock,
         iconColor: MekaarColors.sosCoral,
         onTap: () => Navigator.pushNamed(context, AppRoutes.blockedList),
@@ -680,7 +686,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ? MekaarCopy.relayCallsSubtitle
             : MekaarCopy.relayCallsUnavailableSubtitle,
         keywords: 'panggilan relay turn ip leak privasi',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.shieldNetwork,
         iconColor: MekaarColors.info,
         onTap: () {
@@ -692,12 +697,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         },
       ),
       (
-        title: isDecoy
-            ? MekaarCopy.pinManagementDecoyTitle
-            : MekaarCopy.pinManagementTitle,
-        subtitle: isDecoy ? null : MekaarCopy.pinManagementSubtitle,
+        title: MekaarCopy.pinManagementTitle,
+        subtitle: MekaarCopy.pinManagementSubtitle,
         keywords: 'pin keamanan brankas sandi',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.lockKeyhole,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.pinManagement),
@@ -706,7 +708,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.autoLockTitle,
         subtitle: null,
         keywords: 'kunci otomatis timeout keamanan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.clockCircle,
         iconColor: null,
         onTap: () => SettingsScreen.showAutoLockBottomSheet(context, ref),
@@ -715,7 +716,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.twoStepVerificationTitle,
         subtitle: null,
         keywords: '2fa dua langkah otp keamanan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.shieldKeyhole,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => _handleTwoFactor(context, ref),
@@ -724,7 +724,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.connectedDevicesTitle,
         subtitle: MekaarCopy.connectedDevicesSubtitle,
         keywords: 'perangkat tertaut sesi keamanan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.smartphone,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.connectedDevices),
@@ -733,7 +732,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.blockScreenshotsTitle,
         subtitle: MekaarCopy.blockScreenshotsSubtitle,
         keywords: 'screenshot tangkapan layar keamanan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.monitorCamera,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => ref
@@ -744,7 +742,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.sosFeatureTitle,
         subtitle: MekaarCopy.sosFeatureSubtitle,
         keywords: 'sos darurat guardian keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.shieldWarning,
         iconColor: MekaarColors.sosCoral,
         onTap: () => _handleSosToggle(context, ref, !isSosEnabled),
@@ -753,7 +750,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.sosLogsTitle,
         subtitle: MekaarCopy.sosLogsSubtitle,
         keywords: 'riwayat sos log keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.billList,
         iconColor: MekaarColors.sosRed,
         onTap: () => Navigator.pushNamed(context, AppRoutes.logs),
@@ -762,7 +758,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.sosDrillTitle,
         subtitle: MekaarCopy.sosDrillSubtitle,
         keywords: 'latihan drill sos keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.playCircle,
         iconColor: MekaarColors.warnAmber,
         onTap: () => Navigator.pushNamed(context, AppRoutes.sosDrill),
@@ -771,7 +766,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.tripsTitle,
         subtitle: MekaarCopy.tripsSubtitle,
         keywords: 'perjalanan check in keselamatan',
-        hiddenInDecoy: true,
         icon: SolarIconsOutline.mapPoint,
         iconColor: MekaarColors.guardianTeal,
         onTap: () => Navigator.pushNamed(context, AppRoutes.tripList),
@@ -780,7 +774,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.notificationSoundsTitle,
         subtitle: MekaarCopy.notificationSoundsSubtitle,
         keywords: 'nada notifikasi suara dering',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.bell,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.soundPicker),
@@ -789,7 +782,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.stealthChatPreviewTitle,
         subtitle: MekaarCopy.stealthChatPreviewSubtitle,
         keywords: 'samarkan cuplikan stealth notifikasi',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.eyeClosed,
         iconColor: MekaarColors.purpleLight,
         onTap: () => ref
@@ -797,10 +789,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             .setEnabled(!ref.read(stealthChatPreviewProvider)),
       ),
       (
+        title: MekaarCopy.lockedNotificationsTitle,
+        subtitle: MekaarCopy.lockedNotificationsSubtitle,
+        keywords: 'notifikasi terkunci kunci pin senyap sos',
+        icon: SolarIconsOutline.lockKeyhole,
+        iconColor: null,
+        onTap: () {
+          final current =
+              ref.read(notificationPreferencesProvider).valueOrNull?.lockedNotificationsEnabled ??
+              true;
+          ref
+              .read(notificationPreferencesProvider.notifier)
+              .toggleLockedNotifications(!current);
+        },
+      ),
+      (
         title: MekaarCopy.themeSettingsTitle,
         subtitle: null,
         keywords: 'tema mode gelap terang tampilan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.palette2,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.themeSettings),
@@ -809,7 +815,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.chatThemeTitle,
         subtitle: MekaarCopy.chatThemeSubtitle,
         keywords: 'tema ruang obrolan wallpaper font tampilan',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.palette,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.chatThemeSettings),
@@ -818,7 +823,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.storageAndDataTitle,
         subtitle: MekaarCopy.storageAndDataSubtitle,
         keywords: 'penyimpanan data cache media retensi bersih',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.ssdRound,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.storageSettings),
@@ -827,7 +831,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         title: MekaarCopy.aboutTitle,
         subtitle: MekaarCopy.aboutSubtitle,
         keywords: 'tentang informasi versi lisensi',
-        hiddenInDecoy: false,
         icon: SolarIconsOutline.infoCircle,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.about),
@@ -835,7 +838,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     ];
 
     final matches = entries.where((item) {
-      if (isDecoy && item.hiddenInDecoy) return false;
       final hay =
           '${item.title} ${item.subtitle ?? ''} ${item.keywords}'.toLowerCase();
       return hay.contains(q);
@@ -909,19 +911,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ...options.map((opt) {
                     final selected = opt == current;
                     final isCustom = opt == AutoLockTimeout.custom;
-                    final isOff = opt == AutoLockTimeout.off;
                     final displayTitle = isCustom && selected
                         ? 'Kustom (${MekaarCustomDurationPickerSheet.formatDuration(customDuration)})'
                         : opt.label;
                     final displayDescription = isCustom && selected
-                        ? 'Terkunci jika aplikasi berada di latar belakang selama ${MekaarCustomDurationPickerSheet.formatDuration(customDuration)}.'
+                        ? 'Terkunci setelah ${MekaarCustomDurationPickerSheet.formatDuration(customDuration)} tidak aktif atau di latar belakang.'
                         : opt.description;
 
                     return ListTile(
                       leading: Icon(
-                        isOff
-                            ? SolarIconsOutline.lockUnlocked
-                            : SolarIconsOutline.clockCircle,
+                        SolarIconsOutline.clockCircle,
                         color: selected
                             ? MekaarColors.primaryOf(sheetContext)
                             : null,
@@ -984,65 +983,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       return;
     }
 
-    if (selectedOption == AutoLockTimeout.off) {
-      final currentTimeout = ref.read(autoLockTimeoutProvider);
-      if (currentTimeout != AutoLockTimeout.off) {
-        final confirmed = await MekaarDialog.showConfirmation<bool>(
-          context: context,
-          isDestructive: true,
-          icon: const Icon(
-            SolarIconsBold.shieldWarning,
-            color: MekaarColors.warnAmber,
-            size: 28,
-          ),
-          title: MekaarCopy.autoLockDisableDialogTitle,
-          message: MekaarCopy.autoLockDisableDialogMessage,
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
-              child: const Text(MekaarCopy.autoLockDisableKeepActiveAction),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: MekaarColors.sosRed,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: () => Navigator.of(context).pop(true),
-              child: const Text(MekaarCopy.autoLockDisableProceedAction),
-            ),
-          ],
-        );
-
-        if (confirmed != true || !context.mounted) return;
-
-        final isDecoy = ref.read(authProvider).isDecoyActive;
-        final verified = await MekaarPinVerificationSheet.verify(
-          context,
-          title: isDecoy
-              ? MekaarCopy.autoLockDisableDecoyVerifyTitle
-              : MekaarCopy.autoLockDisablePrimaryVerifyTitle,
-          subtitle: isDecoy
-              ? MekaarCopy.autoLockDisableDecoyVerifySubtitle
-              : MekaarCopy.autoLockDisablePrimaryVerifySubtitle,
-          allowDuress: false,
-          allowDecoy: false,
-          bindToActiveSession: isDecoy,
-        );
-        if (!verified || !context.mounted) return;
-      }
-
-      await ref
-          .read(autoLockTimeoutProvider.notifier)
-          .setTimeout(AutoLockTimeout.off);
-      if (context.mounted) {
-        MekaarSnackbar.warning(
-          context,
-          MekaarCopy.autoLockDisabledSnackbar,
-        );
-      }
-      return;
-    }
-
     await ref.read(autoLockTimeoutProvider.notifier).setTimeout(selectedOption);
     if (context.mounted) {
       MekaarSnackbar.success(
@@ -1056,26 +996,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     Duration initialDuration,
   ) {
+    final clampedInitial = Duration(
+      seconds: initialDuration.inSeconds.clamp(
+        AutoLockTimeoutNotifier.minCustomSeconds,
+        AutoLockTimeoutNotifier.maxCustomSeconds,
+      ),
+    );
     return MekaarCustomDurationPickerSheet.show(
       context: context,
       title: MekaarCopy.customAutoLockTitle,
-      subtitle: MekaarCopy.customAutoLockSubtitle,
+      subtitle: MekaarCopy.customAutoLockMaxSubtitle,
       headerIcon: SolarIconsBold.clockCircle,
       units: const [
         MekaarDurationUnit.second,
         MekaarDurationUnit.minute,
-        MekaarDurationUnit.hour,
       ],
-      initialDuration: initialDuration,
+      initialDuration: clampedInitial,
       minFor: (unit) => unit == MekaarDurationUnit.second ? 5 : 1,
       maxFor: (unit) {
         switch (unit) {
           case MekaarDurationUnit.second:
             return 59;
           case MekaarDurationUnit.minute:
-            return 59;
+            return 15;
           case MekaarDurationUnit.hour:
-            return 24;
           case MekaarDurationUnit.day:
             return 1;
         }
@@ -1085,16 +1029,123 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           case MekaarDurationUnit.second:
             return const [10, 15, 30, 45];
           case MekaarDurationUnit.minute:
-            return const [2, 5, 10, 15, 30];
+            return const [2, 5, 10, 15];
           case MekaarDurationUnit.hour:
-            return const [1, 2, 6, 12];
           case MekaarDurationUnit.day:
             return const [];
         }
       },
       descriptionBuilder: (duration) =>
-          'Aplikasi akan meminta PIN otomatis setelah berada di latar belakang selama ${MekaarCustomDurationPickerSheet.formatDuration(duration)}.',
+          'Aplikasi akan meminta PIN otomatis setelah tidak aktif selama ${MekaarCustomDurationPickerSheet.formatDuration(duration)}.',
     );
+  }
+
+  Future<void> _handleSessionReset(BuildContext context, WidgetRef ref) async {
+    final confirmed = await MekaarDialog.showConfirmation<bool>(
+      context: context,
+      isDestructive: true,
+      title: MekaarCopy.sessionResetConfirmTitle,
+      message: MekaarCopy.sessionResetConfirmMessage,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            backgroundColor: MekaarColors.sosRed,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Lanjutkan'),
+        ),
+      ],
+    );
+    if (confirmed != true || !context.mounted) return;
+
+    final reauth = await AccountReauthGate.verify(
+      context,
+      ref,
+      title: MekaarCopy.sessionResetVerifyTitle,
+      passwordMessage:
+          'Masukkan kata sandi akun untuk mengonfirmasi pengosongan isi sesi ini.',
+      googleMessage:
+          'Verifikasi ulang akun Google Anda untuk mengosongkan isi sesi ini.',
+      confirmLabel: 'Reset Sesi',
+    );
+    if (!reauth.verified || !context.mounted) {
+      if (!reauth.cancelled && context.mounted && reauth.errorMessage != null) {
+        MekaarSnackbar.error(context, reauth.errorMessage!);
+      }
+      return;
+    }
+
+    final authState = ref.read(authProvider);
+    final activeUserId = authState.user?.id ?? '';
+    final activeSpace =
+        authState.isGuestActive ? VaultSpace.guest : VaultSpace.master;
+    final pendingSpace = activeUserId.isEmpty
+        ? null
+        : await SessionResetService.instance.getPendingResetSpace(
+            userId: activeUserId,
+            space: activeSpace,
+          );
+    if (!context.mounted) return;
+
+    SessionResetResult? resetResult;
+    String? lastError;
+    if (pendingSpace == activeSpace) {
+      final result = await SessionResetService.instance.resetActiveSession(
+        ref,
+        resumePendingReset: true,
+      );
+      resetResult = result;
+      if (!result.completed) {
+        lastError = result.errorMessage;
+      }
+      if (!context.mounted) return;
+      if (!result.completed) {
+        final msg = lastError;
+        if (msg != null && msg.isNotEmpty) {
+          MekaarSnackbar.error(context, msg);
+        }
+        return;
+      }
+    } else {
+      final completed = await MekaarChangePinSheet.show(
+        context,
+        title: MekaarCopy.sessionResetNewPinTitle,
+        getErrorMessage: () => lastError,
+        onConfirmPin: (newPin) async {
+          final result = await SessionResetService.instance.resetActiveSession(
+            ref,
+            newPin: newPin,
+          );
+          resetResult = result;
+          if (!result.completed) {
+            lastError = result.errorMessage;
+            // Jika PIN baru sudah terpasang (kegagalan room ke-N), tutup lembar
+            // agar pengguna tidak diminta mengganti PIN lagi.
+            return result.pinCommitted;
+          }
+          return true;
+        },
+      );
+
+      if (!context.mounted) return;
+      if (!completed || resetResult == null || !resetResult!.completed) {
+        if (lastError != null && lastError!.isNotEmpty) {
+          MekaarSnackbar.error(context, lastError!);
+        }
+        return;
+      }
+    }
+
+    if (resetResult!.hasLegalHoldExclusions) {
+      MekaarSnackbar.warning(context, MekaarCopy.sessionResetPartialNotice);
+    } else {
+      MekaarSnackbar.success(context, MekaarCopy.sessionResetSuccessNotice);
+    }
   }
 
   // ─────────────────────────────────────────────────
@@ -1508,24 +1559,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _handleTwoFactor(BuildContext context, WidgetRef ref) async {
     final enabled = ref.read(twoFaProvider);
     if (enabled) {
-      final password = await showDialog<String>(
-        context: context,
-        builder: (_) => const _DisableTwoFactorDialog(),
+      final reauth = await AccountReauthGate.verify(
+        context,
+        ref,
+        title: MekaarCopy.twoFactorDisableConfirmTitle,
+        passwordMessage:
+            'Masukkan kata sandi akun untuk menonaktifkan Verifikasi 2 Langkah.',
+        googleMessage:
+            'Verifikasi ulang akun Google Anda untuk menonaktifkan Verifikasi 2 Langkah.',
+        confirmLabel: 'Matikan 2FA',
       );
+      if (!reauth.verified) {
+        if (!reauth.cancelled && context.mounted && reauth.errorMessage != null) {
+          MekaarSnackbar.error(context, reauth.errorMessage!);
+        }
+        return;
+      }
 
-      if (password != null && password.isNotEmpty && context.mounted) {
-        try {
-          await ref.read(twoFaProvider.notifier).disable(password);
-          if (context.mounted) {
-            MekaarSnackbar.success(context, 'Verifikasi 2 Langkah dimatikan.');
-          }
-        } catch (e) {
-          if (context.mounted) {
-            MekaarSnackbar.error(
-              context,
-              'Gagal: ${e.toString().replaceAll('Exception: ', '')}',
-            );
-          }
+      try {
+        await ref.read(twoFaProvider.notifier).disableAfterReauth();
+        if (context.mounted) {
+          MekaarSnackbar.success(context, 'Verifikasi 2 Langkah dimatikan.');
+        }
+      } catch (e) {
+        if (context.mounted) {
+          MekaarSnackbar.error(
+            context,
+            'Gagal: ${e.toString().replaceAll('Exception: ', '')}',
+          );
         }
       }
     } else {
@@ -1558,7 +1619,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           title: MekaarCopy.sosDisableDialogTitle,
           message:
               'Tombol darurat SOS di layar Guardian dan layar PIN akan disembunyikan. '
-              'PIN Darurat (Duress PIN) akan dinonaktifkan, dan siaga sinyal GPS ke Guardian '
+              'Akses darurat akan dinonaktifkan, dan siaga sinyal GPS ke Guardian '
               'tidak akan dapat disiarkan jika Anda dalam bahaya.',
           actions: [
             TextButton(
@@ -1588,19 +1649,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         }
       }
     } else {
-      // 2. Aktivasi SOS -> Cek kelengkapan Guardian & Duress PIN
+      // 2. Aktivasi SOS -> Cek kelengkapan Guardian
       await ref.read(sosFeatureEnabledProvider.notifier).setEnabled(true);
 
       final hasGuardians =
           activeGuardiansOf(ref.read(guardianProvider)).isNotEmpty;
-      final isDuressSet =
-          await ref.read(authProvider.notifier).isDuressEnabled();
 
-      if (hasGuardians && isDuressSet) {
+      if (hasGuardians) {
         if (context.mounted) {
           MekaarSnackbar.success(
             context,
-            'Fitur Darurat SOS aktif. Guardian & PIN Darurat siap sedia.',
+            'Fitur Darurat SOS aktif. Guardian siap menerima peringatan darurat.',
           );
         }
         return;
@@ -1611,7 +1670,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           context,
           ref,
           hasGuardians: hasGuardians,
-          isDuressSet: isDuressSet,
         );
       }
     }
@@ -1621,7 +1679,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     WidgetRef ref, {
     required bool hasGuardians,
-    required bool isDuressSet,
   }) {
     MekaarBottomSheet.show(
       context: context,
@@ -1735,86 +1792,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
               ),
-              Divider(
-                height: 16,
-                thickness: 0.8,
-                indent: 42,
-                color: MekaarColors.borderOf(context).withValues(alpha: 0.35),
-              ),
-
-              // Item 2: Duress PIN
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(
-                      SolarIconsBold.shieldKeyhole,
-                      color: isDuressSet
-                          ? MekaarColors.brandPrimary
-                          : MekaarColors.sosCoral,
-                      size: 28,
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            MekaarCopy.quickResetPinTitle,
-                            style: MekaarTypography.bodyMD.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            isDuressSet
-                                ? 'Kode telah aktif'
-                                : MekaarCopy.quickResetPinSubtitle,
-                            style: MekaarTypography.subtitle.copyWith(
-                              color: MekaarColors.textMutedOf(sheetContext),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (isDuressSet)
-                      const Icon(
-                        SolarIconsBold.checkCircle,
-                        color: MekaarColors.lime,
-                        size: 24,
-                      )
-                    else
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor:
-                              MekaarColors.surface2Of(sheetContext),
-                          foregroundColor:
-                              MekaarColors.textPrimaryOf(sheetContext),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          elevation: 0,
-                          shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(MekaarRadius.md),
-                            side: BorderSide(
-                              color: MekaarColors.borderOf(sheetContext),
-                            ),
-                          ),
-                        ),
-                        onPressed: () {
-                          Navigator.pop(sheetContext);
-                          Navigator.pushNamed(
-                            context,
-                            AppRoutes.pinManagement,
-                          );
-                        },
-                        child: const Text('Atur PIN'),
-                      ),
-                  ],
-                ),
-              ),
+              const SizedBox(height: 16),
 
               // Button Selesai
               SizedBox(
@@ -1837,65 +1815,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         );
       },
-    );
-  }
-}
-
-class _DisableTwoFactorDialog extends StatefulWidget {
-  const _DisableTwoFactorDialog();
-
-  @override
-  State<_DisableTwoFactorDialog> createState() =>
-      _DisableTwoFactorDialogState();
-}
-
-class _DisableTwoFactorDialogState extends State<_DisableTwoFactorDialog> {
-  final TextEditingController _passwordController = TextEditingController();
-
-  @override
-  void dispose() {
-    _passwordController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      backgroundColor: MekaarColors.surface2Of(context),
-      title: Text(
-        MekaarCopy.twoStepDisableDialogTitle,
-        style: MekaarTypography.headingSM,
-      ),
-      content: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Masukkan password Anda untuk mengonfirmasi penonaktifan 2FA.',
-            style: MekaarTypography.bodySM,
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _passwordController,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'Password',
-              border: OutlineInputBorder(),
-            ),
-          ),
-        ],
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context, null),
-          child: const Text('Batal'),
-        ),
-        ElevatedButton(
-          onPressed: () =>
-              Navigator.pop(context, _passwordController.text.trim()),
-          child: const Text('Konfirmasi'),
-        ),
-      ],
     );
   }
 }

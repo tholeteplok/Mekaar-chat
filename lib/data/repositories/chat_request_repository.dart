@@ -2,11 +2,26 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/services/session_visibility_gate.dart';
 import '../models/chat_request_model.dart';
 import '../services/supabase_service.dart';
 import 'block_repository.dart';
 import '../../features/settings/providers/block_provider.dart';
 import '../../features/auth/providers/auth_provider.dart';
+
+/// Exception bertipe ketika pengguna sudah memiliki permintaan chat pending aktif
+/// ke penerima yang sama.
+class DuplicateChatRequestException implements Exception {
+  final String message;
+
+  const DuplicateChatRequestException([
+    this.message =
+        'Anda sudah mengirim permintaan chat sebelumnya. Tunggu persetujuan.',
+  ]);
+
+  @override
+  String toString() => message;
+}
 
 class ChatRequestRepository {
   final SupabaseService _supabaseService;
@@ -34,18 +49,9 @@ class ChatRequestRepository {
       throw Exception('Keterangan undangan tidak boleh kosong');
     }
 
-    // Cegah duplikasi permintaan pending ke penerima yang sama
-    final existing = await _client
-        .from('chat_requests')
-        .select('id')
-        .eq('sender_id', senderId)
-        .eq('receiver_id', receiverId)
-        .eq('status', 'pending')
-        .maybeSingle();
-
-    if (existing != null) {
-      throw Exception(
-          'Anda sudah mengirim permintaan chat sebelumnya. Tunggu persetujuan.');
+    // Cegah duplikasi permintaan pending aktif (< 7 hari) ke penerima yang sama
+    if (await hasActiveOutgoingPending(receiverId)) {
+      throw const DuplicateChatRequestException();
     }
 
     try {
@@ -55,7 +61,7 @@ class ChatRequestRepository {
             'sender_id': senderId,
             'receiver_id': receiverId,
             'invitation_note': invitationNote.trim(),
-            'status': viaQrCode ? 'accepted' : 'pending',
+            'status': 'pending',
             'via_qr_code': viaQrCode,
           })
           .select()
@@ -68,17 +74,42 @@ class ChatRequestRepository {
     }
   }
 
+  /// Memeriksa apakah pengguna aktif sudah memiliki permintaan keluar berstatus
+  /// pending (< 7 hari) ke [receiverId].
+  Future<bool> hasActiveOutgoingPending(String receiverId) async {
+    final senderId = _supabaseService.currentUserId;
+    if (senderId == null) return false;
+
+    final cutoffIso = DateTime.now()
+        .toUtc()
+        .subtract(ChatRequest.expiryDuration)
+        .toIso8601String();
+    final existing = await _client
+        .from('chat_requests')
+        .select('id')
+        .eq('sender_id', senderId)
+        .eq('receiver_id', receiverId)
+        .eq('status', 'pending')
+        .gte('created_at', cutoffIso)
+        .maybeSingle();
+
+    return existing != null;
+  }
+
   /// Ambil daftar Permintaan Chat Masuk yang masih 'pending'
   Future<List<ChatRequest>> fetchIncomingRequests() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return [];
 
     try {
+      final cutoffIso =
+          DateTime.now().toUtc().subtract(ChatRequest.expiryDuration).toIso8601String();
       final response = await _client
           .from('chat_requests')
           .select()
           .eq('receiver_id', userId)
           .eq('status', 'pending')
+          .gte('created_at', cutoffIso)
           .order('created_at', ascending: false);
 
       final rows = response as List<dynamic>;
@@ -135,10 +166,83 @@ class ChatRequestRepository {
         }
 
         return ChatRequest.fromMap(map);
-      }).toList();
+      }).where((r) => !r.isExpiredAt()).toList();
     } catch (e) {
       _log.e('ChatRequestRepository: fetchIncomingRequests failed: $e');
-      return [];
+      rethrow;
+    }
+  }
+
+  /// Ambil daftar Permintaan Chat Keluar yang masih 'pending' (< 7 hari)
+  /// beserta profil penerima (`username` & `avatar_url`) dari `public_profiles`.
+  Future<List<ChatRequest>> fetchOutgoingRequests() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return [];
+
+    try {
+      final cutoffIso = DateTime.now()
+          .toUtc()
+          .subtract(ChatRequest.expiryDuration)
+          .toIso8601String();
+      final response = await _client
+          .from('chat_requests')
+          .select()
+          .eq('sender_id', userId)
+          .eq('status', 'pending')
+          .gte('created_at', cutoffIso)
+          .order('created_at', ascending: false);
+
+      final rows = response as List<dynamic>;
+      if (rows.isEmpty) return [];
+
+      final receiverIds = rows
+          .map((r) => r['receiver_id'] as String?)
+          .whereType<String>()
+          .toSet()
+          .toList();
+
+      final profileMap = <String, Map<String, dynamic>>{};
+      if (receiverIds.isNotEmpty) {
+        final profilesResp = await _client
+            .from('public_profiles')
+            .select('id, username, avatar_url')
+            .inFilter('id', receiverIds);
+        for (final p in profilesResp) {
+          profileMap[p['id'] as String] = p;
+        }
+      }
+
+      return rows.map((r) {
+        final map = Map<String, dynamic>.from(r as Map);
+        final receiverId = map['receiver_id'] as String?;
+        final profile = receiverId != null ? profileMap[receiverId] : null;
+
+        final note = (map['invitation_note'] as String?)?.trim() ?? '';
+        if (note.isEmpty) {
+          map['invitation_note'] =
+              'Ingin terhubung dan memulai obrolan dengan Anda.';
+        }
+
+        if (profile != null) {
+          final username = (profile['username'] as String?)?.trim();
+          map['receiver_profile'] = {
+            'username': (username != null && username.isNotEmpty)
+                ? username
+                : 'Pengguna Mekaar',
+            'avatar_url': profile['avatar_url'],
+          };
+        } else {
+          map['receiver_profile'] = {
+            'username': 'Pengguna Mekaar',
+            'avatar_url': null,
+          };
+        }
+
+        return ChatRequest.fromMap(map);
+      }).where((r) => !r.isExpiredAt()).toList();
+    } catch (e) {
+      _log.e('ChatRequestRepository: fetchOutgoingRequests failed: $e');
+      rethrow;
     }
   }
 
@@ -151,7 +255,32 @@ class ChatRequestRepository {
         .from('chat_requests')
         .stream(primaryKey: ['id'])
         .eq('receiver_id', userId)
-        .map((records) => records.where((r) => r['status'] == 'pending').length);
+        .map(
+          (records) => records.where((r) {
+            if (r['status'] != 'pending') return false;
+            final createdRaw = r['created_at']?.toString();
+            final createdAt = createdRaw != null ? DateTime.tryParse(createdRaw) : null;
+            if (createdAt == null) return false;
+            return createdAt
+                .toUtc()
+                .add(ChatRequest.expiryDuration)
+                .isAfter(DateTime.now().toUtc());
+          }).length,
+        );
+  }
+
+  /// Membatalkan permintaan chat keluar yang masih pending
+  Future<void> cancelOutgoingRequest(String requestId) async {
+    try {
+      await _client
+          .from('chat_requests')
+          .delete()
+          .eq('id', requestId)
+          .eq('status', 'pending');
+    } catch (e) {
+      _log.e('ChatRequestRepository: cancelOutgoingRequest failed: $e');
+      rethrow;
+    }
   }
 
   /// Setujui Permintaan Chat
@@ -259,5 +388,16 @@ final chatRequestRepositoryProvider = Provider<ChatRequestRepository>((ref) {
 
 final pendingRequestsCountStreamProvider = StreamProvider.autoDispose<int>((ref) {
   final repo = ref.watch(chatRequestRepositoryProvider);
-  return repo.streamPendingRequestsCount();
+  final gate = ref.watch(sessionVisibilityGateProvider);
+  if (!gate.isGuest) {
+    return repo.streamPendingRequestsCount();
+  }
+  return repo.streamPendingRequestsCount().asyncMap((_) async {
+    try {
+      final incoming = await repo.fetchIncomingRequests();
+      return gate.filterChatRequests(incoming).length;
+    } catch (_) {
+      return 0;
+    }
+  });
 });

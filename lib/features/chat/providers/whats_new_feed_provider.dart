@@ -1,5 +1,6 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/utils/whats_new_card_filter.dart';
 import '../../../data/models/whats_new_feed_model.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/whats_new_feed_service.dart';
@@ -34,7 +35,7 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
        _space = initialSpace,
        _isLocked = initialLocked,
        super(WhatsNewFeedState.empty) {
-    if (!_isLocked && _space != VaultSpace.duress) {
+    if (!_isLocked) {
       refresh();
     }
   }
@@ -55,7 +56,7 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     _space = space;
     _isLocked = isLocked;
 
-    if (isLocked || space == VaultSpace.duress) {
+    if (isLocked) {
       _generation++;
       if (state != WhatsNewFeedState.empty) {
         state = WhatsNewFeedState.empty;
@@ -78,8 +79,6 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
         release: filteredRelease,
         verifiedCards: guestCards,
         historyReleases: guestHistory,
-        hasUnreadBadge: false,
-        shouldAutoOpenOnce: false,
         isLoading: false,
       );
       return;
@@ -91,7 +90,7 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
   }
 
   Future<void> refresh() async {
-    if (_isLocked || _space == VaultSpace.duress) {
+    if (_isLocked) {
       _generation++;
       state = WhatsNewFeedState.empty;
       return;
@@ -102,52 +101,79 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     state = state.copyWith(isLoading: true);
 
     final catalogResult = await _service.fetchCatalog(space: targetSpace);
-    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 
     final release = catalogResult.release;
-    if (release == null) {
-      state = WhatsNewFeedState.empty;
+    final installedVersion = await _service.getInstalledAppVersion();
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 
-    final verifiedCards = await _service.resolveVerifiedCards(
-      release,
-      space: targetSpace,
-      isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
-    );
-    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+    final eligibleLatest =
+        (release != null &&
+            _service.isReleaseEligibleForVersion(release, installedVersion))
+        ? release.copyWith(
+            cards: release.cards
+                .where(
+                  (c) => !isWhatsNewGithubNotesCard(
+                    captionId: c.captionId,
+                    captionEn: c.captionEn,
+                  ),
+                )
+                .toList(),
+          )
+        : null;
+
+    final verifiedCards = eligibleLatest == null
+        ? const <WhatsNewCard>[]
+        : await _service.resolveVerifiedCards(
+            eligibleLatest,
+            space: targetSpace,
+            installedVersion: installedVersion,
+            isCancelled: () => !mounted || myGen != _generation || _isLocked,
+          );
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 
     final historyReleases = await _service.loadVerifiedHistory(
-      latestRelease: release,
+      latestRelease: eligibleLatest,
       latestVerifiedCards: verifiedCards,
       space: targetSpace,
-      isCancelled: () => !mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress,
+      installedVersion: installedVersion,
+      isCancelled: () => !mounted || myGen != _generation || _isLocked,
     );
-    if (!mounted || myGen != _generation || _isLocked || _space == VaultSpace.duress) {
+    if (!mounted || myGen != _generation || _isLocked) {
       return;
     }
 
-    final unread = targetSpace == VaultSpace.master
-        ? await _service.hasUnreadForRelease(
-            releaseVersion: release.version,
-            space: targetSpace,
-          )
-        : false;
+    final activeRelease = (eligibleLatest != null && verifiedCards.isNotEmpty)
+        ? eligibleLatest
+        : (historyReleases.isNotEmpty ? historyReleases.last : null);
+    if (activeRelease == null) {
+      state = WhatsNewFeedState.empty;
+      return;
+    }
+    final activeCards = (eligibleLatest != null && verifiedCards.isNotEmpty)
+        ? verifiedCards
+        : activeRelease.cards;
+
+    final unread = await _service.hasUnreadForRelease(
+      releaseVersion: activeRelease.version,
+      space: targetSpace,
+    );
     if (!mounted || myGen != _generation) return;
 
     state = WhatsNewFeedState(
-      release: release,
-      verifiedCards: verifiedCards,
+      release: activeRelease,
+      verifiedCards: activeCards,
       historyReleases: historyReleases,
       hasUnreadBadge: unread,
       isLoading: false,
       isOfflineFallback: catalogResult.isOfflineFallback,
-      shouldAutoOpenOnce:
-          targetSpace == VaultSpace.master && unread && verifiedCards.isNotEmpty,
+      shouldAutoOpenOnce: unread && activeCards.isNotEmpty,
     );
   }
 
@@ -156,12 +182,10 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     if (release == null) return;
     await _service.markReleaseOpened(version: release.version, space: _space);
     if (!mounted) return;
-    if (_space == VaultSpace.master) {
-      state = state.copyWith(
-        hasUnreadBadge: false,
-        shouldAutoOpenOnce: false,
-      );
-    }
+    state = state.copyWith(
+      hasUnreadBadge: false,
+      shouldAutoOpenOnce: false,
+    );
   }
 
   Future<bool> isAutoShowEligible() async {

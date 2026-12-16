@@ -11,47 +11,47 @@ void main() {
   });
 
   group('DatabaseKeyService Cryptographic Tests', () {
-    test('deriveVaultKey produces distinct keys for master vs duress with same PIN', () async {
+    test('deriveVaultKey produces distinct keys for master vs guest with same PIN', () async {
       const pin = '123456';
 
       final masterKey = await DatabaseKeyService.instance.deriveVaultKey(
         pin,
-        isDuress: false,
+        space: VaultSpace.master,
       );
-      final duressKey = await DatabaseKeyService.instance.deriveVaultKey(
+      final guestKey = await DatabaseKeyService.instance.deriveVaultKey(
         pin,
-        isDuress: true,
+        space: VaultSpace.guest,
       );
 
       expect(masterKey, isNotEmpty);
-      expect(duressKey, isNotEmpty);
+      expect(guestKey, isNotEmpty);
       expect(masterKey.length, equals(64)); // 32 bytes hex encoded = 64 chars
-      expect(duressKey.length, equals(64));
-      // Master dan Duress WAJIB menghasilkan kunci yang berbeda untuk isolasi data total
-      expect(masterKey, isNot(equals(duressKey)));
+      expect(guestKey.length, equals(64));
+      // Master dan Guest WAJIB menghasilkan kunci yang berbeda untuk isolasi data total
+      expect(masterKey, isNot(equals(guestKey)));
     });
 
     test('deriveVaultKey is deterministic for identical PIN and mode', () async {
       const pin = '654321';
 
-      final key1 = await DatabaseKeyService.instance.deriveVaultKey(pin, isDuress: false);
-      final key2 = await DatabaseKeyService.instance.deriveVaultKey(pin, isDuress: false);
+      final key1 = await DatabaseKeyService.instance.deriveVaultKey(pin, space: VaultSpace.master);
+      final key2 = await DatabaseKeyService.instance.deriveVaultKey(pin, space: VaultSpace.master);
 
       expect(key1, equals(key2));
     });
 
     test('activeVaultKey state management sets and clears runtime key', () {
-      DatabaseKeyService.instance.setActiveVaultKey('mock-key-abc', isDuress: false);
+      DatabaseKeyService.instance.setActiveVaultKey('mock-key-abc', space: VaultSpace.master);
       expect(DatabaseKeyService.instance.activeVaultKey, equals('mock-key-abc'));
-      expect(DatabaseKeyService.instance.isVaultDuress, isFalse);
+      expect(DatabaseKeyService.instance.isVaultGuest, isFalse);
 
-      DatabaseKeyService.instance.setActiveVaultKey('mock-decoy-xyz', isDuress: true);
-      expect(DatabaseKeyService.instance.activeVaultKey, equals('mock-decoy-xyz'));
-      expect(DatabaseKeyService.instance.isVaultDuress, isTrue);
+      DatabaseKeyService.instance.setActiveVaultKey('mock-guest-xyz', space: VaultSpace.guest);
+      expect(DatabaseKeyService.instance.activeVaultKey, equals('mock-guest-xyz'));
+      expect(DatabaseKeyService.instance.isVaultGuest, isTrue);
 
       DatabaseKeyService.instance.lockVault();
       expect(DatabaseKeyService.instance.activeVaultKey, isNull);
-      expect(DatabaseKeyService.instance.isVaultDuress, isFalse);
+      expect(DatabaseKeyService.instance.isVaultGuest, isFalse);
     });
 
     test('shredFile overwrites and deletes file and companion WAL/SHM files', () async {

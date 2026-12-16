@@ -113,9 +113,21 @@ class E2eeService {
 
   // ── Identitas ──────────────────────────────────────────────
 
-  /// periksa apakah backup ada di server sebelum membuat kunci baru.
-  /// Jika backup ada, set flag [needsRestore] dan JANGAN generate kunci baru.
-  /// Dipanggil lazy dari jalur enkripsi/dekripsi.
+  /// Memeriksa apakah identitas E2EE lokal sudah tersedia di perangkat ini untuk [userId].
+  Future<bool> hasLocalIdentity({String? userId}) async {
+    final uid = userId ?? _supabase.currentUserId;
+    if (uid == null || uid.isEmpty) return false;
+    try {
+      final raw = await _secureStorage.read(key: _storageKeyFor(uid));
+      return raw != null && raw.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Memastikan identitas E2EE lokal tersedia untuk perangkat ini (device-only).
+  /// Jika kunci lokal belum ada, buat identitas baru untuk perangkat ini dan
+  /// tandai `_isFreshKey = true` agar alur perangkat baru dapat memandu penandaan ulang vault.
   Future<void> ensureIdentity() async {
     if (_identity != null) return;
     // Lock: jika inisialisasi sedang berjalan, tunggu hingga selesai
@@ -146,21 +158,11 @@ class E2eeService {
         _logger.e('Gagal memuat identitas dari secure storage', error: e);
       }
 
-      // 2. Tidak ada kunci lokal. Cek apakah ada backup di server.
-      final hasBackup = await hasBackupOnServer();
-      if (hasBackup) {
-        // Backup ada — JANGAN buat kunci baru.
-        // UI harus meminta PIN untuk memulihkan.
-        _needsRestore = true;
-        _logger.w('Kunci lokal tidak ada, backup ditemukan di server. '
-            'Menunggu restore dengan PIN.');
-        _ensureIdentityCompleter!.complete();
-        return;
-      }
-
-      // 3. Benar-benar user baru (tidak ada backup). Aman untuk generate.
-      _logger.i('User baru tanpa backup, membuat identitas E2EE baru.');
+      // 2. Identitas lokal tidak ada (perangkat baru / instal ulang):
+      //    Backup identitas bersifat device-only -> buat identitas baru untuk perangkat ini.
+      _logger.i('Identitas lokal tidak ditemukan; membuat identitas E2EE device-only baru.');
       await _generateAndPublishIdentity(userId);
+      _needsRestore = false;
       _isFreshKey = true;
       _ensureIdentityCompleter!.complete();
     } catch (e) {
@@ -819,6 +821,102 @@ class E2eeService {
           .eq('id', userId);
     } catch (e) {
       _logger.e('Gagal melakukan backup identitas E2EE dengan PIN', error: e);
+    }
+  }
+
+  /// Varian ketat [backupWithPin]: melempar bila pengguna/identitas lokal tidak ada,
+  /// bila ekspor seed Ed25519 gagal, bila update gagal, atau bila verifikasi baca-ulang
+  /// + dekripsi `ct` dengan kunci turunan [pin] gagal.
+  Future<void> backupWithPinStrict(String pin) async {
+    final userId = _supabase.currentUserId;
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Pengguna belum masuk untuk backup E2EE.');
+    }
+    if (!await hasLocalIdentity(userId: userId)) {
+      throw StateError('Identitas E2EE lokal belum tersedia di perangkat.');
+    }
+    await ensureIdentity();
+    final identity = _identity;
+    if (identity == null) {
+      throw StateError('Identitas E2EE gagal dimuat ke memori.');
+    }
+
+    final privBytes = await identity.extractPrivateKeyBytes();
+    final edSeed =
+        await GroupE2eeService.instance.exportIdentitySeed(userId: userId);
+    if (edSeed.isEmpty) {
+      throw StateError('Seed identitas grup Ed25519 tidak tersedia.');
+    }
+
+    final secretPayload = utf8.encode(jsonEncode({
+      'x25519': base64Encode(privBytes),
+      'ed25519': base64Encode(edSeed),
+    }));
+
+    final salt = _randomBytes(16);
+    final wrapKey = await _pinKeyArgon2id(pin, salt);
+    final box = await _cipher.encrypt(secretPayload, secretKey: wrapKey);
+    final encodedBlob = jsonEncode({
+      'v': 3,
+      'kdf': 'argon2id-v3',
+      'salt': base64Encode(salt),
+      'ct': base64Encode(box.concatenation()),
+    });
+
+    await _supabase.client
+        .from('profiles')
+        .update({'e2ee_key_backup': encodedBlob})
+        .eq('id', userId);
+
+    final verifyBlob = await fetchBackupBlobStrict();
+    if (verifyBlob == null || verifyBlob.isEmpty) {
+      throw StateError('Verifikasi baca ulang backup E2EE kosong.');
+    }
+    final parsed = jsonDecode(verifyBlob);
+    if (parsed is! Map<String, dynamic>) {
+      throw StateError('Format JSON backup E2EE tidak valid.');
+    }
+    final verifySalt = base64Decode(parsed['salt'] as String);
+    final verifyCt = base64Decode(parsed['ct'] as String);
+    final verifyWrapKey = await _pinKeyArgon2id(pin, verifySalt);
+    final verifyBox = SecretBox.fromConcatenation(
+      verifyCt,
+      nonceLength: 24,
+      macLength: 16,
+    );
+    await _cipher.decrypt(verifyBox, secretKey: verifyWrapKey);
+  }
+
+  /// Mengambil blob `e2ee_key_backup` baris profil aktif secara ketat.
+  Future<String?> fetchBackupBlobStrict() async {
+    final userId = _supabase.currentUserId;
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Pengguna belum masuk untuk membaca backup E2EE.');
+    }
+    final row = await _supabase.client
+        .from('profiles')
+        .select('e2ee_key_backup')
+        .eq('id', userId)
+        .maybeSingle();
+    if (row == null) {
+      throw StateError('Baris profil pengguna tidak ditemukan.');
+    }
+    return row['e2ee_key_backup'] as String?;
+  }
+
+  /// Memulihkan blob `e2ee_key_backup` (termasuk `null`) dan membuktikan baca-ulang.
+  Future<void> restoreBackupBlobStrict(String? blob) async {
+    final userId = _supabase.currentUserId;
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Pengguna belum masuk untuk memulihkan backup E2EE.');
+    }
+    await _supabase.client
+        .from('profiles')
+        .update({'e2ee_key_backup': blob})
+        .eq('id', userId);
+    final readBack = await fetchBackupBlobStrict();
+    if (readBack != blob) {
+      throw StateError('Verifikasi pemulihan blob backup E2EE gagal.');
     }
   }
 

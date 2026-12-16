@@ -48,13 +48,12 @@ class VaultWipeResult {
   bool get complete => failedPaths.isEmpty && !secretsWipeFailed;
 }
 
-/// Database SQLite lokal terenkripsi (SQLCipher AES-256) untuk Brankas Berkas 3-Jalur.
+/// Database SQLite lokal terenkripsi (SQLCipher AES-256) untuk Brankas Berkas 2-Jalur.
 ///
 /// Fitur Keamanan:
 /// 1. Terkunci matematis menggunakan KDF (Argon2id / PBKDF2 legacy) per jalur masuk:
 ///    - Master (`mekaar_vault.db`)
 ///    - Guest (`mekaar_vault_guest.db`)
-///    - Duress (`mekaar_vault_decoy.db`)
 /// 2. Database antar ruang terisolasi fisik dan kriptografis secara total.
 /// 3. Migrasi otomatis dari SQLite plaintext legacy khusus ruang Master disertai shredding.
 class LocalVaultDatabase {
@@ -133,13 +132,9 @@ class LocalVaultDatabase {
   /// ID akun pemilik brankas yang sedang dibuka.
   String? get activeUserId => _activeUserId;
 
-  /// Memeriksa apakah database yang terbuka saat ini adalah Decoy (Duress)
-  bool get isDuress => _activeSpace == VaultSpace.duress;
-
   /// Membuka brankas berkas menggunakan kunci enkripsi SQLCipher yang diturunkan dari PIN.
   Future<Database> openVault({
     required String key,
-    bool isDuress = false,
     VaultSpace? space,
     String? pin,
     String? userId,
@@ -150,10 +145,7 @@ class LocalVaultDatabase {
       _dbInitCompleter = null;
     }
 
-    final resolvedSpace = DatabaseKeyService.resolveVaultSpace(
-      space: space,
-      isDuress: isDuress,
-    );
+    final resolvedSpace = DatabaseKeyService.resolveVaultSpace(space: space);
     final resolvedUserId = _resolveEffectiveUserId(userId);
     _activeSpace = resolvedSpace;
     _activeUserId = resolvedUserId;
@@ -230,8 +222,12 @@ class LocalVaultDatabase {
     }
   }
 
-  /// Melakukan re-keying database brankas dan berkas `.aegis` yang sedang terbuka
-  /// ketika PIN pemilik jalur tersebut diubah (misalnya Honeypot Decoy Swap di Guest Mode).
+  /// Melakukan re-keying database brankas dan berkas `.aegis` secara atomik
+  /// ketika PIN pemilik jalur tersebut diubah.
+  ///
+  /// Seluruh berkas `.aegis` di-staging ke `.rekey` terlebih dahulu; jika salah satu
+  /// gagal, semua file `.rekey` dibersihkan, kunci baru di-zeroize, dan DB/berkas
+  /// asli tetap utuh tanpa menjadi yatim (`return false`).
   Future<bool> rekeyOpenVault({
     required VaultSpace space,
     required String newPin,
@@ -246,58 +242,162 @@ class LocalVaultDatabase {
       space: space,
     );
 
-    await _db!.execute("PRAGMA rekey = '${derived.key}';");
+    final stagedMoves = <({String rekeyPath, String originalPath})>[];
 
-    if (oldSlotId != null && derived.slotId != null && oldSlotId != derived.slotId) {
-      final rows = await _db!.query(_tableName);
-      for (final row in rows) {
-        final item = VaultItem.fromMap(row);
-        if (!item.localPath.endsWith('.aegis')) continue;
-        final encFile = File(item.localPath);
-        if (!await encFile.exists()) continue;
-
-        File? tempPlain;
-        final rekeyPath = '${item.localPath}.rekey';
+    Future<void> cleanupStagingAndNewSlot() async {
+      for (final staged in stagedMoves) {
         try {
-          tempPlain = await AegisStreamCipherService.instance.decryptToTempFile(
-            encryptedPath: item.localPath,
-            keySlotId: oldSlotId,
-            fileExtension: item.fileName.split('.').last,
-          );
-          await AegisStreamCipherService.instance.encryptFileStream(
-            srcPath: tempPlain.path,
-            dstPath: rekeyPath,
-            keySlotId: derived.slotId!,
-          );
-          await File(rekeyPath).rename(item.localPath);
-        } catch (e) {
-          _logger.w('Gagal re-enkripsi berkas brankas ${item.fileName}: $e');
-          try {
-            await DatabaseKeyService.instance.shredFile(File(rekeyPath));
-          } catch (_) {}
-        } finally {
-          if (tempPlain != null) {
-            try {
-              await DatabaseKeyService.instance.shredFile(tempPlain);
-            } catch (_) {}
-          }
-        }
+          await DatabaseKeyService.instance.shredFile(File(staged.rekeyPath));
+        } catch (_) {}
+      }
+      if (derived.slotId != null && derived.slotId != oldSlotId) {
+        try {
+          await AegisMemoryGuardService.instance.zeroizeKey(derived.slotId!);
+        } catch (_) {}
       }
     }
 
-    DatabaseKeyService.instance.setActiveVaultKey(
-      derived.key,
-      space: space,
-      slotId: derived.slotId,
-    );
+    try {
+      final rows = await _db!.query(_tableName);
+      final aegisItems = <VaultItem>[];
+      for (final row in rows) {
+        final item = VaultItem.fromMap(row);
+        if (!item.localPath.endsWith('.aegis')) continue;
+        if (await File(item.localPath).exists()) {
+          aegisItems.add(item);
+        }
+      }
 
-    if (oldSlotId != null && derived.slotId != null && oldSlotId != derived.slotId) {
-      try {
-        await AegisMemoryGuardService.instance.zeroizeKey(oldSlotId);
-      } catch (_) {}
+      if (aegisItems.isNotEmpty) {
+        if (oldSlotId == null || derived.slotId == null) {
+          await cleanupStagingAndNewSlot();
+          return false;
+        }
+        if (oldSlotId != derived.slotId) {
+          for (final item in aegisItems) {
+            File? tempPlain;
+            final rekeyPath = '${item.localPath}.rekey';
+            try {
+              tempPlain =
+                  await AegisStreamCipherService.instance.decryptToTempFile(
+                encryptedPath: item.localPath,
+                keySlotId: oldSlotId,
+                fileExtension: item.fileName.split('.').last,
+              );
+              await AegisStreamCipherService.instance.encryptFileStream(
+                srcPath: tempPlain.path,
+                dstPath: rekeyPath,
+                keySlotId: derived.slotId!,
+              );
+              stagedMoves.add((rekeyPath: rekeyPath, originalPath: item.localPath));
+            } catch (e) {
+              _logger.w(
+                'Rekey brankas dibatalkan karena gagal re-enkripsi ${item.fileName}: $e',
+              );
+              try {
+                await DatabaseKeyService.instance.shredFile(File(rekeyPath));
+              } catch (_) {}
+              await cleanupStagingAndNewSlot();
+              return false;
+            } finally {
+              if (tempPlain != null) {
+                try {
+                  await DatabaseKeyService.instance.shredFile(tempPlain);
+                } catch (_) {}
+              }
+            }
+          }
+        }
+      }
+
+      // Semua berkas .rekey sudah siap — baru rekey SQLCipher DB dan swap berkas.
+      await _db!.execute("PRAGMA rekey = '${derived.key}';");
+
+      for (final staged in stagedMoves) {
+        await File(staged.rekeyPath).rename(staged.originalPath);
+      }
+
+      DatabaseKeyService.instance.setActiveVaultKey(
+        derived.key,
+        space: space,
+        slotId: derived.slotId,
+      );
+
+      if (oldSlotId != null &&
+          derived.slotId != null &&
+          oldSlotId != derived.slotId) {
+        try {
+          await AegisMemoryGuardService.instance.zeroizeKey(oldSlotId);
+        } catch (_) {}
+      }
+
+      return true;
+    } catch (e) {
+      _logger.e('Rekey brankas gagal secara keseluruhan: $e');
+      await cleanupStagingAndNewSlot();
+      return false;
+    }
+  }
+
+  /// Memeriksa apakah berkas database brankas untuk [space] sudah ada di disk.
+  Future<bool> hasVaultDbOnDisk({
+    required VaultSpace space,
+    String? userId,
+    String? databasesDirPath,
+  }) async {
+    final resolvedUserId = _resolveEffectiveUserId(userId);
+    final dbPath = await _resolveDbDir(databasesDirPath);
+    final fileName = scopedDbFileName(space, resolvedUserId);
+    return File('$dbPath/$fileName').exists();
+  }
+
+  /// Merekey brankas berkas baik saat sudah terbuka maupun saat masih terkunci
+  /// (membuka sementara memakai [oldPin], lalu memanggil [rekeyOpenVault]).
+  Future<bool> rekeyVaultWithOldPin({
+    required VaultSpace space,
+    required String oldPin,
+    required String newPin,
+    String? userId,
+    String? databasesDirPath,
+  }) async {
+    if (_db != null && _db!.isOpen && _activeSpace == space) {
+      return rekeyOpenVault(space: space, newPin: newPin);
     }
 
-    return true;
+    final exists = await hasVaultDbOnDisk(
+      space: space,
+      userId: userId,
+      databasesDirPath: databasesDirPath,
+    );
+    if (!exists) return true;
+
+    try {
+      final oldKey = await DatabaseKeyService.instance.deriveVaultKey(
+        oldPin,
+        space: space,
+        userId: userId,
+      );
+      DatabaseKeyService.instance.setActiveVaultKey(oldKey, space: space);
+      await openVault(
+        key: oldKey,
+        space: space,
+        pin: oldPin,
+        userId: userId,
+      );
+      final rekeyed = await rekeyOpenVault(space: space, newPin: newPin);
+      if (!rekeyed) {
+        await close();
+        await DatabaseKeyService.instance.lockVault();
+      }
+      return rekeyed;
+    } catch (e) {
+      _logger.e('Gagal membuka & merekey brankas terkunci ($space): $e');
+      try {
+        await close();
+        await DatabaseKeyService.instance.lockVault();
+      } catch (_) {}
+      return false;
+    }
   }
 
   Future<Database> get database async {
@@ -921,7 +1021,111 @@ class LocalVaultDatabase {
     );
   }
 
-  /// Menghapus seluruh berkas database SQLCipher brankas (Master, Guest, Duress)
+  /// Memusnahkan berkas DB SQLCipher, folder `vault_files/<uid>/<space>`, dan salt
+  /// hanya untuk [space] tertentu tanpa menyentuh ruang sesi lainnya (Fase 3 reset per sesi).
+  Future<VaultWipeResult> wipeSpace({
+    required VaultSpace space,
+    required String? userId,
+    String? databasesDirPath,
+    String? appDocsDirPath,
+  }) async {
+    final effectiveUserId = userId?.trim();
+    final safeUid = sanitizeUserId(effectiveUserId);
+    if (effectiveUserId == null ||
+        effectiveUserId.isEmpty ||
+        safeUid == null) {
+      throw StateError(
+        'wipeSpace ditolak: userId eksplisit non-kosong wajib diberikan.',
+      );
+    }
+
+    final failedPaths = <String>[];
+    var deletedDbFiles = 0;
+    var deletedVaultFiles = 0;
+    var secretsWipeFailed = false;
+
+    if (_activeSpace == space &&
+        (_activeUserId == null || _activeUserId == effectiveUserId)) {
+      try {
+        await close();
+      } catch (_) {}
+    }
+
+    try {
+      final dbPath = databasesDirPath ?? await getDatabasesPath();
+      final fileName = scopedDbFileName(space, effectiveUserId);
+      final basePath = '$dbPath/$fileName';
+      for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+        final file = File('$basePath$suffix');
+        try {
+          if (await file.exists()) {
+            await AegisShredderService.instance.shredFile(file.path);
+            if (await file.exists()) {
+              await file.delete();
+            }
+            if (await file.exists()) {
+              failedPaths.add(file.path);
+            } else {
+              deletedDbFiles++;
+            }
+          }
+        } catch (_) {
+          failedPaths.add(file.path);
+        }
+      }
+    } catch (_) {
+      failedPaths.add('databases:$safeUid:${space.folderName}');
+    }
+
+    try {
+      final resolvedAppDocs =
+          appDocsDirPath ?? (await getApplicationDocumentsDirectory()).path;
+      final spaceDir = Directory(
+        scopedVaultFilesPath(resolvedAppDocs, space, effectiveUserId),
+      );
+      if (await spaceDir.exists()) {
+        await for (final entity in spaceDir.list(
+          recursive: true,
+          followLinks: false,
+        )) {
+          if (entity is File) {
+            try {
+              await AegisShredderService.instance.shredFile(entity.path);
+              if (!await entity.exists()) {
+                deletedVaultFiles++;
+              }
+            } catch (_) {
+              failedPaths.add(entity.path);
+            }
+          }
+        }
+        try {
+          await spaceDir.delete(recursive: true);
+        } catch (_) {}
+      }
+    } catch (_) {
+      failedPaths.add('vault_files:$safeUid:${space.folderName}');
+    }
+
+    try {
+      await DatabaseKeyService.instance.wipeScopedSecretForSpace(
+        space,
+        effectiveUserId,
+      );
+    } catch (_) {
+      secretsWipeFailed = true;
+    }
+
+    return VaultWipeResult(
+      userId: effectiveUserId,
+      deletedDbFiles: deletedDbFiles,
+      deletedVaultFiles: deletedVaultFiles,
+      failedPaths: List<String>.unmodifiable(failedPaths),
+      secretsWipeFailed: secretsWipeFailed,
+    );
+  }
+
+  /// Menghapus seluruh berkas database SQLCipher brankas (Master, Guest)
   /// beserta folder berkas brankas terenkripsi (`vault_files/<uid>/`) saat hapus akun.
   /// FAIL-CLOSED (T-E3-4, B-7): mewajibkan [userId] eksplisit non-kosong (trim)
   /// tanpa fallback sesi aktif/`_activeUserId` agar tidak pernah menyentuh akun lain.
@@ -1043,6 +1247,49 @@ class LocalVaultDatabase {
       );
     }
     return result;
+  }
+
+  /// Memusnahkan berkas DB brankas duress (`mekaar_vault_decoy*.db`) dan folder
+  /// `vault_files/<uid>/duress` (beserta folder `vault_files/duress` unscoped) pada migrasi Fase 3.
+  Future<void> destroyLegacyDuressVaultFiles({
+    String? userId,
+    String? databasesDirPath,
+    String? appDocsDirPath,
+  }) async {
+    final safeUid = sanitizeUserId(_resolveEffectiveUserId(userId));
+    try {
+      final dbPath = await _resolveDbDir(databasesDirPath);
+      final baseNames = <String>[
+        'mekaar_vault_decoy.db',
+        if (safeUid != null) 'mekaar_vault_decoy_$safeUid.db',
+      ];
+      for (final base in baseNames) {
+        for (final suffix in const ['', '-wal', '-shm']) {
+          final file = File('$dbPath/$base$suffix');
+          if (await file.exists()) {
+            await file.delete();
+          }
+        }
+      }
+    } catch (e) {
+      _logger.w('Gagal memusnahkan DB brankas duress legacy: $e');
+    }
+
+    try {
+      final appDocs = await _resolveAppDocsDir(appDocsDirPath);
+      final dirs = <String>[
+        '$appDocs/vault_files/duress',
+        if (safeUid != null) '$appDocs/vault_files/$safeUid/duress',
+      ];
+      for (final dirPath in dirs) {
+        final dir = Directory(dirPath);
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+      }
+    } catch (e) {
+      _logger.w('Gagal memusnahkan folder brankas duress legacy: $e');
+    }
   }
 
   @visibleForTesting

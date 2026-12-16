@@ -6,6 +6,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
@@ -17,7 +18,6 @@ import '../../../core/widgets/mika_illustration.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
-import '../providers/private_vault_provider.dart';
 
 class AddGroupMembersSheet extends ConsumerStatefulWidget {
   final String roomId;
@@ -117,9 +117,8 @@ class _AddGroupMembersSheetState extends ConsumerState<AddGroupMembersSheet> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authProvider);
-    final isGuest = authState.isGuestActive || authState.isDuressActive;
+    final gate = ref.watch(sessionVisibilityGateProvider);
     final contactsAsync = ref.watch(userContactsProvider);
-    final hiddenContactUserIds = ref.watch(hiddenContactUserIdsProvider);
 
     return Container(
       decoration: BoxDecoration(
@@ -173,14 +172,11 @@ class _AddGroupMembersSheetState extends ConsumerState<AddGroupMembersSheet> {
                     .read(userContactsProvider.notifier)
                     .refreshContacts(forceLoading: true),
               ),
-              data: (contacts) {
+              data: (rawContacts) {
                 final currentUserId = authState.user?.id;
-                final availableContacts = contacts.where((c) {
+                final availableContacts = gate.filterContacts(rawContacts).where((c) {
                   final contactUserId = c.contactUserId;
                   if (contactUserId.isEmpty || contactUserId == currentUserId) {
-                    return false;
-                  }
-                  if (isGuest && hiddenContactUserIds.contains(contactUserId)) {
                     return false;
                   }
                   if (widget.existingMemberUserIds.contains(contactUserId)) {

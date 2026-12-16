@@ -2,11 +2,12 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
-import '../../../core/services/guest_session_guard.dart';
+import '../../../core/services/pin_verifier_service.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/local_vault_database.dart';
+import '../../../data/services/opaque_notification_queue_service.dart';
 import '../../../data/services/push_notification_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -27,7 +28,6 @@ final authRepositoryProvider = Provider<AuthRepository>((ref) {
 enum AuthUnlockMode {
   master, // Master PIN (Akses Penuh)
   decoy, // Guest/Decoy PIN (Mode Bersih, Tanpa SOS)
-  duress, // Duress Emergency PIN (Mode Bersih, Silent SOS)
 }
 
 class AuthState {
@@ -39,7 +39,6 @@ class AuthState {
   final int pinAttempts;
   final DateTime? pinLockedUntil;
   final AuthUnlockMode unlockMode;
-  final bool lastUnlockWasDuress;
   final bool newDeviceLogin;
 
   /// True jika E2EE memerlukan restore (ada backup di server tapi kunci lokal belum ada).
@@ -55,23 +54,16 @@ class AuthState {
     this.pinAttempts = 0,
     this.pinLockedUntil,
     this.unlockMode = AuthUnlockMode.master,
-    this.lastUnlockWasDuress = false,
     this.newDeviceLogin = false,
     this.e2eeNeedsRestore = false,
   });
 
   bool get isGuestActive => unlockMode == AuthUnlockMode.decoy;
 
-  bool get isDuressActive =>
-      unlockMode == AuthUnlockMode.duress || lastUnlockWasDuress;
+  bool get isDecoyActive => isGuestActive;
 
-  bool get isDecoyActive => isGuestActive || isDuressActive;
-
-  VaultSpace get vaultSpace {
-    if (isDuressActive) return VaultSpace.duress;
-    if (isGuestActive) return VaultSpace.guest;
-    return VaultSpace.master;
-  }
+  VaultSpace get vaultSpace =>
+      isGuestActive ? VaultSpace.guest : VaultSpace.master;
 
   bool get needsUsername =>
       !isLoading && user != null && profile != null && !profile!.hasUsername;
@@ -96,17 +88,10 @@ class AuthState {
     int? pinAttempts,
     DateTime? pinLockedUntil,
     AuthUnlockMode? unlockMode,
-    bool? lastUnlockWasDuress,
     bool? newDeviceLogin,
     bool? e2eeNeedsRestore,
   }) {
-    final effectiveUnlockMode =
-        unlockMode ??
-        (lastUnlockWasDuress == true
-            ? AuthUnlockMode.duress
-            : (lastUnlockWasDuress == false && this.lastUnlockWasDuress
-                  ? AuthUnlockMode.master
-                  : this.unlockMode));
+    final effectiveUnlockMode = unlockMode ?? this.unlockMode;
 
     return AuthState(
       user: user ?? this.user,
@@ -117,7 +102,6 @@ class AuthState {
       pinAttempts: pinAttempts ?? this.pinAttempts,
       pinLockedUntil: pinLockedUntil ?? this.pinLockedUntil,
       unlockMode: effectiveUnlockMode,
-      lastUnlockWasDuress: effectiveUnlockMode == AuthUnlockMode.duress,
       newDeviceLogin: newDeviceLogin ?? this.newDeviceLogin,
       e2eeNeedsRestore: e2eeNeedsRestore ?? this.e2eeNeedsRestore,
     );
@@ -197,7 +181,19 @@ class AuthNotifier extends StateNotifier<AuthState> {
         );
       }
 
-      // 2. Baca seluruh data lokal (lockout, unlockMode, isPinSet, cachedProfile) secara paralel (<50ms).
+      // 2. Pastikan slot duress legacy dibersihkan sebelum membaca mode unlock,
+      //    lalu baca seluruh data lokal secara paralel (<50ms).
+      if (session != null) {
+        await _authRepository.migrateAndDestroyDuressSlot(
+          userId: session.user.id,
+        );
+        unawaited(
+          DatabaseKeyService.instance.cleanupLegacyPinlessVaultStateForUser(
+            session.user.id,
+          ),
+        );
+      }
+
       final results = await Future.wait([
         _authRepository.getPinLockout(),
         _authRepository.getUnlockMode(),
@@ -213,13 +209,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
       final isPinSet = results[2] as bool;
       final cachedProfile = results[3] as Profile?;
 
-      final unlockMode = unlockModeStr == 'duress'
-          ? AuthUnlockMode.duress
-          : (unlockModeStr == 'decoy'
-                ? AuthUnlockMode.decoy
-                : AuthUnlockMode.master);
+      final unlockMode = unlockModeStr == 'decoy'
+          ? AuthUnlockMode.decoy
+          : AuthUnlockMode.master;
       unawaited(
-        PushNotificationService.syncSessionUnlockMode(unlockModeStr ?? 'master'),
+        PushNotificationService.syncSessionUnlockMode(
+          unlockMode == AuthUnlockMode.decoy ? 'decoy' : 'master',
+        ),
       );
 
       state = state.copyWith(
@@ -268,7 +264,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(isLoading: true, error: null);
     try {
       final profile = await _authRepository.getProfile();
-      unawaited(_authRepository.cacheDuressPinStatus(profile?.duressPinHash));
       final isPinSet = await _authRepository.isPINSet();
       final lockout = await _authRepository.getPinLockout();
 
@@ -542,9 +537,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   Future<void> logout() async {
     unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-    unawaited(DatabaseKeyService.instance.clearPinlessMasterVaultUnlock());
+    unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
     unawaited(DatabaseKeyService.instance.lockVault());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
+    unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
+    unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());
     unawaited(PushNotificationService.clearNativeNotificationState());
     await _authRepository.signOut();
     state = AuthState(isLoading: false);
@@ -605,9 +602,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
       );
     }
     unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-    unawaited(DatabaseKeyService.instance.clearPinlessMasterVaultUnlock());
+    unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
     unawaited(DatabaseKeyService.instance.lockVault());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
+    unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
+    unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());
     unawaited(PushNotificationService.clearNativeNotificationState());
     state = AuthState(isLoading: false);
   }
@@ -631,69 +630,26 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   /// Reset PIN dan E2EE dengan verifikasi password / otentikasi Google.
   /// Membuka kunci pengguna dan langsung mengizinkan setup PIN baru.
-  Future<bool> resetPinWithVerification({
-    String? password,
-    bool isGoogleUser = false,
-  }) async {
-    state = state.copyWith(isLoading: true, error: null);
-    try {
-      if (isGoogleUser) {
-        final googleUser = await _authRepository.signInWithGoogle();
-        if (googleUser == null) {
-          state = state.copyWith(
-            isLoading: false,
-            error: 'Verifikasi akun Google dibatalkan.',
-          );
-          return false;
-        }
-      } else if (password != null && password.isNotEmpty) {
-        final verified = await _authRepository.verifyPassword(password);
-        if (!verified) {
-          state = state.copyWith(
-            isLoading: false,
-            error: 'Password akun salah. Reset PIN dibatalkan.',
-          );
-          return false;
-        }
-      } else {
-        state = state.copyWith(
-          isLoading: false,
-          error: 'Verifikasi identitas diperlukan untuk mereset PIN.',
-        );
-        return false;
-      }
+  Future<bool> verifyAccountPassword(String password) =>
+      _authRepository.verifyPassword(password);
 
-      // Reset PIN hash di database & storage
-      await _authRepository.resetPIN();
-
-      // Reset E2EE dan bersihkan pesan terenkripsi lama yang tidak bisa dibaca
-      await E2eeService.instance.forceResetAndPurgeOldMessages();
-
-      state = state.copyWith(
-        isPinSet: false,
-        e2eeNeedsRestore: false,
-        pinAttempts: 0,
-        pinLockedUntil: null,
-        isLoading: false,
-      );
-      return true;
-    } catch (e) {
-      state = state.copyWith(isLoading: false, error: _translateError(e));
-      return false;
-    }
+  void syncPinLockoutState({
+    required int attempts,
+    required DateTime? lockedUntil,
+  }) {
+    state = state.copyWith(
+      pinAttempts: attempts,
+      pinLockedUntil: lockedUntil,
+    );
   }
 
   // Setup dynamic PIN
   Future<void> setupPIN(String pin) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
-      final isDuress = await _authRepository.validateDuressPIN(pin);
-      if (isDuress) {
-        throw Exception('PIN utama tidak boleh sama dengan PIN Paksaan');
-      }
       final isDecoy = await _authRepository.validateDecoyPIN(pin);
       if (isDecoy) {
-        throw Exception('PIN utama tidak boleh sama dengan PIN Tamu');
+        throw Exception('PIN ini tidak dapat digunakan');
       }
 
       await _authRepository.setPIN(pin);
@@ -701,9 +657,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       // Hanya backup kunci E2EE jika kunci sudah ada dan siap.
       final e2ee = E2eeService.instance;
       if (!e2ee.needsRestore) {
-        try {
-          await e2ee.backupWithPin(pin);
-        } catch (_) {}
+        await e2ee.backupWithPin(pin);
       }
 
       state = state.copyWith(
@@ -717,117 +671,253 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  /// Mengubah PIN secara cerdas dan natural (mendukung Honeypot Decoy Swap):
-  /// - Jika PIN saat ini cocok dengan Master PIN: perbarui Master PIN + rekey Brankas Master.
-  /// - Jika PIN saat ini cocok dengan Decoy/Guest PIN: perbarui Decoy PIN (Honeypot) + rekey Brankas Tamu.
-  /// Mengembalikan true bila salah satu PIN berhasil diperbarui.
-  Future<bool> changePinNaturally({
-    required String currentPin,
-    required String newPin,
+  /// Registrasi dua PIN wajib sekaligus (PIN Utama + PIN Kedua untuk tamu/ruang depan).
+  Future<void> setupDualPIN({
+    required String masterPin,
+    required String guestPin,
   }) async {
     state = state.copyWith(isLoading: true, error: null);
     try {
-      final isMaster = await _authRepository.validatePIN(currentPin);
-      if (isMaster) {
-        await setupPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.master,
-            newPin: newPin,
-          );
-        } catch (_) {}
-        try {
-          if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
-            await DatabaseKeyService.instance
-                .storePinlessMasterVaultUnlock(newPin);
-          }
-        } catch (_) {}
-        return true;
+      if (masterPin == guestPin) {
+        throw Exception('PIN ini tidak dapat digunakan');
+      }
+      await _authRepository.setDualPIN(
+        masterPin: masterPin,
+        guestPin: guestPin,
+      );
+
+      final e2ee = E2eeService.instance;
+      if (!e2ee.needsRestore) {
+        await e2ee.backupWithPin(masterPin);
       }
 
-      final isDecoy = await _authRepository.validateDecoyPIN(currentPin);
-      if (isDecoy) {
-        final collidesMaster = await _authRepository.validatePIN(newPin);
-        final collidesDuress = await _authRepository.validateDuressPIN(newPin);
-        if (collidesMaster || collidesDuress) {
-          state = state.copyWith(
-            isLoading: false,
-            error:
-                'Kombinasi PIN ini tidak dapat digunakan. Pilih 6 digit lainnya.',
-          );
-          return false;
-        }
-        // Honeypot Decoy Swap: perbarui PIN Tamu secara nyata tanpa menyentuh Master PIN
-        await _authRepository.setDecoyPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.guest,
-            newPin: newPin,
-          );
-        } catch (_) {}
-        state = state.copyWith(isLoading: false);
-        return true;
-      }
-
-      state = state.copyWith(isLoading: false, error: 'PIN saat ini salah.');
-      return false;
+      state = state.copyWith(
+        isPinSet: true,
+        isLoading: false,
+        e2eeNeedsRestore: e2ee.needsRestore,
+      );
     } catch (e) {
       state = state.copyWith(isLoading: false, error: _translateError(e));
-      return false;
+      rethrow;
     }
   }
 
-  /// Memperbarui PIN untuk mode sesi aktif saat ini:
-  /// - Di Mode Master: perbarui Master PIN + rekey Brankas Master.
-  /// - Di Mode Tamu / Decoy: perbarui Decoy PIN (Honeypot) + cegah kolisi + rekey Brankas Tamu.
-  /// - Di Mode Duress: ditolak secara aman tanpa menimpa PIN Tamu maupun PIN Utama.
-  Future<bool> updateActivePin(String newPin) async {
+  /// Memperbarui PIN untuk mode sesi aktif saat ini secara atomik:
+  /// 1. Validasi PIN baru & kelengkapan `currentPin`, lalu ambil snapshot awal.
+  /// 2. Rekey brankas sesi -> bungkus backup E2EE ketat -> pasang verifier ketat ->
+  ///    perbarui pinless ketat (bila aktif).
+  /// 3. Kegagalan setelah rekey menjalankan kompensasi terbalik penuh:
+  ///    pinless -> verifier -> backup -> rekey balik brankas.
+  Future<bool> updateActivePin(
+    String newPin, {
+    String? currentPin,
+    Future<void> Function(String pin)? backupWithPinOverride,
+    Future<bool> Function({
+      required VaultSpace space,
+      required String? oldPin,
+      required String newPin,
+    })? rekeyVaultOverride,
+    Future<bool> Function({
+      required VaultSpace space,
+      required String newPin,
+      required String oldPin,
+    })? rollbackVaultOverride,
+    bool? hasVaultOnDiskOverride,
+    Future<void> Function(String pin)? applyPinOverride,
+  }) async {
+    if (state.isPinLocked) {
+      state = state.copyWith(
+        isLoading: false,
+        error:
+            'Terlalu banyak percobaan salah. Terkunci ${state.remainingLockMinutes} menit.',
+      );
+      return false;
+    }
+
     state = state.copyWith(isLoading: true, error: null);
     try {
-      if (state.isDuressActive) {
+      final isGuest = state.isGuestActive;
+      final verifier = LocalPinVerifierService(_authRepository);
+      final check = await verifier.validateNewPinForActiveSession(
+        newPin: newPin,
+        isGuestSession: isGuest,
+      );
+
+      if (!check.accepted) {
         state = state.copyWith(
           isLoading: false,
-          error: 'Gagal memperbarui PIN. Coba lagi nanti.',
+          error: check.errorMessage ?? PinPolicyValidator.genericRejectedMessage,
+          pinAttempts: check.attempts,
+          pinLockedUntil: check.lockedUntil,
         );
         return false;
       }
 
-      if (state.isGuestActive) {
-        final collidesMaster = await _authRepository.validatePIN(newPin);
-        final collidesDuress = await _authRepository.validateDuressPIN(newPin);
-        if (collidesMaster || collidesDuress) {
+      final activeSpace = isGuest ? VaultSpace.guest : VaultSpace.master;
+      final vaultWasOpen = LocalVaultDatabase.instance.isUnlocked &&
+          LocalVaultDatabase.instance.activeSpace == activeSpace;
+      final vaultOnDisk = hasVaultOnDiskOverride ??
+          await LocalVaultDatabase.instance.hasVaultDbOnDisk(
+            space: activeSpace,
+            userId: state.user?.id,
+          );
+      final e2ee = E2eeService.instance;
+      final bool shouldWrapBackup = !isGuest &&
+          (backupWithPinOverride != null ||
+              (!e2ee.needsRestore &&
+                  await e2ee.hasLocalIdentity(userId: state.user?.id)));
+
+      if ((vaultWasOpen || vaultOnDisk || shouldWrapBackup) &&
+          (currentPin == null || currentPin.isEmpty)) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'PIN saat ini diperlukan untuk memperbarui kunci dan cadangan.',
+        );
+        return false;
+      }
+
+      // Snapshot awal sebelum perubahan apa pun.
+      final pinHashSnapshot =
+          await _authRepository.readPinHashForSnapshot(guest: isGuest);
+      String? backupBlobSnapshot;
+      if (shouldWrapBackup && backupWithPinOverride == null) {
+        backupBlobSnapshot = await e2ee.fetchBackupBlobStrict();
+      }
+
+      // 1. Rekey brankas sesi aktif lebih dulu.
+      var vaultRekeyed = false;
+      if (rekeyVaultOverride != null) {
+        final rekeyed = await rekeyVaultOverride(
+          space: activeSpace,
+          oldPin: currentPin,
+          newPin: newPin,
+        );
+        if (!rekeyed) {
           state = state.copyWith(
             isLoading: false,
-            error:
-                'Kombinasi PIN ini tidak dapat digunakan. Pilih 6 digit lainnya.',
+            error: 'Gagal memperbarui kunci brankas. Perubahan PIN dibatalkan.',
           );
           return false;
         }
-        // Honeypot Decoy Swap: perbarui PIN Tamu secara nyata
-        await _authRepository.setDecoyPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.guest,
-            newPin: newPin,
+        vaultRekeyed = true;
+      } else if (vaultWasOpen) {
+        final rekeyed = await LocalVaultDatabase.instance.rekeyOpenVault(
+          space: activeSpace,
+          newPin: newPin,
+        );
+        if (!rekeyed) {
+          state = state.copyWith(
+            isLoading: false,
+            error: 'Gagal memperbarui kunci brankas. Perubahan PIN dibatalkan.',
           );
-        } catch (_) {}
-      } else {
-        // Mode Master: perbarui PIN Master
-        await setupPIN(newPin);
-        try {
-          await LocalVaultDatabase.instance.rekeyOpenVault(
-            space: VaultSpace.master,
-            newPin: newPin,
+          return false;
+        }
+        vaultRekeyed = true;
+      } else if (vaultOnDisk) {
+        final rekeyed = await LocalVaultDatabase.instance.rekeyVaultWithOldPin(
+          space: activeSpace,
+          oldPin: currentPin!,
+          newPin: newPin,
+          userId: state.user?.id,
+        );
+        if (!rekeyed) {
+          state = state.copyWith(
+            isLoading: false,
+            error: 'Gagal memperbarui kunci brankas. Perubahan PIN dibatalkan.',
           );
-        } catch (_) {}
-        try {
-          if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
-            await DatabaseKeyService.instance
-                .storePinlessMasterVaultUnlock(newPin);
-          }
-        } catch (_) {}
+          return false;
+        }
+        vaultRekeyed = true;
       }
-      state = state.copyWith(isLoading: false);
+
+      Future<bool> rollbackVaultToOldPin() async {
+        if (!vaultRekeyed) return true;
+        if (currentPin == null || currentPin.isEmpty) return false;
+        if (rollbackVaultOverride != null) {
+          return await rollbackVaultOverride(
+            space: activeSpace,
+            newPin: newPin,
+            oldPin: currentPin,
+          );
+        }
+        if (vaultWasOpen) {
+          return await LocalVaultDatabase.instance.rekeyOpenVault(
+            space: activeSpace,
+            newPin: currentPin,
+          );
+        }
+        if (vaultOnDisk) {
+          return await LocalVaultDatabase.instance.rekeyVaultWithOldPin(
+            space: activeSpace,
+            oldPin: newPin,
+            newPin: currentPin,
+            userId: state.user?.id,
+          );
+        }
+        return true;
+      }
+
+      var backupAttempted = false;
+      var verifierAttempted = false;
+
+      Future<String> compensateAfterRekey(Object originalError) async {
+        try {
+          if (verifierAttempted) {
+            await _authRepository.restorePinHashStrict(
+              guest: isGuest,
+              hash: pinHashSnapshot,
+            );
+          }
+          if (backupAttempted) {
+            if (backupWithPinOverride != null) {
+              await backupWithPinOverride(currentPin!);
+            } else {
+              await e2ee.restoreBackupBlobStrict(backupBlobSnapshot);
+            }
+          }
+          final vaultRolledBack = await rollbackVaultToOldPin();
+          if (!vaultRolledBack) {
+            return 'Gagal memperbarui PIN dan pemulihan tidak tuntas. Periksa PIN lama dan PIN baru Anda sebelum mencoba lagi.';
+          }
+          return _translateError(originalError);
+        } catch (_) {
+          return 'Gagal memperbarui PIN dan pemulihan tidak tuntas. Periksa PIN lama dan PIN baru Anda sebelum mencoba lagi.';
+        }
+      }
+
+      try {
+        // 2. Bungkus ulang backup E2EE ketat.
+        if (shouldWrapBackup) {
+          backupAttempted = true;
+          if (backupWithPinOverride != null) {
+            await backupWithPinOverride(newPin);
+          } else {
+            await e2ee.backupWithPinStrict(newPin);
+          }
+        }
+
+        // 3. Pasang verifier ketat.
+        verifierAttempted = true;
+        if (applyPinOverride != null) {
+          await applyPinOverride(newPin);
+        } else if (isGuest) {
+          await _authRepository.setDecoyPINStrict(newPin);
+        } else {
+          await _authRepository.setPINStrict(newPin);
+        }
+      } catch (e) {
+        final errText = await compensateAfterRekey(e);
+        state = state.copyWith(isLoading: false, error: errText);
+        return false;
+      }
+
+      await _authRepository.clearPinLockout();
+      state = state.copyWith(
+        isLoading: false,
+        pinAttempts: 0,
+        pinLockedUntil: null,
+        error: null,
+      );
       return true;
     } catch (e) {
       state = state.copyWith(isLoading: false, error: _translateError(e));
@@ -843,9 +933,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     state = state.copyWith(isLoading: true);
 
     final bool isValid;
-    if (state.isDuressActive) {
-      isValid = await _authRepository.validateDuressPIN(pin);
-    } else if (state.isGuestActive) {
+    if (state.isGuestActive) {
       isValid = await _authRepository.validateDecoyPIN(pin);
     } else {
       isValid = userId != null && userId.isNotEmpty
@@ -885,33 +973,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
   // 3. Master PIN: Buka mode master normal.
   Future<bool> validatePIN(
     String pin, {
-    bool allowDuress = true,
     bool allowDecoy = true,
   }) async {
     if (state.isPinLocked) return false;
 
     state = state.copyWith(isLoading: true);
 
-    // 1. Cek Duress PIN lebih dulu jika diizinkan — BUKAN dihitung sebagai gagal.
-    if (allowDuress) {
-      final isDuress = await _authRepository.validateDuressPIN(pin);
-      if (isDuress) {
-        await _authRepository.clearPinLockout();
-        await _authRepository.saveUnlockMode('duress');
-        unawaited(PushNotificationService.syncSessionUnlockMode('duress'));
-        // Hancurkan seluruh kunci privat & vault di RAM seketika (Duress Defense)
-        unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-        state = state.copyWith(
-          pinAttempts: 0,
-          pinLockedUntil: null,
-          isLoading: false,
-          unlockMode: AuthUnlockMode.duress,
-        );
-        return true;
-      }
-    }
-
-    // 2. Cek Decoy / Guest PIN jika diizinkan (Mode Tamu, tanpa SOS)
+    // 1. Cek Decoy / Guest PIN jika diizinkan (Mode Tamu, tanpa SOS)
     if (allowDecoy) {
       final isDecoy = await _authRepository.validateDecoyPIN(pin);
       if (isDecoy) {
@@ -970,36 +1038,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  // Setup Duress PIN (PIN Paksaan)
-  Future<void> setupDuressPIN(String pin) async {
-    final isMaster = await _authRepository.validatePIN(pin);
-    if (isMaster) {
-      throw Exception('PIN Paksaan tidak boleh sama dengan PIN utama');
-    }
-    final isDecoy = await _authRepository.validateDecoyPIN(pin);
-    if (isDecoy) {
-      throw Exception('PIN Paksaan tidak boleh sama dengan PIN Tamu');
-    }
-    await _authRepository.setDuressPIN(pin);
-  }
-
-  Future<void> disableDuressPIN() async {
-    await _authRepository.disableDuressPIN();
-  }
-
-  Future<bool> isDuressEnabled() async {
-    return _authRepository.isDuressEnabled();
-  }
-
   // Setup Decoy PIN (PIN Tamu / Decoy)
   Future<void> setupDecoyPIN(String pin) async {
     final isMaster = await _authRepository.validatePIN(pin);
     if (isMaster) {
-      throw Exception('PIN Tamu tidak boleh sama dengan PIN utama');
-    }
-    final isDuress = await _authRepository.validateDuressPIN(pin);
-    if (isDuress) {
-      throw Exception('PIN Tamu tidak boleh sama dengan PIN Paksaan');
+      throw Exception('PIN ini tidak dapat digunakan');
     }
     await _authRepository.setDecoyPIN(pin);
   }
@@ -1216,8 +1259,7 @@ final pinLockEnabledProvider =
 
 // Default proteksi untuk room baru. Enforcement layar aktif dikelola oleh
 // ScreenProtectionController berdasarkan room/surface yang sedang terbuka.
-class ScreenshotBlockNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
+class ScreenshotBlockNotifier extends StateNotifier<bool> {
   ScreenshotBlockNotifier() : super(false) {
     _load();
   }
@@ -1234,7 +1276,6 @@ class ScreenshotBlockNotifier extends StateNotifier<bool>
 
   Future<void> toggle(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('is_screenshot_blocked', enabled);
@@ -1244,21 +1285,17 @@ class ScreenshotBlockNotifier extends StateNotifier<bool>
 
 final screenshotBlockProvider =
     StateNotifierProvider<ScreenshotBlockNotifier, bool>((ref) {
-      return ScreenshotBlockNotifier()
-        ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+      return ScreenshotBlockNotifier();
     });
 
 // Notification Masking (blind spot #2): sembunyikan konten SOS/Alarm di layar
 // kunci HP korban agar pelaku tidak curiga. Default AKTIF (fitur keamanan).
-class NotificationMaskingNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
-  bool _persistedValue = true;
-
+class NotificationMaskingNotifier extends StateNotifier<bool> {
   NotificationMaskingNotifier() : super(true) {
     _load();
   }
 
-  bool get enforcedValue => isEphemeralSession ? _persistedValue : state;
+  bool get enforcedValue => state;
 
   Future<void> reload() => _load();
 
@@ -1266,15 +1303,12 @@ class NotificationMaskingNotifier extends StateNotifier<bool>
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getBool('is_notification_masked') ?? true;
-      _persistedValue = saved;
       if (mounted) state = saved;
     } catch (_) {}
   }
 
   Future<void> setEnabled(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
-    _persistedValue = enabled;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('is_notification_masked', enabled);
@@ -1284,20 +1318,16 @@ class NotificationMaskingNotifier extends StateNotifier<bool>
 
 final notificationMaskingProvider =
     StateNotifierProvider<NotificationMaskingNotifier, bool>((ref) {
-      return NotificationMaskingNotifier()
-        ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+      return NotificationMaskingNotifier();
     });
 
 // Allow Guardian Alarm (user permission to let guardian trigger sirens): Default AKTIF (true).
-class AllowGuardianAlarmNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
-  bool _persistedValue = true;
-
+class AllowGuardianAlarmNotifier extends StateNotifier<bool> {
   AllowGuardianAlarmNotifier() : super(true) {
     _load();
   }
 
-  bool get enforcedValue => isEphemeralSession ? _persistedValue : state;
+  bool get enforcedValue => state;
 
   Future<void> reload() => _load();
 
@@ -1305,15 +1335,12 @@ class AllowGuardianAlarmNotifier extends StateNotifier<bool>
     try {
       final prefs = await SharedPreferences.getInstance();
       final saved = prefs.getBool('allow_guardian_alarm') ?? true;
-      _persistedValue = saved;
       if (mounted) state = saved;
     } catch (_) {}
   }
 
   Future<void> setEnabled(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
-    _persistedValue = enabled;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool('allow_guardian_alarm', enabled);
@@ -1323,6 +1350,5 @@ class AllowGuardianAlarmNotifier extends StateNotifier<bool>
 
 final allowGuardianAlarmProvider =
     StateNotifierProvider<AllowGuardianAlarmNotifier, bool>((ref) {
-      return AllowGuardianAlarmNotifier()
-        ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+      return AllowGuardianAlarmNotifier();
     });

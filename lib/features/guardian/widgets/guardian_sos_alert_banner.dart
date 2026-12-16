@@ -6,6 +6,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../data/services/alarm_service.dart';
 import '../../sos/providers/sos_provider.dart';
@@ -30,12 +31,14 @@ class GuardianSOSAlertBanner extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final activeSessionsAsync = ref.watch(activeGuardedSessionsProvider);
+    final gate = ref.watch(sessionVisibilityGateProvider);
 
     return activeSessionsAsync.when(
       data: (sessions) {
-        if (sessions.isEmpty) return const SizedBox.shrink();
+        final visibleSessions = gate.filterSosSessions(sessions);
+        if (visibleSessions.isEmpty) return const SizedBox.shrink();
 
-        final first = sessions.first;
+        final first = visibleSessions.first;
         final sessionId = first['id'] as String? ?? '';
         final victimName = first['user_name'] as String? ?? 'Seseorang';
         final victimId = first['user_id'] as String? ?? '';

@@ -216,7 +216,7 @@ void main() {
         final authRepo = AuthRepository(fakeSupabase);
 
         await authRepo.setPIN(pin);
-        await authRepo.setDuressPIN(duressPin);
+        await authRepo.setDecoyPIN(duressPin);
 
         final storedPin =
             await const FlutterSecureStorage().read(key: 'pin_hash_$userId');
@@ -224,11 +224,11 @@ void main() {
         expect(storedPin, contains(':'));
         expect(await authRepo.validatePIN(pin), isTrue);
 
-        final storedDuress = await const FlutterSecureStorage()
-            .read(key: 'duress_pin_hash_$userId');
-        expect(storedDuress, isNotNull);
-        expect(storedDuress, contains(':'));
-        expect(await authRepo.validateDuressPIN(duressPin), isTrue);
+        final storedGuest = await const FlutterSecureStorage()
+            .read(key: 'decoy_pin_hash_$userId');
+        expect(storedGuest, isNotNull);
+        expect(storedGuest, contains(':'));
+        expect(await authRepo.validateDecoyPIN(duressPin), isTrue);
       },
     );
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
@@ -113,14 +114,14 @@ void main() {
       expect(queued[1].chatName, 'A-updated');
       expect(queued[2].sessionId, 'sos-1');
 
-      // Master auth mengonsumsi berurutan lalu mengosongkan antrean
-      final consumed = controller.consumePendingRoutes(isMasterAuth: true);
+      // Mengonsumsi berurutan lalu mengosongkan antrean
+      final consumed = controller.consumePendingRoutes();
       expect(consumed.length, 3);
       expect(controller.pendingNotificationRoutes, isEmpty);
       expect(controller.pendingNotificationRoute, isNull);
     });
 
-    test('consumePendingRoutes membuang seluruh antrean secara senyap pada mode Duress/Decoy', () {
+    test('consumePendingRoutes di sesi guest mengonsumsi utuh lalu resolver menyaring vault menjadi chatListSilent', () {
       final controller = AutoLockController();
       controller.setPendingRoute(
         const NotificationRoute(
@@ -137,9 +138,43 @@ void main() {
         ),
       );
 
-      final consumed = controller.consumePendingRoutes(isMasterAuth: false);
-      expect(consumed, isEmpty);
+      final consumed = controller.consumePendingRoutes();
+      expect(consumed.length, 2);
       expect(controller.pendingNotificationRoutes, isEmpty);
+
+      const guestGate = SessionVisibilityGate(
+        isDuress: false,
+        isGuest: true,
+        vaultedRoomIds: {'vault-room'},
+        vaultedUserIds: {'caller-1'},
+      );
+      expect(
+        NotificationService.resolvePostUnlockNotificationTarget(
+          route: consumed[0],
+          gate: guestGate,
+        ),
+        PostUnlockRouteTarget.chatListSilent,
+      );
+      expect(
+        NotificationService.resolvePostUnlockNotificationTarget(
+          route: consumed[1],
+          gate: guestGate,
+        ),
+        PostUnlockRouteTarget.chatListSilent,
+      );
+
+      const visibleRoute = NotificationRoute(
+        type: NotificationRouteType.message,
+        roomId: 'visible-room',
+        otherUserId: 'visible-user',
+      );
+      expect(
+        NotificationService.resolvePostUnlockNotificationTarget(
+          route: visibleRoute,
+          gate: guestGate,
+        ),
+        PostUnlockRouteTarget.openRoute,
+      );
     });
 
     test('markAppUnlocked membersihkan status layar PIN dan timer pause', () {

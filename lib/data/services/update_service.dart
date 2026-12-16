@@ -10,6 +10,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../core/utils/app_version_utils.dart';
 import 'supabase_service.dart';
 
 final updateServiceProvider = Provider<UpdateService>((ref) {
@@ -1460,49 +1461,13 @@ class UpdateService {
   }
 
   /// Membersihkan prefix 'v' dan whitespace dari string versi
-  String _sanitizeVersion(String version) {
-    var clean = version.trim();
-    if (clean.toLowerCase().startsWith('v')) {
-      clean = clean.substring(1).trim();
-    }
-    return clean;
-  }
+  String _sanitizeVersion(String version) =>
+      AppVersionUtils.sanitizeVersion(version);
 
   /// Membandingkan dua string SemVer (misal "1.1.0" vs "1.0.0+1")
   /// Mengembalikan true jika [latestVersion] lebih baru daripada [currentVersion].
   bool isNewerVersion(String latestVersion, String currentVersion) {
-    final cleanLatest = _sanitizeVersion(latestVersion);
-    final cleanCurrent = _sanitizeVersion(currentVersion);
-
-    // Pisahkan versi utama dan build number (misal "1.0.0+1" -> "1.0.0" dan 1)
-    final latestParts = cleanLatest.split('+');
-    final currentParts = cleanCurrent.split('+');
-
-    final latestSemver = latestParts[0].split('.');
-    final currentSemver = currentParts[0].split('.');
-
-    final maxLen = latestSemver.length > currentSemver.length
-        ? latestSemver.length
-        : currentSemver.length;
-
-    for (int i = 0; i < maxLen; i++) {
-      final lNum =
-          i < latestSemver.length ? int.tryParse(latestSemver[i]) ?? 0 : 0;
-      final cNum =
-          i < currentSemver.length ? int.tryParse(currentSemver[i]) ?? 0 : 0;
-
-      if (lNum > cNum) return true;
-      if (lNum < cNum) return false;
-    }
-
-    // Jika major.minor.patch sama, periksa build number jika ada
-    if (latestParts.length > 1 && currentParts.length > 1) {
-      final lBuild = int.tryParse(latestParts[1]) ?? 0;
-      final cBuild = int.tryParse(currentParts[1]) ?? 0;
-      if (lBuild > cBuild) return true;
-    }
-
-    return false;
+    return AppVersionUtils.isNewerVersion(latestVersion, currentVersion);
   }
 
   /// Mem-parsing catatan rilis mentah menjadi daftar item terstruktur ramah pengguna

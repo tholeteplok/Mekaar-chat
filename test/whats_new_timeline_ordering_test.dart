@@ -10,6 +10,7 @@ import 'package:mekaar_chat/data/services/database_key_service.dart';
 import 'package:mekaar_chat/data/services/whats_new_feed_service.dart';
 import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart';
 import 'package:mekaar_chat/features/chat/utils/chat_list_whats_new_ordering.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -17,6 +18,13 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'Mekaar',
+      packageName: 'com.mekaar.chat',
+      version: '2.12.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
     tempDir = await Directory.systemTemp.createTemp('mekaar_wn_timeline_');
   });
 
@@ -253,14 +261,6 @@ void main() {
         isFalse,
       );
       expect(notifier.state.hasUnreadBadge, isFalse);
-
-      // Pindah ke Duress -> seluruh state kosong
-      notifier.handleLifecycleOrModeChange(
-        space: VaultSpace.duress,
-        isLocked: false,
-      );
-      expect(notifier.state.hasVisibleFeed, isFalse);
-      expect(notifier.state.visibleReleasesFor(VaultSpace.duress), isEmpty);
     });
   });
 }

@@ -11,6 +11,7 @@ import 'package:mekaar_chat/data/models/whats_new_feed_model.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
 import 'package:mekaar_chat/data/services/whats_new_feed_service.dart';
 import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -18,6 +19,13 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'Mekaar',
+      packageName: 'com.mekaar.chat',
+      version: '2.12.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
     tempDir = await Directory.systemTemp.createTemp('mekaar_whats_new_p2_');
   });
 
@@ -373,25 +381,17 @@ void main() {
         );
         expect(liveNotifier.state.verifiedCards.length, 1);
         expect(liveNotifier.state.verifiedCards.single.id, 'c-all');
-        expect(liveNotifier.state.shouldAutoOpenOnce, isFalse);
+        expect(liveNotifier.state.shouldAutoOpenOnce, isTrue);
 
-        // Guest membuka tidak mengonsumsi penanda Master
+        // Penanda bersama lintas sesi (Fase 2): membuka di Guest juga menandai sudah dibaca untuk Master
         await liveNotifier.markOpened();
         expect(
           await instantService.hasUnreadForRelease(
             releaseVersion: '2.9.1',
             space: VaultSpace.master,
           ),
-          isTrue,
+          isFalse,
         );
-
-        // 4. Ganti ke Duress -> seluruh feed langsung kosong
-        liveNotifier.handleLifecycleOrModeChange(
-          space: VaultSpace.duress,
-          isLocked: false,
-        );
-        expect(liveNotifier.state.release, isNull);
-        expect(liveNotifier.state.verifiedCards, isEmpty);
       },
     );
 

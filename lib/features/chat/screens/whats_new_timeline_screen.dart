@@ -124,7 +124,7 @@ class _WhatsNewTimelineScreenState
     final isEn = Localizations.localeOf(context).languageCode == 'en';
 
     final visibleReleases = feedState.visibleReleasesFor(authState.vaultSpace);
-    if (authState.vaultSpace == VaultSpace.duress || visibleReleases.isEmpty) {
+    if (visibleReleases.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && Navigator.of(context).canPop()) {
           Navigator.of(context).pop();
@@ -305,9 +305,7 @@ class _WhatsNewTimelineScreenState
           mediaContent = WhatsNewInlineVideoPlayer(
             file: File(path),
             tapKey: Key('whats_new_timeline_video_${card.id}'),
-            playbackAllowed:
-                !authState.isPinLocked &&
-                authState.vaultSpace != VaultSpace.duress,
+            playbackAllowed: !authState.isPinLocked,
             modeScopeKey: authState.vaultSpace,
             adapterFactory: widget.inlineVideoAdapterFactory,
             coordinator: widget.inlineVideoCoordinator,

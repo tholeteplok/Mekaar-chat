@@ -8,7 +8,6 @@ import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_wordmark.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/e2ee_service.dart';
-import '../../../data/models/sos_session_model.dart';
 import '../../chat/providers/call_state_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../providers/auth_provider.dart';
@@ -82,21 +81,14 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
     // PM-04 / T-P2-6: Evaluasi gerbang mode sebelum mengonsumsi recovery cold-start
     if (DeepLinkService.hasPendingPasswordRecovery) {
-      final authRepo = ref.read(authRepositoryProvider);
-      final persistedDuress = await authRepo.getDuressUnlockStatus();
       if (!mounted) return;
-      final isDuress = authState.isDuressActive || persistedDuress;
-      final isGuestOrDecoy = authState.isGuestActive && !isDuress;
       final isCallActive = ref.read(activeCallOverlayProvider).hasActiveSession;
       final isVaultLocked = authState.user != null &&
           authState.isPinSet &&
-          ref.read(pinLockEnabledProvider) &&
-          ref.read(autoLockTimeoutProvider.notifier).enforcedTimeout !=
-              AutoLockTimeout.off;
+          ref.read(pinLockEnabledProvider);
 
       final decision = DeepLinkService.evaluateRecoveryNavigation(
-        isDuress: isDuress,
-        isGuestOrDecoy: isGuestOrDecoy,
+        isDuress: false,
         isVaultLocked: isVaultLocked,
         isCallActive: isCallActive,
         isNavigatorReady: true,
@@ -105,9 +97,10 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
       switch (decision) {
         case RecoveryGateDecision.navigateNow:
-          DeepLinkService.consumePendingPasswordRecovery();
-          Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
-          return;
+          if (DeepLinkService.consumePendingPasswordRecovery()) {
+            Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+            return;
+          }
         case RecoveryGateDecision.rejectSilent:
           DeepLinkService.consumePendingPasswordRecovery();
         case RecoveryGateDecision.queuePending:
@@ -116,26 +109,19 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     }
 
     if (authState.user != null) {
-      // 2. Paralelisasi Pengecekan Pra-Navigasi (Duress, Active SOS)
+      // 2. Pengecekan Active SOS
       final sosRepo = ref.read(sosRepositoryProvider);
       final authRepo = ref.read(authRepositoryProvider);
 
-      final preNavChecks = await Future.wait([
-        authRepo.getDuressUnlockStatus(),
-        sosRepo.getActiveSOS().timeout(
-          const Duration(milliseconds: 600),
-          onTimeout: () => null,
-        ),
-      ]);
+      final activeSos = await sosRepo.getActiveSOS().timeout(
+        const Duration(milliseconds: 600),
+        onTimeout: () => null,
+      );
 
       if (!mounted) return;
 
-      final isDuress = preNavChecks[0] as bool;
-      final activeSos = preNavChecks[1] as SOSSession?;
-
       // 0. Active SOS Lockdown Check (Bypass normal navigation straight to SOSActiveScreen)
-      // Mode duress adalah mode senyap (stealth): jangan bypass ke SOSActiveScreen
-      if (activeSos != null && !isDuress) {
+      if (activeSos != null) {
         Navigator.pushReplacementNamed(context, AppRoutes.sosActive);
         return;
       }
@@ -212,9 +198,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
       if (!mounted) return;
       final isPinLockEnabled = ref.read(pinLockEnabledProvider);
-      final isAutoLockOff =
-          ref.read(autoLockTimeoutProvider.notifier).enforcedTimeout ==
-              AutoLockTimeout.off;
 
       // Cek apakah E2EE memerlukan restore (perangkat baru / reinstall).
       // Jika ya, PAKSA layar PIN meskipun PIN Lock dinonaktifkan,
@@ -230,7 +213,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       if (!mounted) return;
 
       if (isPinSet) {
-        if ((isPinLockEnabled && !isAutoLockOff) || e2eeNeedsRestore) {
+        if (isPinLockEnabled || e2eeNeedsRestore) {
           // Go to validation screen (1x input)
           Navigator.pushReplacementNamed(
             context,
@@ -302,7 +285,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
               FadeTransition(
                 opacity: _fadeAnimation,
                 child: Text(
-                  'Bicara bebas. Tetap aman.',
+                  'Privasimu, pilihanmu',
                   style: TextStyle(
                     fontSize: 14,
                     color: MekaarColors.textSecondaryOf(context),

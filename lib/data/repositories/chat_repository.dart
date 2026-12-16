@@ -2727,6 +2727,102 @@ class ChatRepository {
     } catch (_) {}
   }
 
+  /// Varian ketat `clearChatHistory` untuk Reset Sesi Pilihan A (kosongkan-untuk-diri):
+  /// Menunggu `history_cleared_at`, `hide_all_room_messages`, dan `hide_all_room_calls`
+  /// serta meneruskan kegagalan tanpa menelan error (`catch (_) {}`).
+  /// Menandai riwayat room sebagai kosong-untuk-diri secara transaksional di server
+  /// melalui RPC `mark_room_history_cleared_for_reset`.
+  /// Server memeriksa legal hold (diri sendiri & peserta lain) dan mengembalikan
+  /// `isHeld: true` tanpa menulis penanda jika room ber-hold, atau `isHeld: false`
+  /// beserta `clearedAtUtc` dari waktu server.
+  Future<({bool isHeld, DateTime? clearedAtUtc})>
+      markRoomHistoryClearedForReset(
+    String roomId,
+    DateTime resetStartedAtUtc,
+  ) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) {
+      throw StateError('Pengguna belum masuk.');
+    }
+
+    final raw = await _supabaseService.client.rpc(
+      'mark_room_history_cleared_for_reset',
+      params: {
+        'p_room_id': roomId,
+        'p_reset_started_at': resetStartedAtUtc.toUtc().toIso8601String(),
+      },
+    );
+    if (raw is! Map) {
+      throw StateError('Respons RPC penanda reset tidak valid.');
+    }
+    final status = raw['status']?.toString();
+    if (status == 'held') {
+      return (isHeld: true, clearedAtUtc: null);
+    }
+    if (status != 'cleared') {
+      throw StateError('Status RPC penanda reset tidak dikenal: $status');
+    }
+    final clearedAtStr = raw['cleared_at']?.toString();
+    final clearedAt =
+        clearedAtStr != null ? DateTime.tryParse(clearedAtStr)?.toUtc() : null;
+    if (clearedAt == null) {
+      throw StateError('Waktu penanda reset dari server tidak valid.');
+    }
+    return (isHeld: false, clearedAtUtc: clearedAt);
+  }
+
+  /// Mengambil seluruh daftar room milik user dari `room_participants` (tidak bergantung
+  /// pada apa yang termuat di `chatRoomsProvider`) tanpa membaca status legal hold peserta lain.
+  Future<List<({String roomId, bool isGroup, String? otherUserId})>>
+      fetchAllUserRoomScopes() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return const [];
+
+    final myRows = await _supabaseService.client
+        .from('room_participants')
+        .select('room_id, rooms!inner(id, is_group)')
+        .eq('profile_id', userId);
+
+    final roomIds = <String>[];
+    final isGroupByRoom = <String, bool>{};
+    for (final row in myRows as List) {
+      final rid = (row['room_id'] ?? '').toString();
+      if (rid.isEmpty) continue;
+      roomIds.add(rid);
+      final roomObj = row['rooms'];
+      isGroupByRoom[rid] =
+          roomObj is Map ? (roomObj['is_group'] == true) : false;
+    }
+    if (roomIds.isEmpty) return const [];
+
+    final participants = await _supabaseService.client
+        .from('room_participants')
+        .select('room_id, profile_id')
+        .inFilter('room_id', roomIds);
+
+    final otherUserByRoom = <String, String>{};
+    for (final p in participants as List) {
+      final rid = (p['room_id'] ?? '').toString();
+      final pid = (p['profile_id'] ?? '').toString();
+      if (rid.isEmpty || pid.isEmpty) continue;
+      if (pid != userId && !otherUserByRoom.containsKey(rid)) {
+        otherUserByRoom[rid] = pid;
+      }
+    }
+
+    return roomIds
+        .map(
+          (rid) => (
+            roomId: rid,
+            isGroup: isGroupByRoom[rid] ?? false,
+            otherUserId: (isGroupByRoom[rid] ?? false)
+                ? null
+                : otherUserByRoom[rid],
+          ),
+        )
+        .toList(growable: false);
+  }
+
   /// Soft delete Chat Room for current user (hides from list)
   Future<void> deleteChat(String roomId) async {
     unawaited(LocalMessageDatabase.instance.deleteRoomMessages(roomId));

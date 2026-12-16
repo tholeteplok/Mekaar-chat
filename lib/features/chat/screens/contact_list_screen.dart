@@ -416,21 +416,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
           onPressed: () async {
             Navigator.pop(context);
             final count = selectedContacts.length;
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              for (final contact in selectedContacts) {
-                await VaultIsolationHelper.silentVaultTarget(
-                  ref,
-                  roomId: contact.roomId,
-                  contactUserId: contact.contactUserId,
-                );
-              }
-              if (!mounted) return;
-              _exitSelectionMode();
-              MekaarSnackbar.success(context, '$count kontak berhasil dihapus.');
-              return;
-            }
-
             final notifier = ref.read(userContactsProvider.notifier);
             for (final contact in selectedContacts) {
               await notifier.deleteContact(contact.contactUserId);
@@ -448,8 +433,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final authState = ref.watch(authProvider);
-    final isDuress = authState.isDuressActive;
     final contactsAsync = ref.watch(userContactsProvider);
     final chatRoomsAsync = ref.watch(chatRoomsProvider);
     final isVaultUnlocked = ref.watch(privateVaultUnlockedProvider);
@@ -461,7 +444,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     final visibleContacts = contactsAsync.maybeWhen(
       data: (items) => _computeVisibleContacts(
         items,
-        isDuress: isDuress,
+        isDuress: false,
         unlockedSlots: unlockedSlots,
         hiddenContactUserIds: hiddenContactUserIds,
         isVaultUnlocked: isVaultUnlocked,
@@ -471,7 +454,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     final visibleGroups = chatRoomsAsync.maybeWhen(
       data: (rooms) => _computeVisibleGroups(
         rooms,
-        isDuress: isDuress,
+        isDuress: false,
         unlockedSlots: unlockedSlots,
         hiddenRoomIds: hiddenRoomIds,
         isVaultUnlocked: isVaultUnlocked,
@@ -531,16 +514,15 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                         ? null
                         : () => _openCreateGroupFromSelection(selectedContacts),
                   ),
-                  if (!authState.isDecoyActive)
-                    MekaarSelectionAction(
-                      key: const ValueKey('contact_bulk_vault_btn'),
-                      icon: SolarIconsOutline.shieldKeyhole,
-                      label: 'Sembunyikan ke Vault',
-                      tooltip: 'Sembunyikan ke Private Vault',
-                      onPressed: selectedContacts.isEmpty
-                          ? null
-                          : () => _confirmBulkVaultContacts(selectedContacts),
-                    ),
+                  MekaarSelectionAction(
+                    key: const ValueKey('contact_bulk_vault_btn'),
+                    icon: SolarIconsOutline.shieldKeyhole,
+                    label: 'Sembunyikan ke Vault',
+                    tooltip: 'Sembunyikan ke Private Vault',
+                    onPressed: selectedContacts.isEmpty
+                        ? null
+                        : () => _confirmBulkVaultContacts(selectedContacts),
+                  ),
                 ],
               )
             else
@@ -587,9 +569,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                   _searchController.clear();
                 });
               },
-              action: isDuress
-                  ? null
-                  : Row(
+              action: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         MekaarHeaderSearchButton(
@@ -1495,29 +1475,28 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                   _openGroupDetails(group);
                 },
               ),
-              if (!ref.read(authProvider).isDecoyActive)
-                ListTile(
-                  leading: Icon(
-                    isHidden
-                        ? SolarIconsOutline.eye
-                        : SolarIconsOutline.shieldKeyhole,
-                    color: MekaarColors.guardianTeal,
-                  ),
-                  title: Text(
-                    isHidden
-                        ? 'Keluarkan dari Private Vault'
-                        : 'Sembunyikan ke Private Vault',
-                  ),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    PrivateVaultDialogs.toggleRoomHiddenWithAuth(
-                      context,
-                      ref,
-                      roomId: roomId,
-                      chatName: name,
-                    );
-                  },
+              ListTile(
+                leading: Icon(
+                  isHidden
+                      ? SolarIconsOutline.eye
+                      : SolarIconsOutline.shieldKeyhole,
+                  color: MekaarColors.guardianTeal,
                 ),
+                title: Text(
+                  isHidden
+                      ? 'Keluarkan dari Private Vault'
+                      : 'Sembunyikan ke Private Vault',
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  PrivateVaultDialogs.toggleRoomHiddenWithAuth(
+                    context,
+                    ref,
+                    roomId: roomId,
+                    chatName: name,
+                  );
+                },
+              ),
               const SizedBox(height: 8),
             ],
           ),
@@ -1545,29 +1524,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
           ),
           onPressed: () async {
             Navigator.pop(context);
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              // Silent Vaulting di mode tamu: sembunyikan ke vault master tanpa menghapus data asli
-              await ref
-                  .read(hiddenContactUserIdsProvider.notifier)
-                  .toggleHide(contact.contactUserId);
-              await ref
-                  .read(userContactsProvider.notifier)
-                  .updateVaultStatus(contact.contactUserId, true, vaultSlot: 1);
-              if (contact.roomId != null && contact.roomId!.isNotEmpty) {
-                await ref
-                    .read(hiddenRoomIdsProvider.notifier)
-                    .toggleHide(contact.roomId!);
-              }
-              if (context.mounted) {
-                MekaarSnackbar.success(
-                  context,
-                  'Kontak dan obrolan berhasil dihapus.',
-                );
-              }
-              return;
-            }
-
             await ref
                 .read(userContactsProvider.notifier)
                 .deleteContact(contact.contactUserId);
@@ -2153,30 +2109,29 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                   _enterSelectionMode(contact.contactUserId);
                 },
               ),
-              if (!ref.read(authProvider).isDecoyActive)
-                ListTile(
-                  leading: Icon(
-                    isHidden
-                        ? SolarIconsOutline.eye
-                        : SolarIconsOutline.shieldKeyhole,
-                    color: MekaarColors.guardianTeal,
-                  ),
-                  title: Text(
-                    isHidden
-                        ? 'Keluarkan dari Private Vault'
-                        : 'Sembunyikan ke Private Vault',
-                  ),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    PrivateVaultDialogs.toggleContactHiddenWithAuth(
-                      context,
-                      ref,
-                      contactUserId: contact.contactUserId,
-                      contactName: name,
-                      roomId: contact.roomId,
-                    );
-                  },
+              ListTile(
+                leading: Icon(
+                  isHidden
+                      ? SolarIconsOutline.eye
+                      : SolarIconsOutline.shieldKeyhole,
+                  color: MekaarColors.guardianTeal,
                 ),
+                title: Text(
+                  isHidden
+                      ? 'Keluarkan dari Private Vault'
+                      : 'Sembunyikan ke Private Vault',
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  PrivateVaultDialogs.toggleContactHiddenWithAuth(
+                    context,
+                    ref,
+                    contactUserId: contact.contactUserId,
+                    contactName: name,
+                    roomId: contact.roomId,
+                  );
+                },
+              ),
               ListTile(
                 leading: const Icon(
                   SolarIconsOutline.userCross,

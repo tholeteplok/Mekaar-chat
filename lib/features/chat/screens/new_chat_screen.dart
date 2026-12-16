@@ -8,6 +8,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
@@ -180,20 +181,12 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final authState = ref.watch(authProvider);
-    final isGuest = authState.isGuestActive || authState.isDuressActive;
+    final gate = ref.watch(sessionVisibilityGateProvider);
     final contactsAsync = ref.watch(userContactsProvider);
-    final hiddenContactUserIds = ref.watch(hiddenContactUserIdsProvider);
 
     final availableContacts = contactsAsync.maybeWhen(
       data: (items) {
-        final list = items.where((c) {
-          if (isGuest) {
-            if (c.isVaulted) return false;
-            if (hiddenContactUserIds.contains(c.contactUserId)) return false;
-          }
-          return true;
-        }).toList();
+        final list = gate.filterContacts(items).toList();
         list.sort(
           (a, b) => a.effectiveName.toLowerCase().compareTo(b.effectiveName.toLowerCase()),
         );
@@ -314,12 +307,11 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
               ),
               data: (_) {
                 if (availableContacts.isEmpty) {
-                  return MekaarStateView(
+                  return const MekaarStateView(
                     pose: MikaPose.neutral,
-                    title: isGuest ? 'Tidak Ada Kontak Terbuka' : 'Belum Ada Kontak',
-                    message: isGuest
-                        ? 'Tidak ada kontak non-rahasia yang dapat ditampilkan pada Mode Tamu.'
-                        : 'Tambah kontak baru melalui username/email atau pindai kode QR.',
+                    title: 'Belum Ada Kontak',
+                    message:
+                        'Tambah kontak baru melalui username/email atau pindai kode QR.',
                   );
                 }
 
@@ -380,7 +372,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
                                             overflow: TextOverflow.ellipsis,
                                           ),
                                         ),
-                                        if (contact.isVaulted && !isGuest) ...[
+                                        if (contact.isVaulted && !gate.isGuest) ...[
                                           const SizedBox(width: 6),
                                           Container(
                                             padding: const EdgeInsets.symmetric(

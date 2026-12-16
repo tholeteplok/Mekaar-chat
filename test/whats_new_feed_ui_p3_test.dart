@@ -20,6 +20,7 @@ import 'package:mekaar_chat/data/services/video_playback_lifecycle_service.dart'
 import 'package:mekaar_chat/data/services/whats_new_feed_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _StubAuthNotifier extends AuthNotifier {
@@ -79,6 +80,13 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'Mekaar',
+      packageName: 'com.mekaar.chat',
+      version: '2.12.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
     tempDir = await Directory.systemTemp.createTemp('mekaar_whats_new_p3_');
     // Minimal 1x1 PNG/WebP-like placeholder & minimal valid Lottie JSON
     imageFile = File('${tempDir.path}/card_img.webp')
@@ -169,8 +177,8 @@ void main() {
             'media_url': 'https://media.rhytmu.space/3.mp4',
             'sha256': crypto.sha256.convert(vidBytes).toString(),
             'bytes': vidBytes.length,
-            'caption_id': 'Kartu Video & GitHub',
-            'caption_en': 'Video & GitHub Card',
+            'caption_id': 'Kartu Video Internal',
+            'caption_en': 'Internal Video Card',
           },
         ],
       },
@@ -211,9 +219,7 @@ void main() {
               home: Consumer(
                 builder: (context, ref, _) {
                   final feed = ref.watch(whatsNewFeedProvider);
-                  final auth = ref.watch(authProvider);
-                  final showRow = auth.vaultSpace != VaultSpace.duress &&
-                      feed.hasVisibleFeed;
+                  final showRow = feed.hasVisibleFeed;
                   return Scaffold(
                     body: showRow
                         ? WhatsNewChatListTile(
@@ -282,8 +288,7 @@ void main() {
               home: Consumer(
                 builder: (context, ref, _) {
                   final feed = ref.watch(whatsNewFeedProvider);
-                  final auth = ref.watch(authProvider);
-                  if (auth.vaultSpace == VaultSpace.duress || !feed.hasVisibleFeed) {
+                  if (!feed.hasVisibleFeed) {
                     return const Scaffold(body: SizedBox.shrink());
                   }
                   return Scaffold(
@@ -314,18 +319,10 @@ void main() {
         expect(find.text('Isi penjelasan kartu pertama'), findsOneWidget);
         expect(find.text('Kartu Lottie Master'), findsNothing);
 
-        // Tutup viewer, ganti mode ke Duress -> baris & feed hilang total
+        // Tutup viewer
         await tester.tap(find.byKey(const Key('whats_new_close_button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-
-        authNotifier.setSpace(AuthUnlockMode.duress);
-        guestNotifier.handleLifecycleOrModeChange(
-          space: VaultSpace.duress,
-          isLocked: false,
-        );
-        await tester.pump();
-        expect(find.byKey(const Key('whats_new_chat_list_tile')), findsNothing);
       },
     );
 
@@ -411,7 +408,7 @@ void main() {
         await tester.tap(find.byKey(const Key('whats_new_next_button')));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
-        expect(find.text('Kartu Video & GitHub'), findsOneWidget);
+        expect(find.text('Kartu Video Internal'), findsOneWidget);
         expect(find.byKey(const Key('whats_new_github_button')), findsOneWidget);
         expect(
           tester.getSize(find.byKey(const Key('whats_new_github_button'))).height,

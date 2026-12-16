@@ -8,19 +8,10 @@ import 'package:mekaar_chat/features/chat/providers/sos_alert_listener.dart';
 import 'package:mekaar_chat/features/sos/providers/sos_provider.dart';
 
 void main() {
-  group('SG-13: Isolasi SOS pada mode Duress & Decoy (Vault)', () {
-    test('shouldSuppressSosAlertForMode membungkam seluruh SOS saat duress dan kontak Vault saat decoy', () {
+  group('SG-13: Isolasi SOS pada mode Guest/Decoy (Vault)', () {
+    test('shouldSuppressSosAlertForMode membungkam kontak Vault saat decoy', () {
       expect(
         shouldSuppressSosAlertForMode(
-          isDuressActive: true,
-          isDecoyActive: false,
-          isVaultContact: false,
-        ),
-        isTrue,
-      );
-      expect(
-        shouldSuppressSosAlertForMode(
-          isDuressActive: false,
           isDecoyActive: true,
           isVaultContact: true,
         ),
@@ -28,7 +19,6 @@ void main() {
       );
       expect(
         shouldSuppressSosAlertForMode(
-          isDuressActive: false,
           isDecoyActive: true,
           isVaultContact: false,
         ),
@@ -36,7 +26,6 @@ void main() {
       );
       expect(
         shouldSuppressSosAlertForMode(
-          isDuressActive: false,
           isDecoyActive: false,
           isVaultContact: true,
         ),

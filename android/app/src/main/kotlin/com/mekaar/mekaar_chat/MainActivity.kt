@@ -99,6 +99,24 @@ class MainActivity : FlutterActivity() {
                         MekaarCallNotificationManager.cancelIncomingCall(this@MainActivity, callId)
                         result.success(true)
                     }
+                    "syncAppLocked" -> {
+                        val locked = call.argument<Boolean>("locked") ?: false
+                        AegisNativeBridge.syncAppLocked(this@MainActivity, locked)
+                        result.success(true)
+                    }
+                    "syncLockedNotificationsEnabled" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: true
+                        val userId = call.argument<String>("userId")
+                        AegisNativeBridge.syncLockedNotificationsEnabled(this@MainActivity, enabled, userId)
+                        result.success(true)
+                    }
+                    "peekNativeOpaqueEnvelopes" -> {
+                        result.success(AegisNativeBridge.peekOpaquePushEnvelopes(this@MainActivity))
+                    }
+                    "ackNativeOpaqueEnvelopes" -> {
+                        val ids = call.argument<List<String>>("ids") ?: emptyList()
+                        result.success(AegisNativeBridge.ackOpaquePushEnvelopes(this@MainActivity, ids))
+                    }
                     "consumePendingDeclinedCalls" -> {
                         val declinedIds = mutableListOf<String>()
                         try {
@@ -217,6 +235,10 @@ class MainActivity : FlutterActivity() {
                     "cancelAllNotifications" -> {
                         MekaarCallNotificationManager.cancelIncomingCall(this@MainActivity, null)
                         androidx.core.app.NotificationManagerCompat.from(this@MainActivity).cancelAll()
+                        result.success(true)
+                    }
+                    "cancelNonSosNotifications" -> {
+                        AegisNativeBridge.cancelNonSosNotifications(this@MainActivity)
                         result.success(true)
                     }
                     "openNotificationSettings" -> {

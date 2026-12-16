@@ -1,6 +1,5 @@
-import 'dart:convert';
-
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,11 +17,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeAuthNotifier extends StateNotifier<AuthState>
     implements AuthNotifier {
-  _FakeAuthNotifier()
+  _FakeAuthNotifier({AuthUnlockMode unlockMode = AuthUnlockMode.master})
       : super(
           AuthState(
             isPinSet: true,
-            unlockMode: AuthUnlockMode.master,
+            unlockMode: unlockMode,
           ),
         );
 
@@ -56,106 +55,211 @@ void main() {
     FlutterSecureStorage.setMockInitialValues({});
   });
 
-  group('VaultPinLockNotifier & DatabaseKeyService Pinless Unlock', () {
-    test('Default aktif (true), dapat diubah ke false & dipulihkan dari prefs', () async {
+  group('Brankas Selalu Meminta PIN & Pembersihan Pinless Legacy', () {
+    testWidgets('brankas_selalu_minta_pin_master', (tester) async {
+      SharedPreferences.setMockInitialValues({
+        DatabaseKeyService.legacyVaultPinLockPrefKey: false,
+        '${DatabaseKeyService.legacyVaultPinLockPrefKey}_uid1': false,
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        DatabaseKeyService.legacyPinlessVaultStorageKey:
+            '{"db_key":"k1","aegis_key_b64":"a1"}',
+        '${DatabaseKeyService.legacyPinlessVaultStorageKey}_uid1':
+            '{"db_key":"k1","aegis_key_b64":"a1"}',
+      });
+      await DatabaseKeyService.instance.lockVault();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(
+              (ref) => _FakeAuthNotifier(unlockMode: AuthUnlockMode.master),
+            ),
+            vaultItemsProvider.overrideWith((ref) => _MockVaultNotifier(const [])),
+          ],
+          child: MaterialApp(
+            theme: MekaarTheme.lightTheme(),
+            home: const VaultScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('vault_pin_lock_switch')), findsNothing);
+      expect(find.text('Kunci PIN Brankas'), findsNothing);
+      expect(DatabaseKeyService.instance.activeVaultKey, isNull);
+    });
+
+    testWidgets('brankas_selalu_minta_pin_guest', (tester) async {
+      await DatabaseKeyService.instance.lockVault();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(
+              (ref) => _FakeAuthNotifier(unlockMode: AuthUnlockMode.decoy),
+            ),
+            vaultItemsProvider.overrideWith((ref) => _MockVaultNotifier(const [])),
+          ],
+          child: MaterialApp(
+            theme: MekaarTheme.lightTheme(),
+            home: const VaultScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const ValueKey('vault_pin_lock_switch')), findsNothing);
+      expect(find.text('Kunci PIN Brankas'), findsNothing);
+      expect(DatabaseKeyService.instance.activeVaultKey, isNull);
+    });
+
+    test('pinless_lama_dibersihkan_tanpa_membuka', () async {
+      const testUserId = 'uid_cleanup_1';
+      SharedPreferences.setMockInitialValues({
+        DatabaseKeyService.legacyVaultPinLockPrefKey: false,
+        '${DatabaseKeyService.legacyVaultPinLockPrefKey}_$testUserId': false,
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        DatabaseKeyService.legacyPinlessVaultStorageKey:
+            '{"db_key":"k_legacy","aegis_key_b64":"a_legacy"}',
+        '${DatabaseKeyService.legacyPinlessVaultStorageKey}_$testUserId':
+            '{"db_key":"k_uid","aegis_key_b64":"a_uid"}',
+        'legacy_quarantine__${DatabaseKeyService.legacyPinlessVaultStorageKey}':
+            '{"db_key":"k_q","aegis_key_b64":"a_q"}',
+      });
+      await DatabaseKeyService.instance.lockVault();
+
+      await DatabaseKeyService.instance.cleanupLegacyPinlessVaultStateForUser(
+        testUserId,
+      );
+
+      // Tetap terkunci — tidak pernah membuka brankas atau meminta PIN
+      expect(DatabaseKeyService.instance.activeVaultKey, isNull);
+      expect(DatabaseKeyService.instance.activeVaultKeySlotId, isNull);
+
+      final storage = MekaarSecureStorage.instance;
+      expect(
+        await storage.read(key: DatabaseKeyService.legacyPinlessVaultStorageKey),
+        isNull,
+      );
+      expect(
+        await storage.read(
+          key: '${DatabaseKeyService.legacyPinlessVaultStorageKey}_$testUserId',
+        ),
+        isNull,
+      );
+      expect(
+        await storage.read(
+          key:
+              'legacy_quarantine__${DatabaseKeyService.legacyPinlessVaultStorageKey}',
+        ),
+        isNull,
+      );
+
       final prefs = await SharedPreferences.getInstance();
-      final notifier = VaultPinLockNotifier(prefs);
-      await notifier.initialized;
-      expect(notifier.state, isTrue);
+      expect(prefs.getBool(DatabaseKeyService.legacyVaultPinLockPrefKey), isNull);
+      expect(
+        prefs.getBool(
+          '${DatabaseKeyService.legacyVaultPinLockPrefKey}_$testUserId',
+        ),
+        isNull,
+      );
 
-      await notifier.setEnabled(false);
-      expect(notifier.state, isFalse);
-      expect(prefs.getBool(VaultPinLockNotifier.prefKey), isFalse);
-
-      final reloaded = VaultPinLockNotifier();
-      await reloaded.initialized;
-      expect(reloaded.state, isFalse);
+      // Panggilan ulang bersifat idempoten
+      await DatabaseKeyService.instance.cleanupLegacyPinlessVaultStateForUser(
+        testUserId,
+      );
+      expect(DatabaseKeyService.instance.activeVaultKey, isNull);
     });
 
-    test('EphemeralSettingGuard mencegah Guest/Decoy menimpa preferensi persisten', () async {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(VaultPinLockNotifier.prefKey, true);
+    test('pembersihan_gagal_tetap_terkunci', () async {
+      const testUserId = 'uid_cleanup_fail';
+      const channel = MethodChannel(
+        'plugins.it_nomads.com/flutter_secure_storage',
+      );
+      SharedPreferences.setMockInitialValues({
+        DatabaseKeyService.legacyVaultPinLockPrefKey: false,
+      });
+      FlutterSecureStorage.setMockInitialValues({
+        '${DatabaseKeyService.legacyPinlessVaultStorageKey}_$testUserId':
+            '{"db_key":"k_fail","aegis_key_b64":"a_fail"}',
+      });
+      await DatabaseKeyService.instance.lockVault();
 
-      final notifier = VaultPinLockNotifier(prefs)
-        ..attachEphemeralGuard(() => true);
-      await notifier.initialized;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        if (call.method == 'delete') {
+          throw PlatformException(
+            code: 'KEYSTORE_LOCKED',
+            message: 'Simulated keystore error',
+          );
+        }
+        return null;
+      });
+      addTearDown(() {
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null);
+      });
 
-      await notifier.setEnabled(false);
-      expect(notifier.state, isFalse);
-      expect(prefs.getBool(VaultPinLockNotifier.prefKey), isTrue);
+      await DatabaseKeyService.instance.cleanupLegacyPinlessVaultStateForUser(
+        testUserId,
+      );
+
+      // Fail-closed: brankas tetap terkunci dan marker selesai tidak ditandai bila gagal
+      expect(DatabaseKeyService.instance.activeVaultKey, isNull);
+
+      // Pulihkan handler normal -> pembersihan ulang berhasil saat kesempatan berikutnya
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+      await DatabaseKeyService.instance.cleanupLegacyPinlessVaultStateForUser(
+        testUserId,
+      );
+      expect(DatabaseKeyService.instance.activeVaultKey, isNull);
+      expect(
+        await MekaarSecureStorage.instance.read(
+          key: '${DatabaseKeyService.legacyPinlessVaultStorageKey}_$testUserId',
+        ),
+        isNull,
+      );
     });
 
-    test('DatabaseKeyService menyimpan kunci turunan (bukan PIN) dan memulihkan slot tanpa PIN', () async {
-      const testUserId = 'pinless_test_user';
-      expect(
-        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(
-          userId: testUserId,
-        ),
-        isFalse,
-      );
+    testWidgets(
+      'Interleaving: ganti Master ke Guest tetap menjaga brankas terkunci tanpa saklar',
+      (tester) async {
+        await DatabaseKeyService.instance.lockVault();
+        final notifier = _FakeAuthNotifier(unlockMode: AuthUnlockMode.master);
 
-      await DatabaseKeyService.instance.storePinlessMasterVaultUnlock(
-        '123456',
-        userId: testUserId,
-      );
-      expect(
-        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(
-          userId: testUserId,
-        ),
-        isTrue,
-      );
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              authProvider.overrideWith((ref) => notifier),
+              vaultItemsProvider.overrideWith((ref) => _MockVaultNotifier(const [])),
+            ],
+            child: MaterialApp(
+              theme: MekaarTheme.lightTheme(),
+              home: const VaultScreen(),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('vault_pin_lock_switch')), findsNothing);
+        expect(DatabaseKeyService.instance.activeVaultKey, isNull);
 
-      final rawStored = await MekaarSecureStorage.instance.read(
-        key: 'vault_pinless_master_unlock_v1_$testUserId',
-      );
-      expect(rawStored, isNotNull);
-      expect(rawStored!.contains('123456'), isFalse);
-      final decoded = jsonDecode(rawStored) as Map<String, dynamic>;
-      expect((decoded['db_key'] as String).length, 64);
-      expect((decoded['aegis_key_b64'] as String).isNotEmpty, isTrue);
-
-      await DatabaseKeyService.instance.lockVault();
-      final unlockedKey =
-          await DatabaseKeyService.instance.unlockMasterVaultFromKeystore(
-        userId: testUserId,
-      );
-      expect(unlockedKey, decoded['db_key']);
-      expect(DatabaseKeyService.instance.activeVaultKey, decoded['db_key']);
-      expect(DatabaseKeyService.instance.activeVaultKeySlotId, isNotNull);
-
-      // Uji self-healing dari format PIN mentah legacy
-      await DatabaseKeyService.instance.lockVault();
-      await MekaarSecureStorage.instance.write(
-        key: 'vault_pinless_master_unlock_v1_$testUserId',
-        value: '654321',
-      );
-      final healedKey =
-          await DatabaseKeyService.instance.unlockMasterVaultFromKeystore(
-        userId: testUserId,
-      );
-      expect(healedKey, isNotNull);
-      final healedRaw = await MekaarSecureStorage.instance.read(
-        key: 'vault_pinless_master_unlock_v1_$testUserId',
-      );
-      expect(healedRaw!.contains('654321'), isFalse);
-      expect(healedRaw.trim().startsWith('{'), isTrue);
-
-      await DatabaseKeyService.instance.clearPinlessMasterVaultUnlock(
-        userId: testUserId,
-      );
-      await DatabaseKeyService.instance.lockVault();
-      expect(
-        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(
-          userId: testUserId,
-        ),
-        isFalse,
-      );
-    });
+        notifier.state = AuthState(
+          isPinSet: true,
+          unlockMode: AuthUnlockMode.decoy,
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('vault_pin_lock_switch')), findsNothing);
+        expect(DatabaseKeyService.instance.activeVaultKey, isNull);
+      },
+    );
   });
 
-  group('Peringatan & Konfirmasi PIN Master pada Kunci Otomatis (Off)', () {
+  group('Kunci Otomatis Wajib Aktif (Tanpa Opsi Nonaktif)', () {
     testWidgets(
-      'Memilih Nonaktif (Tanpa Kunci) menampilkan dialog peringatan lalu meminta PIN Utama',
+      'auto_lock_sheet_nyata_tanpa_opsi_nonaktif',
       (tester) async {
         late ProviderContainer container;
         final prefs = await SharedPreferences.getInstance();
@@ -192,123 +296,39 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Buka bottom sheet Kunci Otomatis
+        // Keadaan awal bawaan: 1 Menit
+        expect(
+          container.read(autoLockTimeoutProvider),
+          AutoLockTimeout.oneMinute,
+        );
+
+        // Buka bottom sheet nyata Kunci Otomatis
         await tester.tap(find.text('Kunci Otomatis'));
         await tester.pumpAndSettle();
 
-        // Pilih Nonaktif (Tanpa Kunci)
-        await tester.tap(find.text('Nonaktif (Tanpa Kunci)'));
+        expect(find.text('Saat Layar Terkunci'), findsOneWidget);
+        expect(find.text('30 Detik'), findsOneWidget);
+        expect(find.text('1 Menit'), findsOneWidget);
+        expect(find.text('Kustom'), findsOneWidget);
+        expect(find.text('Nonaktif (Tanpa Kunci)'), findsNothing);
+        expect(find.text('Nonaktifkan PIN Layar Masuk?'), findsNothing);
+
+        // Ketuk 30 Detik -> langsung tersimpan tanpa dialog peringatan/PIN
+        await tester.tap(find.text('30 Detik'));
         await tester.pumpAndSettle();
 
-        // Verifikasi dialog peringatan muncul
-        expect(find.text('Nonaktifkan PIN Layar Masuk?'), findsOneWidget);
-
-        // Tekan Tetap Aktif -> timeout harus tetap thirtySeconds
-        await tester.tap(find.text('Tetap Aktif'));
-        await tester.pumpAndSettle();
+        expect(find.text('Nonaktifkan PIN Layar Masuk?'), findsNothing);
+        expect(find.text('Verifikasi PIN Utama'), findsNothing);
         expect(
           container.read(autoLockTimeoutProvider),
           AutoLockTimeout.thirtySeconds,
         );
-
-        // Ulangi dan tekan Lanjutkan -> wajib memunculkan MekaarPinVerificationSheet
-        await tester.tap(find.text('Kunci Otomatis'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Nonaktif (Tanpa Kunci)'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Lanjutkan'));
-        await tester.pumpAndSettle();
-
-        expect(find.text('Verifikasi PIN Utama'), findsOneWidget);
         expect(
-          container.read(autoLockTimeoutProvider),
-          AutoLockTimeout.thirtySeconds,
+          prefs.getString(AutoLockTimeoutNotifier.prefKey),
+          AutoLockTimeout.thirtySeconds.keyName,
         );
       },
     );
   });
 
-  group('Switch On/Off & Peringatan pada VaultScreen (Brankas Berkas)', () {
-    testWidgets(
-      'Mematikan switch memunculkan peringatan & PIN Utama; menyalakan kembali langsung meminta PIN Utama',
-      (tester) async {
-        final prefs = await SharedPreferences.getInstance();
-
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [
-              authProvider.overrideWith((ref) => _FakeAuthNotifier()),
-              vaultItemsProvider.overrideWith((ref) => _MockVaultNotifier(const [])),
-              vaultPinLockEnabledProvider.overrideWith(
-                (ref) => VaultPinLockNotifier(prefs),
-              ),
-            ],
-            child: MaterialApp(
-              theme: MekaarTheme.lightTheme(),
-              home: const VaultScreen(),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        final switchFinder = find.byKey(const ValueKey('vault_pin_lock_switch'));
-        expect(switchFinder, findsOneWidget);
-        expect(tester.widget<Switch>(switchFinder).value, isTrue);
-
-        // Tap switch (ON -> OFF)
-        await tester.tap(switchFinder);
-        await tester.pumpAndSettle();
-
-        expect(find.text('Nonaktifkan PIN Brankas Berkas?'), findsOneWidget);
-
-        // Batalkan -> tetap aktif
-        await tester.tap(find.text('Tetap Terkunci'));
-        await tester.pumpAndSettle();
-        expect(tester.widget<Switch>(switchFinder).value, isTrue);
-
-        // Tap switch lagi -> Lanjutkan -> muncul sheet verifikasi PIN Utama
-        await tester.tap(switchFinder);
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Lanjutkan'));
-        await tester.pumpAndSettle();
-
-        expect(find.text('Verifikasi PIN Utama'), findsOneWidget);
-      },
-    );
-
-    testWidgets(
-      'Menyalakan kembali switch saat kondisi OFF langsung meminta Verifikasi PIN Utama',
-      (tester) async {
-        final prefs = await SharedPreferences.getInstance();
-        await prefs.setBool(VaultPinLockNotifier.prefKey, false);
-
-        await tester.pumpWidget(
-          ProviderScope(
-            overrides: [
-              authProvider.overrideWith((ref) => _FakeAuthNotifier()),
-              vaultItemsProvider.overrideWith((ref) => _MockVaultNotifier(const [])),
-              vaultPinLockEnabledProvider.overrideWith(
-                (ref) => VaultPinLockNotifier(prefs),
-              ),
-            ],
-            child: MaterialApp(
-              theme: MekaarTheme.lightTheme(),
-              home: const VaultScreen(),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        final switchFinder = find.byKey(const ValueKey('vault_pin_lock_switch'));
-        expect(tester.widget<Switch>(switchFinder).value, isFalse);
-
-        await tester.tap(switchFinder);
-        await tester.pumpAndSettle();
-
-        // Tidak ada dialog destruktif saat menyalakan kembali, langsung Verifikasi PIN Utama
-        expect(find.text('Nonaktifkan PIN Brankas Berkas?'), findsNothing);
-        expect(find.text('Verifikasi PIN Utama'), findsOneWidget);
-      },
-    );
-  });
 }

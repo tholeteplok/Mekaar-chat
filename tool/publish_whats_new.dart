@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
+import 'package:mekaar_chat/core/utils/whats_new_card_filter.dart';
 
 /// CLI publikasi Feed "Apa yang Baru" Mekaar ke Cloudflare R2 & Supabase.
 ///
@@ -102,6 +103,16 @@ Future<void> main(List<String> args) async {
     final filePath = item['file']?.toString().trim() ?? '';
     final captionId = item['caption_id']?.toString().trim() ?? '';
     final captionEn = item['caption_en']?.toString().trim() ?? captionId;
+
+    if (isWhatsNewGithubNotesCard(captionId: captionId, captionEn: captionEn)) {
+      stderr.writeln(
+        'Error: kartu $sortOrder ditolak karena judul mengandung "GitHub". '
+        'Aturan penerbitan: kartu feed hanya untuk fitur/perubahan perilaku; '
+        'tautan github_url rilis tetap wajib dan tampil otomatis di halaman detail.',
+      );
+      exitCode = 65;
+      return;
+    }
 
     if (!['all', 'master_only'].contains(audience)) {
       stderr.writeln('Error: audience tidak valid pada kartu $sortOrder.');

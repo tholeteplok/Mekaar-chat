@@ -1,7 +1,9 @@
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +23,7 @@ import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/whats_new_feed_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/whats_new_contact_detail_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/whats_new_timeline_screen.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _StubAuthNotifier extends AuthNotifier {
@@ -35,19 +38,32 @@ class _StubAuthNotifier extends AuthNotifier {
 }
 
 class _FakeInlineAdapter implements WhatsNewInlinePlaybackAdapter {
+  _FakeInlineAdapter({this.durationOverride = const Duration(seconds: 12)});
+
+  final Duration durationOverride;
+  final ValueNotifier<Duration> _position = ValueNotifier<Duration>(Duration.zero);
   bool _initialized = false;
+  bool _disposed = false;
   bool isPlaying = false;
   double volume = 1.0;
   bool looping = false;
+
+  void emitPosition(Duration pos) {
+    if (_disposed) return;
+    _position.value = pos;
+  }
 
   @override
   bool get isInitialized => _initialized;
 
   @override
-  Duration get duration => const Duration(seconds: 12);
+  Duration get duration => durationOverride;
 
   @override
   Size get size => const Size(1440, 960);
+
+  @override
+  ValueListenable<Duration> get positionListenable => _position;
 
   @override
   Future<void> initialize() async {
@@ -76,7 +92,10 @@ class _FakeInlineAdapter implements WhatsNewInlinePlaybackAdapter {
 
   @override
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     isPlaying = false;
+    _position.dispose();
   }
 
   @override
@@ -90,6 +109,13 @@ void main() {
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
+    PackageInfo.setMockInitialValues(
+      appName: 'Mekaar',
+      packageName: 'com.mekaar.chat',
+      version: '2.12.0',
+      buildNumber: '1',
+      buildSignature: '',
+    );
     tempDir = await Directory.systemTemp.createTemp('mekaar_wn_ui_');
     imageFile = File('${tempDir.path}/card_img.webp')
       ..writeAsBytesSync([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00]);
@@ -363,15 +389,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Catatan Master'), findsNothing);
     expect(find.text('Pemutar Video Internal'), findsOneWidget);
-
-    // Pindah ke Duress -> timeline tertutup otomatis
-    authNotifier.setSpace(AuthUnlockMode.duress);
-    feedNotifier.handleLifecycleOrModeChange(
-      space: VaultSpace.duress,
-      isLocked: false,
-    );
-    await tester.pumpAndSettle();
-    expect(find.byType(WhatsNewTimelineScreen), findsNothing);
   });
 
   group('Mini player gerbang visibilitas, lifecycle, koordinator tunggal & ikon Solar', () {
@@ -529,5 +546,251 @@ void main() {
       final activeCount = adapters.where((a) => a.isPlaying).length;
       expect(activeCount, 1);
     });
+
+    testWidgets(
+      'countdown badge mini player What\'s New berhitung mundur (temuan lapangan 15 Des 2026)',
+      (tester) async {
+        late _FakeInlineAdapter adapter;
+        final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  file: imageFile,
+                  coordinator: coordinator,
+                  adapterFactory: (_) {
+                    adapter = _FakeInlineAdapter();
+                    return adapter;
+                  },
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+        expect(find.text('00:12'), findsOneWidget);
+
+        adapter.emitPosition(const Duration(seconds: 5));
+        await tester.pump();
+        expect(find.text('00:07'), findsOneWidget);
+
+        adapter.emitPosition(const Duration(milliseconds: 11200));
+        await tester.pump();
+        expect(find.text('00:01'), findsOneWidget);
+
+        adapter.emitPosition(const Duration(seconds: 13));
+        await tester.pump();
+        expect(find.text('00:00'), findsOneWidget);
+
+        adapter.emitPosition(Duration.zero);
+        await tester.pump();
+        expect(find.text('00:12'), findsOneWidget);
+
+        // Jeda di 5 detik + notify berulang tetap membekukan badge di 00:07
+        adapter.emitPosition(const Duration(seconds: 5));
+        await tester.pump();
+        expect(find.text('00:07'), findsOneWidget);
+        await tester.tap(find.byIcon(MekaarIcons.pauseBold));
+        await tester.pump();
+        expect(adapter.isPlaying, isFalse);
+        adapter.emitPosition(const Duration(seconds: 9));
+        await tester.pump();
+        expect(find.text('00:07'), findsOneWidget);
+
+        // Durasi nol -> tetap teks 'Video'
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  key: const ValueKey('zero-duration-player'),
+                  file: imageFile,
+                  coordinator: coordinator,
+                  adapterFactory: (_) => _FakeInlineAdapter(
+                    durationOverride: Duration.zero,
+                  ),
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+        expect(find.text('Video'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Interleaving: ganti berkas dan dispose pemutar saat posisi berubah tanpa error',
+      (tester) async {
+        final adapters = <_FakeInlineAdapter>[];
+        final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+        final fileB = File('${tempDir.path}/video_b.mp4')..writeAsBytesSync([1, 2, 3]);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  file: imageFile,
+                  coordinator: coordinator,
+                  adapterFactory: (_) {
+                    final a = _FakeInlineAdapter();
+                    adapters.add(a);
+                    return a;
+                  },
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+
+        // Ganti berkas saat adapter lama menerima posisi baru
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  file: fileB,
+                  coordinator: coordinator,
+                  adapterFactory: (_) {
+                    final a = _FakeInlineAdapter();
+                    adapters.add(a);
+                    return a;
+                  },
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        adapters.first.emitPosition(const Duration(seconds: 4));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+
+        // Dispose seluruh widget lalu emit posisi pada adapter terakhir
+        await tester.pumpWidget(const SizedBox.shrink());
+        adapters.last.emitPosition(const Duration(seconds: 7));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'tombol jeda mini player terjangkau TalkBack (temuan 15 Des 2026)',
+      (tester) async {
+        final handle = tester.ensureSemantics();
+        try {
+          late _FakeInlineAdapter adapter;
+          final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: const Locale('id'),
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              supportedLocales: const [Locale('id'), Locale('en')],
+              home: Scaffold(
+                body: SizedBox(
+                  height: 200,
+                  child: WhatsNewInlineVideoPlayer(
+                    file: imageFile,
+                    coordinator: coordinator,
+                    adapterFactory: (_) {
+                      adapter = _FakeInlineAdapter();
+                      return adapter;
+                    },
+                    onOpenFullscreen: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+          await tester.pump();
+
+          expect(find.bySemanticsLabel('Putar video layar penuh'), findsOneWidget);
+          final pauseFinder = find.bySemanticsLabel('Jeda pratinjau');
+          expect(pauseFinder, findsOneWidget);
+          expect(adapter.isPlaying, isTrue);
+
+          // Aktifkan aksi jeda melalui pohon semantik (TalkBack)
+          final pauseNode = tester.getSemantics(pauseFinder);
+          tester.binding.pipelineOwner.semanticsOwner!.performAction(
+            pauseNode.id,
+            SemanticsAction.tap,
+          );
+          await tester.pumpAndSettle();
+
+          expect(adapter.isPlaying, isFalse);
+          expect(find.bySemanticsLabel('Putar pratinjau'), findsOneWidget);
+          expect(find.bySemanticsLabel('Jeda pratinjau'), findsNothing);
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'Interleaving: jeda via TalkBack saat autoplay baru mulai -> keadaan akhir konsisten satu',
+      (tester) async {
+        final handle = tester.ensureSemantics();
+        try {
+          late _FakeInlineAdapter adapter;
+          final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: const Locale('id'),
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              supportedLocales: const [Locale('id'), Locale('en')],
+              home: Scaffold(
+                body: SizedBox(
+                  height: 200,
+                  child: WhatsNewInlineVideoPlayer(
+                    file: imageFile,
+                    coordinator: coordinator,
+                    adapterFactory: (_) {
+                      adapter = _FakeInlineAdapter();
+                      return adapter;
+                    },
+                    onOpenFullscreen: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+          await tester.pump();
+
+          final pauseFinder = find.bySemanticsLabel('Jeda pratinjau');
+          if (pauseFinder.evaluate().isNotEmpty) {
+            final pauseNode = tester.getSemantics(pauseFinder);
+            tester.binding.pipelineOwner.semanticsOwner!.performAction(
+              pauseNode.id,
+              SemanticsAction.tap,
+            );
+            await tester.pumpAndSettle();
+            expect(adapter.isPlaying, isFalse);
+            expect(find.bySemanticsLabel('Putar pratinjau'), findsOneWidget);
+          }
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
   });
 }

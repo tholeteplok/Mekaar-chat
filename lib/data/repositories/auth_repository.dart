@@ -80,6 +80,98 @@ class AuthRepository {
 
   /// Memaksa pengambilan ID Token Google segar tanpa menukar sesi Supabase aktif
   /// untuk re-autentikasi penghapusan akun (T-E1-4).
+  /// Verifikasi bahwa ID Token Google segar berasal dari akun Google yang sama
+  /// dengan user Supabase aktif (wajib ada identitas Google dengan `sub` yang cocok
+  /// serta klaim `exp` belum kedaluwarsa) tanpa pernah memanggil `signInWithIdToken`.
+  static void verifyGoogleIdTokenMatchesUser({
+    required String idToken,
+    required User? activeUser,
+    DateTime? nowUtc,
+  }) {
+    if (activeUser == null) {
+      throw StateError('Tidak ada sesi akun aktif untuk verifikasi Google.');
+    }
+    final parts = idToken.split('.');
+    if (parts.length != 3) {
+      throw StateError('Token Google tidak valid.');
+    }
+    final Map<String, dynamic> payload;
+    try {
+      final normalized = base64Url.normalize(parts[1]);
+      final decoded = utf8.decode(base64Url.decode(normalized));
+      final json = jsonDecode(decoded);
+      if (json is! Map<String, dynamic>) {
+        throw const FormatException('Payload JWT bukan objek JSON.');
+      }
+      payload = json;
+    } catch (_) {
+      throw StateError('Token Google tidak dapat dibaca.');
+    }
+
+    final rawExp = payload['exp'];
+    final int? expSeconds = rawExp is num
+        ? rawExp.toInt()
+        : int.tryParse(rawExp?.toString() ?? '');
+    if (expSeconds == null || expSeconds <= 0) {
+      throw StateError('Token Google tidak memiliki waktu kedaluwarsa (exp).');
+    }
+    final expiresAt = DateTime.fromMillisecondsSinceEpoch(
+      expSeconds * 1000,
+      isUtc: true,
+    );
+    final effectiveNow = (nowUtc ?? DateTime.now()).toUtc();
+    if (!expiresAt.isAfter(effectiveNow)) {
+      throw StateError(
+        'Token Google sudah kedaluwarsa. Silakan verifikasi ulang.',
+      );
+    }
+
+    final tokenSub = payload['sub']?.toString().trim() ?? '';
+    final tokenEmail = payload['email']?.toString().trim().toLowerCase() ?? '';
+    if (tokenSub.isEmpty) {
+      throw StateError('Token Google tidak memiliki identitas akun (sub).');
+    }
+
+    final googleIdentities = (activeUser.identities ?? const <UserIdentity>[])
+        .where((id) => id.provider == 'google')
+        .toList();
+    if (googleIdentities.isEmpty) {
+      throw StateError(
+        'Akun aktif tidak memiliki identitas Google yang terhubung.',
+      );
+    }
+
+    final expectedSubs = <String>{};
+    for (final identity in googleIdentities) {
+      if (identity.id.trim().isNotEmpty) {
+        expectedSubs.add(identity.id.trim());
+      }
+      final dataSub = identity.identityData?['sub']?.toString().trim();
+      if (dataSub != null && dataSub.isNotEmpty) {
+        expectedSubs.add(dataSub);
+      }
+      final providerId =
+          identity.identityData?['provider_id']?.toString().trim();
+      if (providerId != null && providerId.isNotEmpty) {
+        expectedSubs.add(providerId);
+      }
+    }
+    if (expectedSubs.isEmpty || !expectedSubs.contains(tokenSub)) {
+      throw StateError(
+        'Akun Google yang dipilih tidak cocok dengan akun aktif.',
+      );
+    }
+
+    final activeEmail = activeUser.email?.trim().toLowerCase() ?? '';
+    if (activeEmail.isNotEmpty &&
+        tokenEmail.isNotEmpty &&
+        tokenEmail != activeEmail) {
+      throw StateError(
+        'Akun Google yang dipilih tidak cocok dengan akun aktif.',
+      );
+    }
+  }
+
   Future<String?> reauthenticateWithGoogle() async {
     final googleSignIn = GoogleSignIn(serverClientId: _googleWebClientId);
     try {
@@ -96,6 +188,10 @@ class AuthRepository {
         'Gagal memperoleh ID Token Google segar untuk verifikasi ulang.',
       );
     }
+    verifyGoogleIdTokenMatchesUser(
+      idToken: idToken,
+      activeUser: _supabaseService.client.auth.currentUser,
+    );
     return idToken;
   }
 
@@ -903,11 +999,13 @@ class AuthRepository {
       prefs ??= await SharedPreferences.getInstance();
       await prefs.remove('$_kProfileCachePrefix$cleanUserId');
       await prefs.remove('$_kHasPinSetPrefix$cleanUserId');
-      await prefs.remove('mekaar_vault_pin_lock_enabled_$cleanUserId');
+      await prefs.remove(
+        '${DatabaseKeyService.legacyVaultPinLockPrefKey}_$cleanUserId',
+      );
       if (ownsUnscoped) {
         await prefs.remove(_kHasPinSetKey);
         await prefs.remove('mekaar_vault_active_slots_list');
-        await prefs.remove('mekaar_vault_pin_lock_enabled');
+        await prefs.remove(DatabaseKeyService.legacyVaultPinLockPrefKey);
       }
       for (final key in prefs.getKeys().toList()) {
         if (key.startsWith('e2ee_key_trust_${cleanUserId}_') ||
@@ -1041,7 +1139,7 @@ class AuthRepository {
           await LocalVaultDatabase.instance.close();
         } catch (_) {}
         try {
-          await DatabaseKeyService.instance.clearPinlessMasterVaultUnlock(
+          await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock(
             userId: prevUserId,
           );
           await DatabaseKeyService.instance.lockVault();
@@ -1130,8 +1228,10 @@ class AuthRepository {
   }) async {
     if (prefs.containsKey(_kHasPinSetKey) ||
         prefs.containsKey('$_kLegacyQuarantinePrefix$_kHasPinSetKey') ||
-        prefs.containsKey('mekaar_vault_pin_lock_enabled') ||
-        prefs.containsKey('${_kLegacyQuarantinePrefix}mekaar_vault_pin_lock_enabled')) {
+        prefs.containsKey(DatabaseKeyService.legacyVaultPinLockPrefKey) ||
+        prefs.containsKey(
+          '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+        )) {
       return true;
     }
 
@@ -1174,7 +1274,9 @@ class AuthRepository {
     required List<String> legacySecureKeys,
   }) async {
     if (prefs.containsKey('$_kLegacyQuarantinePrefix$_kHasPinSetKey') ||
-        prefs.containsKey('${_kLegacyQuarantinePrefix}mekaar_vault_pin_lock_enabled')) {
+        prefs.containsKey(
+          '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+        )) {
       return true;
     }
     for (final base in legacySecureKeys) {
@@ -1189,7 +1291,7 @@ class AuthRepository {
     }
     try {
       for (final base in const [
-        'vault_pinless_master_unlock_v1',
+        DatabaseKeyService.legacyPinlessVaultStorageKey,
         'sqlcipher_vault_master_salt_v2',
         'sqlcipher_vault_guest_salt_v2',
         'sqlcipher_vault_duress_salt_v2',
@@ -1273,15 +1375,13 @@ class AuthRepository {
       }
     }
 
-    const vaultLockBase = 'mekaar_vault_pin_lock_enabled';
-    for (final srcPref in <String>['$_kLegacyQuarantinePrefix$vaultLockBase', vaultLockBase]) {
+    // Preferensi saklar Kunci PIN Brankas legacy: hapus-saja, jangan dimigrasi ke per-UID.
+    for (final srcPref in <String>[
+      '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+      DatabaseKeyService.legacyVaultPinLockPrefKey,
+      '${DatabaseKeyService.legacyVaultPinLockPrefKey}_$userId',
+    ]) {
       if (prefs.containsKey(srcPref)) {
-        if (!prefs.containsKey('${vaultLockBase}_$userId')) {
-          final legacyVaultLock = prefs.getBool(srcPref);
-          if (legacyVaultLock != null) {
-            await prefs.setBool('${vaultLockBase}_$userId', legacyVaultLock);
-          }
-        }
         await prefs.remove(srcPref);
       }
     }
@@ -1355,13 +1455,16 @@ class AuthRepository {
       await prefs.remove(_kHasPinSetKey);
     }
 
-    const vaultLockBase = 'mekaar_vault_pin_lock_enabled';
-    if (prefs.containsKey(vaultLockBase)) {
-      final val = prefs.getBool(vaultLockBase);
-      if (val != null && !prefs.containsKey('$_kLegacyQuarantinePrefix$vaultLockBase')) {
-        await prefs.setBool('$_kLegacyQuarantinePrefix$vaultLockBase', val);
-      }
-      await prefs.remove(vaultLockBase);
+    // Preferensi saklar Kunci PIN Brankas legacy: hapus-saja, jangan dikarantina.
+    if (prefs.containsKey(DatabaseKeyService.legacyVaultPinLockPrefKey)) {
+      await prefs.remove(DatabaseKeyService.legacyVaultPinLockPrefKey);
+    }
+    if (prefs.containsKey(
+      '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+    )) {
+      await prefs.remove(
+        '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+      );
     }
 
     try {
@@ -1501,7 +1604,7 @@ class AuthRepository {
     const prefsPrefixes = <String>[
       _kProfileCachePrefix,
       _kHasPinSetPrefix,
-      'mekaar_vault_pin_lock_enabled_',
+      '${DatabaseKeyService.legacyVaultPinLockPrefKey}_',
       'last_seen_security_event_',
       'local_security_event_markers_',
     ];
@@ -1925,6 +2028,82 @@ class AuthRepository {
     } catch (_) {}
   }
 
+  /// Varian ketat [setPIN]: menulis hash ter-scope ke secure storage, membaca ulang,
+  /// dan melempar [StateError] bila gagal atau tidak sama persis.
+  Future<void> setPINStrict(String pin) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Pengguna belum masuk.');
+    }
+    final pinHash = await _hashPIN(pin);
+    final key = _scopedKey('pin_hash', userId);
+    await _secureStorage
+        .write(key: key, value: pinHash)
+        .timeout(const Duration(seconds: 2));
+    final readBack = await _secureStorage
+        .read(key: key)
+        .timeout(const Duration(seconds: 2));
+    if (readBack != pinHash) {
+      throw StateError('Verifikasi penulisan PIN utama gagal.');
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_kLastLocalAuthUserKey, userId);
+    } catch (_) {}
+    try {
+      await _setFastPinCache(userId, true);
+    } catch (_) {}
+    try {
+      await _supabaseService.client
+          .from('profiles')
+          .update({'has_pin': true})
+          .eq('id', userId);
+    } catch (_) {}
+  }
+
+  Future<void> markPinSetupInProgress() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return;
+    try {
+      await _secureStorage
+          .write(key: _scopedKey('pin_setup_in_progress', userId), value: 'true')
+          .timeout(const Duration(seconds: 1));
+    } catch (_) {}
+  }
+
+  Future<void> clearPinSetupInProgress() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return;
+    try {
+      await _secureStorage
+          .delete(key: _scopedKey('pin_setup_in_progress', userId))
+          .timeout(const Duration(seconds: 1));
+    } catch (_) {}
+  }
+
+  Future<bool> isPinSetupInProgress() async {
+    try {
+      final val = await _readScopedSecureKey('pin_setup_in_progress');
+      return val == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Menyimpan PIN Utama dan PIN Kedua (Tamu) secara berurutan pada registrasi awal.
+  /// Menandai `pin_setup_in_progress` selama penulisan agar akun yang terputus
+  /// di tengah alur tidak dianggap selesai tanpa dua PIN.
+  Future<void> setDualPIN({
+    required String masterPin,
+    required String guestPin,
+  }) async {
+    await markPinSetupInProgress();
+    await setPIN(masterPin);
+    await setDecoyPIN(guestPin);
+    await clearPinSetupInProgress();
+  }
+
   /// Memeriksa apakah hash PIN lokal yang tersimpan masih menggunakan format legacy SHA-256 tanpa salt.
   Future<bool> hasLegacyUnsaltedPinHash() async {
     try {
@@ -2131,128 +2310,81 @@ class AuthRepository {
     return SuspendedPinGateDecision.blockVerificationError;
   }
 
-  // ── Duress PIN (PIN Paksaan) ──────────────────────────────
-  // PIN terpisah yang, bila dimasukkan saat dipaksa, membuka aplikasi
-  // normal namun diam-diam memicu SOS silent.
+  // ── Pembersihan Slot Duress (Fase 3) ───────────────────────
+  // Slot duress telah dihapus; fungsi ini membersihkan slot & artefak lama
+  // serta menandai pemberitahuan satu kali bila slot duress sebelumnya aktif.
 
-  Future<void> setDuressPIN(String pin) async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null) throw Exception('User not logged in');
+  static const String _kDuressNoticePrefix = 'duress_slot_removed_notice_v1_';
 
-    final pinHash = await _hashPIN(pin);
-
+  Future<bool> consumeDuressRemovedNotice({String? userId}) async {
+    final uid = userId ?? _supabaseService.currentUserId;
+    if (uid == null || uid.isEmpty) return false;
     try {
-      await _secureStorage
-          .write(key: _scopedKey('duress_pin_hash', userId), value: pinHash)
-          .timeout(const Duration(seconds: 1));
-    } catch (_) {}
-
-    // Hanya sinkronkan boolean duress_enabled (jangan pernah unggah duress_pin_hash ke server)
-    try {
-      await _supabaseService.client
-          .from('profiles')
-          .update({'duress_enabled': true})
-          .eq('id', userId);
-    } catch (_) {}
-  }
-
-  Future<bool> isDuressEnabled() async {
-    try {
-      final local = await _readScopedSecureKey('duress_pin_hash');
-      if (local == 'none' || local == 'disabled') return false;
-      if (local != null && local.isNotEmpty && local.contains(':')) {
-        return true;
+      final prefs = await SharedPreferences.getInstance();
+      final key = '$_kDuressNoticePrefix$uid';
+      final pending = prefs.getBool(key) ?? false;
+      if (pending) {
+        await prefs.remove(key);
       }
-    } catch (_) {}
-    return false;
-  }
-
-  /// Menjaga status lokal duress_pin_hash tanpa pernah menimpa hash Argon2id lokal yang valid (K-04 Fase 2).
-  Future<void> cacheDuressPinStatus(String? _) async {
-    try {
-      final existing = await _readScopedSecureKey('duress_pin_hash');
-      if (existing != null && existing.contains(':')) {
-        return;
-      }
-      if (existing == null || existing.isEmpty) {
-        await _secureStorage
-            .write(key: _scopedKey('duress_pin_hash'), value: 'none')
-            .timeout(const Duration(seconds: 1));
-      }
-    } catch (_) {}
-  }
-
-  // Mengembalikan true bila [pin] cocok dengan duress PIN lokal (K-04 Fase 2: no server fallback, hard-reject legacy SHA-256).
-  Future<bool> validateDuressPIN(String pin) async {
-    String? storedHash;
-    try {
-      storedHash = await _readScopedSecureKey('duress_pin_hash');
-    } catch (_) {}
-
-    if (storedHash == 'none' || storedHash == 'disabled') {
-      return false;
-    }
-
-    if (storedHash != null && storedHash.isNotEmpty && storedHash != 'none') {
-      if (!storedHash.contains(':')) {
-        return false;
-      }
-
-      final salt = _extractSalt(storedHash);
-      final enteredHash = await _hashPIN(pin, salt: salt);
-      return storedHash == enteredHash;
-    }
-
-    return false;
-  }
-
-  Future<void> saveDuressUnlockStatus(bool wasDuress) async {
-    try {
-      final scoped = _scopedKey('last_unlock_was_duress');
-      if (wasDuress) {
-        await _secureStorage.write(key: scoped, value: 'true');
-      } else {
-        await _secureStorage.delete(key: scoped);
-        final uid = _supabaseService.currentUserId;
-        if (uid != null && uid.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
-            await _secureStorage.delete(key: 'last_unlock_was_duress');
-          }
-        }
-      }
-    } catch (_) {}
-  }
-
-  Future<bool> getDuressUnlockStatus() async {
-    try {
-      final val = await _readScopedSecureKey('last_unlock_was_duress');
-      return val == 'true';
+      return pending;
     } catch (_) {
       return false;
     }
   }
 
-  Future<void> disableDuressPIN() async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null) return;
+  /// Menghapus slot duress lama beserta kunci DB decoy, berkas vault duress,
+  /// dan status unlock duress persisten agar sesi pasca-pembaruan tidak terkunci.
+  Future<bool> migrateAndDestroyDuressSlot({String? userId}) async {
+    final uid = userId ?? _supabaseService.currentUserId;
+    bool hadDuressPin = false;
+
     try {
-      await _secureStorage
-          .write(key: _scopedKey('duress_pin_hash', userId), value: 'none')
-          .timeout(const Duration(seconds: 1));
-      final prefs = await SharedPreferences.getInstance();
-      if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: userId)) {
-        await _secureStorage
-            .delete(key: 'duress_pin_hash')
-            .timeout(const Duration(seconds: 1));
+      final scopedDuress = await _readScopedSecureKey('duress_pin_hash', userId: uid);
+      if (scopedDuress != null &&
+          scopedDuress.isNotEmpty &&
+          scopedDuress != 'none' &&
+          scopedDuress != 'disabled' &&
+          scopedDuress.contains(':')) {
+        hadDuressPin = true;
+      }
+      if (uid != null && uid.isNotEmpty) {
+        await _secureStorage.delete(key: _scopedKey('duress_pin_hash', uid));
+        await _secureStorage.delete(key: _scopedKey('last_unlock_was_duress', uid));
+        final mode = await _readScopedSecureKey('last_unlock_mode', userId: uid);
+        if (mode == 'duress') {
+          await _secureStorage.write(
+            key: _scopedKey('last_unlock_mode', uid),
+            value: 'master',
+          );
+        }
+        final prefs = await SharedPreferences.getInstance();
+        if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
+          await _secureStorage.delete(key: 'duress_pin_hash');
+          await _secureStorage.delete(key: 'last_unlock_was_duress');
+        }
       }
     } catch (_) {}
-    try {
-      await _supabaseService.client
-          .from('profiles')
-          .update({'duress_enabled': false, 'duress_pin_hash': null})
-          .eq('id', userId);
-    } catch (_) {}
+
+    await DatabaseKeyService.instance.destroyLegacyDuressArtifacts(userId: uid);
+    await LocalMessageDatabase.instance.destroyLegacyDecoyMessageDb();
+    await LocalVaultDatabase.instance.destroyLegacyDuressVaultFiles(userId: uid);
+
+    if (uid != null && uid.isNotEmpty) {
+      if (hadDuressPin) {
+        try {
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setBool('$_kDuressNoticePrefix$uid', true);
+        } catch (_) {}
+      }
+      try {
+        await _supabaseService.client
+            .from('profiles')
+            .update({'duress_enabled': false, 'duress_pin_hash': null})
+            .eq('id', uid);
+      } catch (_) {}
+    }
+
+    return hadDuressPin;
   }
 
   // ── Decoy PIN (PIN Tamu / Decoy) ──────────────────────────
@@ -2266,6 +2398,58 @@ class AuthRepository {
           .write(key: _scopedKey('decoy_pin_hash'), value: pinHash)
           .timeout(const Duration(seconds: 1));
     } catch (_) {}
+  }
+
+  /// Varian ketat [setDecoyPIN]: menulis hash ter-scope, membaca ulang,
+  /// dan melempar [StateError] bila gagal atau tidak sama persis.
+  Future<void> setDecoyPINStrict(String pin) async {
+    final pinHash = await _hashPIN(pin);
+    final key = _scopedKey('decoy_pin_hash');
+    await _secureStorage
+        .write(key: key, value: pinHash)
+        .timeout(const Duration(seconds: 2));
+    final readBack = await _secureStorage
+        .read(key: key)
+        .timeout(const Duration(seconds: 2));
+    if (readBack != pinHash) {
+      throw StateError('Verifikasi penulisan PIN kedua gagal.');
+    }
+  }
+
+  /// Membaca hash PIN efektif sesi aktif (termasuk fallback legacy terbukti milik akun)
+  /// untuk keperluan snapshot pemulihan. Kegagalan baca diteruskan.
+  Future<String?> readPinHashForSnapshot({required bool guest}) {
+    final baseKey = guest ? 'decoy_pin_hash' : 'pin_hash';
+    return _readScopedSecureKey(baseKey);
+  }
+
+  /// Memulihkan hash PIN ter-scope dari snapshot secara ketat (tulis/hapus + baca ulang).
+  Future<void> restorePinHashStrict({
+    required bool guest,
+    required String? hash,
+  }) async {
+    final key = _scopedKey(guest ? 'decoy_pin_hash' : 'pin_hash');
+    if (hash == null) {
+      await _secureStorage
+          .delete(key: key)
+          .timeout(const Duration(seconds: 2));
+      final readBack = await _secureStorage
+          .read(key: key)
+          .timeout(const Duration(seconds: 2));
+      if (readBack != null && readBack.isNotEmpty) {
+        throw StateError('Verifikasi penghapusan hash PIN snapshot gagal.');
+      }
+    } else {
+      await _secureStorage
+          .write(key: key, value: hash)
+          .timeout(const Duration(seconds: 2));
+      final readBack = await _secureStorage
+          .read(key: key)
+          .timeout(const Duration(seconds: 2));
+      if (readBack != hash) {
+        throw StateError('Verifikasi pemulihan hash PIN snapshot gagal.');
+      }
+    }
   }
 
   Future<bool> isDecoyEnabled() async {
@@ -2313,24 +2497,18 @@ class AuthRepository {
 
   // ── Unlock Mode Persistence ──────────────────────────────
   Future<void> saveUnlockMode(String mode) async {
+    final safeMode = mode == 'decoy' ? 'decoy' : 'master';
     try {
       await _secureStorage.write(
         key: _scopedKey('last_unlock_mode'),
-        value: mode,
+        value: safeMode,
       );
-      if (mode == 'duress') {
-        await _secureStorage.write(
-          key: _scopedKey('last_unlock_was_duress'),
-          value: 'true',
-        );
-      } else {
-        await _secureStorage.delete(key: _scopedKey('last_unlock_was_duress'));
-        final uid = _supabaseService.currentUserId;
-        if (uid != null && uid.isNotEmpty) {
-          final prefs = await SharedPreferences.getInstance();
-          if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
-            await _secureStorage.delete(key: 'last_unlock_was_duress');
-          }
+      await _secureStorage.delete(key: _scopedKey('last_unlock_was_duress'));
+      final uid = _supabaseService.currentUserId;
+      if (uid != null && uid.isNotEmpty) {
+        final prefs = await SharedPreferences.getInstance();
+        if (await _ownsUnscopedLegacyMaterial(prefs: prefs, userId: uid)) {
+          await _secureStorage.delete(key: 'last_unlock_was_duress');
         }
       }
     } catch (_) {}
@@ -2339,9 +2517,7 @@ class AuthRepository {
   Future<String> getUnlockMode() async {
     try {
       final mode = await _readScopedSecureKey('last_unlock_mode');
-      if (mode != null && mode.isNotEmpty) return mode;
-      final duress = await _readScopedSecureKey('last_unlock_was_duress');
-      if (duress == 'true') return 'duress';
+      if (mode == 'decoy') return 'decoy';
       return 'master';
     } catch (_) {
       return 'master';
@@ -2359,6 +2535,19 @@ class AuthRepository {
       }
     } catch (_) {}
     return DateTime.now().toUtc();
+  }
+
+  /// Varian ketat [getServerTime]: tidak pernah jatuh ke jam klien; melempar
+  /// bila Supabase belum terinisialisasi atau RPC gagal/tidak valid.
+  Future<DateTime> getServerTimeStrict() async {
+    if (!SupabaseService.isInitialized) {
+      throw StateError('Supabase belum terinisialisasi untuk membaca waktu server.');
+    }
+    final res = await _supabaseService.client.rpc('get_server_time');
+    if (res is! String || res.trim().isEmpty) {
+      throw StateError('Respons get_server_time dari server tidak valid.');
+    }
+    return DateTime.parse(res).toUtc();
   }
 
   // ── Persistent PIN Lockout & 2FA State ──────────────────────

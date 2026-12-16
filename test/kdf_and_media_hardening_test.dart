@@ -12,14 +12,14 @@ void main() {
   });
 
   group('KDF Hardening & Dynamic Salt Tests (Sprint 0)', () {
-    test('deriveVaultKey generates distinct 256-bit hex keys for master vs decoy', () async {
+    test('deriveVaultKey generates distinct 256-bit hex keys for master vs guest', () async {
       final masterKey = await DatabaseKeyService.instance.deriveVaultKey(
         '123456',
-        isDuress: false,
+        space: VaultSpace.master,
       );
       final decoyKey = await DatabaseKeyService.instance.deriveVaultKey(
         '123456',
-        isDuress: true,
+        space: VaultSpace.guest,
       );
 
       expect(masterKey, isNotEmpty);
@@ -32,12 +32,12 @@ void main() {
     test('deriveVaultKey legacy mode produces deterministic legacy hex keys', () async {
       final legacy1 = await DatabaseKeyService.instance.deriveVaultKey(
         '654321',
-        isDuress: false,
+        space: VaultSpace.master,
         forceLegacy: true,
       );
       final legacy2 = await DatabaseKeyService.instance.deriveVaultKey(
         '654321',
-        isDuress: false,
+        space: VaultSpace.master,
         forceLegacy: true,
       );
 
@@ -46,8 +46,8 @@ void main() {
     });
 
     test('getOrCreateVaultSalt returns 32 bytes random salt and persists', () async {
-      final salt1 = await DatabaseKeyService.instance.getOrCreateVaultSalt(isDuress: false);
-      final salt2 = await DatabaseKeyService.instance.getOrCreateVaultSalt(isDuress: false);
+      final salt1 = await DatabaseKeyService.instance.getOrCreateVaultSalt(space: VaultSpace.master);
+      final salt2 = await DatabaseKeyService.instance.getOrCreateVaultSalt(space: VaultSpace.master);
 
       expect(salt1.length, equals(32));
       expect(salt1, equals(salt2)); // Must be persistent per device

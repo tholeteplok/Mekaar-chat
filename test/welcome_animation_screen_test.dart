@@ -89,7 +89,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 2500));
 
       expect(find.byType(MekaarWordmark), findsOneWidget);
-      expect(find.text('Bicara bebas. Tetap aman.'), findsOneWidget);
+      expect(find.text('Privasimu, pilihanmu'), findsOneWidget);
       expect(find.text('Mulai Sekarang'), findsOneWidget);
 
       final screenWidth =
@@ -102,7 +102,7 @@ void main() {
 
       // Verifikasi titik tengah horizontal Tagline tepat di sumbu tengah layar
       final taglineCenter =
-          tester.getCenter(find.text('Bicara bebas. Tetap aman.'));
+          tester.getCenter(find.text('Privasimu, pilihanmu'));
       expect(taglineCenter.dx, closeTo(expectedCenterX, 1.0));
 
       // User menekan "Mulai Sekarang" -> memicu Docking Arc (480ms)

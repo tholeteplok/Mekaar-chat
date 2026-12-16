@@ -119,18 +119,17 @@ class AccountSnippetCard extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 8),
-            if (!authState.isDuressActive)
-              IconButton(
-                icon: Icon(
-                  SolarIconsOutline.qrCode,
-                  size: 22,
-                  color: MekaarColors.primaryOf(context),
-                ),
-                tooltip: MekaarCopy.myQrTooltip,
-                onPressed: () {
-                  Navigator.pushNamed(context, AppRoutes.myQr);
-                },
+            IconButton(
+              icon: Icon(
+                SolarIconsOutline.qrCode,
+                size: 22,
+                color: MekaarColors.primaryOf(context),
               ),
+              tooltip: MekaarCopy.myQrTooltip,
+              onPressed: () {
+                Navigator.pushNamed(context, AppRoutes.myQr);
+              },
+            ),
             // Chevron arrow
             Icon(
               SolarIconsOutline.altArrowRight,

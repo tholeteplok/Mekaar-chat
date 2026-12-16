@@ -173,7 +173,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
             icon: SolarIconsBold.bellOff,
             title: 'Notifikasi Senyap & Mandiri (Silent FCM)',
             desc:
-                'FCM hanya mengirim sinyal bangun anonim; pesan didekripsi dan dirangkum secara lokal di ponsel tanpa terbaca Google.',
+                'FCM hanya mengirim sinyal bangun anonim; pesan didekripsi secara lokal di ponsel. Saat aplikasi terkunci, saklar Notifikasi saat aplikasi terkunci (bawaan Aktif) menampilkan pesan dan panggilan generik tanpa nama atau isi, atau menyenyapkannya saat Nonaktif; peringatan SOS tetap berbunyi generik.',
           ),
           (
             icon: SolarIconsBold.routing,
@@ -222,22 +222,22 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
         tabName: 'Pertahanan',
         pilarTitle: 'Pilar 3: Privasi & Brankas Perangkat',
         subtitle:
-            'Data at Rest & Duress — Anti-inspeksi paksa & pemusnahan jejak',
+            'Data at Rest — Kontrol akses dua ruang & pemusnahan jejak',
         tagline:
-            'Perlindungan integritas pengguna dari inspeksi fisik langsung dan ancaman paksaan di dunia nyata.',
+            'Perlindungan integritas pengguna dengan model dua PIN terbuka serta keamanan ruang penyimpanan lokal.',
         accentColor: MekaarColors.warnAmber,
         items: [
           (
             icon: SolarIconsBold.lockPassword,
-            title: 'Plausible Deniability (Duress PIN)',
+            title: 'Model Dua PIN Terbuka',
             desc:
-                'PIN Paksaan 6-digit yang membuka tampilan aplikasi normal (decoy) tanpa curiga, seraya menyalakan sinyal darurat senyap.',
+                'Setiap akun menetapkan dua PIN 6-digit sejak registrasi: PIN utama membuka semua kontak, sedangkan PIN kedua membuka tampilan setara tanpa kontak yang disembunyikan. Aplikasi selalu mengunci otomatis paling lama 15 menit (tidak bisa dimatikan), dan tombol SOS terlihat di kedua tampilan maupun layar PIN tanpa PIN darurat tersembunyi.',
           ),
           (
             icon: SolarIconsBold.safeSquare,
-            title: 'Private Contact Vault Multi-Slot',
+            title: 'Private Contact Vault',
             desc:
-                'Penyembunyian kontak dan obrolan rahasia (slot 1..3) yang terselubung penuh, lengkap dengan auto-relock instan saat kontak habis.',
+                'Penyembunyian kontak dan obrolan pribadi ke dalam brankas terlindungi dengan penguncian otomatis saat sesi ditutup.',
           ),
           (
             icon: SolarIconsBold.shieldCross,
@@ -708,7 +708,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
 
                         // Subtitle
                         Text(
-                          'Bicara Bebas, Tetap Aman',
+                          'Privasimu, pilihanmu',
                           style: MekaarTypography.bodyMD.copyWith(
                             color: MekaarColors.textSecondaryOf(context),
                             fontWeight: FontWeight.w500,

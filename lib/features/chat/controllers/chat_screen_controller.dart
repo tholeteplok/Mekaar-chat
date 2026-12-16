@@ -123,7 +123,6 @@ class ChatScreenController extends ChangeNotifier {
     if (_isDisposed ||
         _isPaused ||
         !isMounted() ||
-        LocalMessageDatabase.instance.isDecoy ||
         chatId == 'room_welcome_mekaar') {
       return;
     }
@@ -150,7 +149,6 @@ class ChatScreenController extends ChangeNotifier {
   void _startPresenceHeartbeat() {
     if (_isDisposed ||
         _isPaused ||
-        LocalMessageDatabase.instance.isDecoy ||
         chatId == 'room_welcome_mekaar') {
       return;
     }

@@ -384,7 +384,7 @@ void main() {
         ),
         equals(RecoveryGateDecision.navigateNow),
       );
-      // Tamu & Duress -> rejectSilent (duress tidak pernah membuka layar sama sekali)
+      // Guest/Decoy (Fase 4: tidak dibuang diam-diam, sama dengan Master) & Duress -> rejectSilent
       expect(
         DeepLinkService.evaluateRecoveryNavigation(
           isDuress: false,
@@ -394,7 +394,7 @@ void main() {
           isNavigatorReady: true,
           alreadyOnNewPassword: false,
         ),
-        equals(RecoveryGateDecision.rejectSilent),
+        equals(RecoveryGateDecision.navigateNow),
       );
       expect(
         DeepLinkService.evaluateRecoveryNavigation(
@@ -500,7 +500,6 @@ void main() {
       final modes = [
         AuthUnlockMode.master,
         AuthUnlockMode.decoy,
-        AuthUnlockMode.duress,
       ];
       final pins = ['111111', '222222', '333333', '999999'];
 
@@ -512,7 +511,6 @@ void main() {
           isLoading: false,
           isPinSet: true,
           unlockMode: mode,
-          lastUnlockWasDuress: mode == AuthUnlockMode.duress,
         );
 
         // Jalur 1: deleteAccount() langsung -> hanya master yang diizinkan
@@ -534,15 +532,12 @@ void main() {
         }
 
         // Jalur 2: Gerbang verifikasi PIN aktif -> pada sesi master hanya masterPin yang lolos;
-        // duressPin, decoyPin, & PIN salah sama-sama gagal dengan hasil identik (false)
+        // decoyPin & PIN salah sama-sama gagal dengan hasil identik (false)
         repo.deleteCalled = false;
         for (final pin in pins) {
           final verified = await notifier.verifyActiveSessionPin(pin);
           if (mode == AuthUnlockMode.master) {
             expect(verified, equals(pin == '111111'));
-          } else if (mode == AuthUnlockMode.duress) {
-            // Lolos sheet saja tidak boleh menghapus akun karena unlockMode duress ditolak notifier/UI
-            expect(verified, equals(pin == '222222'));
           } else {
             expect(verified, equals(pin == '333333'));
           }

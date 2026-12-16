@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sensors_plus/sensors_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/constants/webrtc_config.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../data/models/guardian_model.dart';
 import '../../../data/models/sos_session_model.dart';
 import '../../../data/repositories/sos_repository.dart';
@@ -209,6 +210,22 @@ class SOSNotifier extends StateNotifier<SOSState> {
   Future<void>? _pendingFlushOperation;
   late final Future<void> _initialization;
   final Ref? _ref;
+
+  /// Menentukan daftar penerima notifikasi SOS sesuai kebijakan 1A:
+  /// - Guest (sesi aktif, bukan layar PIN): hanya guardian terlihat.
+  /// - Master & layar PIN (`isPinLocked == true`): seluruh guardian.
+  @visibleForTesting
+  static List<String> resolveSosNotificationRecipients({
+    required List<String> rawGuardians,
+    required bool isGuestActive,
+    required bool isPinLocked,
+    required SessionVisibilityGate gate,
+  }) {
+    if (isGuestActive && !isPinLocked) {
+      return gate.filterRecipientIds(rawGuardians);
+    }
+    return List<String>.from(rawGuardians);
+  }
 
   SOSNotifier(this._sosRepository, [this._ref])
     : super(SOSState(status: SOSStatus.activating)) {
@@ -533,7 +550,13 @@ class SOSNotifier extends StateNotifier<SOSState> {
     bool effectiveMic = mic;
     if (effectiveMic && _ref != null) {
       try {
-        final guardians = _ref.read(guardianProvider);
+        final allGuardians = _ref.read(guardianProvider);
+        final authState = _ref.read(authProvider);
+        final guardians = (authState.isGuestActive && !authState.isPinLocked)
+            ? _ref.read(sessionVisibilityGateProvider).filterGuardians(
+                allGuardians,
+              )
+            : allGuardians;
         effectiveMic = hasAnyActiveGuardianWithMicPermission(guardians);
       } catch (_) {}
     }
@@ -702,7 +725,17 @@ class SOSNotifier extends StateNotifier<SOSState> {
     }
 
     try {
-      final guardians = await _sosRepository.getMyActiveGuardians();
+      final rawGuardians = await _sosRepository.getMyActiveGuardians();
+      final ref = _ref;
+      final authState = ref?.read(authProvider);
+      final guardians = (ref != null && authState != null)
+          ? resolveSosNotificationRecipients(
+              rawGuardians: rawGuardians,
+              isGuestActive: authState.isGuestActive,
+              isPinLocked: authState.isPinLocked,
+              gate: ref.read(sessionVisibilityGateProvider),
+            )
+          : rawGuardians;
       for (final guardian in guardians) {
         await NotificationService.sendSOSNotification(
           guardianId: guardian,

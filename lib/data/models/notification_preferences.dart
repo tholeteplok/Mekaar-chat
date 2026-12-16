@@ -12,6 +12,8 @@ class NotificationPreferences {
   static const String groupNotificationsEnabledKey = 'group_notifications_enabled';
   static const String callSoundEnabledKey = 'call_sound_enabled';
   static const String hapticsEnabledKey = 'haptics_enabled';
+  static const String lockedNotificationsEnabledKey =
+      'locked_notifications_enabled_v1';
   static const String legacyNormalSoundKey = 'ringtone_normal_key';
 
   final String messageSound;
@@ -22,6 +24,7 @@ class NotificationPreferences {
   final bool groupNotificationsEnabled;
   final bool callSoundEnabled;
   final bool hapticsEnabled;
+  final bool lockedNotificationsEnabled;
 
   const NotificationPreferences({
     this.messageSound = defaultMessageSound,
@@ -32,6 +35,7 @@ class NotificationPreferences {
     this.groupNotificationsEnabled = true,
     this.callSoundEnabled = true,
     this.hapticsEnabled = true,
+    this.lockedNotificationsEnabled = true,
   });
 
   NotificationPreferences copyWith({
@@ -43,6 +47,7 @@ class NotificationPreferences {
     bool? groupNotificationsEnabled,
     bool? callSoundEnabled,
     bool? hapticsEnabled,
+    bool? lockedNotificationsEnabled,
   }) {
     return NotificationPreferences(
       messageSound: messageSound ?? this.messageSound,
@@ -54,6 +59,8 @@ class NotificationPreferences {
           groupNotificationsEnabled ?? this.groupNotificationsEnabled,
       callSoundEnabled: callSoundEnabled ?? this.callSoundEnabled,
       hapticsEnabled: hapticsEnabled ?? this.hapticsEnabled,
+      lockedNotificationsEnabled:
+          lockedNotificationsEnabled ?? this.lockedNotificationsEnabled,
     );
   }
 }

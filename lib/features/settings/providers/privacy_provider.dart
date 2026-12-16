@@ -1,6 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../data/models/user_model.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -275,8 +274,7 @@ final chatInvitationModeProvider =
 
 /// Provider untuk mengontrol fitur Sembunyikan Cuplikan Pesan (Stealth Preview).
 /// Mengganti cuplikan teks di daftar obrolan dengan titik-titik (••••••••) demi privasi dari intipan orang lain.
-class StealthChatPreviewNotifier extends StateNotifier<bool>
-    with EphemeralSettingGuard {
+class StealthChatPreviewNotifier extends StateNotifier<bool> {
   static const String key = 'stealth_chat_preview';
   final SharedPreferences? _prefs;
 
@@ -302,7 +300,6 @@ class StealthChatPreviewNotifier extends StateNotifier<bool>
 
   Future<void> setEnabled(bool enabled) async {
     state = enabled;
-    if (isEphemeralSession) return;
     final prefs = _prefs ?? await SharedPreferences.getInstance();
     await prefs.setBool(key, enabled);
   }
@@ -310,8 +307,7 @@ class StealthChatPreviewNotifier extends StateNotifier<bool>
 
 final stealthChatPreviewProvider =
     StateNotifierProvider<StealthChatPreviewNotifier, bool>((ref) {
-  return StealthChatPreviewNotifier()
-    ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+  return StealthChatPreviewNotifier();
 });
 
 

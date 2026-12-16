@@ -137,7 +137,6 @@ abstract final class MekaarCopy {
   // 7. LAYAR BUKA KUNCI PIN & KESELAMATAN PERJALANAN (GUARDIAN / DARURAT)
   // ===========================================================================
   static const String unlockPinScreenTitle = 'Masukkan PIN Mekaar';
-  static const String unlockPinForgotAction = 'Lupa PIN?';
   static const String discreetEmergencyAction = 'Bantuan Darurat (Tahan 2 dtk)';
 
   static const String guardianHubTitle = 'Pendamping Perjalanan';
@@ -177,7 +176,23 @@ abstract final class MekaarCopy {
   static const String pinManagementTitle = 'Manajemen PIN Keamanan';
   static const String pinManagementDecoyTitle = 'PIN Keamanan';
   static const String pinManagementSubtitle =
-      'PIN utama, PIN tamu & kode darurat';
+      'Atur PIN keamanan untuk melindungi aplikasi';
+  static const String sessionResetTitle = 'Reset Sesi';
+  static const String sessionResetSubtitle =
+      'Kosongkan isi obrolan dan berkas sesi ini';
+  static const String sessionResetConfirmTitle = 'Reset Sesi?';
+  static const String sessionResetConfirmMessage =
+      'Isi obrolan, media, draf, cache, dan berkas sesi ini akan dikosongkan untuk diri Anda sendiri. Lawan bicara tidak melihat perubahan apa pun. Kontak, keanggotaan grup, guardian, dan permintaan obrolan masuk/keluar tetap dipertahankan. Proses ini memerlukan koneksi jaringan dan Anda akan menetapkan PIN baru untuk sesi ini.';
+  static const String sessionResetVerifyTitle = 'Verifikasi Akun';
+  static const String sessionResetNewPinTitle = 'Tetapkan PIN Baru Sesi';
+  static const String sessionResetPartialNotice =
+      'Sebagian isi tidak dapat dikosongkan dan tetap dipertahankan.';
+  static const String sessionResetSuccessNotice =
+      'Isi sesi berhasil dikosongkan dan PIN baru telah ditetapkan.';
+  static const String customAutoLockMaxSubtitle =
+      'Maksimal 15 menit tidak aktif sebelum aplikasi terkunci.';
+  static const String twoFactorDisableConfirmTitle =
+      'Matikan Verifikasi 2 Langkah?';
   static const String autoLockTitle = 'Kunci Otomatis';
   static const String customAutoLockTitle = 'Kustom Kunci Otomatis';
   static const String customAutoLockSubtitle =
@@ -185,7 +200,7 @@ abstract final class MekaarCopy {
   static const String autoLockDisableDialogTitle =
       'Nonaktifkan PIN Layar Masuk?';
   static const String autoLockDisableDialogMessage =
-      'Jika Kunci Otomatis dimatikan, aplikasi tidak akan meminta PIN saat dibuka maupun saat kembali dari latar belakang. Siapa pun yang memegang perangkat dapat langsung membaca percakapan Anda, serta akses PIN Tamu dan PIN Darurat di layar masuk akan dilewati. Tombol SOS tetap tersedia di layar Guardian.';
+      'Jika Kunci Otomatis dimatikan, aplikasi tidak akan meminta PIN saat dibuka maupun saat kembali dari latar belakang. Siapa pun yang memegang perangkat dapat langsung membaca percakapan Anda. Tombol SOS tetap tersedia di layar Guardian.';
   static const String autoLockDisableKeepActiveAction = 'Tetap Aktif';
   static const String autoLockDisableProceedAction = 'Lanjutkan';
   static const String autoLockDisableDecoyVerifyTitle =
@@ -241,6 +256,10 @@ abstract final class MekaarCopy {
   static const String notificationMaskingTitle = 'Samarkan Notifikasi Darurat';
   static const String notificationMaskingSubtitle =
       'Samarkan rincian nama pengirim & pesan saat darurat';
+  static const String lockedNotificationsTitle =
+      'Notifikasi saat aplikasi terkunci';
+  static const String lockedNotificationsSubtitle =
+      'Pesan dan panggilan tidak akan muncul saat aplikasi terkunci. Peringatan SOS tetap berbunyi.';
   static const String hapticsTitle = 'Getaran';
   static const String hapticsSubtitle =
       'Getaran pesan masuk & respons sentuhan';

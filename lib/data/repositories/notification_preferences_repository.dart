@@ -4,8 +4,27 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/services/haptic_service.dart';
 import '../models/notification_preferences.dart';
+import '../services/push_notification_service.dart';
+import '../services/supabase_service.dart';
 
 class NotificationPreferencesRepository {
+  final String? userIdOverride;
+
+  const NotificationPreferencesRepository({this.userIdOverride});
+
+  String? _resolveUid() {
+    if (userIdOverride != null && userIdOverride!.isNotEmpty) {
+      return userIdOverride;
+    }
+    try {
+      if (SupabaseService.isInitialized) {
+        final uid = SupabaseService().currentUserId;
+        if (uid != null && uid.isNotEmpty) return uid;
+      }
+    } catch (_) {}
+    return null;
+  }
+
   Future<NotificationPreferences> load() async {
     final preferences = await SharedPreferences.getInstance();
     await _migrateLegacyPreferences(preferences);
@@ -13,6 +32,27 @@ class NotificationPreferencesRepository {
     final haptics =
         preferences.getBool(NotificationPreferences.hapticsEnabledKey) ?? true;
     HapticService.updateEnabled(haptics);
+
+    // Abaikan dan hapus kunci global lama (tidak dimigrasi karena pemilik tidak terbukti).
+    if (preferences.containsKey(
+      NotificationPreferences.lockedNotificationsEnabledKey,
+    )) {
+      await preferences.remove(
+        NotificationPreferences.lockedNotificationsEnabledKey,
+      );
+    }
+
+    final uid = _resolveUid();
+    final bool lockedEnabled = (uid != null && uid.isNotEmpty)
+        ? (preferences.getBool(
+              '${NotificationPreferences.lockedNotificationsEnabledKey}_$uid',
+            ) ??
+            true)
+        : true;
+    await PushNotificationService.syncLockedNotificationsEnabled(
+      lockedEnabled,
+      ownerUserId: uid,
+    );
 
     return NotificationPreferences(
       messageSound: _validatedPath(
@@ -43,6 +83,7 @@ class NotificationPreferencesRepository {
           preferences.getBool(NotificationPreferences.callSoundEnabledKey) ??
           true,
       hapticsEnabled: haptics,
+      lockedNotificationsEnabled: lockedEnabled,
     );
   }
 
@@ -82,7 +123,25 @@ class NotificationPreferencesRepository {
         value.hapticsEnabled,
       ),
     ]);
+    final uid = _resolveUid();
+    if (preferences.containsKey(
+      NotificationPreferences.lockedNotificationsEnabledKey,
+    )) {
+      await preferences.remove(
+        NotificationPreferences.lockedNotificationsEnabledKey,
+      );
+    }
+    if (uid != null && uid.isNotEmpty) {
+      await preferences.setBool(
+        '${NotificationPreferences.lockedNotificationsEnabledKey}_$uid',
+        value.lockedNotificationsEnabled,
+      );
+    }
     HapticService.updateEnabled(value.hapticsEnabled);
+    await PushNotificationService.syncLockedNotificationsEnabled(
+      value.lockedNotificationsEnabled,
+      ownerUserId: uid,
+    );
   }
 
   Future<void> _migrateLegacyPreferences(SharedPreferences preferences) async {

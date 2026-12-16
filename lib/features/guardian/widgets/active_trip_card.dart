@@ -6,6 +6,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/models/trip_model.dart';
@@ -80,6 +81,8 @@ class _ActiveTripCardState extends ConsumerState<ActiveTripCard> {
   Widget build(BuildContext context) {
     final trip = ref.watch(activeTripTodayProvider);
     if (trip == null) return const SizedBox.shrink();
+    final gate = ref.watch(sessionVisibilityGateProvider);
+    if (!gate.isTripVisibleInSession(trip)) return const SizedBox.shrink();
 
     final status = trip.effectiveStatus;
     final isSnoozed = status == TripStatus.snoozed;

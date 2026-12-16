@@ -406,14 +406,20 @@ object MekaarMessageNotificationManager {
         val senderId = data["senderId"] ?: data["sender_id"]
         val msgType = data["msgType"] ?: data["msg_type"]
 
-        // Gerbang Bisu Per-Ruang (NU-01): hormati bisu permanen maupun berjangka (muted_until)
-        if (AegisNativeBridge.isRoomMuted(context, roomId)) {
+        val isAppLocked = AegisNativeBridge.isAppLocked(context)
+        if (isAppLocked && !AegisNativeBridge.isLockedNotificationsEnabled(context)) {
+            return
+        }
+
+        // Gerbang Bisu Per-Ruang (NU-01): hanya berlaku saat tidak terkunci agar
+        // keadaan terkunci tidak membocorkan status bisu atau sesi.
+        if (!isAppLocked && AegisNativeBridge.isRoomMuted(context, roomId)) {
             AegisNativeBridge.debugLog(context, TAG, "Ruang dibisukan oleh pengguna. Lewati notifikasi pesan.")
             return
         }
 
-        // Gerbang 1 (Prioritas Tertinggi): Cek penyamaran Vault Terkunci (tidak boleh dilewati peta nama)
-        val isVaultLocked = AegisNativeBridge.isRoomVaultLocked(context, roomId, senderId)
+        // Gerbang 1 (Prioritas Tertinggi): Cek penyamaran Vault Terkunci atau aplikasi terkunci
+        val isVaultLocked = isAppLocked || AegisNativeBridge.isRoomVaultLocked(context, roomId, senderId)
 
         // Tentukan status grup & nama murni dari peta lokal (mengabaikan field nama payload)
         val isGroup = !isVaultLocked && AegisNativeBridge.isGroupRoom(context, roomId)

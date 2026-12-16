@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../../../core/services/account_reauth_gate.dart';
 import '../../../core/services/haptic_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
@@ -154,94 +155,122 @@ class _ConnectedDevicesScreenState
 
   Future<void> _confirmRevoke(UserDevice device) async {
     HapticService.trigger(MekaarHapticIntent.destructive);
-    final confirmed = await showDialog<bool>(
+    final confirmed = await MekaarDialog.showConfirmation<bool>(
       context: context,
-      builder: (ctx) => MekaarDialog(
-        icon: const Icon(
-          SolarIconsBold.logout,
-          color: MekaarColors.sosRed,
-          size: 28,
-        ),
-        title: 'Keluarkan & Logout?',
-        message:
-            'Sesi pada "${device.deviceLabel ?? device.platform}" akan diputuskan dan data akun akan dikeluarkan.\n\n⚠️ Jika perangkat hilang atau dicuri, segera amankan akun dengan mengubah kata sandi/PIN serta gunakan fitur pelacakan bawaan perangkat (Find My Device / Find My) sebelum mengeluarkan sesi.',
-        isDestructive: true,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(
-              'Batal',
-              style: TextStyle(color: MekaarColors.textMutedOf(context)),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: MekaarColors.sosRed,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Keluarkan & Logout'),
-          ),
-        ],
+      icon: const Icon(
+        SolarIconsBold.logout,
+        color: MekaarColors.sosRed,
+        size: 28,
       ),
+      title: 'Keluarkan & Logout?',
+      message:
+          'Sesi pada "${device.deviceLabel ?? device.platform}" akan diputuskan dan data akun akan dikeluarkan.\n\n⚠️ Jika perangkat hilang atau dicuri, segera amankan akun dengan mengubah kata sandi/PIN serta gunakan fitur pelacakan bawaan perangkat (Find My Device / Find My) sebelum mengeluarkan sesi.',
+      isDestructive: true,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(
+            'Batal',
+            style: TextStyle(color: MekaarColors.textMutedOf(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, true),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: MekaarColors.sosRed,
+            foregroundColor: Colors.white,
+          ),
+          child: const Text('Keluarkan & Logout'),
+        ),
+      ],
     );
 
-    if (confirmed == true) {
-      await ref
-          .read(connectedDevicesProvider.notifier)
-          .revokeDevice(device.deviceId);
-      if (!mounted) return;
-      MekaarSnackbar.success(
-        context,
-        'Perangkat berhasil dikeluarkan & logout dikirim.',
-      );
+    if (confirmed != true || !mounted) return;
+
+    final reauth = await AccountReauthGate.verify(
+      context,
+      ref,
+      title: 'Verifikasi Akun',
+      passwordMessage:
+          'Masukkan kata sandi akun untuk memutus sesi perangkat ini.',
+      googleMessage:
+          'Verifikasi ulang akun Google Anda untuk memutus sesi perangkat ini.',
+      confirmLabel: 'Putus Perangkat',
+    );
+    if (!reauth.verified) {
+      if (!reauth.cancelled && mounted && reauth.errorMessage != null) {
+        MekaarSnackbar.error(context, reauth.errorMessage!);
+      }
+      return;
     }
+
+    await ref
+        .read(connectedDevicesProvider.notifier)
+        .revokeDevice(device.deviceId);
+    if (!mounted) return;
+    MekaarSnackbar.success(
+      context,
+      'Perangkat berhasil dikeluarkan & logout dikirim.',
+    );
   }
 
   Future<void> _confirmRevokeAll(int count) async {
     HapticService.trigger(MekaarHapticIntent.destructive);
-    final confirmed = await showDialog<bool>(
+    final confirmed = await MekaarDialog.showConfirmation<bool>(
       context: context,
-      builder: (ctx) => MekaarDialog(
-        icon: const Icon(
-          SolarIconsBold.logout,
-          color: MekaarColors.sosRed,
-          size: 28,
-        ),
-        title: 'Keluarkan Semua Perangkat Lain?',
-        message:
-            '$count perangkat lain akan dikeluarkan dan sesi login-nya akan diputuskan secara remote.\n\n⚠️ Perangkat yang dikeluarkan tidak akan bisa lagi menerima perintah pelacakan jarak jauh.',
-        isDestructive: true,
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: Text(
-              'Batal',
-              style: TextStyle(color: MekaarColors.textMutedOf(context)),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: MekaarColors.sosRed,
-              foregroundColor: Colors.white,
-            ),
-            child: const Text('Keluarkan Semua'),
-          ),
-        ],
+      icon: const Icon(
+        SolarIconsBold.logout,
+        color: MekaarColors.sosRed,
+        size: 28,
       ),
+      title: 'Keluarkan Semua Perangkat Lain?',
+      message:
+          '$count perangkat lain akan dikeluarkan dan sesi login-nya akan diputuskan secara remote.\n\n⚠️ Perangkat yang dikeluarkan tidak akan bisa lagi menerima perintah pelacakan jarak jauh.',
+      isDestructive: true,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, false),
+          child: Text(
+            'Batal',
+            style: TextStyle(color: MekaarColors.textMutedOf(context)),
+          ),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.pop(context, true),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: MekaarColors.sosRed,
+            foregroundColor: Colors.white,
+          ),
+          child: const Text('Keluarkan Semua'),
+        ),
+      ],
     );
 
-    if (confirmed == true) {
-      await ref
-          .read(connectedDevicesProvider.notifier)
-          .revokeAllOtherDevices();
-      if (!mounted) return;
-      MekaarSnackbar.success(
-        context,
-        'Semua perangkat lain berhasil dikeluarkan.',
-      );
+    if (confirmed != true || !mounted) return;
+
+    final reauth = await AccountReauthGate.verify(
+      context,
+      ref,
+      title: 'Verifikasi Akun',
+      passwordMessage:
+          'Masukkan kata sandi akun untuk memutus semua perangkat lain.',
+      googleMessage:
+          'Verifikasi ulang akun Google Anda untuk memutus semua perangkat lain.',
+      confirmLabel: 'Keluarkan Semua',
+    );
+    if (!reauth.verified) {
+      if (!reauth.cancelled && mounted && reauth.errorMessage != null) {
+        MekaarSnackbar.error(context, reauth.errorMessage!);
+      }
+      return;
     }
+
+    await ref.read(connectedDevicesProvider.notifier).revokeAllOtherDevices();
+    if (!mounted) return;
+    MekaarSnackbar.success(
+      context,
+      'Semua perangkat lain berhasil dikeluarkan.',
+    );
   }
 }
 

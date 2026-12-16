@@ -6,6 +6,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:logger/logger.dart';
 import 'package:mekaar_chat/core/navigation/app_navigator.dart';
 import 'package:mekaar_chat/core/routes/app_routes.dart';
+import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/data/services/alarm_service.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
@@ -15,6 +16,7 @@ import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
 import 'package:mekaar_chat/data/repositories/trip_repository.dart';
+import 'package:mekaar_chat/data/repositories/call_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/services/deep_link_service.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
@@ -126,17 +128,11 @@ Future<void> _initializeSecondaryServices() async {
               return;
             }
 
-            var isDuress = false;
-            var isGuestOrDecoy = false;
-            var isVaultLocked = false;
+            bool isVaultLocked = false;
             var isCallActive = false;
 
             try {
               final container = ProviderScope.containerOf(context, listen: false);
-              final authState = container.read(authProvider);
-              isDuress = authState.isDuressActive;
-              isGuestOrDecoy =
-                  authState.isGuestActive && !authState.isDuressActive;
               final autoLock = container.read(autoLockControllerProvider);
               isVaultLocked = autoLock.isAppLockedWithContainer(container);
               final callOverlay = container.read(activeCallOverlayProvider);
@@ -149,8 +145,7 @@ Future<void> _initializeSecondaryServices() async {
             }
 
             final decision = DeepLinkService.evaluateRecoveryNavigation(
-              isDuress: isDuress,
-              isGuestOrDecoy: isGuestOrDecoy,
+              isDuress: false,
               isVaultLocked: isVaultLocked,
               isCallActive: isCallActive,
               isNavigatorReady: true,
@@ -250,6 +245,7 @@ Future<void> _initializeSecondaryServices() async {
         await PushNotificationService.initialize(
           onNotificationClick: handleNotificationRoute,
         );
+        unawaited(PushNotificationService.ingestNativeOpaqueEnvelopes());
       } catch (e) {
         logger.w('PushNotificationService initialization non-fatal error: $e');
       }
@@ -403,6 +399,20 @@ void handleNotificationRoute(
         }
       } catch (_) {}
 
+      try {
+        final container = ProviderScope.containerOf(context, listen: false);
+        final gate = container.read(sessionVisibilityGateProvider);
+        if (NotificationService.resolvePostUnlockNotificationTarget(
+              route: route,
+              gate: gate,
+            ) ==
+            PostUnlockRouteTarget.chatListSilent) {
+          // Rute notifikasi kontak vault di guest mendarat ke daftar chat tanpa penjelasan.
+          Navigator.of(context).popUntil((r) => r.isFirst);
+          return;
+        }
+      } catch (_) {}
+
       final effectiveName =
           (chatName != null && chatName.isNotEmpty) ? chatName : 'Percakapan';
       final effectiveAvatar =
@@ -534,9 +544,32 @@ void handleNotificationRoute(
       ProviderContainer? container;
       try {
         container = ProviderScope.containerOf(context, listen: false);
+        final gate = container.read(sessionVisibilityGateProvider);
+        var isCallStillRinging = route.isOutgoingCallback;
+        if (!route.isOutgoingCallback && callId != null) {
+          try {
+            final callRow =
+                await CallRepository(SupabaseService().client).getCall(callId);
+            final status = callRow?['status'] as String?;
+            isCallStillRinging = status == 'calling' || status == 'ringing';
+          } catch (_) {
+            isCallStillRinging = false;
+          }
+        }
+        if (NotificationService.resolvePostUnlockNotificationTarget(
+              route: route,
+              gate: gate,
+              isCallStillRinging: isCallStillRinging,
+            ) !=
+            PostUnlockRouteTarget.openRoute) {
+          if (context.mounted) {
+            Navigator.of(context).popUntil((r) => r.isFirst);
+          }
+          return;
+        }
         try {
           final authState = container.read(authProvider);
-          if (authState.isDecoyActive || authState.isDuressActive) {
+          if (authState.isDecoyActive) {
             isDecoyOrGuest = true;
           }
         } catch (_) {}
@@ -610,6 +643,18 @@ void handleNotificationRoute(
     case NotificationRouteType.sos:
       final sessionId = route.sessionId;
       if (sessionId == null || sessionId.isEmpty) return;
+      try {
+        final container = ProviderScope.containerOf(context, listen: false);
+        final gate = container.read(sessionVisibilityGateProvider);
+        if (NotificationService.resolvePostUnlockNotificationTarget(
+              route: route,
+              gate: gate,
+            ) !=
+            PostUnlockRouteTarget.openRoute) {
+          Navigator.of(context).popUntil((r) => r.isFirst);
+          return;
+        }
+      } catch (_) {}
       AlarmService.stopSOSAlarm();
       Navigator.pushNamed(
         context,

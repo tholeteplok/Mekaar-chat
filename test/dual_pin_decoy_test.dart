@@ -60,15 +60,7 @@ class FakeDualPinAuthRepository extends Fake implements AuthRepository {
   }
 
   @override
-  Future<bool> isDuressEnabled() async => duressPin != null && duressPin!.isNotEmpty;
-
-  @override
   Future<bool> isDecoyEnabled() async => decoyPin != null && decoyPin!.isNotEmpty;
-
-  @override
-  Future<void> disableDuressPIN() async {
-    duressPin = null;
-  }
 
   @override
   Future<void> disableDecoyPIN() async {
@@ -79,7 +71,7 @@ class FakeDualPinAuthRepository extends Fake implements AuthRepository {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  group('Arsitektur 3-Slot PIN (Master, Guest/Decoy, Duress)', () {
+  group('Arsitektur 2-Slot PIN (Master & Guest/Decoy)', () {
     late ProviderContainer container;
     late FakeDualPinAuthRepository fakeRepo;
 
@@ -87,7 +79,6 @@ void main() {
       fakeRepo = FakeDualPinAuthRepository(
         primaryPin: '111111',
         decoyPin: '222222',
-        duressPin: '999999',
       );
       container = ProviderContainer(
         overrides: [
@@ -100,7 +91,7 @@ void main() {
       container.dispose();
     });
 
-    test('1. Validasi Master PIN membuka AuthUnlockMode.master (Normal, Non-Decoy, Non-Duress)', () async {
+    test('1. Validasi Master PIN membuka AuthUnlockMode.master (Normal, Non-Decoy)', () async {
       final authNotifier = container.read(authProvider.notifier);
 
       final result = await authNotifier.validatePIN('111111');
@@ -109,7 +100,6 @@ void main() {
       final state = container.read(authProvider);
       expect(state.unlockMode, equals(AuthUnlockMode.master));
       expect(state.isDecoyActive, isFalse);
-      expect(state.lastUnlockWasDuress, isFalse);
       expect(fakeRepo.lastSavedUnlockMode, equals('master'));
     });
 
@@ -122,24 +112,10 @@ void main() {
       final state = container.read(authProvider);
       expect(state.unlockMode, equals(AuthUnlockMode.decoy));
       expect(state.isDecoyActive, isTrue);
-      expect(state.lastUnlockWasDuress, isFalse); // Jaminan: Tanpa SOS!
       expect(fakeRepo.lastSavedUnlockMode, equals('decoy'));
     });
 
-    test('3. Validasi Duress PIN membuka AuthUnlockMode.duress (Decoy Aktif + Memicu Silent SOS)', () async {
-      final authNotifier = container.read(authProvider.notifier);
-
-      final result = await authNotifier.validatePIN('999999');
-
-      expect(result, isTrue);
-      final state = container.read(authProvider);
-      expect(state.unlockMode, equals(AuthUnlockMode.duress));
-      expect(state.isDecoyActive, isTrue);
-      expect(state.lastUnlockWasDuress, isTrue); // Memicu Silent SOS
-      expect(fakeRepo.lastSavedUnlockMode, equals('duress'));
-    });
-
-    test('4. allowDecoy: false menolak Decoy PIN (mis. proteksi aksi sensitif di dalam sheet)', () async {
+    test('3. allowDecoy: false menolak Decoy PIN (mis. proteksi aksi sensitif di dalam sheet)', () async {
       final authNotifier = container.read(authProvider.notifier);
 
       final result = await authNotifier.validatePIN('222222', allowDecoy: false);
@@ -147,15 +123,7 @@ void main() {
       expect(result, isFalse);
     });
 
-    test('5. allowDuress: false menolak Duress PIN (mis. saat de-eskalasi SOS)', () async {
-      final authNotifier = container.read(authProvider.notifier);
-
-      final result = await authNotifier.validatePIN('999999', allowDuress: false);
-
-      expect(result, isFalse);
-    });
-
-    test('6. Pencegahan bentrok PIN (Collision Prevention antar-slot PIN)', () async {
+    test('4. Pencegahan bentrok PIN (Collision Prevention antar-slot PIN)', () async {
       final authNotifier = container.read(authProvider.notifier);
 
       // Decoy PIN tidak boleh sama dengan Master PIN
@@ -163,34 +131,6 @@ void main() {
         () => authNotifier.setupDecoyPIN('111111'),
         throwsA(isA<Exception>()),
       );
-
-      // Decoy PIN tidak boleh sama dengan Duress PIN
-      expect(
-        () => authNotifier.setupDecoyPIN('999999'),
-        throwsA(isA<Exception>()),
-      );
-
-      // Duress PIN tidak boleh sama dengan Master PIN
-      expect(
-        () => authNotifier.setupDuressPIN('111111'),
-        throwsA(isA<Exception>()),
-      );
-
-      // Duress PIN tidak boleh sama dengan Decoy PIN
-      expect(
-        () => authNotifier.setupDuressPIN('222222'),
-        throwsA(isA<Exception>()),
-      );
-    });
-
-    test('7. LocalMessageDatabase beralih mode decoy dan master dengan benar', () async {
-      final db = LocalMessageDatabase.instance;
-
-      await db.switchMode(isDecoy: true);
-      expect(db.isDecoy, isTrue);
-
-      await db.switchMode(isDecoy: false);
-      expect(db.isDecoy, isFalse);
     });
   });
 }

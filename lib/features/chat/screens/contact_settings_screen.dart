@@ -15,7 +15,6 @@ import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_detail_sticky_action_bar.dart';
 import '../../../core/widgets/mekaar_detail_pull_avatar_header.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/error_resolver.dart';
@@ -125,8 +124,7 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     PeerKeyEvaluation? keyTrustEvaluation;
     if (fingerprint.isNotEmpty &&
         ownerUserId.isNotEmpty &&
-        widget.otherUserId.isNotEmpty &&
-        !GuestSessionGuard.isRestrictedSession(ref)) {
+        widget.otherUserId.isNotEmpty) {
       keyTrustEvaluation = await E2eeKeyTrustService.instance
           .evaluatePeerFingerprint(
             ownerUserId: ownerUserId,
@@ -388,10 +386,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       ),
     );
     if (confirmed == true) {
-      if (GuestSessionGuard.isRestrictedSession(ref)) {
-        await GuestSessionGuard.triggerSafeSilentClose(ref);
-        return;
-      }
       if (_isBlocked) {
         await ref.read(blockProvider.notifier).unblockUser(widget.otherUserId);
       } else {
@@ -405,7 +399,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     BuildContext context,
     WidgetRef ref,
   ) {
-    final isDecoy = ref.watch(authProvider).isDecoyActive;
     final contacts = ref.watch(userContactsProvider).valueOrNull ?? const [];
     final isContact = contacts.any((c) => c.contactUserId == widget.otherUserId);
 
@@ -430,9 +423,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
         label: 'Video',
         onTap: () => _initiateCall('video'),
       ),
-      if (!isContact || !isDecoy)
-        if (isContact)
-          MekaarDetailActionItem(
+      if (isContact)
+        MekaarDetailActionItem(
             icon: isHidden ? SolarIconsOutline.eye : SolarIconsOutline.eyeClosed,
             label: isHidden ? 'Tampilkan' : 'Sembunyikan',
             isActive: isHidden,
@@ -1000,16 +992,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                 ),
                                 onPressed: () async {
                                   Navigator.pop(context);
-                                  if (ref.read(authProvider).isGuestActive) {
-                                    await VaultIsolationHelper.silentVaultTarget(
-                                      ref,
-                                      roomId: _effectiveRoomId,
-                                    );
-                                    if (context.mounted) {
-                                      Navigator.of(context).pop();
-                                    }
-                                    return;
-                                  }
                                   await ref
                                       .read(chatActionsProvider)
                                       .deleteChat(_effectiveRoomId);
@@ -1051,21 +1033,6 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                 ),
                                 onPressed: () async {
                                   Navigator.pop(context);
-                                  if (ref.read(authProvider).isGuestActive) {
-                                    await VaultIsolationHelper.silentVaultTarget(
-                                      ref,
-                                      roomId: _effectiveRoomId,
-                                      contactUserId: widget.otherUserId,
-                                    );
-                                    if (context.mounted) {
-                                      MekaarSnackbar.success(
-                                        context,
-                                        'Kontak dan obrolan berhasil dihapus.',
-                                      );
-                                      Navigator.of(context).pop();
-                                    }
-                                    return;
-                                  }
                                   await ref
                                       .read(userContactsProvider.notifier)
                                       .deleteContact(widget.otherUserId);

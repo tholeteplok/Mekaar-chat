@@ -155,21 +155,13 @@ AuthState _buildAuthState(String mode) {
         user: user,
         isPinSet: true,
         unlockMode: AuthUnlockMode.master,
-        lastUnlockWasDuress: false,
       );
     case 'tamu':
-      return AuthState(
-        user: user,
-        isPinSet: true,
-        unlockMode: AuthUnlockMode.decoy,
-        lastUnlockWasDuress: false,
-      );
     case 'duress':
       return AuthState(
         user: user,
         isPinSet: true,
-        unlockMode: AuthUnlockMode.duress,
-        lastUnlockWasDuress: true,
+        unlockMode: AuthUnlockMode.decoy,
       );
     default:
       throw ArgumentError('Unknown mode: $mode');

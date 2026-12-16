@@ -20,11 +20,11 @@ void main() {
   });
 
   group('AutoLockTimeout & Notifier Tests', () {
-    test('Default timeout adalah 30 detik (AutoLockTimeout.thirtySeconds)', () {
+    test('Default timeout adalah 1 menit (AutoLockTimeout.oneMinute)', () {
       final notifier = AutoLockTimeoutNotifier();
-      expect(notifier.state, AutoLockTimeout.thirtySeconds);
-      expect(notifier.state.label, '30 Detik');
-      expect(notifier.state.duration, const Duration(seconds: 30));
+      expect(notifier.state, AutoLockTimeout.oneMinute);
+      expect(notifier.state.label, '1 Menit');
+      expect(notifier.state.duration, const Duration(minutes: 1));
     });
 
     test('Mengubah timeout memperbarui state dan menyimpan ke SharedPreferences', () async {
@@ -38,21 +38,17 @@ void main() {
       await notifier.setTimeout(AutoLockTimeout.system);
       expect(notifier.state, AutoLockTimeout.system);
       expect(prefs.getString(AutoLockTimeoutNotifier.prefKey), 'system');
-
-      await notifier.setTimeout(AutoLockTimeout.off);
-      expect(notifier.state, AutoLockTimeout.off);
-      expect(prefs.getString(AutoLockTimeoutNotifier.prefKey), 'off');
     });
 
-    test('AutoLockTimeout.fromKey mengurai key string dengan tepat dan fallback ke 30s', () {
+    test('AutoLockTimeout.fromKey mengurai key string dengan tepat dan fallback ke 1m', () {
       expect(AutoLockTimeout.fromKey('system'), AutoLockTimeout.system);
       expect(AutoLockTimeout.fromKey('30s'), AutoLockTimeout.thirtySeconds);
       expect(AutoLockTimeout.fromKey('1m'), AutoLockTimeout.oneMinute);
       expect(AutoLockTimeout.fromKey('5m'), AutoLockTimeout.custom);
       expect(AutoLockTimeout.fromKey('custom'), AutoLockTimeout.custom);
-      expect(AutoLockTimeout.fromKey('off'), AutoLockTimeout.off);
-      expect(AutoLockTimeout.fromKey('unknown_key'), AutoLockTimeout.thirtySeconds);
-      expect(AutoLockTimeout.fromKey(null), AutoLockTimeout.thirtySeconds);
+      expect(AutoLockTimeout.fromKey('off'), AutoLockTimeout.custom);
+      expect(AutoLockTimeout.fromKey('unknown_key'), AutoLockTimeout.oneMinute);
+      expect(AutoLockTimeout.fromKey(null), AutoLockTimeout.oneMinute);
     });
 
     test('setCustomDuration menyimpan durasi kustom dan memuat ulang via initialized', () async {
@@ -176,7 +172,7 @@ void main() {
       expect(find.text('30 Detik'), findsOneWidget);
       expect(find.text('1 Menit'), findsOneWidget);
       expect(find.text('Kustom'), findsOneWidget);
-      expect(find.text('Nonaktif (Tanpa Kunci)'), findsOneWidget);
+      expect(find.text('Nonaktif (Tanpa Kunci)'), findsNothing);
 
       // Pilih '1 Menit'
       await tester.tap(find.text('1 Menit'));

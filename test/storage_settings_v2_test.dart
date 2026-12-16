@@ -166,16 +166,6 @@ void main() {
       expect(guestSnap.chatDatabaseBytes, 1024);
       expect(guestSnap.showVaultRow, isTrue);
       expect(guestSnap.vaultBytes, 2048);
-
-      // Duress tidak memuat maupun menampilkan baris Brankas sama sekali
-      final duressSnap = await service.measureStorageOverview(
-        isDecoyDatabase: true,
-        vaultSpace: VaultSpace.duress,
-        isDuressSession: true,
-      );
-      expect(duressSnap.showVaultRow, isFalse);
-      expect(duressSnap.vaultBytes, isNull);
-      expect(duressSnap.totalStorageBytes, 1750 + 1024);
     });
 
     test('Item 3 & 4: auto-clean removes expired decrypted_* files via shredder and falls back safely', () async {
@@ -389,17 +379,6 @@ void main() {
       expect(find.text('2.0 KB'), findsOneWidget);
       expect(find.textContaining('Decoy'), findsNothing);
       expect(find.textContaining('Tamu'), findsNothing);
-
-      // Sesi Duress -> baris Brankas TIDAK tampil sama sekali, DB null tampil "—"
-      await tester.pumpWidget(
-        buildScreen(unlockMode: AuthUnlockMode.duress, service: service),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-
-      expect(service.lastIsDuress, isTrue);
-      expect(find.byKey(const ValueKey('storage_vault_row')), findsNothing);
-      expect(find.text('—'), findsOneWidget);
     });
 
     testWidgets('Item 5: settings storage subtitle renders without truncation at 360px width', (

@@ -496,7 +496,7 @@ class WelcomeAnimationViewState extends ConsumerState<WelcomeAnimationView>
                     child: Opacity(
                       opacity: (taglineCurve * exitOpacity).clamp(0.0, 1.0),
                       child: Text(
-                        'Bicara bebas. Tetap aman.',
+                        'Privasimu, pilihanmu',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 15,

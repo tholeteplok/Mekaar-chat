@@ -507,6 +507,18 @@ class MediaAlbumBubble extends ConsumerWidget {
                 ),
               ),
             ),
+            if (msg.isSending)
+              const Positioned(
+                left: 0,
+                right: 0,
+                bottom: 6,
+                child: Center(
+                  child: MediaSendingOverlay(
+                    statusText: 'Mengirim foto...',
+                    compact: true,
+                  ),
+                ),
+              ),
           ],
         );
       }

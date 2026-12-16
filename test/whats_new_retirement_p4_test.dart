@@ -48,13 +48,6 @@ void main() {
           ),
           isFalse,
         );
-        expect(
-          await service.consumeAutoShowIfEligible(
-            releaseVersion: '2.9.0',
-            space: VaultSpace.duress,
-          ),
-          isFalse,
-        );
 
         // 2. Master tetap mendapat 1x auto-show untuk v2.9.0
         expect(

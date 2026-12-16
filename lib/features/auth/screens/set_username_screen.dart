@@ -9,7 +9,10 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mika_illustration.dart';
+import '../../../data/services/deep_link_service.dart';
+import '../../../main.dart';
 import '../providers/auth_provider.dart';
+import '../providers/auto_lock_provider.dart';
 
 class SetUsernameScreen extends ConsumerStatefulWidget {
   const SetUsernameScreen({super.key});
@@ -98,7 +101,20 @@ class _SetUsernameScreenState extends ConsumerState<SetUsernameScreen> {
     final success = await ref.read(authProvider.notifier).setUsername(username);
     if (success && mounted) {
       MekaarSnackbar.success(context, 'Username @$username berhasil didaftarkan!');
-      Navigator.pushReplacementNamed(context, AppRoutes.home);
+      if (DeepLinkService.consumePendingPasswordRecovery()) {
+        Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+      } else {
+        final pendingRoutes =
+            ref.read(autoLockControllerProvider).consumePendingRoutes();
+        Navigator.pushReplacementNamed(context, AppRoutes.home);
+        if (pendingRoutes.isNotEmpty) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            for (final route in pendingRoutes) {
+              handleNotificationRoute(route, bypassLockCheck: true);
+            }
+          });
+        }
+      }
     }
   }
 

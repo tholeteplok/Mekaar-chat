@@ -4,7 +4,6 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_tab_header.dart';
@@ -16,7 +15,6 @@ import '../../../core/widgets/mekaar_sliding_segment_bar.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/sos_button.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../../sos/utils/sos_quick_trigger.dart';
 import '../providers/guardian_provider.dart';
@@ -64,8 +62,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
   @override
   Widget build(BuildContext context) {
     super.build(context);
-    final authState = ref.watch(authProvider);
-    final isDuress = authState.isDuressActive;
     final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
     final isSosActive = ref.watch(
       sosProvider.select((s) => s.status == SOSStatus.active),
@@ -78,8 +74,8 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
     final showSosFab = shouldShowSosFab(
       isSosEnabled: isSosEnabled,
       guardians: myGuardians,
-      isDecoy: authState.isGuestActive,
-      isDuress: isDuress,
+      isDecoy: false,
+      isDuress: false,
     );
 
     return Scaffold(
@@ -90,9 +86,7 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
             MekaarTabHeader(
               key: const ValueKey('guardian_list_tab_header'),
               title: 'Guardian',
-              action: isDuress
-                  ? null
-                  : Row(
+              action: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (isSosEnabled && myGuardians.isNotEmpty)
@@ -228,10 +222,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
                   const SizedBox(height: 24),
                   ElevatedButton.icon(
                     onPressed: () async {
-                      if (GuestSessionGuard.isRestrictedSession(ref)) {
-                        await GuestSessionGuard.triggerSafeSilentClose(ref);
-                        return;
-                      }
                       await ref
                           .read(sosFeatureEnabledProvider.notifier)
                           .setEnabled(true);
@@ -625,10 +615,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
                       ),
                       tooltip: 'Terima undangan Guardian',
                       onPressed: () async {
-                        if (GuestSessionGuard.isRestrictedSession(ref)) {
-                          await GuestSessionGuard.triggerSafeSilentClose(ref);
-                          return;
-                        }
                         try {
                           await ref
                               .read(whoAddedMeProvider.notifier)
@@ -679,11 +665,6 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
         TextButton(
           onPressed: () async {
             final navigator = Navigator.of(context);
-            if (GuestSessionGuard.isRestrictedSession(ref)) {
-              navigator.pop();
-              await GuestSessionGuard.triggerSafeSilentClose(ref);
-              return;
-            }
             try {
               await ref.read(whoAddedMeProvider.notifier).reject(guardian.id);
             } catch (e) {

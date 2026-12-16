@@ -89,6 +89,27 @@ class ChatDraftsNotifier extends StateNotifier<Map<String, ChatDraft>> {
     unawaited(_db.deleteDraft(roomId));
   }
 
+  /// Menghapus draf hanya bila draf RAM tidak ada atau `updatedAt <= cutoffUtc`.
+  /// Draf yang dibuat/diubah sesudah [cutoffUtc] dipertahankan penuh (RAM, timer, & disk).
+  Future<void> deleteDraftUpTo(String roomId, DateTime cutoffUtc) async {
+    if (roomId.trim().isEmpty) return;
+    final cutoff = cutoffUtc.toUtc();
+    final existing = state[roomId];
+    if (existing != null && existing.updatedAt.toUtc().isAfter(cutoff)) {
+      return;
+    }
+
+    _debounceTimers[roomId]?.cancel();
+    _debounceTimers.remove(roomId);
+
+    if (state.containsKey(roomId)) {
+      final updated = Map<String, ChatDraft>.from(state)..remove(roomId);
+      state = updated;
+    }
+
+    await _db.deleteDraftUpTo(roomId, cutoff);
+  }
+
   /// Mengosongkan seluruh draf dari memori RAM seketika dan membatalkan
   /// seluruh timer debounce yang tertunda (pemberhentian residu memori).
   void clearMemoryDrafts() {

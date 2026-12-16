@@ -26,7 +26,6 @@ class LocalMessageDatabase {
   static const String _callsTableName = 'local_calls';
   static const String _draftsTableName = 'chat_drafts';
   static const String _masterDbFileName = 'mekaar_local_messages.db';
-  static const String _decoyDbFileName = 'mekaar_decoy.db';
   static const String _ftsTableName = 'local_messages_fts';
   static const String _ftsMapTableName = 'local_messages_fts_map';
   static const String _searchMetaTableName = 'search_index_meta';
@@ -42,23 +41,27 @@ class LocalMessageDatabase {
 
   Database? _db;
   Completer<Database>? _dbInitCompleter;
-  bool _isDecoy = false;
   final Map<String, DateTime> _localLastReadMemory = <String, DateTime>{};
 
-  /// Status apakah database yang aktif saat ini adalah mode Decoy
-  bool get isDecoy => _isDecoy;
+  /// Status mode decoy selalu false (slot duress/decoy DB telah dihapus pada Fase 3).
+  bool get isDecoy => false;
 
-  /// Beralih mode antara database master dan decoy.
-  /// Menutup database yang sedang terbuka bila mode berubah.
-  Future<void> switchMode({required bool isDecoy}) async {
-    if (_isDecoy == isDecoy && _db != null && _db!.isOpen) return;
+  /// No-op untuk kompatibilitas pemanggil lama; selalu menggunakan database pesan utama.
+  Future<void> switchMode({required bool isDecoy}) async {}
 
-    if (_db != null && _db!.isOpen) {
-      await _db!.close();
-      _db = null;
-      _dbInitCompleter = null;
+  /// Memusnahkan file database pesan decoy lama (`mekaar_decoy.db` + WAL/SHM) dari disk.
+  Future<void> destroyLegacyDecoyMessageDb() async {
+    try {
+      final dbPath = await getDatabasesPath();
+      for (final suffix in const ['', '-wal', '-shm']) {
+        final file = File('$dbPath/mekaar_decoy.db$suffix');
+        if (await file.exists()) {
+          await file.delete();
+        }
+      }
+    } catch (e) {
+      _logger.w('Gagal memusnahkan DB pesan decoy legacy: $e');
     }
-    _isDecoy = isDecoy;
   }
 
   Future<Database> get database async {
@@ -72,16 +75,11 @@ class LocalMessageDatabase {
     _dbInitCompleter = completer;
     try {
       final dbPath = await getDatabasesPath();
-      final fileName = _isDecoy ? _decoyDbFileName : _masterDbFileName;
-      final path = '$dbPath/$fileName';
-      final key = _isDecoy
-          ? await DatabaseKeyService.instance.getDecoyMessageDatabaseKey()
-          : await DatabaseKeyService.instance.getMessageDatabaseKey();
+      final path = '$dbPath/$_masterDbFileName';
+      final key = await DatabaseKeyService.instance.getMessageDatabaseKey();
 
-      if (!_isDecoy) {
-        // Cek dan migrasikan jika file lokal masih berupa database SQLite plaintext legacy
-        await _checkAndMigrateLegacyPlaintextDb(path, key);
-      }
+      // Cek dan migrasikan jika file lokal masih berupa database SQLite plaintext legacy
+      await _checkAndMigrateLegacyPlaintextDb(path, key);
 
       _db = await openDatabase(
         path,
@@ -103,9 +101,6 @@ class LocalMessageDatabase {
           await _createFtsMapTable(db);
           await _createCallsTable(db);
           await _createGroupSenderKeyTables(db);
-          if (_isDecoy) {
-            await _seedDecoyWelcomeMessage(db);
-          }
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
@@ -186,50 +181,6 @@ class LocalMessageDatabase {
       rethrow;
     } finally {
       _dbInitCompleter = null;
-    }
-  }
-
-  Future<void> _seedDecoyWelcomeMessage(Database db) async {
-    final now = DateTime.now().toIso8601String();
-    await db.insert(_tableName, {
-      'id': 'msg_welcome_decoy',
-      'room_id': 'room_welcome_mekaar',
-      'sender_id': 'mekaar_official',
-      'content':
-          'Selamat datang di Mekaar Chat! Pesan dan privasi Anda terlindungi dengan enkripsi end-to-end terstandar. Mulai percakapan aman Anda sekarang.',
-      'media_url': null,
-      'msg_type': 'text',
-      'is_view_once': 0,
-      'is_opened': 1,
-      'opened_at': now,
-      'reply_to_id': null,
-      'is_deleted': 0,
-      'is_silent_deleted': 0,
-      'auto_delete_at': null,
-      'edited_at': null,
-      'reactions': '{}',
-      'created_at': now,
-      'updated_at': now,
-      'is_encrypted': 0,
-    });
-    if (_ftsAvailable) {
-      try {
-        final ftsRowId = await db.insert(_ftsTableName, {
-          'body':
-              'Selamat datang di Mekaar Chat! Pesan dan privasi Anda terlindungi dengan enkripsi end-to-end terstandar. Mulai percakapan aman Anda sekarang.',
-          'msg_id': 'msg_welcome_decoy',
-          'room_id': 'room_welcome_mekaar',
-        });
-        await db.insert(
-          _ftsMapTableName,
-          {
-            'msg_id': 'msg_welcome_decoy',
-            'room_id': 'room_welcome_mekaar',
-            'fts_rowid': ftsRowId,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      } catch (_) {}
     }
   }
 
@@ -778,11 +729,6 @@ class LocalMessageDatabase {
 
   /// Mengambil snapshot daftar chat rooms dari SQLite lokal secara instan (0-5 ms, zero network)
   Future<List<Map<String, dynamic>>> getCachedRooms() async {
-    // Mode Decoy: kembalikan decoy rooms terisolasi
-    if (_isDecoy) {
-      return getDecoyRooms();
-    }
-
     try {
       final db = await database;
       final rows = await db.query(
@@ -869,6 +815,113 @@ class LocalMessageDatabase {
         _logger.w('Gagal memperbarui room cache last message: $e');
       }
     }
+  }
+
+  /// Mengambil semua ID pesan lokal beserta `created_at` (UTC) untuk suatu [roomId]
+  /// secara ketat sebelum penanda reset server/pengosongan lokal berjalan.
+  Future<List<({String id, DateTime createdAt})>> getMessageRefsForRoom(
+    String roomId,
+  ) async {
+    final db = await database;
+    final rows = await db.query(
+      _tableName,
+      columns: ['id', 'created_at'],
+      where: 'room_id = ?',
+      whereArgs: [roomId],
+    );
+    final refs = <({String id, DateTime createdAt})>[];
+    for (final r in rows) {
+      final id = (r['id'] ?? '').toString();
+      if (id.isEmpty) {
+        throw StateError('Baris pesan lokal pada $roomId tidak memiliki id.');
+      }
+      final rawTs = (r['created_at'] ?? '').toString();
+      final parsed = DateTime.tryParse(rawTs)?.toUtc();
+      if (parsed == null) {
+        throw StateError(
+          'Timestamp pesan lokal $id pada $roomId tidak valid: $rawTs',
+        );
+      }
+      refs.add((id: id, createdAt: parsed));
+    }
+    return refs;
+  }
+
+  /// Mengambil semua ID pesan lokal untuk suatu [roomId] (mis. pembersihan penanda view-once).
+  Future<List<String>> getMessageIdsForRoom(String roomId) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        _tableName,
+        columns: ['id'],
+        where: 'room_id = ?',
+        whereArgs: [roomId],
+      );
+      return rows
+          .map((r) => (r['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false);
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+
+  /// Membersihkan ringkasan cache room secara ketat bila tidak ada pesan lokal
+  /// lebih baru daripada [cutoffUtc] (melindungi pesan baru yang tiba sesudah penanda).
+  Future<void> clearRoomCacheSummaryUpTo(
+    String roomId,
+    DateTime cutoffUtc,
+  ) async {
+    final db = await database;
+    final newer = await db.query(
+      _tableName,
+      columns: ['id'],
+      where: 'room_id = ? AND created_at > ?',
+      whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
+      limit: 1,
+    );
+    if (newer.isNotEmpty) return;
+    await clearRoomCacheSummary(roomId);
+  }
+
+  /// Membersihkan cuplikan pesan, unread count, dan metadata panggilan di `local_rooms_cache`
+  /// untuk [roomId] tanpa menghapus relasi room/grup.
+  Future<void> clearRoomCacheSummary(String roomId) async {
+    final db = await database;
+    final existing = await db.query(
+      _roomsCacheTableName,
+      where: 'room_id = ?',
+      whereArgs: [roomId],
+      limit: 1,
+    );
+    if (existing.isEmpty) return;
+
+    final row = existing.first;
+    final rawJsonStr = row['raw_json'] as String?;
+    Map<String, dynamic> decoded = {};
+    if (rawJsonStr != null && rawJsonStr.isNotEmpty) {
+      try {
+        decoded = jsonDecode(rawJsonStr) as Map<String, dynamic>;
+      } catch (_) {}
+    }
+
+    decoded['lastMessage'] = '';
+    decoded['unreadCount'] = 0;
+    decoded['lastMessageIsCall'] = false;
+    decoded.remove('lastMessageSenderId');
+    decoded.remove('lastMessageIsSending');
+    decoded.remove('lastMessageCallDirection');
+    decoded.remove('lastMessageCallIsVideo');
+
+    await db.update(
+      _roomsCacheTableName,
+      {
+        'raw_json': jsonEncode(decoded),
+        'unread_count': 0,
+      },
+      where: 'room_id = ?',
+      whereArgs: [roomId],
+    );
   }
 
   /// Update timestamp otherLastReadAt pada local rooms cache secara monotonik
@@ -1001,6 +1054,19 @@ class LocalMessageDatabase {
       _logger.w('Gagal membaca draf pesan lokal: $e');
       return null;
     }
+  }
+
+  /// Menghapus draf pesan lokal room yang `updated_at <= cutoffUtc` (milidetik epoch)
+  /// secara ketat. Draf yang lebih baru dari [cutoffUtc] dipertahankan.
+  Future<void> deleteDraftUpTo(String roomId, DateTime cutoffUtc) async {
+    if (roomId.trim().isEmpty) return;
+    final db = await database;
+    final cutoffMs = cutoffUtc.toUtc().millisecondsSinceEpoch;
+    await db.delete(
+      _draftsTableName,
+      where: 'room_id = ? AND updated_at <= ?',
+      whereArgs: [roomId, cutoffMs],
+    );
   }
 
   /// Menghapus draf pesan untuk room tertentu dari database SQLCipher lokal
@@ -1440,6 +1506,38 @@ class LocalMessageDatabase {
     }
   }
 
+  /// Menghapus pesan di suatu room yang `created_at <= cutoffUtc` (inklusif)
+  /// secara ketat, mempertahankan pesan baru yang datang sesudah stempel penanda server.
+  Future<void> deleteRoomMessagesUpTo(
+    String roomId,
+    DateTime cutoffUtc,
+  ) async {
+    final db = await database;
+    final cutoffIso = cutoffUtc.toUtc().toIso8601String();
+    await db.transaction((txn) async {
+      if (_ftsAvailable) {
+        final rows = await txn.query(
+          _tableName,
+          columns: ['id'],
+          where: 'room_id = ? AND created_at <= ?',
+          whereArgs: [roomId, cutoffIso],
+        );
+        final ids = rows
+            .map((r) => r['id'] as String?)
+            .whereType<String>()
+            .toList();
+        if (ids.isNotEmpty) {
+          await _deleteFtsByMessageIds(txn, ids);
+        }
+      }
+      await txn.delete(
+        _tableName,
+        where: 'room_id = ? AND created_at <= ?',
+        whereArgs: [roomId, cutoffIso],
+      );
+    });
+  }
+
   /// Menghapus semua pesan di room lokal yang created_at <= targetTime
   /// (paritas penuh dengan execute_room_scheduled_wipe di Postgres).
   Future<int> executeRoomScheduledWipeLocal(
@@ -1863,6 +1961,17 @@ class LocalMessageDatabase {
     } catch (e) {
       _logger.w('Gagal menghapus room calls lokal ($roomId): $e');
     }
+  }
+
+  /// Menghapus panggilan di room tertentu yang terjadi sebelum/sama dengan [cutoffUtc]
+  /// secara ketat (tanpa menelan error).
+  Future<void> deleteRoomCallsUpTo(String roomId, DateTime cutoffUtc) async {
+    final db = await database;
+    await db.delete(
+      _callsTableName,
+      where: 'room_id = ? AND created_at <= ?',
+      whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
+    );
   }
 
   /// Menghapus panggilan di room tertentu yang terjadi sebelum stempel waktu tertentu (history_cleared_at)

@@ -3,10 +3,13 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../core/utils/app_version_utils.dart';
+import '../../core/utils/whats_new_card_filter.dart';
 import '../models/whats_new_feed_model.dart';
 import 'database_key_service.dart';
 import 'supabase_service.dart';
@@ -38,16 +41,45 @@ class WhatsNewFeedService {
   final Future<Directory> Function()? _cacheDirProvider;
   final Future<SharedPreferences> Function()? _prefsProvider;
   final WhatsNewCatalogFetcher? _catalogFetcher;
+  final Future<String?> Function()? _appVersionProvider;
 
   WhatsNewFeedService({
     http.Client? httpClient,
     Future<Directory> Function()? cacheDirProvider,
     Future<SharedPreferences> Function()? prefsProvider,
     WhatsNewCatalogFetcher? catalogFetcher,
+    Future<String?> Function()? appVersionProvider,
   }) : _httpClient = httpClient ?? http.Client(),
        _cacheDirProvider = cacheDirProvider,
        _prefsProvider = prefsProvider,
-       _catalogFetcher = catalogFetcher;
+       _catalogFetcher = catalogFetcher,
+       _appVersionProvider = appVersionProvider;
+
+  /// Membaca versi aplikasi terpasang saat ini (fail-closed: mengembalikan null jika gagal).
+  Future<String?> getInstalledAppVersion() async {
+    try {
+      final provider = _appVersionProvider;
+      if (provider != null) {
+        return await provider();
+      }
+      final info = await PackageInfo.fromPlatform();
+      return info.version;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Menentukan apakah rilis [release] boleh tampil untuk aplikasi versi [installedVersion].
+  bool isReleaseEligibleForVersion(
+    WhatsNewRelease release,
+    String? installedVersion,
+  ) {
+    if (installedVersion == null) return false;
+    return AppVersionUtils.isReleaseEligibleForInstalledVersion(
+      releaseVersion: release.version,
+      installedVersion: installedVersion,
+    );
+  }
 
   Future<SharedPreferences> _getPrefs() {
     final provider = _prefsProvider;
@@ -80,10 +112,6 @@ class WhatsNewFeedService {
   Future<({WhatsNewRelease? release, bool isOfflineFallback})> fetchCatalog({
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress) {
-      return (release: null, isOfflineFallback: false);
-    }
-
     try {
       final fetcher = _catalogFetcher;
       final raw = fetcher != null
@@ -124,7 +152,6 @@ class WhatsNewFeedService {
     Map<String, dynamic> payload, {
     required VaultSpace space,
   }) {
-    if (space == VaultSpace.duress) return null;
     final rawRelease = payload['release'];
     if (rawRelease is! Map) return null;
     final releaseMap = Map<String, dynamic>.from(rawRelease);
@@ -148,7 +175,6 @@ class WhatsNewFeedService {
   Future<WhatsNewRelease?> _readCachedRelease({
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress) return null;
     try {
       final prefs = await _getPrefs();
       final rawStr = prefs.getString(prefCachedCatalogKey);
@@ -284,13 +310,23 @@ class WhatsNewFeedService {
   Future<List<WhatsNewCard>> resolveVerifiedCards(
     WhatsNewRelease release, {
     required VaultSpace space,
+    String? installedVersion,
     bool Function()? isCancelled,
   }) async {
-    if (space == VaultSpace.duress) return const [];
+    if (installedVersion != null &&
+        !isReleaseEligibleForVersion(release, installedVersion)) {
+      return const [];
+    }
     final verified = <WhatsNewCard>[];
     for (final card in release.cards) {
       if (verified.length >= maxCardsPerRelease) break;
       if (isCancelled?.call() == true) break;
+      if (isWhatsNewGithubNotesCard(
+        captionId: card.captionId,
+        captionEn: card.captionEn,
+      )) {
+        continue;
+      }
       if (space == VaultSpace.guest &&
           card.audience != WhatsNewAudience.all) {
         continue;
@@ -350,9 +386,16 @@ class WhatsNewFeedService {
     required WhatsNewRelease? latestRelease,
     required List<WhatsNewCard> latestVerifiedCards,
     required VaultSpace space,
+    String? installedVersion,
     bool Function()? isCancelled,
   }) async {
-    if (space == VaultSpace.duress || isCancelled?.call() == true) {
+    if (isCancelled?.call() == true) {
+      return const [];
+    }
+
+    final effectiveInstalledVersion =
+        installedVersion ?? await getInstalledAppVersion();
+    if (isCancelled?.call() == true || effectiveInstalledVersion == null) {
       return const [];
     }
 
@@ -360,18 +403,29 @@ class WhatsNewFeedService {
     final cachedList = _decodeHistoryList(prefs.getString(prefCachedHistoryKey));
     final byVersion = <String, WhatsNewRelease>{
       for (final item in cachedList)
-        if (item.version.isNotEmpty) item.version: item,
+        if (item.version.isNotEmpty &&
+            isReleaseEligibleForVersion(item, effectiveInstalledVersion))
+          item.version: item,
     };
 
     final verifiedByVersion = <String, WhatsNewRelease>{};
-    if (latestRelease != null && latestRelease.version.isNotEmpty) {
+    if (latestRelease != null &&
+        latestRelease.version.isNotEmpty &&
+        isReleaseEligibleForVersion(latestRelease, effectiveInstalledVersion)) {
       byVersion[latestRelease.version] = latestRelease;
       if (latestVerifiedCards.isNotEmpty) {
-        final filteredLatest = space == VaultSpace.guest
-            ? latestVerifiedCards
-                  .where((c) => c.audience == WhatsNewAudience.all)
-                  .toList()
-            : latestVerifiedCards;
+        final filteredLatest = latestVerifiedCards.where((c) {
+          if (isWhatsNewGithubNotesCard(
+            captionId: c.captionId,
+            captionEn: c.captionEn,
+          )) {
+            return false;
+          }
+          if (space == VaultSpace.guest && c.audience != WhatsNewAudience.all) {
+            return false;
+          }
+          return true;
+        }).toList();
         if (filteredLatest.isNotEmpty) {
           verifiedByVersion[latestRelease.version] = latestRelease.copyWith(
             cards: filteredLatest,
@@ -394,6 +448,7 @@ class WhatsNewFeedService {
       final cards = await resolveVerifiedCards(
         rel,
         space: space,
+        installedVersion: effectiveInstalledVersion,
         isCancelled: isCancelled,
       );
       if (isCancelled?.call() == true) break;
@@ -409,19 +464,19 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space == VaultSpace.duress || releaseVersion.isEmpty) return false;
+    if (releaseVersion.isEmpty) return false;
     final prefs = await _getPrefs();
     final opened = prefs.getString(prefLastOpenedVersionKey);
     return opened != releaseVersion;
   }
 
-  /// Mencatat bahwa pengguna sudah membuka feed [version].
-  /// Penanda **tidak** terkonsumsi oleh mode `Guest` atau `Duress`.
+  /// Mencatat bahwa pengguna sudah membuka feed [version] (berbagi state akun
+  /// di mode `Master` dan `Guest`).
   Future<void> markReleaseOpened({
     required String version,
     required VaultSpace space,
   }) async {
-    if (space != VaultSpace.master || version.isEmpty) return;
+    if (version.isEmpty) return;
     final prefs = await _getPrefs();
     await prefs.setString(prefLastOpenedVersionKey, version);
   }
@@ -432,7 +487,7 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space != VaultSpace.master || releaseVersion.isEmpty) return false;
+    if (releaseVersion.isEmpty) return false;
     final prefs = await _getPrefs();
     return prefs.getString(prefAutoShownVersionKey) != releaseVersion;
   }
@@ -442,7 +497,7 @@ class WhatsNewFeedService {
     required String releaseVersion,
     required VaultSpace space,
   }) async {
-    if (space != VaultSpace.master || releaseVersion.isEmpty) return;
+    if (releaseVersion.isEmpty) return;
     final prefs = await _getPrefs();
     await prefs.setString(prefAutoShownVersionKey, releaseVersion);
   }
@@ -464,7 +519,7 @@ class WhatsNewFeedService {
   }
 
   /// Menentukan apakah feed harus auto-tampil sekali sesudah pembaruan terpasang.
-  /// Hanya berlaku dan dikonsumsi di mode `Master` (tidak pernah di `Guest`/`Duress`).
+  /// Berlaku untuk akun di mode `Master` dan `Guest` (tidak di `Duress`).
   Future<bool> consumeAutoShowIfEligible({
     required String releaseVersion,
     required VaultSpace space,

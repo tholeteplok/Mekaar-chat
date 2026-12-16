@@ -1,10 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
-import '../../../core/services/guest_session_guard.dart';
-import '../../../core/services/haptic_service.dart';
 import '../../../data/models/notification_preferences.dart';
 import '../../../data/repositories/notification_preferences_repository.dart';
-import '../../auth/providers/auth_provider.dart';
 
 final notificationPreferencesRepositoryProvider =
     Provider<NotificationPreferencesRepository>((ref) {
@@ -12,8 +9,7 @@ final notificationPreferencesRepositoryProvider =
     });
 
 class NotificationPreferencesNotifier
-    extends StateNotifier<AsyncValue<NotificationPreferences>>
-    with EphemeralSettingGuard {
+    extends StateNotifier<AsyncValue<NotificationPreferences>> {
   final NotificationPreferencesRepository _repository;
 
   NotificationPreferencesNotifier(this._repository)
@@ -30,10 +26,6 @@ class NotificationPreferencesNotifier
 
   Future<void> save(NotificationPreferences value) async {
     state = AsyncValue.data(value);
-    if (isEphemeralSession) {
-      HapticService.updateEnabled(value.hapticsEnabled);
-      return;
-    }
     await _repository.save(value);
   }
 
@@ -70,6 +62,10 @@ class NotificationPreferencesNotifier
 
   Future<void> toggleHaptics(bool enabled) =>
       update((current) => current.copyWith(hapticsEnabled: enabled));
+
+  Future<void> toggleLockedNotifications(bool enabled) => update(
+        (current) => current.copyWith(lockedNotificationsEnabled: enabled),
+      );
 }
 
 final notificationPreferencesProvider =
@@ -80,6 +76,5 @@ final notificationPreferencesProvider =
       final repository = ref.watch(
         notificationPreferencesRepositoryProvider,
       );
-      return NotificationPreferencesNotifier(repository)
-        ..attachEphemeralGuard(() => ref.read(authProvider).isDecoyActive);
+      return NotificationPreferencesNotifier(repository);
     });

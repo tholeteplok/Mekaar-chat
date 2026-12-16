@@ -11,7 +11,6 @@ import '../../../core/constants/icons.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
-import '../../../core/services/guest_session_guard.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/utils/permissions.dart';
@@ -36,11 +35,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../providers/chat_provider.dart';
 import '../providers/pinned_rooms_provider.dart';
 import '../providers/private_vault_provider.dart';
-import '../providers/vault_provider.dart';
 import '../providers/whats_new_feed_provider.dart';
 import '../utils/chat_list_whats_new_ordering.dart';
 import '../../../data/services/database_key_service.dart';
-import '../../../data/services/local_vault_database.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
 import '../../../data/models/contact_model.dart';
 import '../../../data/repositories/contact_repository.dart';
@@ -551,25 +548,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           onPressed: () async {
             Navigator.pop(context);
             final count = selectedRooms.length;
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              for (final room in selectedRooms) {
-                final rId = _roomIdOf(room);
-                final isGroup = _isGroupRoom(room);
-                final otherUserId =
-                    (room['otherUserId'] ?? room['other_user_id']) as String?;
-                await VaultIsolationHelper.silentVaultTarget(
-                  ref,
-                  roomId: rId,
-                  contactUserId: isGroup ? null : otherUserId,
-                );
-              }
-              if (!mounted) return;
-              _exitSelectionMode();
-              MekaarSnackbar.success(context, '$count obrolan dihapus.');
-              return;
-            }
-
             final actions = ref.read(chatActionsProvider);
             SharedPreferences? prefs;
             try {
@@ -621,10 +599,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           ),
           onPressed: () async {
             Navigator.pop(context);
-            if (GuestSessionGuard.isRestrictedSession(ref)) {
-              await GuestSessionGuard.triggerSafeSilentClose(ref);
-              return;
-            }
             try {
               await ref.read(chatRepositoryProvider).leaveGroup(roomId);
               ref.invalidate(chatRoomsProvider);
@@ -951,23 +925,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
           onPressed: () async {
             Navigator.pop(context);
             final roomId = _roomIdOf(room);
-            final isGroup = _isGroupRoom(room);
-            final otherUserId =
-                (room['otherUserId'] ?? room['other_user_id']) as String?;
-
-            final isGuest = ref.read(authProvider).isGuestActive;
-            if (isGuest) {
-              // Silent Vaulting di mode tamu: sembunyikan obrolan ke vault master tanpa menghapus data asli
-              await VaultIsolationHelper.silentVaultTarget(
-                ref,
-                roomId: roomId,
-                contactUserId: isGroup ? null : otherUserId,
-              );
-              if (mounted) {
-                MekaarSnackbar.success(context, 'Obrolan berhasil dihapus.');
-              }
-              return;
-            }
 
             unawaited(ref.read(pinnedRoomsProvider.notifier).unpin(roomId));
             await ref.read(chatActionsProvider).deleteChat(roomId);
@@ -991,8 +948,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   Widget build(BuildContext context) {
     super.build(context);
     final chatRoomsState = ref.watch(chatRoomsProvider);
-    final authState = ref.watch(authProvider);
-    final wasDuress = authState.lastUnlockWasDuress;
 
     final archivedUnreadCount = chatRoomsState.maybeWhen(
       data: (rooms) {
@@ -1166,9 +1121,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                         _searchController.clear();
                       });
                     },
-                    action: (wasDuress || authState.isDuressActive)
-                        ? null
-                        : Row(
+                    action: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               MekaarHeaderSearchButton(
@@ -1211,37 +1164,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                                   HapticService.trigger(
                                     MekaarHapticIntent.selection,
                                   );
-                                  final authState = ref.read(authProvider);
-                                  final isVaultPinEnabled =
-                                      ref.read(vaultPinLockEnabledProvider);
-                                  final canBypassPin = !isVaultPinEnabled &&
-                                      authState.vaultSpace ==
-                                          VaultSpace.master &&
-                                      !authState.isDecoyActive &&
-                                      !authState.isDuressActive;
-
-                                  if (canBypassPin) {
-                                    final unlockedKey = await DatabaseKeyService
-                                        .instance
-                                        .unlockMasterVaultFromKeystore();
-                                    if (unlockedKey != null) {
-                                      try {
-                                        await LocalVaultDatabase.instance
-                                            .openVault(
-                                          key: unlockedKey,
-                                          space: VaultSpace.master,
-                                        );
-                                        if (context.mounted) {
-                                          Navigator.pushNamed(
-                                            context,
-                                            AppRoutes.vault,
-                                          );
-                                        }
-                                        return;
-                                      } catch (_) {}
-                                    }
-                                  }
-
                                   if (!context.mounted) return;
                                   final verified =
                                       await MekaarPinVerificationSheet.verify(
@@ -1588,7 +1510,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   }
 
   Widget _buildChatList(List<Map<String, dynamic>> filtered) {
-    final authState = ref.watch(authProvider);
     final feedState = ref.watch(whatsNewFeedProvider);
     final pinnedRoomIds = ref.watch(pinnedRoomsProvider);
     final hiddenRoomIds = ref.watch(hiddenRoomIdsProvider);
@@ -1603,7 +1524,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     final isEn = Localizations.localeOf(context).languageCode == 'en';
     final hasSearch = _searchQuery.trim().isNotEmpty;
     final showWhatsNewRow =
-        authState.vaultSpace != VaultSpace.duress &&
         feedState.hasVisibleFeed &&
         matchesWhatsNewSearchQuery(query: _searchQuery, isEnglish: isEn);
 

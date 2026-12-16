@@ -22,34 +22,68 @@ class DeepLinkService {
   static String? _lastHandledUri;
   static DateTime? _lastHandledAt;
   static bool _pendingPasswordRecovery = false;
+  static DateTime? _pendingRecoveryQueuedAtUtc;
 
   static bool get hasPendingPasswordRecovery => _pendingPasswordRecovery;
 
-  /// Tandai adanya event pemulihan kata sandi sebelum Navigator/mode siap (PM-04).
-  static void markPendingPasswordRecovery() {
+  /// Tandai adanya event pemulihan kata sandi sebelum Navigator/PIN siap.
+  static void markPendingPasswordRecovery({DateTime? nowUtc}) {
     _pendingPasswordRecovery = true;
+    _pendingRecoveryQueuedAtUtc = (nowUtc ?? DateTime.now()).toUtc();
   }
 
-  /// Konsumsi flag pemulihan kata sandi tertunda sekali saja.
-  static bool consumePendingPasswordRecovery() {
+  /// Mengintip apakah ada pemulihan kata sandi tertunda yang masih valid
+  /// tanpa mengonsumsinya; bila sudah melewati [maxAge], buang diam-diam.
+  static bool peekPendingPasswordRecovery({
+    DateTime? nowUtc,
+    Duration maxAge = const Duration(hours: 1),
+  }) {
     if (!_pendingPasswordRecovery) return false;
-    _pendingPasswordRecovery = false;
+    final queuedAt = _pendingRecoveryQueuedAtUtc;
+    if (queuedAt != null) {
+      final now = (nowUtc ?? DateTime.now()).toUtc();
+      if (now.difference(queuedAt) > maxAge) {
+        _pendingPasswordRecovery = false;
+        _pendingRecoveryQueuedAtUtc = null;
+        return false;
+      }
+    }
     return true;
   }
 
-  /// Gerbang mode pemulihan kata sandi (PM-04):
-  /// - Mode duress / guest(decoy): tolak diam (duress tidak pernah membuka layar).
-  /// - Vault terkunci / panggilan aktif / navigator belum siap: antrekan (queuePending).
-  /// - Master idle siap: navigasi langsung (navigateNow).
+  /// Konsumsi flag pemulihan kata sandi tertunda sekali saja.
+  /// Bila sudah melewati [maxAge] sebelum PIN dimasukkan, buang diam-diam.
+  static bool consumePendingPasswordRecovery({
+    DateTime? nowUtc,
+    Duration maxAge = const Duration(hours: 1),
+  }) {
+    if (!_pendingPasswordRecovery) return false;
+    final queuedAt = _pendingRecoveryQueuedAtUtc;
+    _pendingPasswordRecovery = false;
+    _pendingRecoveryQueuedAtUtc = null;
+    if (queuedAt != null) {
+      final now = (nowUtc ?? DateTime.now()).toUtc();
+      if (now.difference(queuedAt) > maxAge) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Gerbang mode pemulihan kata sandi (Fase 4 — identik di kedua sesi):
+  /// - Tautan reset kata sandi TIDAK dibuang diam-diam di sesi Guest/Decoy.
+  /// - Mode duress / sudah di layar sandi baru: tolak diam.
+  /// - Aplikasi terkunci / panggilan aktif / navigator belum siap: antrekan (queuePending)
+  ///   dan baru dibuka sesudah PIN, sesi mana pun yang dibuka.
   static RecoveryGateDecision evaluateRecoveryNavigation({
     required bool isDuress,
-    required bool isGuestOrDecoy,
+    bool isGuestOrDecoy = false,
     required bool isVaultLocked,
     required bool isCallActive,
     required bool isNavigatorReady,
     required bool alreadyOnNewPassword,
   }) {
-    if (isDuress || isGuestOrDecoy || alreadyOnNewPassword) {
+    if (isDuress || alreadyOnNewPassword) {
       return RecoveryGateDecision.rejectSilent;
     }
     if (!isNavigatorReady || isVaultLocked || isCallActive) {

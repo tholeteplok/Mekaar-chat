@@ -8,6 +8,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/pin_verifier_service.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_pin_dots_indicator.dart';
 import '../../../core/widgets/mekaar_pin_keypad.dart';
@@ -25,9 +26,13 @@ import '../../../data/services/local_vault_database.dart';
 import '../../../data/services/privacy_consent_service.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/providers/chat_draft_provider.dart';
+import '../../../core/services/session_visibility_gate.dart';
+import '../../../data/services/push_notification_service.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
+import '../services/fase3_migration_service.dart';
 import '../services/master_session_bootstrap.dart';
+import '../screens/new_device_onboarding_screen.dart';
 import '../../../main.dart';
 
 class PinScreen extends ConsumerStatefulWidget {
@@ -39,11 +44,19 @@ class PinScreen extends ConsumerStatefulWidget {
   ConsumerState<PinScreen> createState() => _PinScreenState();
 }
 
+enum _SetupStage {
+  masterCreate,
+  masterConfirm,
+  guestCreate,
+  guestConfirm,
+}
+
 class _PinScreenState extends ConsumerState<PinScreen> {
   late bool _isSetupMode;
   String _pin = '';
-  String _confirmPin = '';
-  bool _isConfirming = false;
+  String _masterPin = '';
+  String _guestPin = '';
+  _SetupStage _setupStage = _SetupStage.masterCreate;
   String _statusMessage = '';
   bool _hasError = false;
   bool _isValidating = false;
@@ -59,7 +72,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
     _autoLockController?.markPinScreenActive(true);
     _isSetupMode = widget.isSetup;
     _statusMessage = _isSetupMode
-        ? 'Buat PIN 6 digit untuk mengamankan aplikasi. Satu akun untuk satu perangkat — ganti perangkat atau lupa PIN akan mereset riwayat lama demi keamanan.'
+        ? 'Buat PIN Utama 6 digit untuk mengamankan aplikasi.'
         : 'Masukkan PIN 6 digit Anda untuk masuk.';
 
     // Self-healing: verifikasi kelayakan setup PIN agar pengguna yang sudah
@@ -95,7 +108,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       if (isLegacy && mounted) {
         setState(() {
           _statusMessage =
-              'Format PIN lama sudah tidak didukung. Gunakan "Lupa PIN?" untuk membuat PIN baru dengan verifikasi akun.';
+              'Format PIN lama sudah tidak didukung. Masuk ulang atau reset akun melalui perangkat terdaftar.';
         });
       }
     } catch (_) {}
@@ -111,9 +124,10 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       if (hasPin && mounted) {
         setState(() {
           _isSetupMode = false;
-          _isConfirming = false;
+          _setupStage = _SetupStage.masterCreate;
           _pin = '';
-          _confirmPin = '';
+          _masterPin = '';
+          _guestPin = '';
           _statusMessage = 'Masukkan PIN 6 digit Anda untuk masuk.';
         });
       }
@@ -157,26 +171,93 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       if (hasPin) {
         setState(() {
           _isSetupMode = false;
-          _isConfirming = false;
+          _setupStage = _SetupStage.masterCreate;
           _pin = '';
-          _confirmPin = '';
+          _masterPin = '';
+          _guestPin = '';
           _statusMessage = 'Masukkan PIN 6 digit Anda untuk masuk.';
         });
         return;
       }
 
-      if (!_isConfirming) {
-        // First PIN entry in setup
-        HapticService.trigger(MekaarHapticIntent.selection);
-        setState(() {
-          _confirmPin = _pin;
-          _pin = '';
-          _isConfirming = true;
-          _statusMessage = 'Masukkan PIN sekali lagi untuk konfirmasi.';
-        });
-      } else {
-        // Confirmation entry in setup
-        if (_pin == _confirmPin) {
+      switch (_setupStage) {
+        case _SetupStage.masterCreate:
+          final policyErr = PinPolicyValidator.validateForRegistration(_pin);
+          if (policyErr != null) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _hasError = true;
+              _statusMessage = policyErr;
+            });
+            return;
+          }
+          HapticService.trigger(MekaarHapticIntent.selection);
+          setState(() {
+            _masterPin = _pin;
+            _pin = '';
+            _setupStage = _SetupStage.masterConfirm;
+            _statusMessage = 'Masukkan PIN Utama sekali lagi untuk konfirmasi.';
+          });
+          return;
+
+        case _SetupStage.masterConfirm:
+          if (_pin != _masterPin) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _masterPin = '';
+              _hasError = true;
+              _setupStage = _SetupStage.masterCreate;
+              _statusMessage = 'PIN Utama tidak cocok. Mulai dari awal.';
+            });
+            return;
+          }
+          HapticService.trigger(MekaarHapticIntent.selection);
+          setState(() {
+            _pin = '';
+            _setupStage = _SetupStage.guestCreate;
+            _statusMessage =
+                'Buat PIN kedua (6 digit) untuk digunakan saat membuka aplikasi di depan orang lain.';
+          });
+          return;
+
+        case _SetupStage.guestCreate:
+          final policyErr = PinPolicyValidator.validateForRegistration(
+            _pin,
+            otherSessionPin: _masterPin,
+          );
+          if (policyErr != null) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _hasError = true;
+              _statusMessage = policyErr;
+            });
+            return;
+          }
+          HapticService.trigger(MekaarHapticIntent.selection);
+          setState(() {
+            _guestPin = _pin;
+            _pin = '';
+            _setupStage = _SetupStage.guestConfirm;
+            _statusMessage = 'Masukkan PIN kedua sekali lagi untuk konfirmasi.';
+          });
+          return;
+
+        case _SetupStage.guestConfirm:
+          if (_pin != _guestPin) {
+            HapticService.trigger(MekaarHapticIntent.destructive);
+            setState(() {
+              _pin = '';
+              _guestPin = '';
+              _hasError = true;
+              _setupStage = _SetupStage.guestCreate;
+              _statusMessage = 'PIN kedua tidak cocok. Masukkan ulang PIN kedua.';
+            });
+            return;
+          }
+
           // Informed consent check: jika belum pernah menyetujui kontrak privasi
           final hasConsented =
               await PrivacyConsentService.instance.hasConsented();
@@ -187,8 +268,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               setState(() {
                 _isValidating = false;
                 _pin = '';
-                _confirmPin = '';
-                _isConfirming = false;
+                _guestPin = '';
+                _setupStage = _SetupStage.guestCreate;
                 _statusMessage =
                     'Persetujuan privasi diperlukan untuk membuat PIN.';
               });
@@ -201,7 +282,14 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             _hasError = false;
             _statusMessage = 'Menyiapkan PIN keamanan...';
           });
-          await notifier.setupPIN(_pin);
+          try {
+            await notifier.setupDualPIN(
+              masterPin: _masterPin,
+              guestPin: _guestPin,
+            );
+          } catch (_) {
+            // Error handled via authProvider state below
+          }
           if (mounted) {
             final authState = ref.read(authProvider);
             if (authState.error != null) {
@@ -219,18 +307,22 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               if (!mounted) return;
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
-              autoLock.markAppUnlocked();
-              final pendingRoutes = autoLock.consumePendingRoutes(
-                isMasterAuth: true,
-              );
-              final hasPendingRecovery =
-                  DeepLinkService.consumePendingPasswordRecovery();
+              autoLock.markAppUnlocked(ref: ref);
 
-              if (hasPendingRecovery) {
-                Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+              if (await shouldShowNewDeviceOnboarding(
+                authState: authState,
+              )) {
+                if (!mounted) return;
+                Navigator.pushReplacementNamed(
+                  context,
+                  AppRoutes.newDeviceOnboarding,
+                );
               } else if (authState.needsUsername) {
                 Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+              } else if (DeepLinkService.consumePendingPasswordRecovery()) {
+                Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
               } else {
+                final pendingRoutes = autoLock.consumePendingRoutes();
                 Navigator.pushReplacementNamed(context, AppRoutes.home);
                 if (pendingRoutes.isNotEmpty) {
                   WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -242,16 +334,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               }
             }
           }
-        } else {
-          HapticService.trigger(MekaarHapticIntent.destructive);
-          setState(() {
-            _isValidating = false;
-            _pin = '';
-            _hasError = true;
-            _isConfirming = false;
-            _statusMessage = 'PIN tidak cocok. Mulai dari awal.';
-          });
-        }
+          return;
       }
     } else {
       // PIN validation
@@ -262,26 +345,23 @@ class _PinScreenState extends ConsumerState<PinScreen> {
       });
 
       final stopwatch = Stopwatch()..start();
-      final isSosEnabled = ref.read(sosFeatureEnabledProvider);
-      final isValid =
-          await notifier.validatePIN(_pin, allowDuress: isSosEnabled);
+      final isValid = await notifier.validatePIN(_pin);
       if (isValid) {
         if (mounted) {
           final authState = ref.read(authProvider);
           final isDecoy = authState.isDecoyActive;
-          final isDuress = authState.isDuressActive;
 
           // Eksekusi paralel I/O lokal (mode DB, draf, rooms cache, preload & buka Vault, dan init vault key)
           await Future.wait([
             MasterSessionBootstrap.prepareSession(
               ref,
               isDecoy: isDecoy,
-              isDuress: isDuress,
+              isDuress: false,
               reloadLocalRooms: true,
-              triggerPurge: !isDuress,
+              triggerPurge: true,
             ),
 
-            // Inisialisasi kunci brankas 3-jalur (Argon2id v2 sesuai ruang Master/Guest/Duress)
+            // Inisialisasi kunci brankas 2-jalur (Argon2id v2 sesuai ruang Master/Guest)
             () async {
               try {
                 final vaultSpace = authState.vaultSpace;
@@ -302,21 +382,14 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             }(),
           ]);
 
-          if (authState.e2eeNeedsRestore && !isDuress) {
+          if (authState.e2eeNeedsRestore) {
             await _showE2eeRestoreDialog();
           }
 
           if (!mounted) return;
 
-          // HANYA Duress PIN yang memicu Silent SOS (Guest/Decoy PIN TIDAK memicu SOS)
-          if (isDuress) {
-            ref
-                .read(sosProvider.notifier)
-                .activateSOS(gps: true, mic: false, video: false);
-          }
-
           // Anti-Timing Attack Floor: Samarkan perbedaan waktu eksekusi
-          // antara Master, Decoy, dan Duress PIN (kontrol keamanan, tidak bergantung reduceMotion)
+          // antara Master dan Guest PIN (kontrol keamanan, tidak bergantung reduceMotion)
           final elapsed = stopwatch.elapsedMilliseconds;
           if (elapsed < 450) {
             await Future.delayed(Duration(milliseconds: 450 - elapsed));
@@ -326,19 +399,60 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           HapticService.trigger(MekaarHapticIntent.success);
 
           final autoLock = ref.read(autoLockControllerProvider);
-          autoLock.markAppUnlocked();
-          final isMasterAuth = !isDuress && !isDecoy;
-          final pendingRoutes = autoLock.consumePendingRoutes(
-            isMasterAuth: isMasterAuth,
+          autoLock.markAppUnlocked(ref: ref);
+          unawaited(
+            PushNotificationService.ingestNativeOpaqueEnvelopes()
+                .then((_) async {
+              if (!mounted) return;
+              final gate = ref.read(sessionVisibilityGateProvider);
+              await PushNotificationService.drainOpaqueQueueForActiveSession(
+                gate: gate,
+                isStillUnlocked: () => !autoLock.isLockScreenActive,
+              );
+            }),
           );
-          final hasPendingRecovery =
-              DeepLinkService.consumePendingPasswordRecovery();
+          // PIN unlocked; lanjutkan sinkronisasi antrean buram & migrasi Fase 3.
 
-          if (hasPendingRecovery && isMasterAuth) {
-            Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+          final migration =
+              await Fase3MigrationService.instance.runPostUnlockMigration(
+            authRepo: ref.read(authRepositoryProvider),
+            autoLockNotifier: ref.read(autoLockTimeoutProvider.notifier),
+            isGuestSession: isDecoy,
+            userId: authState.user?.id,
+          );
+          if (!mounted) return;
+
+          if (migration.duressRemovedNotice) {
+            MekaarSnackbar.info(
+              context,
+              'Slot kode darurat lama telah dihapus pada pembaruan ini.',
+            );
+          } else if (migration.autoLockClampedNotice) {
+            MekaarSnackbar.info(
+              context,
+              'Kunci otomatis disesuaikan menjadi maksimal 15 menit.',
+            );
+          }
+
+          if (migration.requiresSecondPinGate) {
+            Navigator.pushReplacementNamed(
+              context,
+              AppRoutes.guestPinSetupGate,
+            );
+          } else if (await shouldShowNewDeviceOnboarding(
+            authState: authState,
+          )) {
+            if (!mounted) return;
+            Navigator.pushReplacementNamed(
+              context,
+              AppRoutes.newDeviceOnboarding,
+            );
           } else if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+          } else if (DeepLinkService.consumePendingPasswordRecovery()) {
+            Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
           } else {
+            final pendingRoutes = autoLock.consumePendingRoutes();
             Navigator.pushReplacementNamed(context, AppRoutes.home);
             if (pendingRoutes.isNotEmpty) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -437,10 +551,15 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   const SizedBox(height: 18),
                   Center(
                     child: Text(
-                      widget.isSetup
-                          ? (_isConfirming
-                              ? 'Konfirmasi PIN'
-                              : 'Buat PIN Keamanan')
+                      _isSetupMode
+                          ? switch (_setupStage) {
+                              _SetupStage.masterCreate => 'Buat PIN Utama',
+                              _SetupStage.masterConfirm =>
+                                'Konfirmasi PIN Utama',
+                              _SetupStage.guestCreate => 'Buat PIN Kedua',
+                              _SetupStage.guestConfirm =>
+                                'Konfirmasi PIN Kedua',
+                            }
                           : MekaarCopy.unlockPinScreenTitle,
                       textAlign: TextAlign.center,
                       style: TextStyle(
@@ -534,75 +653,76 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                     onKeyTap: _handleKeyPress,
                     disabled: _isValidating,
                     buttonHeight: 68,
-                    bottomLeftLabel: _isSetupMode ? null : 'Lupa\nPIN?',
-                    bottomLeftSemanticLabel: 'Lupa PIN?',
-                    onBottomLeftTap: _isSetupMode ? null : _showForgotPinDialog,
+                    bottomLeftLabel: null,
+                    bottomLeftSemanticLabel: null,
+                    onBottomLeftTap: null,
                   ),
                 ),
               ] else ...[
                 const SizedBox(height: 280),
               ],
 
-              // ── Section Bottom: SOS Bar (100% Center Horizontal) ──
-              Consumer(
-                builder: (context, ref, _) {
-                  if (_isSetupMode) {
-                    return const SizedBox.shrink();
-                  }
-                  final auth = ref.watch(authProvider);
-                  final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
-                  final myGuardians = ref.watch(guardianProvider);
-                  final showSosFab = shouldShowSosFab(
-                    isSosEnabled: isSosEnabled,
-                    guardians: myGuardians,
-                    isDecoy: auth.isGuestActive,
-                    isDuress: auth.isDuressActive,
-                  );
-                  if (!showSosFab) {
-                    return const SizedBox.shrink();
-                  }
-                  final isDuress = auth.lastUnlockWasDuress;
-                  final isSosActive =
-                      ref.watch(sosProvider).status == SOSStatus.active &&
-                      !isDuress;
-                  return Center(
-                    child: MergeSemantics(
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.center,
-                        children: [
-                          SOSButton(
-                            key: const ValueKey('pin_sos_fab'),
-                            onPressed: () => triggerSosFromQuickButton(
-                              context: context,
-                              ref: ref,
-                              isMounted: () => mounted,
+              // ── Section Bottom: SOS Bar (ruang tetap 54dp agar keypad statis) ──
+              SizedBox(
+                height: 54,
+                child: Consumer(
+                  builder: (context, ref, _) {
+                    if (_isSetupMode) {
+                      return const SizedBox.shrink();
+                    }
+                    final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
+                    final myGuardians = ref.watch(guardianProvider);
+                    final showSosFab = shouldShowSosFab(
+                      isSosEnabled: isSosEnabled,
+                      guardians: myGuardians,
+                      isDecoy: false,
+                      isDuress: false,
+                    );
+                    if (!showSosFab) {
+                      return const SizedBox.shrink();
+                    }
+                    final isSosActive =
+                        ref.watch(sosProvider).status == SOSStatus.active;
+                    return Center(
+                      child: MergeSemantics(
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            SOSButton(
+                              key: const ValueKey('pin_sos_fab'),
+                              onPressed: () => triggerSosFromQuickButton(
+                                context: context,
+                                ref: ref,
+                                isMounted: () => mounted,
+                                isPinScreen: true,
+                              ),
+                              isActive: isSosActive,
+                              size: 54,
                             ),
-                            isActive: isSosActive,
-                            size: 54,
-                          ),
-                          const SizedBox(width: 14),
-                          Flexible(
-                            child: Text(
-                              isSosActive
-                                  ? 'Sesi darurat SOS sedang aktif'
-                                  : MekaarCopy.discreetEmergencyAction,
-                              style: TextStyle(
-                                color: isSosActive
-                                    ? MekaarColors.sosRed
-                                    : MekaarColors.sosCoral,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: 0.1,
+                            const SizedBox(width: 14),
+                            Flexible(
+                              child: Text(
+                                isSosActive
+                                    ? 'Sesi darurat SOS sedang aktif'
+                                    : MekaarCopy.discreetEmergencyAction,
+                                style: TextStyle(
+                                  color: isSosActive
+                                      ? MekaarColors.sosRed
+                                      : MekaarColors.sosCoral,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.1,
+                                ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
-                    ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ],
           ),
@@ -612,132 +732,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
   ),
       ),
     );
-  }
-
-  Future<void> _showForgotPinDialog() async {
-    final authState = ref.read(authProvider);
-    final user = authState.user;
-    final provider = user?.appMetadata['provider'] as String? ?? 'email';
-    final isGoogleUser = provider == 'google';
-    final isEmailPasswordUser = !isGoogleUser;
-
-    final passwordController = TextEditingController();
-    bool isLoading = false;
-    String? errorMessage;
-
-    final shouldReset = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: MekaarColors.surfaceOf(context),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(MekaarRadius.lg)),
-          title: const Row(
-            children: [
-              Icon(SolarIconsOutline.lockUnlocked, color: MekaarColors.sosRed),
-              SizedBox(width: 8),
-              Text('Reset PIN & Keamanan',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                isGoogleUser
-                    ? 'Apakah Anda ingin mereset PIN? Karena Anda masuk dengan Google, Anda akan diminta untuk melakukan login Google kembali untuk mengonfirmasi identitas Anda.\n\n'
-                      '⚠️ Kunci E2EE lama akan diganti dengan kunci baru yang terbungkus (wrapped) dengan PIN baru Anda. Pesan lama yang terenkripsi akan dibersihkan.'
-                    : 'Apakah Anda ingin mereset PIN? Anda dapat membuat PIN baru setelah verifikasi password akun.\n\n'
-                      '⚠️ Kunci E2EE lama akan diganti dengan kunci baru yang terbungkus (wrapped) dengan PIN baru Anda. Pesan lama yang terenkripsi akan dibersihkan.',
-                style: const TextStyle(fontSize: 13),
-              ),
-              if (isEmailPasswordUser) ...[
-                const SizedBox(height: 16),
-                TextField(
-                  controller: passwordController,
-                  obscureText: true,
-                  autocorrect: false,
-                  enableSuggestions: false,
-                  decoration: InputDecoration(
-                    labelText: 'Konfirmasi Password Akun',
-                    errorText: errorMessage,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: isLoading ? null : () => Navigator.pop(ctx, false),
-              child: const Text('Batal'),
-            ),
-            FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: MekaarColors.sosRed,
-              ),
-              onPressed: isLoading
-                  ? null
-                  : () async {
-                      final pwd = passwordController.text.trim();
-                      if (isEmailPasswordUser && pwd.isEmpty) {
-                        setDialogState(() => errorMessage = 'Masukkan password akun');
-                        return;
-                      }
-
-                      setDialogState(() {
-                        isLoading = true;
-                        errorMessage = null;
-                      });
-
-                      final success = await ref
-                          .read(authProvider.notifier)
-                          .resetPinWithVerification(
-                            password: isEmailPasswordUser ? pwd : null,
-                            isGoogleUser: isGoogleUser,
-                          );
-
-                      setDialogState(() => isLoading = false);
-
-                      if (success && ctx.mounted) {
-                        Navigator.pop(ctx, true);
-                      } else {
-                        final err = ref.read(authProvider).error;
-                        setDialogState(() => errorMessage = err ?? 'Verifikasi gagal');
-                      }
-                    },
-              child: isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
-                    )
-                  : const Text('Reset PIN & Buat Baru'),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    passwordController.dispose();
-
-    if (shouldReset == true && mounted) {
-      setState(() {
-        _isSetupMode = true;
-        _pin = '';
-        _confirmPin = '';
-        _isConfirming = false;
-        _hasError = false;
-        _statusMessage = 'Buat PIN 6 digit baru untuk mengamankan aplikasi.';
-      });
-      MekaarSnackbar.success(
-        context,
-        'PIN lama berhasil direset. Silakan buat PIN 6 digit baru.',
-      );
-    }
   }
 
   /// Dialog yang muncul setelah PIN valid tapi E2EE perlu restore.
