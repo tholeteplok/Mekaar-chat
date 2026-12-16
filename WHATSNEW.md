@@ -1,4 +1,5 @@
-- Fitur baru: Indikator koneksi lemah saat panggilan video — Chip "Koneksi lemah" kini muncul otomatis saat kualitas jaringan panggilan video menurun dan menghilang begitu jaringan kembali stabil.
-- Fitur baru: Riwayat panggilan tampil di preview daftar obrolan — Panggilan terbaru (terjawab, tak terjawab, maupun ditolak) kini muncul langsung di daftar obrolan lengkap dengan ikon arah panggilan dan mengangkat obrolan ke urutan atas.
-- Tampilan: Penanda kirim foto & berkas seragam dengan video — Foto, album, dan berkas yang sedang dikirim kini menampilkan bubble gelap dengan indikator memuat yang jelas, menggantikan bilah kemajuan garis tipis.
-- Perbaikan: Ikon sinyal lemah resmi Solar — Penanda kualitas jaringan panggilan kini memakai ikon sinyal resmi yang lebih tajam dan konsisten dengan bahasa desain Mekaar.
+- Fitur baru: Dua PIN untuk dua tampilan — Setiap akun kini membuat dua PIN sejak registrasi: PIN utama membuka semua kontak, sedangkan PIN kedua membuka tampilan tanpa kontak yang disembunyikan.
+- Fitur baru: Tampilan kedua setara penuh — Menu dan pengaturan sama di kedua tampilan, panggilan kontak terlihat berdering seperti biasa, dan menghapus obrolan yang terlihat benar-benar menghapusnya.
+- Fitur baru: SOS terlihat di kedua tampilan dan layar PIN — PIN darurat dihapus; tombol SOS kini terlihat di kedua tampilan maupun layar PIN tanpa panggilan tolong senyap lewat PIN khusus.
+- Fitur baru: Kunci otomatis wajib maksimal 15 menit — Aplikasi selalu mengunci otomatis paling lama 15 menit dan tidak bisa dimatikan.
+- Fitur baru: Saklar Notifikasi saat aplikasi terkunci — Bawaan Aktif menampilkan pesan dan panggilan generik tanpa nama atau isi, Nonaktif menyenyapkannya sama sekali, sedangkan peringatan SOS tetap berbunyi generik.
