@@ -16,7 +16,9 @@ import 'features/auth/providers/auth_provider.dart';
 import 'features/auth/providers/auto_lock_provider.dart';
 import 'features/sos/providers/sos_provider.dart';
 import 'features/chat/providers/screen_protection_provider.dart';
+import 'core/services/session_visibility_gate.dart';
 import 'data/services/aegis_memory_guard_service.dart';
+import 'data/services/push_notification_service.dart';
 import 'data/services/database_key_service.dart';
 import 'data/services/local_message_database.dart';
 import 'features/chat/providers/app_realtime_listener.dart';
@@ -116,8 +118,27 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     } catch (_) {}
   }
 
+  void _drainOpaqueQueueIfUnlocked() {
+    if (!mounted) return;
+    try {
+      final autoLock = ref.read(autoLockControllerProvider);
+      if (autoLock.isLockScreenActive) return;
+      final gate = ref.read(sessionVisibilityGateProvider);
+      unawaited(
+        PushNotificationService.ingestNativeOpaqueEnvelopes().then((_) async {
+          if (!mounted) return;
+          await PushNotificationService.drainOpaqueQueueForActiveSession(
+            gate: gate,
+            isStillUnlocked: () => !autoLock.isLockScreenActive,
+          );
+        }),
+      );
+    } catch (_) {}
+  }
+
   void _recoverConnectivity() {
     if (!mounted || LocalMessageDatabase.instance.isDecoy) return;
+    _drainOpaqueQueueIfUnlocked();
     try {
       ref.read(appRealtimeListenerProvider).reconnectIfNeeded();
     } catch (_) {}
@@ -171,6 +192,8 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       }
       // Evaluasi batas waktu Auto-Lock (jika timeout terlampaui, kunci ke PinScreen)
       unawaited(ref.read(autoLockControllerProvider).handleAppResumed(ref));
+      unawaited(PushNotificationService.ingestNativeOpaqueEnvelopes());
+      _drainOpaqueQueueIfUnlocked();
 
       // Pemicu otomatis pembersihan pesan kedaluwarsa & pembersihan terjadwal saat aplikasi aktif kembali
       unawaited(() async {

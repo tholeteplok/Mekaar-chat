@@ -9,6 +9,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../core/services/session_visibility_gate.dart';
 import 'notification_service.dart';
 import 'opaque_notification_queue_service.dart';
 import 'supabase_service.dart';
@@ -735,32 +736,84 @@ class PushNotificationService {
     }
   }
 
-  /// Mengambil amplop buram yang ditampung receiver native saat terkunci (saklar Nonaktif)
-  /// dan memasukkannya ke [OpaqueNotificationQueueService] terenkripsi D-17.
-  static Future<int> ingestNativeOpaqueEnvelopes() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return 0;
+  /// Mengambil salinan amplop buram dari staging native terenkripsi (`peekNativeOpaqueEnvelopes`),
+  /// memasukkannya ke [OpaqueNotificationQueueService] terenkripsi D-17, lalu melakukan
+  /// ack dua-tahap (`ackNativeOpaqueEnvelopes`) hanya untuk ID yang berhasil diproses.
+  static Future<int> ingestNativeOpaqueEnvelopes({
+    Future<String?> Function()? peekOverride,
+    Future<bool> Function(List<String> ids)? ackOverride,
+    OpaqueNotificationQueueService? queueOverride,
+  }) async {
+    if (peekOverride == null &&
+        (kIsWeb || defaultTargetPlatform != TargetPlatform.android)) {
+      return 0;
+    }
     try {
-      final raw = await _callIntentChannel.invokeMethod<String>(
-        'consumeNativeOpaqueEnvelopes',
-      );
+      final raw = peekOverride != null
+          ? await peekOverride()
+          : await _callIntentChannel.invokeMethod<String>(
+              'peekNativeOpaqueEnvelopes',
+            );
       if (raw == null || raw.isEmpty || raw == '[]') return 0;
       final list = jsonDecode(raw);
       if (list is! List) return 0;
-      var count = 0;
+
+      final queue = queueOverride ?? OpaqueNotificationQueueService.instance;
+      final ackIds = <String>[];
+      var enqueuedCount = 0;
       for (final item in list) {
         if (item is Map) {
           final env = OpaqueQueueEnvelope.fromJson(
             Map<String, dynamic>.from(item),
           );
-          if (await OpaqueNotificationQueueService.instance.enqueue(env)) {
-            count++;
-          }
+          if (env.envelopeId.isEmpty) continue;
+          final added = await queue.enqueue(env);
+          if (added) enqueuedCount++;
+          // Baik baru ditambahkan maupun sudah terdedup di antrean, aman di-ack dari staging.
+          ackIds.add(env.envelopeId);
         }
       }
-      return count;
+      if (ackIds.isNotEmpty) {
+        if (ackOverride != null) {
+          await ackOverride(ackIds);
+        } else {
+          await _callIntentChannel.invokeMethod('ackNativeOpaqueEnvelopes', {
+            'ids': ackIds,
+          });
+        }
+      }
+      return enqueuedCount;
     } catch (_) {
       return 0;
     }
+  }
+
+  /// Menguras antrean buram D-17 secara kronologis untuk sesi terbuka [gate].
+  static Future<OpaqueDrainReport> drainOpaqueQueueForActiveSession({
+    required SessionVisibilityGate gate,
+    required bool Function() isStillUnlocked,
+    Future<OpaqueDrainVisibility> Function(OpaqueQueueEnvelope env)?
+        resolverOverride,
+    OpaqueNotificationQueueService? queueOverride,
+    DateTime? nowUtc,
+  }) async {
+    final queue = queueOverride ?? OpaqueNotificationQueueService.instance;
+    return queue.drainForUnlockedSession(
+      nowUtc: nowUtc,
+      shouldStop: () => !isStillUnlocked(),
+      decryptAndClassify: (env) async {
+        if (resolverOverride != null) {
+          return await resolverOverride(env);
+        }
+        if (gate.isRoomHiddenInSession(
+          roomId: env.roomId,
+          otherUserId: env.senderId,
+        )) {
+          return OpaqueDrainVisibility.deferredForOtherSession;
+        }
+        return OpaqueDrainVisibility.visible;
+      },
+    );
   }
 
   /// Menangani push FCM check-in rute dari server (`trip_confirm` / `trip_delayed`) (`SG-01` & `EF-04`).

@@ -110,8 +110,12 @@ class MainActivity : FlutterActivity() {
                         AegisNativeBridge.syncLockedNotificationsEnabled(this@MainActivity, enabled, userId)
                         result.success(true)
                     }
-                    "consumeNativeOpaqueEnvelopes" -> {
-                        result.success(AegisNativeBridge.consumeOpaquePushEnvelopes(this@MainActivity))
+                    "peekNativeOpaqueEnvelopes" -> {
+                        result.success(AegisNativeBridge.peekOpaquePushEnvelopes(this@MainActivity))
+                    }
+                    "ackNativeOpaqueEnvelopes" -> {
+                        val ids = call.argument<List<String>>("ids") ?: emptyList()
+                        result.success(AegisNativeBridge.ackOpaquePushEnvelopes(this@MainActivity, ids))
                     }
                     "consumePendingDeclinedCalls" -> {
                         val declinedIds = mutableListOf<String>()

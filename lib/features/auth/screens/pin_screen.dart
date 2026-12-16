@@ -26,6 +26,8 @@ import '../../../data/services/local_vault_database.dart';
 import '../../../data/services/privacy_consent_service.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/providers/chat_draft_provider.dart';
+import '../../../core/services/session_visibility_gate.dart';
+import '../../../data/services/push_notification_service.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../services/fase3_migration_service.dart';
@@ -403,6 +405,17 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           final autoLock = ref.read(autoLockControllerProvider);
           autoLock.markAppUnlocked(ref: ref);
           final isMasterAuth = !isDecoy;
+          unawaited(
+            PushNotificationService.ingestNativeOpaqueEnvelopes()
+                .then((_) async {
+              if (!mounted) return;
+              final gate = ref.read(sessionVisibilityGateProvider);
+              await PushNotificationService.drainOpaqueQueueForActiveSession(
+                gate: gate,
+                isStillUnlocked: () => !autoLock.isLockScreenActive,
+              );
+            }),
+          );
           final pendingRoutes = autoLock.consumePendingRoutes(
             isMasterAuth: isMasterAuth,
           );

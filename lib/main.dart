@@ -244,6 +244,7 @@ Future<void> _initializeSecondaryServices() async {
         await PushNotificationService.initialize(
           onNotificationClick: handleNotificationRoute,
         );
+        unawaited(PushNotificationService.ingestNativeOpaqueEnvelopes());
       } catch (e) {
         logger.w('PushNotificationService initialization non-fatal error: $e');
       }

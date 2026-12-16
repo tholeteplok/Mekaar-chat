@@ -5,6 +5,9 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import android.util.Log
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -12,17 +15,27 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 object AegisNativeBridge {
     private const val TAG = "AegisNativeBridge"
     private const val PREFS_VAULT = "mekaar_vault_sync"
     private const val PREFS_NAME_MAP = "mekaar_notif_name_map"
     private const val PREFS_INTENT_AUTH = "mekaar_intent_auth"
-    private const val PREFS_OPAQUE_QUEUE = "mekaar_opaque_queue_v1"
-    private const val KEY_OPAQUE_ENVELOPES = "envelopes_v1"
+    private const val LEGACY_PREFS_OPAQUE_QUEUE = "mekaar_opaque_queue_v1"
+    private const val LEGACY_KEY_OPAQUE_ENVELOPES = "envelopes_v1"
+    private const val PREFS_OPAQUE_STAGING_ENC = "mekaar_opaque_staging_enc_v1"
+    private const val KEY_OPAQUE_ENC_BLOB = "blob_v1"
+    private const val OPAQUE_KEYSTORE_ALIAS = "mekaar_opaque_staging_key_v1"
+    private const val OPAQUE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+    private const val OPAQUE_MAX_ENVELOPES = 1000
     private const val KEY_INTENT_NONCE = "in_v1"
     const val EXTRA_INTENT_NONCE = "com.mekaar.mekaar_chat.EXTRA_INTERNAL_NONCE"
     private const val KEY_HIDDEN_ROOMS = "hidden_rooms_set"
@@ -446,53 +459,181 @@ object AegisNativeBridge {
         return prefs.getBoolean(KEY_LOCKED_NOTIF_ENABLED, true)
     }
 
+    private fun getOrCreateOpaqueStagingKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(OPAQUE_KEYSTORE_ALIAS, null) as? SecretKey
+        if (existing != null) return existing
+        val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                OPAQUE_KEYSTORE_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    private fun encryptOpaqueJson(plain: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateOpaqueStagingKey())
+        val iv = cipher.iv
+        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+        val combined = ByteArray(iv.size + ct.size)
+        System.arraycopy(iv, 0, combined, 0, iv.size)
+        System.arraycopy(ct, 0, combined, iv.size, ct.size)
+        return Base64.encodeToString(combined, Base64.NO_WRAP)
+    }
+
+    private fun decryptOpaqueJson(encoded: String): String {
+        val combined = Base64.decode(encoded, Base64.NO_WRAP)
+        val iv = combined.copyOfRange(0, 12)
+        val ct = combined.copyOfRange(12, combined.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateOpaqueStagingKey(), GCMParameterSpec(128, iv))
+        val plain = cipher.doFinal(ct)
+        return String(plain, Charsets.UTF_8)
+    }
+
+    private fun readAndPruneStagingArray(context: Context, nowMs: Long): org.json.JSONArray {
+        val encPrefs = context.getSharedPreferences(PREFS_OPAQUE_STAGING_ENC, Context.MODE_PRIVATE)
+        val encBlob = encPrefs.getString(KEY_OPAQUE_ENC_BLOB, null)
+        val arr = if (!encBlob.isNullOrBlank()) {
+            try {
+                org.json.JSONArray(decryptOpaqueJson(encBlob))
+            } catch (_: Exception) {
+                org.json.JSONArray()
+            }
+        } else {
+            org.json.JSONArray()
+        }
+
+        // Migrasi sekali-baca dari kunci polos lama bila ada; hapus hanya sesudah tulis terenkripsi sukses.
+        val legacyPrefs = context.getSharedPreferences(LEGACY_PREFS_OPAQUE_QUEUE, Context.MODE_PRIVATE)
+        val legacyRaw = legacyPrefs.getString(LEGACY_KEY_OPAQUE_ENVELOPES, null)
+        var migratedLegacy = false
+        if (!legacyRaw.isNullOrBlank()) {
+            try {
+                val legacyArr = org.json.JSONArray(legacyRaw)
+                val seen = HashSet<String>()
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.optString("message_id")?.let { if (it.isNotEmpty()) seen.add(it) }
+                }
+                for (i in 0 until legacyArr.length()) {
+                    val item = legacyArr.optJSONObject(i) ?: continue
+                    val id = item.optString("message_id").ifEmpty { item.optString("envelope_id") }
+                    if (id.isEmpty() || seen.contains(id)) continue
+                    seen.add(id)
+                    arr.put(JSONObject().apply {
+                        put("message_id", id)
+                        put("room_id", item.optString("room_id", ""))
+                        put("sender_id", item.optString("sender_id", item.optString("sender_chain_key", "")))
+                        put("received_at_ms", item.optLong("received_at_ms", nowMs))
+                    })
+                }
+                migratedLegacy = true
+            } catch (_: Exception) {}
+        }
+
+        val cutoff = nowMs - OPAQUE_TTL_MS
+        val filtered = mutableListOf<JSONObject>()
+        val seenIds = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val id = obj.optString("message_id")
+            val ts = obj.optLong("received_at_ms", 0L)
+            if (id.isEmpty() || ts < cutoff || seenIds.contains(id)) continue
+            seenIds.add(id)
+            filtered.add(obj)
+        }
+        filtered.sortBy { it.optLong("received_at_ms", 0L) }
+        while (filtered.size > OPAQUE_MAX_ENVELOPES) {
+            filtered.removeAt(0)
+        }
+        val out = org.json.JSONArray()
+        for (item in filtered) out.put(item)
+
+        if (migratedLegacy) {
+            try {
+                encPrefs.edit().putString(KEY_OPAQUE_ENC_BLOB, encryptOpaqueJson(out.toString())).commit()
+                legacyPrefs.edit().remove(LEGACY_KEY_OPAQUE_ENVELOPES).apply()
+            } catch (_: Exception) {}
+        }
+        return out
+    }
+
     /**
-     * Menyimpan amplop push pesan buram (kontrak D-17: tanpa nama, tanpa isi plaintext,
-     * tanpa label sesi/vault) saat aplikasi terkunci & saklar notifikasi terkunci Nonaktif.
+     * Menyimpan amplop referensi buram terenkripsi Android Keystore (Kontrak A:
+     * message_id/room_id/sender_id/received_at_ms) tanpa nama, isi plaintext,
+     * maupun label sesi/vault.
      */
+    @Synchronized
     fun enqueueOpaquePushEnvelope(context: Context, data: Map<String, String>) {
         try {
-            val prefs = context.getSharedPreferences(PREFS_OPAQUE_QUEUE, Context.MODE_PRIVATE)
-            val raw = prefs.getString(KEY_OPAQUE_ENVELOPES, null)
-            val arr = if (!raw.isNullOrBlank()) org.json.JSONArray(raw) else org.json.JSONArray()
-
-            val envelopeId = data["messageId"] ?: data["id"] ?: java.util.UUID.randomUUID().toString()
+            val nowMs = System.currentTimeMillis()
+            val arr = readAndPruneStagingArray(context, nowMs)
+            val messageId = data["messageId"] ?: data["id"] ?: return
             for (i in 0 until arr.length()) {
                 val existing = arr.optJSONObject(i)
-                if (existing != null && existing.optString("envelope_id") == envelopeId) {
+                if (existing != null && existing.optString("message_id") == messageId) {
                     return
                 }
             }
-
-            val senderChain = data["senderId"] ?: data["sender_id"] ?: "unknown"
-            val msgIndex = (data["messageIndex"] ?: data["message_index"])?.toIntOrNull() ?: 0
-            val ciphertext = data["ciphertext"] ?: data["encryptedPayload"] ?: data["encrypted_payload"] ?: ""
-
-            val obj = JSONObject().apply {
-                put("envelope_id", envelopeId)
-                put("received_at_ms", System.currentTimeMillis())
-                put("sender_chain_key", senderChain)
-                put("message_index", msgIndex)
-                put("ciphertext_b64", ciphertext)
+            val roomId = data["roomId"] ?: data["room_id"] ?: ""
+            val senderId = data["senderId"] ?: data["sender_id"] ?: ""
+            arr.put(JSONObject().apply {
+                put("message_id", messageId)
+                put("room_id", roomId)
+                put("sender_id", senderId)
+                put("received_at_ms", nowMs)
+            })
+            while (arr.length() > OPAQUE_MAX_ENVELOPES) {
+                arr.remove(0)
             }
-            arr.put(obj)
-            prefs.edit().putString(KEY_OPAQUE_ENVELOPES, arr.toString()).apply()
+            val encPrefs = context.getSharedPreferences(PREFS_OPAQUE_STAGING_ENC, Context.MODE_PRIVATE)
+            encPrefs.edit().putString(KEY_OPAQUE_ENC_BLOB, encryptOpaqueJson(arr.toString())).apply()
         } catch (_: Exception) {}
     }
 
-    fun consumeOpaquePushEnvelopes(context: Context): String {
+    @Synchronized
+    fun peekOpaquePushEnvelopes(context: Context): String {
         return try {
-            val prefs = context.getSharedPreferences(PREFS_OPAQUE_QUEUE, Context.MODE_PRIVATE)
-            val raw = prefs.getString(KEY_OPAQUE_ENVELOPES, null) ?: "[]"
-            prefs.edit().remove(KEY_OPAQUE_ENVELOPES).apply()
-            raw
+            val nowMs = System.currentTimeMillis()
+            val arr = readAndPruneStagingArray(context, nowMs)
+            arr.toString()
         } catch (_: Exception) {
             "[]"
         }
     }
 
+    @Synchronized
+    fun ackOpaquePushEnvelopes(context: Context, ids: List<String>): Boolean {
+        if (ids.isEmpty()) return true
+        return try {
+            val nowMs = System.currentTimeMillis()
+            val ackSet = ids.toSet()
+            val arr = readAndPruneStagingArray(context, nowMs)
+            val remaining = org.json.JSONArray()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("message_id")
+                if (!ackSet.contains(id)) {
+                    remaining.put(obj)
+                }
+            }
+            val encPrefs = context.getSharedPreferences(PREFS_OPAQUE_STAGING_ENC, Context.MODE_PRIVATE)
+            encPrefs.edit().putString(KEY_OPAQUE_ENC_BLOB, encryptOpaqueJson(remaining.toString())).apply()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     /**
-     * Menghapus seluruh state native (vault sync & peta nama notifikasi) saat logout/hapus akun.
+     * Menghapus seluruh state native (vault sync, peta nama, & staging antrean buram) saat logout/hapus akun.
      */
     fun clearAllNativeState(context: Context) {
         context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
@@ -500,6 +641,14 @@ object AegisNativeBridge {
             .clear()
             .apply()
         context.getSharedPreferences(PREFS_NAME_MAP, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+        context.getSharedPreferences(PREFS_OPAQUE_STAGING_ENC, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .apply()
+        context.getSharedPreferences(LEGACY_PREFS_OPAQUE_QUEUE, Context.MODE_PRIVATE)
             .edit()
             .clear()
             .apply()

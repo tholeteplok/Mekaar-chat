@@ -7,6 +7,7 @@ import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/local_vault_database.dart';
+import '../../../data/services/opaque_notification_queue_service.dart';
 import '../../../data/services/push_notification_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -535,6 +536,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     unawaited(DatabaseKeyService.instance.lockVault());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
+    unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());
     unawaited(PushNotificationService.clearNativeNotificationState());
     await _authRepository.signOut();
     state = AuthState(isLoading: false);
@@ -599,6 +601,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     unawaited(DatabaseKeyService.instance.lockVault());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
+    unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());
     unawaited(PushNotificationService.clearNativeNotificationState());
     state = AuthState(isLoading: false);
   }
