@@ -82,7 +82,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     // PM-04 / T-P2-6: Evaluasi gerbang mode sebelum mengonsumsi recovery cold-start
     if (DeepLinkService.hasPendingPasswordRecovery) {
       if (!mounted) return;
-      final isGuestOrDecoy = authState.isGuestActive;
       final isCallActive = ref.read(activeCallOverlayProvider).hasActiveSession;
       final isVaultLocked = authState.user != null &&
           authState.isPinSet &&
@@ -90,7 +89,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
       final decision = DeepLinkService.evaluateRecoveryNavigation(
         isDuress: false,
-        isGuestOrDecoy: isGuestOrDecoy,
         isVaultLocked: isVaultLocked,
         isCallActive: isCallActive,
         isNavigatorReady: true,
@@ -99,9 +97,10 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
       switch (decision) {
         case RecoveryGateDecision.navigateNow:
-          DeepLinkService.consumePendingPasswordRecovery();
-          Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
-          return;
+          if (DeepLinkService.consumePendingPasswordRecovery()) {
+            Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+            return;
+          }
         case RecoveryGateDecision.rejectSilent:
           DeepLinkService.consumePendingPasswordRecovery();
         case RecoveryGateDecision.queuePending:

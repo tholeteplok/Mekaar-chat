@@ -384,7 +384,7 @@ void main() {
         ),
         equals(RecoveryGateDecision.navigateNow),
       );
-      // Tamu & Duress -> rejectSilent (duress tidak pernah membuka layar sama sekali)
+      // Guest/Decoy (Fase 4: tidak dibuang diam-diam, sama dengan Master) & Duress -> rejectSilent
       expect(
         DeepLinkService.evaluateRecoveryNavigation(
           isDuress: false,
@@ -394,7 +394,7 @@ void main() {
           isNavigatorReady: true,
           alreadyOnNewPassword: false,
         ),
-        equals(RecoveryGateDecision.rejectSilent),
+        equals(RecoveryGateDecision.navigateNow),
       );
       expect(
         DeepLinkService.evaluateRecoveryNavigation(
