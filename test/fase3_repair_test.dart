@@ -7,17 +7,22 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/services/account_reauth_gate.dart';
 import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
+import 'package:mekaar_chat/data/models/chat_draft_model.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
+import 'package:mekaar_chat/data/services/e2ee_service.dart';
+import 'package:mekaar_chat/data/services/local_message_database.dart';
 import 'package:mekaar_chat/data/services/local_storage_usage_service.dart';
 import 'package:mekaar_chat/data/services/local_vault_database.dart';
+import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
 import 'package:mekaar_chat/features/auth/screens/guest_pin_setup_gate_screen.dart';
 import 'package:mekaar_chat/features/auth/services/session_reset_service.dart';
+import 'package:mekaar_chat/features/chat/providers/chat_draft_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -151,8 +156,42 @@ class _SpyAutoLockController extends Fake implements AutoLockController {
   bool lockApplicationCalled = false;
 
   @override
-  void lockApplication(WidgetRef ref) {
+  Future<void> lockApplication(WidgetRef ref) async {
     lockApplicationCalled = true;
+  }
+}
+
+class _FakeLocalMsgDbForDrafts extends Fake implements LocalMessageDatabase {
+  final Map<String, ChatDraft> stored = {};
+
+  @override
+  Future<Map<String, ChatDraft>> getAllDrafts() async => Map.of(stored);
+
+  @override
+  Future<void> saveDraft(
+    String roomId,
+    String content, {
+    String? replyToId,
+  }) async {
+    stored[roomId] = ChatDraft(
+      roomId: roomId,
+      content: content,
+      replyToId: replyToId,
+      updatedAt: DateTime.now().toUtc(),
+    );
+  }
+
+  @override
+  Future<void> deleteDraft(String roomId) async {
+    stored.remove(roomId);
+  }
+
+  @override
+  Future<void> deleteDraftUpTo(String roomId, DateTime cutoffUtc) async {
+    final d = stored[roomId];
+    if (d != null && !d.updatedAt.toUtc().isAfter(cutoffUtc.toUtc())) {
+      stored.remove(roomId);
+    }
   }
 }
 
@@ -684,7 +723,7 @@ void main() {
       expect(failBeforeFirst.completed, isFalse);
       expect(failBeforeFirst.pinCommitted, isFalse);
       expect(await authRepo.validatePIN('135790'), isTrue);
-      expect(backupCalls, 0);
+      expect(backupCalls, 1);
       expect(clearedLocal, isEmpty);
 
       // 2. Gagal pada room ke-2 sesudah room-1 berhasil -> PIN baru tetap berlaku
@@ -704,7 +743,7 @@ void main() {
       expect(failRoom2.failedAtRoomId, 'room-2');
       expect(failRoom2.errorMessage, contains('PIN baru tetap berlaku'));
       expect(await authRepo.validatePIN('852963'), isTrue);
-      expect(backupCalls, 1);
+      expect(backupCalls, 2);
       expect(
         await SessionResetService.instance.getPendingResetSpace(
           userId: 'user-1',
@@ -727,7 +766,7 @@ void main() {
       );
       expect(resumed.completed, isTrue);
       expect(resumed.pinCommitted, isTrue);
-      expect(backupCalls, 1);
+      expect(backupCalls, 2);
       expect(clearedLocal, ['room-1', 'room-2']);
       expect(
         await SessionResetService.instance.getPendingResetSpace(
@@ -1095,6 +1134,7 @@ void main() {
         '852963',
         currentPin: '135790',
         hasVaultOnDiskOverride: true,
+        hasPinlessOverride: false,
         rekeyVaultOverride: ({
           required space,
           required oldPin,
@@ -1109,7 +1149,11 @@ void main() {
           rolledBackToOldPin = oldPin;
           return true;
         },
-        backupWithPinOverride: (_) async => throw Exception('Backup E2EE down'),
+        backupWithPinOverride: (pin) async {
+          if (pin == '852963') {
+            throw Exception('Backup E2EE down');
+          }
+        },
       );
 
       expect(ok, isFalse);
@@ -1262,6 +1306,445 @@ void main() {
         expect(authRepo.attempts, 0,
             reason: '$title tidak boleh menambah lockout PIN');
       }
+    });
+  });
+
+  group('Regresi Bernama & Uji Lanjutan 2 Fase 3', () {
+    test('Tugas 1: backupWithPinStrict & getServerTimeStrict menolak saat tidak siap',
+        () async {
+      await expectLater(
+        E2eeService.instance.backupWithPinStrict('852963'),
+        throwsStateError,
+      );
+
+      final realAuthRepo = AuthRepository(SupabaseService());
+      await expectLater(
+        realAuthRepo.getServerTimeStrict(),
+        throwsStateError,
+      );
+    });
+
+    test('reset_penanda_pertama_gagal_pin_lama_dan_isi_utuh', () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      const gate = SessionVisibilityGate(
+        isGuest: false,
+        isDuress: false,
+        vaultedUserIds: {},
+        vaultedRoomIds: {},
+      );
+      var currentBlob = 'blob-lama';
+      String? currentPinless = 'pinless-lama';
+      final localDeleted = <String>[];
+
+      final ports = SessionResetPorts(
+        fetchAllRoomScopes: () async => const [
+          ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
+        ],
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async {
+          throw Exception('RPC room-1 gagal');
+        },
+        getLocalMessageRefsForRoom: (roomId) async => [
+          (id: 'm1', createdAt: DateTime.parse('2026-12-16T01:00:00Z')),
+        ],
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {
+          localDeleted.add(roomId);
+        },
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalDraft: (roomId, cutoffUtc) async {},
+        removeViewOnceMarkers: (ids) async {},
+        cancelRoomNotification: (roomId) async {},
+        removePendingRoutes: (ids) {},
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {},
+        clearPseudoPendingRequests: (accountId) async {},
+        backupE2eeWithPin: (pin) async {
+          currentBlob = 'blob-$pin';
+          return true;
+        },
+        fetchE2eeBackupBlob: () async => currentBlob,
+        restoreE2eeBackupBlob: (blob) async {
+          currentBlob = blob ?? '';
+        },
+        readPinlessUnlockSnapshot: () async => currentPinless,
+        restorePinlessUnlockSnapshot: (payload) async {
+          currentPinless = payload;
+        },
+        updatePinlessUnlock: (pin) async {
+          currentPinless = 'pinless-$pin';
+        },
+        wipeVaultSpace: ({
+          required VaultSpace space,
+          required String userId,
+          String? databasesDirPath,
+          String? appDocsDirPath,
+        }) async =>
+            _okWipe(userId),
+      );
+
+      final res = await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: false,
+        newPin: '852963',
+        authRepo: authRepo,
+        gate: gate,
+        ports: ports,
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+
+      expect(res.completed, isFalse);
+      expect(res.pinCommitted, isFalse);
+      expect(await authRepo.validatePIN('135790'), isTrue);
+      expect(await authRepo.validatePIN('852963'), isFalse);
+      expect(currentBlob, 'blob-lama');
+      expect(currentPinless, 'pinless-lama');
+      expect(localDeleted, isEmpty);
+      expect(
+        await SessionResetService.instance.getPendingResetSpace(
+          userId: 'user-1',
+          space: VaultSpace.master,
+        ),
+        isNull,
+      );
+    });
+
+    test('reset_ulangan_tidak_menggeser_penanda_dan_tanpa_pin_baru',
+        () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      const gate = SessionVisibilityGate(
+        isGuest: false,
+        isDuress: false,
+        vaultedUserIds: {},
+        vaultedRoomIds: {},
+      );
+      final t1 = DateTime.parse('2026-12-16T04:00:00Z');
+      final t2 = DateTime.parse('2026-12-16T05:00:00Z');
+      var failRoom2 = true;
+      var backupCalls = 0;
+      final markerByRoom = <String, DateTime>{};
+      final startedAtSeen = <DateTime>[];
+
+      SessionResetPorts buildPorts() => SessionResetPorts(
+            fetchAllRoomScopes: () async => const [
+              ResetRoomScope(
+                roomId: 'room-1',
+                isGroup: false,
+                otherUserId: 'p1',
+              ),
+              ResetRoomScope(roomId: 'room-2', isGroup: true),
+            ],
+            fetchServerTimeStrict: () async =>
+                failRoom2 ? t1 : t2,
+            markServerRoomReset: (roomId, resetStartedAtUtc) async {
+              startedAtSeen.add(resetStartedAtUtc);
+              if (roomId == 'room-2' && failRoom2) {
+                throw Exception('room-2 gagal');
+              }
+              final existing = markerByRoom[roomId];
+              if (existing != null && !existing.isBefore(resetStartedAtUtc)) {
+                return RoomResetMarkerResult.cleared(existing);
+              }
+              final written = markerByRoom.isEmpty ? t1 : t2;
+              markerByRoom[roomId] = written;
+              return RoomResetMarkerResult.cleared(written);
+            },
+            getLocalMessageRefsForRoom: (roomId) async => [
+              (
+                id: 'm-$roomId',
+                createdAt: DateTime.parse('2026-12-16T03:00:00Z')
+              ),
+            ],
+            deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {},
+            clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+            deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
+            deleteLocalDraft: (roomId, cutoffUtc) async {},
+            removeViewOnceMarkers: (ids) async {},
+            cancelRoomNotification: (roomId) async {},
+            removePendingRoutes: (ids) {},
+            clearScopedMediaCache: ({
+              required targetMessageIds,
+              required protectedMessageIds,
+              required deleteUnmappedCache,
+            }) async {},
+            clearPseudoPendingRequests: (accountId) async {},
+            backupE2eeWithPin: (pin) async {
+              backupCalls++;
+              return true;
+            },
+            fetchE2eeBackupBlob: () async => 'blob-lama',
+            restoreE2eeBackupBlob: (blob) async {},
+            readPinlessUnlockSnapshot: () async => null,
+            restorePinlessUnlockSnapshot: (payload) async {},
+            updatePinlessUnlock: (pin) async {},
+            wipeVaultSpace: ({
+              required VaultSpace space,
+              required String userId,
+              String? databasesDirPath,
+              String? appDocsDirPath,
+            }) async =>
+                _okWipe(userId),
+          );
+
+      final first = await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: false,
+        newPin: '852963',
+        authRepo: authRepo,
+        gate: gate,
+        ports: buildPorts(),
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+      expect(first.completed, isFalse);
+      expect(first.pinCommitted, isTrue);
+      expect(backupCalls, 1);
+      final room1FirstMarker = markerByRoom['room-1']!;
+
+      // Simulasi aplikasi ditutup lalu dibuka ulang: baca keadaan tertunda v2
+      failRoom2 = false;
+      final pending = await SessionResetService.instance.getPendingResetSpace(
+        userId: 'user-1',
+        space: VaultSpace.master,
+      );
+      expect(pending, VaultSpace.master);
+
+      final resumed = await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: false,
+        resumePendingReset: true,
+        authRepo: authRepo,
+        gate: gate,
+        ports: buildPorts(),
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+      expect(resumed.completed, isTrue);
+      expect(backupCalls, 1); // Tidak dipanggil lagi
+      expect(startedAtSeen.every((ts) => ts == t1), isTrue);
+      expect(markerByRoom['room-1'], room1FirstMarker);
+    });
+
+    test('reset_pemetaan_pesan_gagal_berhenti_sebelum_pin_berubah', () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      const gate = SessionVisibilityGate(
+        isGuest: false,
+        isDuress: false,
+        vaultedUserIds: {},
+        vaultedRoomIds: {},
+      );
+      var backupCalled = false;
+
+      final ports = SessionResetPorts(
+        fetchAllRoomScopes: () async => const [
+          ResetRoomScope(roomId: 'room-1', isGroup: false, otherUserId: 'p1'),
+        ],
+        fetchServerTimeStrict: authRepo.getServerTimeStrict,
+        markServerRoomReset: (roomId, resetStartedAtUtc) async =>
+            RoomResetMarkerResult.cleared(DateTime.parse('2026-12-16T03:00:00Z')),
+        getLocalMessageRefsForRoom: (roomId) async =>
+            throw StateError('DB lokal rusak'),
+        deleteLocalRoomMessagesUpTo: (roomId, cutoffUtc) async {},
+        clearLocalRoomCacheSummaryUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalRoomCallsUpTo: (roomId, cutoffUtc) async {},
+        deleteLocalDraft: (roomId, cutoffUtc) async {},
+        removeViewOnceMarkers: (ids) async {},
+        cancelRoomNotification: (roomId) async {},
+        removePendingRoutes: (ids) {},
+        clearScopedMediaCache: ({
+          required targetMessageIds,
+          required protectedMessageIds,
+          required deleteUnmappedCache,
+        }) async {},
+        clearPseudoPendingRequests: (accountId) async {},
+        backupE2eeWithPin: (pin) async {
+          backupCalled = true;
+          return true;
+        },
+        fetchE2eeBackupBlob: () async => 'blob',
+        restoreE2eeBackupBlob: (blob) async {},
+        readPinlessUnlockSnapshot: () async => null,
+        restorePinlessUnlockSnapshot: (payload) async {},
+        updatePinlessUnlock: (pin) async {},
+        wipeVaultSpace: ({
+          required VaultSpace space,
+          required String userId,
+          String? databasesDirPath,
+          String? appDocsDirPath,
+        }) async =>
+            _okWipe(userId),
+      );
+
+      final res = await SessionResetService.instance.executeResetWithPorts(
+        userId: 'user-1',
+        isGuestSession: false,
+        newPin: '852963',
+        authRepo: authRepo,
+        gate: gate,
+        ports: ports,
+        databasesDirPath: tempDir.path,
+        appDocsDirPath: tempDir.path,
+      );
+
+      expect(res.completed, isFalse);
+      expect(res.pinCommitted, isFalse);
+      expect(backupCalled, isFalse);
+      expect(await authRepo.validatePIN('135790'), isTrue);
+    });
+
+    test('reset_cache_video_terpetakan_dibersihkan_vault_utuh', () async {
+      final storage = LocalStorageUsageService(
+        tempDirProvider: () async => tempDir,
+        shredFile: (p) async {
+          final f = File(p);
+          if (await f.exists()) await f.delete();
+          return true;
+        },
+      );
+      final videoCacheDir = Directory('${tempDir.path}/mekaar_video_cache')
+        ..createSync(recursive: true);
+      final videoPlayDir = Directory('${tempDir.path}/mekaar_video_playback')
+        ..createSync(recursive: true);
+
+      const uuid = '12345678-1234-1234-1234-1234567890ab';
+      final targetAegis = File('${videoCacheDir.path}/msg_clear.aegis')
+        ..writeAsStringSync('enc');
+      final vaultAegis = File('${videoCacheDir.path}/msg_vault.aegis')
+        ..writeAsStringSync('enc-vault');
+      final targetPlay =
+          File('${videoPlayDir.path}/reg_msg_clear_$uuid.mp4')
+            ..writeAsStringSync('mp4');
+      final vaultPlay =
+          File('${videoPlayDir.path}/vault_msg_vault_$uuid.mp4')
+            ..writeAsStringSync('mp4-vault');
+      final unmappedPlay =
+          File('${videoPlayDir.path}/play_orphan_$uuid.mp4')
+            ..writeAsStringSync('mp4-orphan');
+
+      await storage.purgeScopedDecryptedMedia(
+        targetMessageIds: {'msg:clear'},
+        protectedMessageIds: {'msg:vault'},
+        deleteUnmappedCache: false,
+      );
+
+      expect(await targetAegis.exists(), isFalse);
+      expect(await targetPlay.exists(), isFalse);
+      expect(await vaultAegis.exists(), isTrue);
+      expect(await vaultPlay.exists(), isTrue);
+      expect(await unmappedPlay.exists(), isTrue);
+    });
+
+    test('reset_draf_sesudah_penanda_tetap_ada', () async {
+      final db = _FakeLocalMsgDbForDrafts();
+      final cutoff = DateTime.parse('2026-12-16T04:00:00Z');
+      db.stored['room-old'] = ChatDraft(
+        roomId: 'room-old',
+        content: 'lama',
+        updatedAt: DateTime.parse('2026-12-16T03:50:00Z'),
+      );
+      db.stored['room-new'] = ChatDraft(
+        roomId: 'room-new',
+        content: 'baru',
+        updatedAt: DateTime.parse('2026-12-16T04:05:00Z'),
+      );
+
+      final notifier = ChatDraftsNotifier(db);
+      await Future<void>.delayed(Duration.zero);
+
+      await notifier.deleteDraftUpTo('room-old', cutoff);
+      await notifier.deleteDraftUpTo('room-new', cutoff);
+
+      expect(notifier.state.containsKey('room-old'), isFalse);
+      expect(db.stored.containsKey('room-old'), isFalse);
+      expect(notifier.state['room-new']?.content, 'baru');
+      expect(db.stored['room-new']?.content, 'baru');
+    });
+
+    test('ganti_pin_verifier_gagal_sesudah_rekey_pin_lama_berlaku', () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      final notifier = AuthNotifier(authRepo);
+      String? rolledBackToOldPin;
+      final backupPins = <String>[];
+
+      final ok = await notifier.updateActivePin(
+        '852963',
+        currentPin: '135790',
+        hasVaultOnDiskOverride: true,
+        hasPinlessOverride: false,
+        rekeyVaultOverride: ({
+          required space,
+          required oldPin,
+          required newPin,
+        }) async =>
+            true,
+        rollbackVaultOverride: ({
+          required space,
+          required newPin,
+          required oldPin,
+        }) async {
+          rolledBackToOldPin = oldPin;
+          return true;
+        },
+        backupWithPinOverride: (pin) async {
+          backupPins.add(pin);
+        },
+        applyPinOverride: (_) async => throw StateError('Verifier gagal'),
+      );
+
+      expect(ok, isFalse);
+      expect(backupPins, ['852963', '135790']);
+      expect(rolledBackToOldPin, '135790');
+      expect(await authRepo.validatePIN('135790'), isTrue);
+      expect(await authRepo.validatePIN('852963'), isFalse);
+    });
+
+    test('ganti_pin_pinless_gagal_terkompensasi_penuh', () async {
+      final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
+      final notifier = AuthNotifier(authRepo);
+      String? rolledBackToOldPin;
+      final backupPins = <String>[];
+
+      final ok = await notifier.updateActivePin(
+        '852963',
+        currentPin: '135790',
+        hasVaultOnDiskOverride: true,
+        hasPinlessOverride: true,
+        rekeyVaultOverride: ({
+          required space,
+          required oldPin,
+          required newPin,
+        }) async =>
+            true,
+        rollbackVaultOverride: ({
+          required space,
+          required newPin,
+          required oldPin,
+        }) async {
+          rolledBackToOldPin = oldPin;
+          return true;
+        },
+        backupWithPinOverride: (pin) async {
+          backupPins.add(pin);
+        },
+        applyPinOverride: (pin) async {
+          await authRepo.setPINStrict(pin);
+        },
+        updatePinlessOverride: (pin) async {
+          if (pin == '852963') {
+            throw StateError('Pinless gagal');
+          }
+        },
+      );
+
+      expect(ok, isFalse);
+      expect(backupPins, ['852963', '135790']);
+      expect(rolledBackToOldPin, '135790');
+      expect(await authRepo.validatePIN('135790'), isTrue);
+      expect(await authRepo.validatePIN('852963'), isFalse);
     });
   });
 }
