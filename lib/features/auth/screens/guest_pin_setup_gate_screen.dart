@@ -262,6 +262,7 @@ class _GuestPinSetupGateScreenState
                 Column(
                   children: [
                     IconButton(
+                      tooltip: _obscurePin ? 'Tampilkan PIN' : 'Sembunyikan PIN',
                       icon: Icon(
                         _obscurePin
                             ? SolarIconsOutline.eyeClosed

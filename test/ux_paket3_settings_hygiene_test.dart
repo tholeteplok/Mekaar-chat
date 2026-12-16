@@ -413,7 +413,7 @@ void main() {
       expect(find.text(MekaarCopy.settingsSearchEmptyTitle), findsOneWidget);
     });
 
-    testWidgets('hides Privacy and Safety/Guardian items in search during Decoy session', (
+    testWidgets('shows Privacy and Safety items in search during Decoy session (Fase 2 parity)', (
       tester,
     ) async {
       await tester.pumpWidget(buildSettingsTestApp(AuthUnlockMode.decoy));
@@ -432,9 +432,8 @@ void main() {
           of: find.byType(ListView),
           matching: find.text(MekaarCopy.avatarPrivacyTitle),
         ),
-        findsNothing,
+        findsOneWidget,
       );
-      expect(find.text(MekaarCopy.settingsSearchEmptyTitle), findsOneWidget);
     });
   });
 }

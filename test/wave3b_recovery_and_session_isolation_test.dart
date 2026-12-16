@@ -200,7 +200,7 @@ void main() {
       final repoA = AuthRepository(_FakeSupabaseService(uid: 'user_alpha'));
       await repoA.clearStaleLocalStateIfUserChanged('user_alpha');
       await repoA.setPIN('135790');
-      await repoA.saveUnlockMode('duress');
+      await repoA.saveUnlockMode('decoy');
 
       // Hash tersimpan di key scoped milik user_alpha, bukan unscoped saja
       final scopedHashA = await MekaarSecureStorage.instance.read(key: 'pin_hash_user_alpha');
@@ -208,7 +208,7 @@ void main() {
       expect(scopedHashA, contains(':'));
       expect(await repoA.isPINSet(), isTrue);
       expect(await repoA.validatePIN('135790'), isTrue);
-      expect(await repoA.getUnlockMode(), equals('duress'));
+      expect(await repoA.getUnlockMode(), equals('decoy'));
 
       // Akun B login di perangkat yang sama -> clearStaleLocalStateIfUserChanged dipanggil
       final repoB = AuthRepository(_FakeSupabaseService(uid: 'user_beta'));

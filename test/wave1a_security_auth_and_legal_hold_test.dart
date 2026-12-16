@@ -71,7 +71,7 @@ void main() {
         expect(block, contains('allowDuress: false'));
         expect(block, contains('allowDecoy: false'));
         expect(block, contains('bindToActiveSession: true'));
-        expect(block, contains('isDecoyActive'));
+        expect(block, contains('AccountReauthGate.verify('));
       },
     );
   });

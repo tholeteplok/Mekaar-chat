@@ -1,8 +1,10 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_invitation_listener.dart';
@@ -32,16 +34,7 @@ class FakeAuthRepository extends Fake implements AuthRepository {
   int getProfileCallCount = 0;
 
   @override
-  Future<bool> validateDuressPIN(String pin) async {
-    if (localDuressHash == 'none' || localDuressHash == 'disabled') {
-      return false;
-    }
-    if (localDuressHash == null) {
-      getProfileCallCount++;
-      return false;
-    }
-    return pin == '999999';
-  }
+  Future<bool> validateDecoyPIN(String pin) async => false;
 }
 
 class FakeAuthNotifier extends AuthNotifier {
@@ -153,6 +146,9 @@ void main() {
               AuthState(unlockMode: AuthUnlockMode.decoy),
             ),
           ),
+          userContactsProvider.overrideWith(
+            (ref) => _FakeEmptyContactsNotifier(),
+          ),
         ],
       );
 
@@ -177,4 +173,13 @@ void main() {
       container.dispose();
     });
   });
+}
+
+class _FakeEmptyContactsNotifier
+    extends StateNotifier<AsyncValue<List<ContactItem>>>
+    implements ContactsNotifier {
+  _FakeEmptyContactsNotifier() : super(const AsyncValue.data(<ContactItem>[]));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

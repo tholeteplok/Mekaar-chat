@@ -269,7 +269,8 @@ void main() {
 
       expect(find.byTooltip('Cari Obrolan'), findsOneWidget);
       expect(find.byTooltip('Arsip Percakapan'), findsOneWidget);
-      expect(find.byTooltip('Menu Tambahan'), findsOneWidget);
+      expect(find.byTooltip('Brankas Berkas'), findsOneWidget);
+      expect(find.byTooltip('Menu Tambahan'), findsNothing);
 
       // Flush pending update check timer dari ChatListScreen
       await tester.pump(const Duration(seconds: 2));

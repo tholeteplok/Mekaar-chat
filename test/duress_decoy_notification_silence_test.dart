@@ -81,7 +81,7 @@ void main() {
           type: 'call',
           isVaultRestricted: false,
         ),
-        isTrue,
+        isFalse,
       );
       expect(
         PushNotificationService.shouldSuppressNotificationForSessionMode(

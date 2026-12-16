@@ -200,12 +200,12 @@ void main() {
       );
     });
 
-    test('PinManagementScreen mengadaptasi kartu PIN Darurat saat SOS nonaktif', () {
+    test('PinManagementScreen tidak lagi memuat kartu PIN Darurat setelah Duress dihapus', () {
       final file = File('lib/features/settings/screens/pin_management_screen.dart');
       final content = file.readAsStringSync();
-      expect(content.contains('sosFeatureEnabledProvider'), isTrue);
-      expect(content.contains('Nonaktif (SOS Mati)'), isTrue);
-      expect(content.contains('Fitur SOS Nonaktif'), isTrue);
+      expect(content.contains('PIN Darurat'), isFalse);
+      expect(content.contains('Nonaktif (SOS Mati)'), isFalse);
+      expect(content.contains('PIN Keamanan Aplikasi'), isTrue);
     });
 
     test('ChatListScreen mengondisikan kartu perjalanan dan FAB pesan baru', () {

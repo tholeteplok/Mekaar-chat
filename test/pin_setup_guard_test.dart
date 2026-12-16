@@ -153,8 +153,8 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // Verifikasi: Untuk user baru tanpa PIN, tetap tampil instruksi buat PIN (2x input)
-      expect(find.textContaining('Buat PIN 6 digit untuk mengamankan aplikasi.'), findsOneWidget);
+      // Verifikasi: Untuk user baru tanpa PIN, tetap tampil instruksi buat PIN Utama
+      expect(find.textContaining('Buat PIN Utama 6 digit untuk mengamankan aplikasi.'), findsOneWidget);
       expect(find.text('Masukkan PIN 6 digit Anda untuk masuk.'), findsNothing);
     });
   });

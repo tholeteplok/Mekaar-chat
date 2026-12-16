@@ -177,7 +177,7 @@ void main() {
   });
 
   group('Paket 2 Ergonomi P1 — Matriks Visibilitas FAB SOS', () {
-    const modes = ['master', 'tamu', 'duress'];
+    const modes = ['master', 'tamu'];
     const guardianKinds = ['aktif', 'pending', 'tidak_ada', 'kedaluwarsa'];
     const featureStates = [true, false];
 
@@ -195,7 +195,9 @@ void main() {
                   ? <Guardian>[]
                   : <Guardian>[_buildGuardian(gKind)];
               final shouldShow =
-                  mode == 'master' && gKind == 'aktif' && featureOn;
+                  (mode == 'master' || mode == 'tamu') &&
+                  gKind == 'aktif' &&
+                  featureOn;
 
               // 1. Layar Guardian
               await tester.pumpWidget(
@@ -375,10 +377,7 @@ void main() {
         expect(find.text('SOS Tertunda Offline'), findsNothing);
 
         await pumpBanner(SOSStatus.active, 'tamu');
-        expect(find.text('Mode Darurat SOS Aktif'), findsNothing);
-
-        await pumpBanner(SOSStatus.active, 'duress');
-        expect(find.text('Mode Darurat SOS Aktif'), findsNothing);
+        expect(find.text('Mode Darurat SOS Aktif'), findsOneWidget);
       },
     );
 
@@ -708,8 +707,8 @@ void main() {
       await tester.pump(const Duration(seconds: 2));
       await gesture.up();
 
-      expect(find.byType(SOSButton), findsNothing);
-      expect(sosPushedCount, 0);
+      expect(find.byType(SOSButton), findsOneWidget);
+      expect(sosPushedCount, 1);
     });
 
     testWidgets(
@@ -961,9 +960,8 @@ void main() {
         }
       }
 
-      // Pemanggil activateSOS: duress unlock (pin_screen) + sos_active_screen (init + Coba Lagi)
+      // Pemanggil activateSOS: sos_active_screen (init + Coba Lagi); duress PIN di pin_screen sudah dihapus
       expect(activateCallers.toSet(), {
-        'lib/features/auth/screens/pin_screen.dart',
         'lib/features/sos/screens/sos_active_screen.dart',
       });
 

@@ -102,6 +102,13 @@ class _FakePrivateContactRepository implements PrivateContactRepository {
   Future<bool> hasPasscode() async => true;
 
   @override
+  Future<void> syncToNativeVault({
+    bool isVaultUnlocked = false,
+    List<String>? hiddenRoomIds,
+    List<String>? hiddenContactUserIds,
+  }) async {}
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 

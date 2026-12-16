@@ -362,7 +362,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(
-        find.textContaining('Satu akun untuk satu perangkat'),
+        find.text('Buat PIN Utama'),
         findsOneWidget,
       );
       // Pada mode setup (_isSetupMode == true), SOS bar sengaja disembunyikan (Ergonomi P1).

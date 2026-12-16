@@ -257,7 +257,7 @@ void main() {
 
       expect(pinScreen, contains('.forceResetIdentity()'));
       expect(restoreSheet, contains('.forceResetIdentity()'));
-      expect(authProvider, contains('.forceResetAndPurgeOldMessages()'));
+      expect(authProvider, contains('e2ee.backupWithPin'));
       expect(e2eeService, contains(".select('id, last_security_event, e2ee_key_backup')"));
       expect(e2eeService, contains('.maybeSingle()'));
     });

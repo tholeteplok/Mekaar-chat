@@ -29,9 +29,6 @@ class FakeAuthRepoForLock extends Fake implements AuthRepository {
   Future<bool> validatePIN(String pin) async => pin == storedMasterPin;
 
   @override
-  Future<bool> validateDuressPIN(String pin) async => pin == storedDuressPin;
-
-  @override
   Future<bool> validateDecoyPIN(String pin) async => pin == storedDecoyPin;
 
   @override
@@ -70,7 +67,7 @@ void main() {
   });
 
   group('AutoLockController & Notification Guard Logic', () {
-    test('consumePendingRoute returns route for master auth and null for duress/decoy', () {
+    test('consumePendingRoute returns route and clears pendingNotificationRoute', () {
       final controller = AutoLockController();
       const testRoute = NotificationRoute(
         type: NotificationRouteType.message,
@@ -82,15 +79,9 @@ void main() {
       controller.setPendingRoute(testRoute);
       expect(controller.pendingNotificationRoute, equals(testRoute));
 
-      // Jika Duress atau Decoy: harus drop rute (kembalikan null)
-      final duressResult = controller.consumePendingRoute(isMasterAuth: false);
-      expect(duressResult, isNull);
-      expect(controller.pendingNotificationRoute, isNull);
-
-      // Daftarkan kembali dan verifikasi Master PIN berhasil mengonsumsi rute
-      controller.setPendingRoute(testRoute);
-      final masterResult = controller.consumePendingRoute(isMasterAuth: true);
-      expect(masterResult, equals(testRoute));
+      // Konsumsi rute mengembalikan testRoute dan mengosongkan state
+      final result = controller.consumePendingRoute();
+      expect(result, equals(testRoute));
       expect(controller.pendingNotificationRoute, isNull);
     });
 
@@ -224,7 +215,7 @@ void main() {
 
       // Simulasikan pengguna berhasil memverifikasi Master PIN dan membuka aplikasi
       autoLockCtrl.markPinScreenActive(false);
-      final pending = autoLockCtrl.consumePendingRoute(isMasterAuth: true);
+      final pending = autoLockCtrl.consumePendingRoute();
       expect(pending, equals(incomingNotifRoute));
       expect(autoLockCtrl.pendingNotificationRoute, isNull);
 

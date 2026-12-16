@@ -104,8 +104,9 @@ void main() {
         expect(overlay.visible, isFalse);
         expect(find.text('Privasi Terlindungi'), findsNothing);
 
-        // Habiskan timer splash agar tidak ada pending timer assertion
+        // Habiskan timer splash & auto-lock agar tidak ada pending timer assertion
         await tester.pump(const Duration(seconds: 3));
+        await tester.pump(const Duration(minutes: 2));
       },
     );
 
