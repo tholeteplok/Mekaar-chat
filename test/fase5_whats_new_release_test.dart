@@ -241,7 +241,7 @@ void main() {
         initialSpace: VaultSpace.master,
         initialLocked: false,
       );
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await masterNotifier.refresh();
       final masterIds =
           masterNotifier.state.verifiedCards.map((c) => c.id).toList();
       expect(masterIds, ['card-1', 'card-2', 'card-3']);
@@ -250,7 +250,7 @@ void main() {
         space: VaultSpace.guest,
         isLocked: false,
       );
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await masterNotifier.refresh();
       final guestIds =
           masterNotifier.state.verifiedCards.map((c) => c.id).toList();
       expect(guestIds, equals(masterIds));
@@ -304,6 +304,44 @@ void main() {
       expect(notifier.state.verifiedCards, hasLength(3));
       expect(downloadCalls, 3);
       notifier.dispose();
+    });
+
+    test('Pagar redaksi WHATSNEW.md, manifest, dan Tentang Mekaar', () {
+      final whatsNew = File('WHATSNEW.md').readAsStringSync();
+      final lines = whatsNew
+          .split('\n')
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      expect(lines.length, inInclusiveRange(1, 6));
+      for (final line in lines) {
+        expect(
+          RegExp(r'^- (Fitur baru|Perbaikan|Tampilan|Kecepatan): .+ — .+$')
+              .hasMatch(line),
+          isTrue,
+          reason: 'Format baris WHATSNEW harus sesuai AGENTS.md: $line',
+        );
+      }
+
+      final manifest = File(
+        'docs/whats_new/v2.13.0/manifest_fase5.json',
+      ).readAsStringSync();
+      for (final forbidden in const [
+        'master_only',
+        'tersaring dari feed',
+        'perlindungan layar',
+      ]) {
+        expect(whatsNew.toLowerCase().contains(forbidden), isFalse);
+        expect(manifest.toLowerCase().contains(forbidden), isFalse);
+      }
+
+      final about = File(
+        'lib/features/settings/screens/about_mekaar_screen.dart',
+      ).readAsStringSync();
+      expect(about.toLowerCase().contains('duress'), isFalse);
+      expect(about.contains('Model Dua PIN Terbuka'), isTrue);
+      expect(about.contains('maksimal') || about.contains('paling lama 15 menit'), isTrue);
+      expect(about.contains('Notifikasi saat aplikasi terkunci'), isTrue);
     });
   });
 }
