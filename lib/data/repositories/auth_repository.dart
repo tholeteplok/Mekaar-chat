@@ -999,11 +999,13 @@ class AuthRepository {
       prefs ??= await SharedPreferences.getInstance();
       await prefs.remove('$_kProfileCachePrefix$cleanUserId');
       await prefs.remove('$_kHasPinSetPrefix$cleanUserId');
-      await prefs.remove('mekaar_vault_pin_lock_enabled_$cleanUserId');
+      await prefs.remove(
+        '${DatabaseKeyService.legacyVaultPinLockPrefKey}_$cleanUserId',
+      );
       if (ownsUnscoped) {
         await prefs.remove(_kHasPinSetKey);
         await prefs.remove('mekaar_vault_active_slots_list');
-        await prefs.remove('mekaar_vault_pin_lock_enabled');
+        await prefs.remove(DatabaseKeyService.legacyVaultPinLockPrefKey);
       }
       for (final key in prefs.getKeys().toList()) {
         if (key.startsWith('e2ee_key_trust_${cleanUserId}_') ||
@@ -1137,7 +1139,7 @@ class AuthRepository {
           await LocalVaultDatabase.instance.close();
         } catch (_) {}
         try {
-          await DatabaseKeyService.instance.clearPinlessMasterVaultUnlock(
+          await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock(
             userId: prevUserId,
           );
           await DatabaseKeyService.instance.lockVault();
@@ -1226,8 +1228,10 @@ class AuthRepository {
   }) async {
     if (prefs.containsKey(_kHasPinSetKey) ||
         prefs.containsKey('$_kLegacyQuarantinePrefix$_kHasPinSetKey') ||
-        prefs.containsKey('mekaar_vault_pin_lock_enabled') ||
-        prefs.containsKey('${_kLegacyQuarantinePrefix}mekaar_vault_pin_lock_enabled')) {
+        prefs.containsKey(DatabaseKeyService.legacyVaultPinLockPrefKey) ||
+        prefs.containsKey(
+          '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+        )) {
       return true;
     }
 
@@ -1270,7 +1274,9 @@ class AuthRepository {
     required List<String> legacySecureKeys,
   }) async {
     if (prefs.containsKey('$_kLegacyQuarantinePrefix$_kHasPinSetKey') ||
-        prefs.containsKey('${_kLegacyQuarantinePrefix}mekaar_vault_pin_lock_enabled')) {
+        prefs.containsKey(
+          '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+        )) {
       return true;
     }
     for (final base in legacySecureKeys) {
@@ -1285,7 +1291,7 @@ class AuthRepository {
     }
     try {
       for (final base in const [
-        'vault_pinless_master_unlock_v1',
+        DatabaseKeyService.legacyPinlessVaultStorageKey,
         'sqlcipher_vault_master_salt_v2',
         'sqlcipher_vault_guest_salt_v2',
         'sqlcipher_vault_duress_salt_v2',
@@ -1369,15 +1375,13 @@ class AuthRepository {
       }
     }
 
-    const vaultLockBase = 'mekaar_vault_pin_lock_enabled';
-    for (final srcPref in <String>['$_kLegacyQuarantinePrefix$vaultLockBase', vaultLockBase]) {
+    // Preferensi saklar Kunci PIN Brankas legacy: hapus-saja, jangan dimigrasi ke per-UID.
+    for (final srcPref in <String>[
+      '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+      DatabaseKeyService.legacyVaultPinLockPrefKey,
+      '${DatabaseKeyService.legacyVaultPinLockPrefKey}_$userId',
+    ]) {
       if (prefs.containsKey(srcPref)) {
-        if (!prefs.containsKey('${vaultLockBase}_$userId')) {
-          final legacyVaultLock = prefs.getBool(srcPref);
-          if (legacyVaultLock != null) {
-            await prefs.setBool('${vaultLockBase}_$userId', legacyVaultLock);
-          }
-        }
         await prefs.remove(srcPref);
       }
     }
@@ -1451,13 +1455,16 @@ class AuthRepository {
       await prefs.remove(_kHasPinSetKey);
     }
 
-    const vaultLockBase = 'mekaar_vault_pin_lock_enabled';
-    if (prefs.containsKey(vaultLockBase)) {
-      final val = prefs.getBool(vaultLockBase);
-      if (val != null && !prefs.containsKey('$_kLegacyQuarantinePrefix$vaultLockBase')) {
-        await prefs.setBool('$_kLegacyQuarantinePrefix$vaultLockBase', val);
-      }
-      await prefs.remove(vaultLockBase);
+    // Preferensi saklar Kunci PIN Brankas legacy: hapus-saja, jangan dikarantina.
+    if (prefs.containsKey(DatabaseKeyService.legacyVaultPinLockPrefKey)) {
+      await prefs.remove(DatabaseKeyService.legacyVaultPinLockPrefKey);
+    }
+    if (prefs.containsKey(
+      '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+    )) {
+      await prefs.remove(
+        '$_kLegacyQuarantinePrefix${DatabaseKeyService.legacyVaultPinLockPrefKey}',
+      );
     }
 
     try {
@@ -1597,7 +1604,7 @@ class AuthRepository {
     const prefsPrefixes = <String>[
       _kProfileCachePrefix,
       _kHasPinSetPrefix,
-      'mekaar_vault_pin_lock_enabled_',
+      '${DatabaseKeyService.legacyVaultPinLockPrefKey}_',
       'last_seen_security_event_',
       'local_security_event_markers_',
     ];

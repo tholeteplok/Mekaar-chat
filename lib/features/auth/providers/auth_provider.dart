@@ -187,6 +187,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
         await _authRepository.migrateAndDestroyDuressSlot(
           userId: session.user.id,
         );
+        unawaited(
+          DatabaseKeyService.instance.cleanupLegacyPinlessVaultStateForUser(
+            session.user.id,
+          ),
+        );
       }
 
       final results = await Future.wait([
@@ -532,7 +537,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   Future<void> logout() async {
     unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-    unawaited(DatabaseKeyService.instance.clearPinlessMasterVaultUnlock());
+    unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
     unawaited(DatabaseKeyService.instance.lockVault());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
@@ -597,7 +602,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       );
     }
     unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-    unawaited(DatabaseKeyService.instance.clearPinlessMasterVaultUnlock());
+    unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
     unawaited(DatabaseKeyService.instance.lockVault());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
@@ -719,8 +724,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     })? rollbackVaultOverride,
     bool? hasVaultOnDiskOverride,
     Future<void> Function(String pin)? applyPinOverride,
-    Future<void> Function(String pin)? updatePinlessOverride,
-    bool? hasPinlessOverride,
   }) async {
     if (state.isPinLocked) {
       state = state.copyWith(
@@ -779,21 +782,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
       String? backupBlobSnapshot;
       if (shouldWrapBackup && backupWithPinOverride == null) {
         backupBlobSnapshot = await e2ee.fetchBackupBlobStrict();
-      }
-      String? pinlessSnapshot;
-      if (!isGuest && hasPinlessOverride == null) {
-        pinlessSnapshot = await DatabaseKeyService.instance
-            .readPinlessMasterVaultUnlockSnapshot(userId: state.user?.id);
-      }
-      final bool shouldUpdatePinless =
-          !isGuest && (hasPinlessOverride ?? (pinlessSnapshot != null));
-
-      if (shouldUpdatePinless && (currentPin == null || currentPin.isEmpty)) {
-        state = state.copyWith(
-          isLoading: false,
-          error: 'PIN saat ini diperlukan untuk memperbarui kunci brankas.',
-        );
-        return false;
       }
 
       // 1. Rekey brankas sesi aktif lebih dulu.
@@ -871,21 +859,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
       var backupAttempted = false;
       var verifierAttempted = false;
-      var pinlessAttempted = false;
 
       Future<String> compensateAfterRekey(Object originalError) async {
         try {
-          if (pinlessAttempted) {
-            if (updatePinlessOverride != null) {
-              await updatePinlessOverride(currentPin!);
-            } else {
-              await DatabaseKeyService.instance
-                  .restorePinlessMasterVaultUnlockStrict(
-                userId: state.user?.id,
-                payload: pinlessSnapshot,
-              );
-            }
-          }
           if (verifierAttempted) {
             await _authRepository.restorePinHashStrict(
               guest: isGuest,
@@ -928,20 +904,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
           await _authRepository.setDecoyPINStrict(newPin);
         } else {
           await _authRepository.setPINStrict(newPin);
-        }
-
-        // 4. Perbarui pinless ketat bila aktif.
-        if (shouldUpdatePinless) {
-          pinlessAttempted = true;
-          if (updatePinlessOverride != null) {
-            await updatePinlessOverride(newPin);
-          } else {
-            await DatabaseKeyService.instance
-                .storePinlessMasterVaultUnlockStrict(
-              newPin,
-              userId: state.user?.id,
-            );
-          }
         }
       } catch (e) {
         final errText = await compensateAfterRekey(e);

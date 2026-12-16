@@ -8,7 +8,6 @@ import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
 import 'package:mekaar_chat/data/services/local_vault_database.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
-import 'package:mekaar_chat/features/chat/providers/vault_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -163,15 +162,6 @@ void main() {
       expect(await storage.read(key: 'pin_hash_uidB'), isNull);
       expect(await storage.read(key: 'vault_pinless_master_unlock_v1'), isNull);
       expect(await storage.read(key: 'vault_pinless_master_unlock_v1_uidB'), isNull);
-      expect(
-        await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock(userId: 'uidB'),
-        isFalse,
-      );
-
-      final prefs = await SharedPreferences.getInstance();
-      final vaultLockB = VaultPinLockNotifier(prefs, 'uidB');
-      await vaultLockB.initialized;
-      expect(vaultLockB.state, isTrue); // Default terkunci, tidak mewarisi false
     });
 
     test('T-E3-3: Login pemilik sah (uidA tunggal) pasca upgrade memigrasikan PIN, pinless, salt, & toggle ke namespace uidA', () async {
@@ -208,15 +198,15 @@ void main() {
       final storage = MekaarSecureStorage.instance;
       expect(await storage.read(key: 'pin_hash_uidA'), equals('saltA:hashA'));
       expect(await storage.read(key: 'pin_hash'), isNull);
-      expect(await storage.read(key: 'vault_pinless_master_unlock_v1_uidA'), isNotNull);
+      // Pinless legacy dihapus (delete-only), tidak dimigrasikan ke uidA
+      expect(await storage.read(key: 'vault_pinless_master_unlock_v1_uidA'), isNull);
       expect(await storage.read(key: 'vault_pinless_master_unlock_v1'), isNull);
       expect(await storage.read(key: 'sqlcipher_vault_master_salt_v2_uidA'), equals('c2FsdEE='));
       expect(await storage.read(key: 'sqlcipher_vault_master_salt_v2'), isNull);
 
       final prefs = await SharedPreferences.getInstance();
-      final vaultLockA = VaultPinLockNotifier(prefs, 'uidA');
-      await vaultLockA.initialized;
-      expect(vaultLockA.state, isFalse);
+      expect(prefs.getBool('mekaar_vault_pin_lock_enabled'), isNull);
+      expect(prefs.getBool('mekaar_vault_pin_lock_enabled_uidA'), isNull);
 
       // Akun B yang masuk berikutnya tetap terisolasi penuh
       final repoB = AuthRepository(_FakeSupabaseService('uidB'));
@@ -356,10 +346,7 @@ void main() {
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getBool('has_pin_set'), isNull);
       expect(prefs.getString('last_local_auth_user_id'), equals('uidB'));
-
-      final vaultLockB = VaultPinLockNotifier(prefs, 'uidB');
-      await vaultLockB.initialized;
-      expect(vaultLockB.state, isTrue);
+      expect(prefs.getBool('mekaar_vault_pin_lock_enabled'), isNull);
     });
 
     test("B-7 regresi: sesi aktif B + wipeAllSpaces('') dan (null) dan ('   ') menolak, berkas B utuh", () async {
@@ -420,9 +407,9 @@ void main() {
         isNotNull,
       );
 
-      // DatabaseKeyService.clearPinlessMasterVaultUnlock dengan '' eksplisit juga menolak
+      // DatabaseKeyService.clearLegacyPinlessVaultUnlock dengan '' eksplisit juga menolak
       await expectLater(
-        () => DatabaseKeyService.instance.clearPinlessMasterVaultUnlock(userId: ''),
+        () => DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock(userId: ''),
         throwsStateError,
       );
       expect(
@@ -496,9 +483,10 @@ void main() {
       expect(await storage.read(key: 'pin_hash_uidB'), isNull);
       expect(await storage.read(key: 'legacy_quarantine__pin_hash'), equals('saltA:hashA'));
       expect(await storage.read(key: 'legacy_quarantine__duress_pin_hash'), equals('saltD:hashD'));
+      // Pinless legacy dihapus (delete-only), tidak dikarantina
       expect(
         await storage.read(key: 'legacy_quarantine__vault_pinless_master_unlock_v1'),
-        equals('{"db_key":"kA","aegis_key_b64":"aA"}'),
+        isNull,
       );
       expect(legacyDb.existsSync(), isFalse);
       expect(legacyFile.existsSync(), isFalse);
@@ -520,7 +508,7 @@ void main() {
       expect(await storage.read(key: 'sqlcipher_vault_master_salt_v2_uidA'), equals('c2FsdEE='));
       expect(
         await storage.read(key: 'vault_pinless_master_unlock_v1_uidA'),
-        equals('{"db_key":"kA","aegis_key_b64":"aA"}'),
+        isNull,
       );
       expect(
         File('${dbDir.path}/${LocalVaultDatabase.scopedDbFileName(VaultSpace.master, 'uidA')}').existsSync(),

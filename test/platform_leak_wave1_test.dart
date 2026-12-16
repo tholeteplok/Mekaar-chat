@@ -79,9 +79,6 @@ void main() {
                 return controller;
               }),
               vaultRepositoryProvider.overrideWithValue(_FakeVaultRepository()),
-              vaultPinLockEnabledProvider.overrideWith(
-                (_) => VaultPinLockNotifier(),
-              ),
             ],
             child: const MaterialApp(
               home: VaultScreen(),

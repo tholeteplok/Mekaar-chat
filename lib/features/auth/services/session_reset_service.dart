@@ -102,9 +102,6 @@ class SessionResetPorts {
   final Future<bool> Function(String pin) backupE2eeWithPin;
   final Future<String?> Function() fetchE2eeBackupBlob;
   final Future<void> Function(String? blob) restoreE2eeBackupBlob;
-  final Future<String?> Function() readPinlessUnlockSnapshot;
-  final Future<void> Function(String? payload) restorePinlessUnlockSnapshot;
-  final Future<void> Function(String masterPin) updatePinlessUnlock;
   final Future<VaultWipeResult> Function({
     required VaultSpace space,
     required String userId,
@@ -129,9 +126,6 @@ class SessionResetPorts {
     required this.backupE2eeWithPin,
     required this.fetchE2eeBackupBlob,
     required this.restoreE2eeBackupBlob,
-    required this.readPinlessUnlockSnapshot,
-    required this.restorePinlessUnlockSnapshot,
-    required this.updatePinlessUnlock,
     required this.wipeVaultSpace,
   });
 }
@@ -327,15 +321,6 @@ class SessionResetService {
       },
       fetchE2eeBackupBlob: E2eeService.instance.fetchBackupBlobStrict,
       restoreE2eeBackupBlob: E2eeService.instance.restoreBackupBlobStrict,
-      readPinlessUnlockSnapshot: () => DatabaseKeyService.instance
-          .readPinlessMasterVaultUnlockSnapshot(userId: userId),
-      restorePinlessUnlockSnapshot: (payload) => DatabaseKeyService.instance
-          .restorePinlessMasterVaultUnlockStrict(
-        userId: userId,
-        payload: payload,
-      ),
-      updatePinlessUnlock: (pin) => DatabaseKeyService.instance
-          .storePinlessMasterVaultUnlockStrict(pin, userId: userId),
       wipeVaultSpace: ({
         required space,
         required userId,
@@ -493,15 +478,10 @@ class SessionResetService {
     late final DateTime resetStartedAt;
     String? pinHashSnapshot;
     String? backupBlobSnapshot;
-    String? pinlessSnapshot;
     var backupApplied = false;
     var pinApplied = false;
-    var pinlessApplied = false;
 
     Future<void> restoreSnapshotStrict() async {
-      if (pinlessApplied) {
-        await ports.restorePinlessUnlockSnapshot(pinlessSnapshot);
-      }
       if (pinApplied) {
         await authRepo.restorePinHashStrict(
           guest: isGuestSession,
@@ -556,14 +536,13 @@ class SessionResetService {
         );
       }
 
-      // 3. Snapshot pemulihan ketat (Guest tidak menyentuh backup/pinless).
+      // 3. Snapshot pemulihan ketat (Guest tidak menyentuh backup).
       try {
         pinHashSnapshot = await authRepo.readPinHashForSnapshot(
           guest: isGuestSession,
         );
         if (!isGuestSession) {
           backupBlobSnapshot = await ports.fetchE2eeBackupBlob();
-          pinlessSnapshot = await ports.readPinlessUnlockSnapshot();
         }
       } catch (e) {
         return SessionResetResult(
@@ -579,10 +558,6 @@ class SessionResetService {
           backupApplied = await ports.backupE2eeWithPin(newPin!);
           await authRepo.setPINStrict(newPin);
           pinApplied = true;
-          if (pinlessSnapshot != null) {
-            await ports.updatePinlessUnlock(newPin);
-            pinlessApplied = true;
-          }
         } else {
           await authRepo.setDecoyPINStrict(newPin!);
           pinApplied = true;

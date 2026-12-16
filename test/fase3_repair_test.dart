@@ -345,9 +345,6 @@ void main() {
         backupE2eeWithPin: (pin) async => true,
         fetchE2eeBackupBlob: () async => 'old-blob',
         restoreE2eeBackupBlob: (blob) async {},
-        readPinlessUnlockSnapshot: () async => null,
-        restorePinlessUnlockSnapshot: (payload) async {},
-        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -423,9 +420,6 @@ void main() {
         },
         fetchE2eeBackupBlob: () async => 'old-blob',
         restoreE2eeBackupBlob: (blob) async {},
-        readPinlessUnlockSnapshot: () async => null,
-        restorePinlessUnlockSnapshot: (payload) async {},
-        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -561,9 +555,6 @@ void main() {
         backupE2eeWithPin: (pin) async => true,
         fetchE2eeBackupBlob: () async => 'old-blob',
         restoreE2eeBackupBlob: (blob) async {},
-        readPinlessUnlockSnapshot: () async => null,
-        restorePinlessUnlockSnapshot: (payload) async {},
-        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -696,9 +687,6 @@ void main() {
         },
         fetchE2eeBackupBlob: () async => 'old-blob',
         restoreE2eeBackupBlob: (blob) async {},
-        readPinlessUnlockSnapshot: () async => null,
-        restorePinlessUnlockSnapshot: (payload) async {},
-        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -827,9 +815,6 @@ void main() {
         backupE2eeWithPin: (pin) async => true,
         fetchE2eeBackupBlob: () async => 'old-blob',
         restoreE2eeBackupBlob: (blob) async {},
-        readPinlessUnlockSnapshot: () async => null,
-        restorePinlessUnlockSnapshot: (payload) async {},
-        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -1007,9 +992,6 @@ void main() {
         backupE2eeWithPin: (pin) async => true,
         fetchE2eeBackupBlob: () async => 'old-blob',
         restoreE2eeBackupBlob: (blob) async {},
-        readPinlessUnlockSnapshot: () async => null,
-        restorePinlessUnlockSnapshot: (payload) async {},
-        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -1134,7 +1116,6 @@ void main() {
         '852963',
         currentPin: '135790',
         hasVaultOnDiskOverride: true,
-        hasPinlessOverride: false,
         rekeyVaultOverride: ({
           required space,
           required oldPin,
@@ -1333,7 +1314,6 @@ void main() {
         vaultedRoomIds: {},
       );
       var currentBlob = 'blob-lama';
-      String? currentPinless = 'pinless-lama';
       final localDeleted = <String>[];
 
       final ports = SessionResetPorts(
@@ -1370,13 +1350,6 @@ void main() {
         restoreE2eeBackupBlob: (blob) async {
           currentBlob = blob ?? '';
         },
-        readPinlessUnlockSnapshot: () async => currentPinless,
-        restorePinlessUnlockSnapshot: (payload) async {
-          currentPinless = payload;
-        },
-        updatePinlessUnlock: (pin) async {
-          currentPinless = 'pinless-$pin';
-        },
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -1402,7 +1375,6 @@ void main() {
       expect(await authRepo.validatePIN('135790'), isTrue);
       expect(await authRepo.validatePIN('852963'), isFalse);
       expect(currentBlob, 'blob-lama');
-      expect(currentPinless, 'pinless-lama');
       expect(localDeleted, isEmpty);
       expect(
         await SessionResetService.instance.getPendingResetSpace(
@@ -1478,9 +1450,6 @@ void main() {
             },
             fetchE2eeBackupBlob: () async => 'blob-lama',
             restoreE2eeBackupBlob: (blob) async {},
-            readPinlessUnlockSnapshot: () async => null,
-            restorePinlessUnlockSnapshot: (payload) async {},
-            updatePinlessUnlock: (pin) async {},
             wipeVaultSpace: ({
               required VaultSpace space,
               required String userId,
@@ -1567,9 +1536,6 @@ void main() {
         },
         fetchE2eeBackupBlob: () async => 'blob',
         restoreE2eeBackupBlob: (blob) async {},
-        readPinlessUnlockSnapshot: () async => null,
-        restorePinlessUnlockSnapshot: (payload) async {},
-        updatePinlessUnlock: (pin) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -1674,7 +1640,6 @@ void main() {
         '852963',
         currentPin: '135790',
         hasVaultOnDiskOverride: true,
-        hasPinlessOverride: false,
         rekeyVaultOverride: ({
           required space,
           required oldPin,
@@ -1702,7 +1667,7 @@ void main() {
       expect(await authRepo.validatePIN('852963'), isFalse);
     });
 
-    test('ganti_pin_pinless_gagal_terkompensasi_penuh', () async {
+    test('ganti_pin_rekey_gagal_terkompensasi_penuh', () async {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       final notifier = AuthNotifier(authRepo);
       String? rolledBackToOldPin;
@@ -1712,7 +1677,6 @@ void main() {
         '852963',
         currentPin: '135790',
         hasVaultOnDiskOverride: true,
-        hasPinlessOverride: true,
         rekeyVaultOverride: ({
           required space,
           required oldPin,
@@ -1731,12 +1695,7 @@ void main() {
           backupPins.add(pin);
         },
         applyPinOverride: (pin) async {
-          await authRepo.setPINStrict(pin);
-        },
-        updatePinlessOverride: (pin) async {
-          if (pin == '852963') {
-            throw StateError('Pinless gagal');
-          }
+          throw StateError('Simpan PIN gagal');
         },
       );
 

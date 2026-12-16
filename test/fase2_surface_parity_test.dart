@@ -773,9 +773,6 @@ void main() {
                   ),
                 ),
                 vaultItemsProvider.overrideWith((_) => _StubVaultNotifier()),
-                vaultPinLockEnabledProvider.overrideWith(
-                  (_) => VaultPinLockNotifier()..state = true,
-                ),
               ],
               child: MaterialApp(
                 theme: MekaarTheme.lightTheme(),
@@ -788,10 +785,10 @@ void main() {
 
           expect(
             find.byKey(const ValueKey('vault_pin_lock_switch')),
-            findsOneWidget,
+            findsNothing,
           );
-          expect(find.text('Kunci PIN Brankas'), findsOneWidget);
-          expect(find.text('Wajib PIN setiap membuka brankas'), findsOneWidget);
+          expect(find.text('Kunci PIN Brankas'), findsNothing);
+          expect(find.text('Wajib PIN setiap membuka brankas'), findsNothing);
         }
       },
     );

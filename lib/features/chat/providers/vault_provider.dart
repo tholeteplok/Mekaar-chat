@@ -1,7 +1,6 @@
 import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../../../data/models/message_model.dart';
@@ -24,63 +23,6 @@ final vaultRepositoryProvider = Provider<VaultRepository>((ref) {
 });
 
 final vaultFilterProvider = StateProvider<VaultFileType?>((ref) => null);
-
-/// Mengelola status kunci PIN pada layar Brankas Berkas (default: aktif),
-/// terscope penuh per-UID (T-E3-3).
-class VaultPinLockNotifier extends StateNotifier<bool> {
-  static const String prefKey = 'mekaar_vault_pin_lock_enabled';
-
-  static String scopedPrefKey(String? userId) {
-    final clean = userId?.trim();
-    if (clean == null || clean.isEmpty) return prefKey;
-    return '${prefKey}_$clean';
-  }
-
-  final SharedPreferences? _prefs;
-  final String? _userId;
-  bool Function()? _isPerSessionOnly;
-  late final Future<void> initialized;
-
-  void attachPerSessionGuard(bool Function() guard) {
-    _isPerSessionOnly = guard;
-  }
-
-  VaultPinLockNotifier([this._prefs, String? userId])
-      : _userId = userId,
-        super(true) {
-    final key = scopedPrefKey(_userId);
-    if (_prefs != null) {
-      state = _prefs.getBool(key) ?? true;
-      initialized = Future.value();
-    } else {
-      initialized = _load();
-    }
-  }
-
-  Future<void> reload() => _load();
-
-  Future<void> _load() async {
-    try {
-      final prefs = _prefs ?? await SharedPreferences.getInstance();
-      final saved = prefs.getBool(scopedPrefKey(_userId)) ?? true;
-      if (mounted) state = saved;
-    } catch (_) {}
-  }
-
-  Future<void> setEnabled(bool enabled) async {
-    state = enabled;
-    if (_isPerSessionOnly?.call() ?? false) return;
-    final prefs = _prefs ?? await SharedPreferences.getInstance();
-    await prefs.setBool(scopedPrefKey(_userId), enabled);
-  }
-}
-
-final vaultPinLockEnabledProvider =
-    StateNotifierProvider<VaultPinLockNotifier, bool>((ref) {
-  final userId = ref.watch(authProvider.select((s) => s.user?.id));
-  return VaultPinLockNotifier(null, userId)
-    ..attachPerSessionGuard(() => ref.read(authProvider).isDecoyActive);
-});
 
 final vaultItemsProvider =
     StateNotifierProvider<VaultNotifier, AsyncValue<List<VaultItem>>>((ref) {
