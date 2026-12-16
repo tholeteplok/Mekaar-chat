@@ -58,7 +58,7 @@ class ThemedBubbleContainer extends StatelessWidget {
       bottom: basePadding.bottom,
     );
 
-    return CustomPaint(
+    final paintedBubble = CustomPaint(
       painter: ThemedBubblePainter(
         spec: spec,
         isMe: isMe,
@@ -71,7 +71,34 @@ class ThemedBubbleContainer extends StatelessWidget {
         child: child,
       ),
     );
+
+    if (spec.shapeType == BubbleShapeType.mechaChamfered) {
+      return ClipPath(
+        clipper: _ThemedBubblePathClipper(spec: spec, isMe: isMe),
+        child: paintedBubble,
+      );
+    }
+
+    return paintedBubble;
   }
+}
+
+class _ThemedBubblePathClipper extends CustomClipper<Path> {
+  final ChatBubbleSpec spec;
+  final bool isMe;
+
+  const _ThemedBubblePathClipper({
+    required this.spec,
+    required this.isMe,
+  });
+
+  @override
+  Path getClip(Size size) =>
+      ThemedBubblePainter(spec: spec, isMe: isMe).buildUnifiedPath(size);
+
+  @override
+  bool shouldReclip(covariant _ThemedBubblePathClipper oldClipper) =>
+      oldClipper.spec != spec || oldClipper.isMe != isMe;
 }
 
 /// Wadah scrim teks/meta minimal untuk gradien ekstrem (pengecualian

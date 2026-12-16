@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../../constants/mecha_theme_tokens.dart';
 import '../../theme/chat_preset_resolver.dart';
 
 /// Painter tersentralisasi untuk merender bentuk (shape), ekor (tail),
@@ -49,8 +50,11 @@ class ThemedBubblePainter extends CustomPainter {
   }
 
   /// Membangun Path terpadu antara badan gelembung dan ekornya
+  Path buildUnifiedPath(Size size) => _buildUnifiedPath(size);
+
+  /// Membangun Path terpadu antara badan gelembung dan ekornya
   @visibleForTesting
-  Path buildUnifiedPathForTest(Size size) => _buildUnifiedPath(size);
+  Path buildUnifiedPathForTest(Size size) => buildUnifiedPath(size);
 
   /// Membangun Path terpadu antara badan gelembung dan ekornya
   Path _buildUnifiedPath(Size size) {
@@ -82,17 +86,10 @@ class ThemedBubblePainter extends CustomPainter {
     final h = size.height;
     switch (spec.shapeType) {
       case BubbleShapeType.mechaChamfered:
-        final c = math.min(10.0, math.min(w / 4, h / 4));
-        return Path()
-          ..moveTo(c, 0)
-          ..lineTo(w - c, 0)
-          ..lineTo(w, c)
-          ..lineTo(w, h - c)
-          ..lineTo(w - c, h)
-          ..lineTo(c, h)
-          ..lineTo(0, h - c)
-          ..lineTo(0, c)
-          ..close();
+        return MechaThemeTokens.buildChamferPath(
+          size,
+          chamfer: MechaThemeTokens.taillessChamfer,
+        );
       case BubbleShapeType.pixelSteppedVoxel:
         return Path()
           ..moveTo(8, 0)
@@ -290,34 +287,15 @@ class ThemedBubblePainter extends CustomPainter {
       _buildBottomBeakPath(size, tailW: 10.0, tailH: 10.0, radius: 16.0);
 
   // ──────────────────────────────────────────────────────────────────────────
-  // 4. MECHA STYLE: Chamfer Apex Clip-Path (Cut corners 12px)
+  // 4. MECHA STYLE: Panel Armor Chamfer Asimetris (Keluar kanan bawah runcing, Masuk kiri atas runcing)
   // ──────────────────────────────────────────────────────────────────────────
   Path _buildMechaPath(Size size) {
-    const c = 12.0; // Chamfer cut depth
-    final path = Path();
-    final w = size.width;
-    final h = size.height;
-
-    if (!isMe) {
-      // Receiver: polygon(12px 0%, 100% 0%, 100% calc(100% - 12px), calc(100% - 12px) 100%, 0% 100%, 12px calc(100% - 12px))
-      path.moveTo(c, 0);
-      path.lineTo(w, 0);
-      path.lineTo(w, h - c);
-      path.lineTo(w - c, h);
-      path.lineTo(0, h);
-      path.lineTo(c, h - c);
-      path.close();
-    } else {
-      // Sender: polygon(0% 0%, calc(100% - 12px) 0%, 100% 100%, calc(100% - 12px) calc(100% - 12px), 12px 100%, 0% calc(100% - 12px))
-      path.moveTo(0, 0);
-      path.lineTo(w - c, 0);
-      path.lineTo(w, h);
-      path.lineTo(w - c, h - c);
-      path.lineTo(c, h);
-      path.lineTo(0, h - c);
-      path.close();
-    }
-    return path;
+    return MechaThemeTokens.buildChamferPath(
+      size,
+      chamfer: MechaThemeTokens.chamfer,
+      sharpBottomRight: isMe,
+      sharpTopLeft: !isMe,
+    );
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -604,7 +582,62 @@ class ThemedBubblePainter extends CustomPainter {
       return;
     }
 
-    // 2. Mecha Style: Accent Vertical Line (3px pada sisi luar)
+    // 2. Mecha Style: Garis tepi panel + aksen cyan HUD tepi bawah + aksen oranye chamfer
+    if (spec.shapeType == BubbleShapeType.mechaChamfered) {
+      final w = size.width;
+      final h = size.height;
+      final isTailless = spec.tailType == BubbleTailType.none;
+      final chamferTarget =
+          isTailless ? MechaThemeTokens.taillessChamfer : MechaThemeTokens.chamfer;
+      final c = math.max(0.0, math.min(chamferTarget, math.min(w / 4, h / 4)));
+
+      if (spec.border != null && spec.border!.isUniform) {
+        final side = spec.border!.top;
+        final borderPaint = Paint()
+          ..color = side.color
+          ..strokeWidth = side.width
+          ..style = PaintingStyle.stroke;
+        canvas.drawPath(path, borderPaint);
+      }
+
+      // Garis aksen cyan HUD tepi bawah (segmen tengah 25%-75% lebar, tebal 2 dp)
+      if (w > 4 && h > 2) {
+        final cyanPaint = Paint()
+          ..color = MechaThemeTokens.cyanHud
+          ..strokeWidth = 2.0
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.square;
+        canvas.drawLine(
+          Offset(w * 0.25, h - 1.0),
+          Offset(w * 0.75, h - 1.0),
+          cyanPaint,
+        );
+      }
+
+      // Aksen oranye pada potongan chamfer kiri bawah (dan kanan bawah bila tailless)
+      if (c > 0) {
+        final orangePaint = Paint()
+          ..color = MechaThemeTokens.orangeAccent
+          ..strokeWidth = 1.5
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.square;
+        canvas.drawLine(
+          Offset(0, h - c),
+          Offset(c, h),
+          orangePaint,
+        );
+        if (isTailless) {
+          canvas.drawLine(
+            Offset(w - c, h),
+            Offset(w, h - c),
+            orangePaint,
+          );
+        }
+      }
+      return;
+    }
+
+    // 3. Mecha Style Lama: Accent Vertical Line (tetap dipertahankan untuk spec non-mechaChamfered)
     if (spec.accentVerticalBorderColor != null) {
       final accentPaint = Paint()
         ..color = spec.accentVerticalBorderColor!

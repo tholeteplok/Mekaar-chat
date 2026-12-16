@@ -6,6 +6,7 @@ import 'package:google_fonts/google_fonts.dart';
 import '../../data/models/chat_theme_model.dart';
 import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
+import '../constants/mecha_theme_tokens.dart';
 
 /// Tipe animasi masuk signature per preset tema.
 enum EntranceType {
@@ -245,6 +246,7 @@ class ChatRoomThemeSpec {
   final Color? glassBackgroundColor;
 
   bool get isComic => ChatPresetResolver.isComicPreset(preset);
+  bool get isMecha => ChatPresetResolver.isMechaPreset(preset);
 
   const ChatRoomThemeSpec({
     this.preset = ChatThemePreset.mekaar,
@@ -272,6 +274,19 @@ class ChatPresetResolver {
   static bool isComicPreference(ChatThemePreference pref) =>
       isComicPreset(pref.preset) ||
       pref.bubbleStyle == ChatBubbleStyle.playfulOutlined;
+
+  /// Mengembalikan `true` bila [preset] menggunakan sistem visual Mecha.
+  static bool isMechaPreset(ChatThemePreset preset) =>
+      preset == ChatThemePreset.mecha ||
+      preset == ChatThemePreset.glass ||
+      preset == ChatThemePreset.glassmorphism ||
+      preset == ChatThemePreset.fireflyNight;
+
+  /// Mengembalikan `true` bila preferensi aktif memakai tema atau bentuk Mecha.
+  static bool isMechaPreference(ChatThemePreference pref) =>
+      isMechaPreset(pref.preset) ||
+      pref.bubbleStyle == ChatBubbleStyle.mechaChamfer ||
+      pref.bubbleStyle == ChatBubbleStyle.glassmorphism;
 
   /// Mendapatkan spesifikasi animasi masuk signature untuk preset tema yang dipilih.
   static BubbleEntranceSpec getEntranceAnimation(ChatThemePreset preset) {
@@ -621,113 +636,72 @@ class ChatPresetResolver {
       }
     }
 
-    // 3. Mecha Style (Tactical Armor Chamfer Apex & Vertical Laser Accent)
-    if (pref.preset == ChatThemePreset.mecha ||
-        pref.preset == ChatThemePreset.glass ||
-        pref.preset == ChatThemePreset.glassmorphism ||
-        pref.preset == ChatThemePreset.fireflyNight ||
-        pref.bubbleStyle == ChatBubbleStyle.mechaChamfer ||
-        pref.bubbleStyle == ChatBubbleStyle.glassmorphism) {
-      final padding = isMe
-          ? EdgeInsets.only(left: 14, right: 18, top: 9, bottom: 9)
-          : EdgeInsets.only(left: 18, right: 14, top: 9, bottom: 9);
+    // 3. Mecha Style (Panel Armor Chamfer Asimetris Tanpa Paruh)
+    if (isMechaPreference(pref)) {
+      const padding = EdgeInsets.symmetric(horizontal: 14, vertical: 9);
+
+      if (isMe) {
+        const txt = Colors.white;
+        return ChatBubbleSpec(
+          backgroundColor: MechaThemeTokens.orangeFill,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(12),
+            topRight: Radius.circular(12),
+            bottomLeft: Radius.circular(12),
+            bottomRight: Radius.circular(0),
+          ),
+          border: Border.all(
+            color: MechaThemeTokens.outgoingBorder,
+            width: 1,
+          ),
+          textColor: txt,
+          textStyle: resolveTextStyle(txt),
+          tailType: BubbleTailType.mechaChamfer,
+          shapeType: BubbleShapeType.mechaChamfered,
+          contentPadding: padding,
+        );
+      }
 
       if (isDark) {
-        if (isMe) {
-          const txt = Color(0xFFE6FFFA);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF004E5A),
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(14),
-              topRight: Radius.circular(2),
-              bottomLeft: Radius.circular(14),
-              bottomRight: Radius.circular(14),
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x3500F0FF),
-                blurRadius: 10,
-                offset: Offset(0, 0),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.mechaChamfer,
-            shapeType: BubbleShapeType.mechaChamfered,
-            contentPadding: padding,
-          );
-        } else {
-          const txt = Color(0xFFE0F2FE);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF112233),
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(2),
-              topRight: Radius.circular(14),
-              bottomLeft: Radius.circular(14),
-              bottomRight: Radius.circular(14),
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x2500F0FF),
-                blurRadius: 10,
-                offset: Offset(0, 0),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.mechaChamfer,
-            shapeType: BubbleShapeType.mechaChamfered,
-            contentPadding: padding,
-          );
-        }
+        const txt = MechaThemeTokens.incomingDarkText;
+        return ChatBubbleSpec(
+          backgroundColor: MechaThemeTokens.incomingDarkBg,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(0),
+            topRight: Radius.circular(12),
+            bottomLeft: Radius.circular(12),
+            bottomRight: Radius.circular(12),
+          ),
+          border: Border.all(
+            color: MechaThemeTokens.incomingDarkBorder,
+            width: 1,
+          ),
+          textColor: txt,
+          textStyle: resolveTextStyle(txt),
+          tailType: BubbleTailType.mechaChamfer,
+          shapeType: BubbleShapeType.mechaChamfered,
+          contentPadding: padding,
+        );
       } else {
-        if (isMe) {
-          const txt = Color(0xFF0369A1);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFFDBEAFE),
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(14),
-              topRight: Radius.circular(2),
-              bottomLeft: Radius.circular(14),
-              bottomRight: Radius.circular(14),
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x1A0284C7),
-                blurRadius: 6,
-                offset: Offset(0, 2),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.mechaChamfer,
-            shapeType: BubbleShapeType.mechaChamfered,
-            contentPadding: padding,
-          );
-        } else {
-          const txt = Color(0xFF0F172A);
-          return ChatBubbleSpec(
-            backgroundColor: Colors.white,
-            borderRadius: const BorderRadius.only(
-              topLeft: Radius.circular(2),
-              topRight: Radius.circular(14),
-              bottomLeft: Radius.circular(14),
-              bottomRight: Radius.circular(14),
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x10000000),
-                blurRadius: 6,
-                offset: Offset(0, 2),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.mechaChamfer,
-            shapeType: BubbleShapeType.mechaChamfered,
-            contentPadding: padding,
-          );
-        }
+        const txt = MechaThemeTokens.incomingLightText;
+        return ChatBubbleSpec(
+          backgroundColor: MechaThemeTokens.incomingLightBg,
+          borderRadius: const BorderRadius.only(
+            topLeft: Radius.circular(0),
+            topRight: Radius.circular(12),
+            bottomLeft: Radius.circular(12),
+            bottomRight: Radius.circular(12),
+          ),
+          border: Border.all(
+            color: MechaThemeTokens.incomingLightBorder,
+            width: 1,
+          ),
+          textColor: txt,
+          textStyle: resolveTextStyle(txt),
+          tailType: BubbleTailType.mechaChamfer,
+          shapeType: BubbleShapeType.mechaChamfered,
+          contentPadding: padding,
+        );
       }
     }
 
@@ -1263,36 +1237,33 @@ class ChatPresetResolver {
       );
     }
 
-    // 3. Mecha Style (Tactical Armor & Cyber Grid — Menggantikan Glassmorphism)
-    if (pref.preset == ChatThemePreset.mecha ||
-        pref.preset == ChatThemePreset.glass ||
-        pref.preset == ChatThemePreset.glassmorphism ||
-        pref.preset == ChatThemePreset.fireflyNight ||
-        pref.bubbleStyle == ChatBubbleStyle.mechaChamfer ||
-        pref.bubbleStyle == ChatBubbleStyle.glassmorphism) {
+    // 3. Mecha Style (Panel Armor & HUD)
+    if (isMechaPreference(pref)) {
       if (isDark) {
-        const accent = Color(0xFF00F0FF); // Laser Cyan
         return ChatRoomThemeSpec(
           preset: pref.preset,
-          primaryAccentColor: accent,
-          secondaryAccentColor: const Color(0xFF0284C7),
-          iconColor: accent,
-          textColor: const Color(0xFFE0F2FE),
-          subtitleColor: const Color(0xFF38BDF8),
-          glassBorder: Border.all(color: accent, width: 1.5),
-          glassBackgroundColor: const Color(0xEE060B12),
+          primaryAccentColor: MechaThemeTokens.orangeAccent,
+          secondaryAccentColor: MechaThemeTokens.cyanHud,
+          iconColor: MechaThemeTokens.incomingDarkText,
+          textColor: MechaThemeTokens.incomingDarkText,
+          subtitleColor: MechaThemeTokens.cyanHud,
+          glassBorder: const Border(
+            bottom: BorderSide(color: MechaThemeTokens.cyanHud, width: 1.5),
+          ),
+          glassBackgroundColor: MechaThemeTokens.roomGlassDarkBg,
         );
       } else {
-        const accent = Color(0xFF0284C7); // Tactical Cobalt
         return ChatRoomThemeSpec(
           preset: pref.preset,
-          primaryAccentColor: accent,
-          secondaryAccentColor: const Color(0xFF38BDF8),
-          iconColor: accent,
+          primaryAccentColor: MechaThemeTokens.orangeAccent,
+          secondaryAccentColor: MechaThemeTokens.cyanLight,
+          iconColor: defaultText,
           textColor: defaultText,
           subtitleColor: defaultSubtitle,
-          glassBorder: Border.all(color: accent, width: 1.5),
-          glassBackgroundColor: const Color(0xEEEAEFF5),
+          glassBorder: const Border(
+            bottom: BorderSide(color: MechaThemeTokens.cyanHud, width: 1.5),
+          ),
+          glassBackgroundColor: MechaThemeTokens.roomGlassLightBg,
         );
       }
     }

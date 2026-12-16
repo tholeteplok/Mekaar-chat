@@ -10,6 +10,7 @@ import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
 import '../constants/dimensions.dart';
 import '../constants/icons.dart';
+import '../constants/mecha_theme_tokens.dart';
 import '../routes/app_routes.dart';
 import '../services/haptic_service.dart';
 import '../theme/chat_preset_resolver.dart';
@@ -325,7 +326,8 @@ class ChatBubble extends ConsumerWidget {
     final bubbleMaxWidth = MediaQuery.sizeOf(context).width *
         ((showSenderAvatar && !isMe) ? 0.68 : 0.76);
 
-    final bubbleWidget = isFrameless
+    final isMecha = ChatPresetResolver.isMechaPreference(chatPref);
+    final framelessContainer = isFrameless
         ? Container(
             padding: isPureFramelessImage
                 ? EdgeInsets.zero
@@ -571,6 +573,19 @@ class ChatBubble extends ConsumerWidget {
               },
             ),
           )
+        : null;
+
+    final bubbleWidget = isFrameless
+        ? (isPureFramelessImage && isMecha
+              ? ClipPath(
+                  clipper: MechaChamferClipper(
+                    chamfer: MechaThemeTokens.chamfer,
+                    sharpBottomRight: isMe,
+                    sharpTopLeft: !isMe,
+                  ),
+                  child: framelessContainer!,
+                )
+              : framelessContainer!)
         : ThemedBubbleContainer(
             spec: activeSpec,
             isMe: isMe,
