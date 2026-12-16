@@ -10,11 +10,23 @@ import 'package:mekaar_chat/core/utils/call_history_presenter.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_in_app_notification_banner.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
+import 'package:mekaar_chat/data/services/push_notification_service.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   setUpAll(() async {
     await initializeDateFormatting('id_ID', null);
+  });
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    await PushNotificationService.syncAppLocked(false);
+  });
+
+  tearDown(() async {
+    MekaarInAppNotificationBanner.dismiss();
+    await PushNotificationService.syncAppLocked(true);
   });
 
   group('P2 — Konsistensi Label & Ikon Bersama Riwayat Panggilan', () {

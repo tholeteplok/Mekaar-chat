@@ -4,18 +4,23 @@ import 'package:mekaar_chat/core/navigation/app_navigator.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_in_app_notification_banner.dart';
 import 'package:mekaar_chat/data/services/alarm_service.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
+import 'package:mekaar_chat/data/services/push_notification_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() {
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
     NotificationService.overrideNotificationsEnabled = null;
     MekaarInAppNotificationBanner.dismiss();
+    await PushNotificationService.syncAppLocked(false);
   });
 
-  tearDown(() {
+  tearDown(() async {
     NotificationService.overrideNotificationsEnabled = null;
     MekaarInAppNotificationBanner.dismiss();
+    await PushNotificationService.syncAppLocked(true);
   });
 
   Widget buildTestHarness({Widget? child}) {

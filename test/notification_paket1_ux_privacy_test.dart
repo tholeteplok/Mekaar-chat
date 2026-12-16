@@ -10,15 +10,17 @@ import 'package:shared_preferences/shared_preferences.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
     NotificationService.overrideNotificationsEnabled = null;
     MekaarInAppNotificationBanner.dismiss();
+    await PushNotificationService.syncAppLocked(false);
   });
 
-  tearDown(() {
+  tearDown(() async {
     NotificationService.overrideNotificationsEnabled = null;
     MekaarInAppNotificationBanner.dismiss();
+    await PushNotificationService.syncAppLocked(true);
   });
 
   Widget buildTestHarness() {

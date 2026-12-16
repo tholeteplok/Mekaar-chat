@@ -6,9 +6,35 @@ import 'package:mekaar_chat/core/widgets/mekaar_elastic_pull_scope.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_tab_header.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
+import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 
+class _FakePrivateContactRepository implements PrivateContactRepository {
+  @override
+  Future<Set<String>> getHiddenContactUserIds() async => <String>{};
+
+  @override
+  Future<Set<String>> getHiddenRoomIds() async => <String>{};
+
+  @override
+  Future<bool> isVaultedHarvested(String userId) async => true;
+
+  @override
+  Future<Map<String, int>> getContactVaultSlots() async => <String, int>{};
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 class FakeContactRepository implements ContactRepository {
+  final PrivateContactRepository _privateContactRepo =
+      _FakePrivateContactRepository();
+
+  @override
+  String? get currentUserId => 'user_self';
+
+  @override
+  PrivateContactRepository get privateContactRepo => _privateContactRepo;
   List<ContactItem> contacts = [];
   bool throwOnFetch = false;
 

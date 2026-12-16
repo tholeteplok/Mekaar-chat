@@ -5,14 +5,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:solar_icons/solar_icons.dart';
 
-import 'package:mekaar_chat/core/services/guest_session_guard.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
 import 'package:mekaar_chat/data/models/user_model.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/guardian_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
 import 'package:mekaar_chat/features/guardian/providers/guardian_provider.dart';
 import 'package:mekaar_chat/features/settings/providers/privacy_provider.dart';
@@ -32,9 +33,6 @@ class _MockAuthRepo extends Fake implements AuthRepository {
   Future<bool> validateDecoyPIN(String pin) async => pin == guestPin;
 
   @override
-  Future<bool> validateDuressPIN(String pin) async => pin == duressPin;
-
-  @override
   Future<void> setPIN(String pin) async {
     masterPin = pin;
   }
@@ -45,22 +43,30 @@ class _MockAuthRepo extends Fake implements AuthRepository {
   }
 
   @override
-  Future<void> setDuressPIN(String pin) async {
-    duressPin = pin;
-  }
-
-  @override
   Future<void> saveUnlockMode(String mode) async {
     savedMode = mode;
   }
 
   @override
-  Future<void> saveDuressUnlockStatus(bool status) async {
-    savedMode = status ? 'duress' : 'master';
+  Future<void> clearPinLockout() async {}
+
+  @override
+  Future<Map<String, dynamic>> getPinLockout() async =>
+      const <String, dynamic>{'attempts': 0, 'lockout_until': null};
+
+  @override
+  Future<void> setDecoyPINStrict(String pin) async {
+    guestPin = pin;
   }
 
   @override
-  Future<void> clearPinLockout() async {}
+  Future<void> setPINStrict(String pin) async {
+    masterPin = pin;
+  }
+
+  @override
+  Future<String?> readPinHashForSnapshot({required bool guest}) async =>
+      guest ? guestPin : masterPin;
 
   @override
   Future<void> savePinLockout(int attempts, DateTime? lockedUntil) async {}
@@ -199,7 +205,7 @@ void main() {
       expect(container.read(authProvider).unlockMode, AuthUnlockMode.decoy);
     });
 
-    test('Honeypot Guest updateActivePin menolak bentrok dengan Master/Duress secara netral dan Duress tidak bisa menimpa PIN', () async {
+    test('Honeypot Guest updateActivePin menolak bentrok dengan Master secara netral', () async {
       final repo = _MockAuthRepo();
       final container = ProviderContainer(
         overrides: [authRepositoryProvider.overrideWithValue(repo)],
@@ -212,28 +218,29 @@ void main() {
       await notifier.validatePIN('222222');
 
       // Percobaan bentrok ke Master PIN
-      expect(await notifier.updateActivePin('111111'), isFalse);
+      expect(
+        await notifier.updateActivePin(
+          '111111',
+          currentPin: '222222',
+          hasVaultOnDiskOverride: false,
+        ),
+        isFalse,
+      );
       final masterErr = container.read(authProvider).error ?? '';
       expect(masterErr.toLowerCase(), isNot(contains('master')));
       expect(masterErr.toLowerCase(), isNot(contains('utama')));
       expect(repo.guestPin, '222222');
 
-      // Percobaan bentrok ke Duress PIN
-      expect(await notifier.updateActivePin('999999'), isFalse);
-      final duressErr = container.read(authProvider).error ?? '';
-      expect(duressErr.toLowerCase(), isNot(contains('darurat')));
-      expect(repo.guestPin, '222222');
-
-      // PIN baru unik berhasil mengubah hanya Guest PIN
-      expect(await notifier.updateActivePin('444444'), isTrue);
-      expect(repo.guestPin, '444444');
-      expect(repo.masterPin, '111111');
-      expect(repo.duressPin, '999999');
-
-      // Masuk Mode Duress -> updateActivePin harus ditolak tanpa menimpa Guest/Master
-      await notifier.validatePIN('999999');
-      expect(await notifier.updateActivePin('555555'), isFalse);
-      expect(repo.guestPin, '444444');
+      // PIN baru unik & kuat berhasil mengubah hanya Guest PIN
+      expect(
+        await notifier.updateActivePin(
+          '739158',
+          currentPin: '222222',
+          hasVaultOnDiskOverride: false,
+        ),
+        isTrue,
+      );
+      expect(repo.guestPin, '739158');
       expect(repo.masterPin, '111111');
     });
   });
@@ -310,6 +317,9 @@ void main() {
             ),
           ),
           cloakedContactUserIdsProvider.overrideWithValue({'user-secret'}),
+          userContactsProvider.overrideWith(
+            (ref) => _FakeEmptyContactsNotifier(),
+          ),
           guardianProvider.overrideWith(
             (ref) => _FixedGuardiansNotifier(
               [publicGuardian, vaultedGuardian],
@@ -387,47 +397,51 @@ void main() {
       expect(container.read(stealthChatPreviewProvider), isFalse);
       expect(container.read(notificationMaskingProvider), isFalse);
 
-      // Nilai keamanan aktif tetap menegakkan konfigurasi Master
+      // Tampilan == penegakan (Fase 2: tidak ada nilai tersembunyi di balik layar)
       expect(
         container.read(autoLockTimeoutProvider.notifier).enforcedTimeout,
-        AutoLockTimeout.thirtySeconds,
+        AutoLockTimeout.custom,
       );
       expect(
         container.read(notificationMaskingProvider.notifier).enforcedValue,
-        isTrue,
+        isFalse,
       );
 
-      // Disk persisten SharedPreferences tetap bersih tidak berubah
+      // Fase 2 paritas permukaan: pengaturan di Guest dan Master tersimpan simetris di SharedPreferences
       final prefs = await SharedPreferences.getInstance();
-      expect(prefs.getString(AutoLockTimeoutNotifier.prefKey), '30s');
-      expect(prefs.getBool('is_screenshot_blocked'), isTrue);
-      expect(prefs.getBool(StealthChatPreviewNotifier.key), isTrue);
-      expect(prefs.getBool('is_notification_masked'), isTrue);
+      expect(prefs.getString(AutoLockTimeoutNotifier.prefKey), 'custom');
+      expect(prefs.getBool('is_screenshot_blocked'), isFalse);
+      expect(prefs.getBool(StealthChatPreviewNotifier.key), isFalse);
+      expect(prefs.getBool('is_notification_masked'), isFalse);
 
-      // Restore memulihkan seluruh state RAM kembali ke milik Master
-      await GuestSessionGuard.restoreMasterPreferences(container);
-      expect(container.read(autoLockTimeoutProvider), AutoLockTimeout.thirtySeconds);
-      expect(container.read(screenshotBlockProvider), isTrue);
-      expect(container.read(stealthChatPreviewProvider), isTrue);
-      expect(container.read(notificationMaskingProvider), isTrue);
+      // Sesi Master baru membaca konfigurasi yang sama secara simetris
+      final masterContainer = ProviderContainer(
+        overrides: [
+          authRepositoryProvider.overrideWithValue(repo),
+          authProvider.overrideWith(
+            (ref) => _FakeAuthNotifier(
+              repo,
+              AuthState(unlockMode: AuthUnlockMode.master, isPinSet: true),
+            ),
+          ),
+        ],
+      );
+      addTearDown(masterContainer.dispose);
+      await masterContainer.read(autoLockTimeoutProvider.notifier).initialized;
+      masterContainer.read(screenshotBlockProvider);
+      masterContainer.read(stealthChatPreviewProvider);
+      masterContainer.read(notificationMaskingProvider);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(masterContainer.read(autoLockTimeoutProvider), AutoLockTimeout.custom);
+      expect(masterContainer.read(screenshotBlockProvider), isFalse);
+      expect(masterContainer.read(stealthChatPreviewProvider), isFalse);
+      expect(masterContainer.read(notificationMaskingProvider), isFalse);
     });
 
-    testWidgets('Logout di ProfileScreen pada Mode Tamu memicu Safe Silent Close tanpa logout akun', (
+    testWidgets('Logout di ProfileScreen pada Mode Tamu memakai alur logout setara Master (Fase 2)', (
       tester,
     ) async {
-      final originalExit = GuestSessionGuard.exitAppCallback;
-      final originalDelay = GuestSessionGuard.silentCloseDelay;
-      var exitCallCount = 0;
-
-      GuestSessionGuard.silentCloseDelay = Duration.zero;
-      GuestSessionGuard.exitAppCallback = () async {
-        exitCallCount++;
-      };
-      addTearDown(() {
-        GuestSessionGuard.exitAppCallback = originalExit;
-        GuestSessionGuard.silentCloseDelay = originalDelay;
-      });
-
       final repo = _MockAuthRepo();
       late _FakeAuthNotifier fakeNotifier;
       final profile = Profile(
@@ -455,8 +469,11 @@ void main() {
               ),
             ),
           ],
-          child: const MaterialApp(
-            home: ProfileScreen(),
+          child: MaterialApp(
+            routes: {
+              '/login': (_) => const Scaffold(body: SizedBox.shrink()),
+            },
+            home: const ProfileScreen(),
           ),
         ),
       );
@@ -471,9 +488,16 @@ void main() {
       await tester.tap(find.text('Keluar'));
       await tester.pumpAndSettle();
 
-      expect(exitCallCount, 1);
-      expect(repo.signOutCalled, isFalse);
-      expect(fakeNotifier.logoutCalled, isFalse);
+      expect(fakeNotifier.logoutCalled, isTrue);
     });
   });
+}
+
+class _FakeEmptyContactsNotifier
+    extends StateNotifier<AsyncValue<List<ContactItem>>>
+    implements ContactsNotifier {
+  _FakeEmptyContactsNotifier() : super(const AsyncValue.data(<ContactItem>[]));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
