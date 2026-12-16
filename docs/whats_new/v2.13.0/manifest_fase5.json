@@ -1,0 +1,32 @@
+{
+  "version": "2.13.0",
+  "title_id": "Dua PIN untuk dua tampilan",
+  "title_en": "Two PINs for two views",
+  "github_url": "https://github.com/tholeteplok/Mekaar-chat/releases/tag/v2.13.0",
+  "cards": [
+    {
+      "sort_order": 1,
+      "audience": "all",
+      "media_type": "image",
+      "file": "kartu_poster1_dua_pin_draf.webp",
+      "caption_id": "Dua PIN, tampilan setara\nSetiap akun kini membuat dua PIN sejak registrasi. PIN utama membuka semua kontak; PIN kedua membuka tampilan tanpa kontak yang disembunyikan — berikan PIN kedua bila diminta membuka aplikasi di depan orang lain. Menu dan pengaturan sama di kedua tampilan, panggilan kontak yang terlihat berdering seperti biasa, dan menghapus obrolan yang terlihat benar-benar menghapusnya.",
+      "caption_en": "Two PINs, equal views\nEvery account now creates two PINs at registration. The main PIN opens all contacts; the second PIN opens a view without hidden contacts — give the second PIN if you are asked to open the app in front of someone else. Menus and settings are the same in both views, calls from visible contacts ring as usual, and deleting a visible chat really deletes it."
+    },
+    {
+      "sort_order": 2,
+      "audience": "all",
+      "media_type": "image",
+      "file": "kartu_poster2_sos_draf.webp",
+      "caption_id": "SOS terlihat, aplikasi selalu terkunci\nPIN darurat dihapus; tombol SOS kini terlihat di kedua tampilan dan di layar PIN, tanpa panggilan tolong senyap lewat PIN khusus. Aplikasi selalu mengunci otomatis paling lama 15 menit dan tidak bisa dimatikan. Saklar Notifikasi saat aplikasi terkunci di Pengaturan: bawaan Aktif menampilkan pesan dan panggilan generik tanpa nama atau isi, Nonaktif menyenyapkannya sama sekali. Peringatan SOS tetap berbunyi generik.",
+      "caption_en": "Visible SOS, always locked\nThe emergency PIN is removed; the SOS button is now visible in both views and on the PIN screen, with no silent help call through a special PIN. The app always locks automatically after 15 minutes at most and this cannot be turned off. The Notifications while locked switch in Settings: on by default it shows generic messages and calls with no name or content, off silences them entirely. SOS alerts still sound generically."
+    },
+    {
+      "sort_order": 3,
+      "audience": "all",
+      "media_type": "video",
+      "file": "kartu_animasi_dua_pin.mp4",
+      "caption_id": "Dua PIN, dua tampilan berbeda\nPIN kedua bukan PIN cadangan. Lihat cara PIN utama dan PIN kedua membuka tampilan yang berbeda di aplikasi yang sama.",
+      "caption_en": "Two PINs, two different views\nThe second PIN is not a backup PIN. See how the main PIN and the second PIN open different views in the same app."
+    }
+  ]
+}
