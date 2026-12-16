@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -36,19 +37,32 @@ class _StubAuthNotifier extends AuthNotifier {
 }
 
 class _FakeInlineAdapter implements WhatsNewInlinePlaybackAdapter {
+  _FakeInlineAdapter({this.durationOverride = const Duration(seconds: 12)});
+
+  final Duration durationOverride;
+  final ValueNotifier<Duration> _position = ValueNotifier<Duration>(Duration.zero);
   bool _initialized = false;
+  bool _disposed = false;
   bool isPlaying = false;
   double volume = 1.0;
   bool looping = false;
+
+  void emitPosition(Duration pos) {
+    if (_disposed) return;
+    _position.value = pos;
+  }
 
   @override
   bool get isInitialized => _initialized;
 
   @override
-  Duration get duration => const Duration(seconds: 12);
+  Duration get duration => durationOverride;
 
   @override
   Size get size => const Size(1440, 960);
+
+  @override
+  ValueListenable<Duration> get positionListenable => _position;
 
   @override
   Future<void> initialize() async {
@@ -77,7 +91,10 @@ class _FakeInlineAdapter implements WhatsNewInlinePlaybackAdapter {
 
   @override
   Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
     isPlaying = false;
+    _position.dispose();
   }
 
   @override
@@ -528,5 +545,147 @@ void main() {
       final activeCount = adapters.where((a) => a.isPlaying).length;
       expect(activeCount, 1);
     });
+
+    testWidgets(
+      'countdown badge mini player What\'s New berhitung mundur (temuan lapangan 15 Des 2026)',
+      (tester) async {
+        late _FakeInlineAdapter adapter;
+        final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  file: imageFile,
+                  coordinator: coordinator,
+                  adapterFactory: (_) {
+                    adapter = _FakeInlineAdapter();
+                    return adapter;
+                  },
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+        expect(find.text('00:12'), findsOneWidget);
+
+        adapter.emitPosition(const Duration(seconds: 5));
+        await tester.pump();
+        expect(find.text('00:07'), findsOneWidget);
+
+        adapter.emitPosition(const Duration(milliseconds: 11200));
+        await tester.pump();
+        expect(find.text('00:01'), findsOneWidget);
+
+        adapter.emitPosition(const Duration(seconds: 13));
+        await tester.pump();
+        expect(find.text('00:00'), findsOneWidget);
+
+        adapter.emitPosition(Duration.zero);
+        await tester.pump();
+        expect(find.text('00:12'), findsOneWidget);
+
+        // Jeda di 5 detik + notify berulang tetap membekukan badge di 00:07
+        adapter.emitPosition(const Duration(seconds: 5));
+        await tester.pump();
+        expect(find.text('00:07'), findsOneWidget);
+        await tester.tap(find.byIcon(MekaarIcons.pauseBold));
+        await tester.pump();
+        expect(adapter.isPlaying, isFalse);
+        adapter.emitPosition(const Duration(seconds: 9));
+        await tester.pump();
+        expect(find.text('00:07'), findsOneWidget);
+
+        // Durasi nol -> tetap teks 'Video'
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  key: const ValueKey('zero-duration-player'),
+                  file: imageFile,
+                  coordinator: coordinator,
+                  adapterFactory: (_) => _FakeInlineAdapter(
+                    durationOverride: Duration.zero,
+                  ),
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+        expect(find.text('Video'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Interleaving: ganti berkas dan dispose pemutar saat posisi berubah tanpa error',
+      (tester) async {
+        final adapters = <_FakeInlineAdapter>[];
+        final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+        final fileB = File('${tempDir.path}/video_b.mp4')..writeAsBytesSync([1, 2, 3]);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  file: imageFile,
+                  coordinator: coordinator,
+                  adapterFactory: (_) {
+                    final a = _FakeInlineAdapter();
+                    adapters.add(a);
+                    return a;
+                  },
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+
+        // Ganti berkas saat adapter lama menerima posisi baru
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                height: 200,
+                child: WhatsNewInlineVideoPlayer(
+                  file: fileB,
+                  coordinator: coordinator,
+                  adapterFactory: (_) {
+                    final a = _FakeInlineAdapter();
+                    adapters.add(a);
+                    return a;
+                  },
+                  onOpenFullscreen: () {},
+                ),
+              ),
+            ),
+          ),
+        );
+        adapters.first.emitPosition(const Duration(seconds: 4));
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+
+        // Dispose seluruh widget lalu emit posisi pada adapter terakhir
+        await tester.pumpWidget(const SizedBox.shrink());
+        adapters.last.emitPosition(const Duration(seconds: 7));
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+      },
+    );
   });
 }
