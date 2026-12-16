@@ -106,7 +106,8 @@ class MainActivity : FlutterActivity() {
                     }
                     "syncLockedNotificationsEnabled" -> {
                         val enabled = call.argument<Boolean>("enabled") ?: true
-                        AegisNativeBridge.syncLockedNotificationsEnabled(this@MainActivity, enabled)
+                        val userId = call.argument<String>("userId")
+                        AegisNativeBridge.syncLockedNotificationsEnabled(this@MainActivity, enabled, userId)
                         result.success(true)
                     }
                     "consumeNativeOpaqueEnvelopes" -> {

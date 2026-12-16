@@ -31,6 +31,7 @@ object AegisNativeBridge {
     private const val KEY_CALL_ACTIVE = "call_active_flag"
     private const val KEY_APP_LOCKED = "app_locked_v1"
     private const val KEY_LOCKED_NOTIF_ENABLED = "locked_notif_enabled_v1"
+    private const val KEY_LOCKED_NOTIF_OWNER = "locked_notif_owner_v1"
     private const val KEY_SESSION_MODE = "session_unlock_mode"
     private const val KEY_SESSION_MODE_V2 = "sm_v2"
     private const val CODE_MODE_MASTER = "0"
@@ -420,16 +421,29 @@ object AegisNativeBridge {
             .getBoolean(KEY_APP_LOCKED, false)
     }
 
-    fun syncLockedNotificationsEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_LOCKED_NOTIF_ENABLED, enabled)
-            .apply()
+    fun syncLockedNotificationsEnabled(
+        context: Context,
+        enabled: Boolean,
+        userId: String? = null
+    ) {
+        val editor = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE).edit()
+        if (userId.isNullOrBlank()) {
+            editor.remove(KEY_LOCKED_NOTIF_OWNER)
+            editor.putBoolean(KEY_LOCKED_NOTIF_ENABLED, true)
+        } else {
+            editor.putString(KEY_LOCKED_NOTIF_OWNER, userId)
+            editor.putBoolean(KEY_LOCKED_NOTIF_ENABLED, enabled)
+        }
+        editor.apply()
     }
 
     fun isLockedNotificationsEnabled(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
-            .getBoolean(KEY_LOCKED_NOTIF_ENABLED, true)
+        val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+        val owner = prefs.getString(KEY_LOCKED_NOTIF_OWNER, null)
+        if (owner.isNullOrBlank()) {
+            return true
+        }
+        return prefs.getBoolean(KEY_LOCKED_NOTIF_ENABLED, true)
     }
 
     /**

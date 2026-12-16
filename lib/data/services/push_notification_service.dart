@@ -637,21 +637,43 @@ class PushNotificationService {
   }
 
   static const String _prefAppLocked = 'mekaar_app_locked_v1';
-  static const String _prefLockedNotificationsEnabled =
+  static const String _prefLockedNotificationsEnabledPrefix =
       'locked_notifications_enabled_v1';
+  static const String _prefLockedNotifActiveOwner =
+      'mekaar_locked_notif_active_owner_v1';
 
-  /// Menyinkronkan saklar "Notifikasi saat aplikasi terkunci" (bawaan Aktif)
-  /// ke SharedPreferences & layer native Android agar terbaca sebelum sesi aktif diketahui.
-  static Future<void> syncLockedNotificationsEnabled(bool enabled) async {
+  /// Menyinkronkan saklar "Notifikasi saat aplikasi terkunci" per-UID (bawaan Aktif)
+  /// ke SharedPreferences & layer native Android beserta pemilik UID-nya.
+  static Future<void> syncLockedNotificationsEnabled(
+    bool enabled, {
+    String? ownerUserId,
+  }) async {
+    final resolvedUid = ownerUserId ??
+        (SupabaseService.isInitialized ? SupabaseService().currentUserId : null);
+    final hasOwner = resolvedUid != null && resolvedUid.isNotEmpty;
+    final effectiveEnabled = hasOwner ? enabled : true;
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setBool(_prefLockedNotificationsEnabled, enabled);
+      if (prefs.containsKey(_prefLockedNotificationsEnabledPrefix)) {
+        await prefs.remove(_prefLockedNotificationsEnabledPrefix);
+      }
+      await prefs.setString(
+        _prefLockedNotifActiveOwner,
+        hasOwner ? resolvedUid : '',
+      );
+      if (hasOwner) {
+        await prefs.setBool(
+          '${_prefLockedNotificationsEnabledPrefix}_$resolvedUid',
+          effectiveEnabled,
+        );
+      }
     } catch (_) {}
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
         await _callIntentChannel.invokeMethod('syncLockedNotificationsEnabled', {
-          'enabled': enabled,
+          'enabled': effectiveEnabled,
+          'userId': hasOwner ? resolvedUid : '',
         });
       } catch (e) {
         if (e is! MissingPluginException &&
@@ -664,10 +686,20 @@ class PushNotificationService {
     }
   }
 
-  static Future<bool> getLockedNotificationsEnabled() async {
+  static Future<void> resetLockedNotificationOwnerOnLogout() =>
+      syncLockedNotificationsEnabled(true, ownerUserId: '');
+
+  static Future<bool> getLockedNotificationsEnabled({String? userId}) async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_prefLockedNotificationsEnabled) ?? true;
+      final uid = userId ??
+          (SupabaseService.isInitialized
+              ? SupabaseService().currentUserId
+              : null) ??
+          prefs.getString(_prefLockedNotifActiveOwner);
+      if (uid == null || uid.isEmpty) return true;
+      return prefs.getBool('${_prefLockedNotificationsEnabledPrefix}_$uid') ??
+          true;
     } catch (_) {
       return true;
     }
