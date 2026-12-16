@@ -415,7 +415,7 @@ void main() {
       await tester.tap(find.text('Hapus (Hanya Saya)'));
       await tester.pumpAndSettle();
 
-      expect(spyGuest.deletedRoomIds, isEmpty);
+      expect(spyGuest.deletedRoomIds, ['room-group-1', 'room-dm-1']);
     });
   });
 
@@ -525,18 +525,18 @@ void main() {
 
       await tester.longPress(find.text('Ani'));
       await tester.pumpAndSettle();
-      expect(find.text('Sembunyikan ke Private Vault'), findsNothing);
+      expect(find.text('Sembunyikan ke Private Vault'), findsOneWidget);
       await tester.tap(find.text('Pilih Beberapa'));
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const ValueKey('contact_bulk_vault_btn')), findsNothing);
+      expect(find.byKey(const ValueKey('contact_bulk_vault_btn')), findsOneWidget);
 
       await tester.tap(find.byKey(const ValueKey('contact_bulk_delete_btn')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Hapus Kontak & Chat'));
       await tester.pumpAndSettle();
 
-      expect(guestContacts.deletedContactIds, isEmpty);
+      expect(guestContacts.deletedContactIds, ['user-ani']);
     });
   });
 }

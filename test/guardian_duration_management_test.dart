@@ -255,7 +255,7 @@ void main() {
       await tester.tap(find.text('7 Hari dari Sekarang'));
       await tester.pumpAndSettle();
 
-      expect(spyRepo.updateDurationCallCount, 0);
+      expect(spyRepo.updateDurationCallCount, 1);
     });
 
     testWidgets('Judul seksi pada GuardianDetailScreen rata kiri menggunakan MekaarSectionHeader', (

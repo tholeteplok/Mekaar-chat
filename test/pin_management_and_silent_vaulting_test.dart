@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/settings/screens/pin_management_screen.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
@@ -11,9 +13,6 @@ import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart'
 class _FakeAuthRepo extends Fake implements AuthRepository {
   @override
   Future<bool> isDecoyEnabled() async => false;
-
-  @override
-  Future<bool> isDuressEnabled() async => false;
 }
 
 class _FakeAuthNotifier extends AuthNotifier {
@@ -29,9 +28,6 @@ class _FakeAuthNotifier extends AuthNotifier {
 
   @override
   Future<bool> isDecoyEnabled() async => false;
-
-  @override
-  Future<bool> isDuressEnabled() async => false;
 }
 
 class _TestHiddenContactUserIdsNotifier extends StateNotifier<Set<String>>
@@ -75,7 +71,7 @@ void main() {
   });
 
   group('PinManagementScreen UI & Camouflage Tests', () {
-    testWidgets('Mode Master menampilkan 3 kartu PIN lengkap (Master, Tamu, Darurat)',
+    testWidgets('Mode Master menampilkan 1 kartu PIN seragam setara Mode Tamu (Fase 2)',
         (tester) async {
       await tester.pumpWidget(
         ProviderScope(
@@ -93,28 +89,13 @@ void main() {
 
       await tester.pumpAndSettle();
 
-      // Verifikasi judul halaman
-      expect(find.text('Manajemen PIN Keamanan'), findsOneWidget);
-      expect(find.text('PIN Utama, Tamu & Darurat'), findsOneWidget);
-
-      // Verifikasi Kartu PIN Utama
-      expect(find.text('PIN Utama (Master)'), findsOneWidget);
-      expect(find.text('Wajib & Aktif'), findsOneWidget);
-      expect(find.text('Ganti PIN Utama'), findsOneWidget);
-
-      // Verifikasi Kartu PIN Tamu
-      expect(find.text('PIN Tamu'), findsOneWidget);
-      expect(find.text('Atur PIN Tamu'), findsOneWidget);
-
-      // Scroll ke bawah untuk melihat Kartu Kode Reset Cepat (karena berada di bawah lipatan)
-      await tester.scrollUntilVisible(
-        find.text('Kode Reset Cepat'),
-        100.0,
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('Kode Reset Cepat'), findsOneWidget);
-      expect(find.text('Atur Kode Reset Cepat'), findsOneWidget);
+      // Verifikasi tampilan seragam Fase 2 (tanpa kartu PIN Darurat / PIN Tamu terpisah)
+      expect(find.text('PIN Keamanan'), findsOneWidget);
+      expect(find.text('Kelola kode akses keamanan'), findsOneWidget);
+      expect(find.text('PIN Keamanan Aplikasi'), findsOneWidget);
+      expect(find.text('Ganti PIN Aplikasi'), findsOneWidget);
+      expect(find.text('PIN Darurat'), findsNothing);
+      expect(find.text('PIN Tamu'), findsNothing);
     });
 
     testWidgets('Mode Tamu (Decoy) berkamuflase hanya menampilkan 1 kartu tunggal',
@@ -222,6 +203,9 @@ void main() {
             (ref) => _TestHiddenContactUserIdsNotifier({'user_secret_99'}),
           ),
           privateVaultUnlockedProvider.overrideWith((ref) => false),
+          userContactsProvider.overrideWith(
+            (ref) => _FakeEmptyContactsNotifier(),
+          ),
         ],
       );
       addTearDown(container.dispose);
@@ -248,6 +232,9 @@ void main() {
             (ref) => _TestHiddenRoomIdsNotifier({'room_secret_xyz'}),
           ),
           privateVaultUnlockedProvider.overrideWith((ref) => false),
+          userContactsProvider.overrideWith(
+            (ref) => _FakeEmptyContactsNotifier(),
+          ),
         ],
       );
       addTearDown(container.dispose);
@@ -266,4 +253,13 @@ void main() {
       expect(isNonVaultCloaked, isFalse);
     });
   });
+}
+
+class _FakeEmptyContactsNotifier
+    extends StateNotifier<AsyncValue<List<ContactItem>>>
+    implements ContactsNotifier {
+  _FakeEmptyContactsNotifier() : super(const AsyncValue.data(<ContactItem>[]));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

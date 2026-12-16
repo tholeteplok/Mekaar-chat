@@ -40,22 +40,22 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         final service = WhatsNewFeedService();
 
-        // 1. Guest & Duress tidak memicu auto-show dan tidak mengonsumsi penanda
+        // 1. Penanda bersama Fase 2: Guest dapat memicu 1x auto-show dan mengonsumsi penanda bersama
         expect(
           await service.consumeAutoShowIfEligible(
             releaseVersion: '2.9.0',
             space: VaultSpace.guest,
           ),
-          isFalse,
+          isTrue,
         );
 
-        // 2. Master tetap mendapat 1x auto-show untuk v2.9.0
+        // 2. Master pada versi yang sama sudah terkonsumsi penanda bersamanya -> false
         expect(
           await service.consumeAutoShowIfEligible(
             releaseVersion: '2.9.0',
             space: VaultSpace.master,
           ),
-          isTrue,
+          isFalse,
         );
 
         // 3. Pemanggilan kedua pada versi sama -> false
