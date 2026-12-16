@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/services/haptic_service.dart';
 
@@ -11,11 +12,13 @@ import '../../../core/services/haptic_service.dart';
 /// pelabelan semantik aksesibilitas, dan penghormatan penuh terhadap preferensi reduce-motion.
 class ChatFloatingReactionPill extends StatefulWidget {
   final bool isMe;
+  final bool isMecha;
   final ValueChanged<String> onReact;
 
   const ChatFloatingReactionPill({
     super.key,
     required this.isMe,
+    this.isMecha = false,
     required this.onReact,
   });
 
@@ -105,14 +108,79 @@ class _ChatFloatingReactionPillState extends State<ChatFloatingReactionPill>
         ? Alignment.centerRight
         : Alignment.centerLeft;
 
-    return Align(
-      alignment: alignment,
-      child: ScaleTransition(
-        scale: _containerScale,
-        alignment: alignment,
-        child: FadeTransition(
-          opacity: _containerFade,
-          child: Container(
+    final rowContent = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List.generate(_emojis.length, (i) {
+        final emoji = _emojis[i];
+        return ScaleTransition(
+          scale: _scales[i],
+          child: FadeTransition(
+            opacity: _fades[i],
+            child: Semantics(
+              label: 'Reaksi $emoji',
+              button: true,
+              excludeSemantics: true,
+              onTap: () {
+                HapticService.trigger(MekaarHapticIntent.selection);
+                widget.onReact(emoji);
+              },
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  borderRadius: widget.isMecha
+                      ? BorderRadius.circular(MechaThemeTokens.cardInnerChamfer)
+                      : BorderRadius.circular(MekaarRadius.pill),
+                  onTap: () {
+                    HapticService.trigger(MekaarHapticIntent.selection);
+                    widget.onReact(emoji);
+                  },
+                  child: Container(
+                    constraints: const BoxConstraints(
+                      minWidth: 44,
+                      minHeight: 48,
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      emoji,
+                      style: const TextStyle(fontSize: 20),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
+    );
+
+    final Widget pillShell = widget.isMecha
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
+            child: ClipPath(
+              clipper: const MechaChamferClipper(
+                chamfer: MechaThemeTokens.taillessChamfer,
+              ),
+              child: CustomPaint(
+                painter: MechaChamferBorderPainter(
+                  chamfer: MechaThemeTokens.taillessChamfer,
+                  borderColor: isDark
+                      ? MechaThemeTokens.cyanHud
+                      : MechaThemeTokens.cyanLight,
+                  fillColor: isDark
+                      ? MechaThemeTokens.incomingDarkBg
+                      : MechaThemeTokens.incomingLightBg,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  child: rowContent,
+                ),
+              ),
+            ),
+          )
+        : Container(
             margin: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
             padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
             decoration: BoxDecoration(
@@ -130,51 +198,17 @@ class _ChatFloatingReactionPillState extends State<ChatFloatingReactionPill>
                 width: 0.5,
               ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: List.generate(_emojis.length, (i) {
-                final emoji = _emojis[i];
-                return ScaleTransition(
-                  scale: _scales[i],
-                  child: FadeTransition(
-                    opacity: _fades[i],
-                    child: Semantics(
-                      label: 'Reaksi $emoji',
-                      button: true,
-                      excludeSemantics: true,
-                      onTap: () {
-                        HapticService.trigger(MekaarHapticIntent.selection);
-                        widget.onReact(emoji);
-                      },
-                      child: Material(
-                        color: Colors.transparent,
-                        child: InkWell(
-                          borderRadius: BorderRadius.circular(
-                            MekaarRadius.pill,
-                          ),
-                          onTap: () {
-                            HapticService.trigger(MekaarHapticIntent.selection);
-                            widget.onReact(emoji);
-                          },
-                          child: Container(
-                            constraints: const BoxConstraints(
-                              minWidth: 44,
-                              minHeight: 48,
-                            ),
-                            alignment: Alignment.center,
-                            child: Text(
-                              emoji,
-                              style: const TextStyle(fontSize: 20),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                );
-              }),
-            ),
-          ),
+            child: rowContent,
+          );
+
+    return Align(
+      alignment: alignment,
+      child: ScaleTransition(
+        scale: _containerScale,
+        alignment: alignment,
+        child: FadeTransition(
+          opacity: _containerFade,
+          child: pillShell,
         ),
       ),
     );

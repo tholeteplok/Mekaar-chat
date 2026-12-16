@@ -1168,6 +1168,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         if (showFloatingReactions)
           ChatFloatingReactionPill(
             isMe: isMe,
+            isMecha: roomThemeSpec?.isMecha ?? false,
             onReact: (emoji) => widget.onReactToMessage(msg, emoji),
           ),
         bubble,

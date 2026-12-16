@@ -937,6 +937,7 @@ class ChatBubble extends ConsumerWidget {
                 reactions: message.reactions,
                 isMe: isMe,
                 isComic: isComic,
+                isMecha: ChatPresetResolver.isMechaPreference(chatPref),
                 leftIndent: (showSenderAvatar && !isMe) ? 50.0 : 0.0,
                 onReact: onReact != null
                     ? (emoji) => onReact!(message, emoji)

@@ -4,12 +4,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/mecha_theme_tokens.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
+import 'package:mekaar_chat/core/widgets/bubbles/reactions_strip.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_container.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_painter.dart';
 import 'package:mekaar_chat/core/widgets/chat_date_separator.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
+import 'package:mekaar_chat/features/chat/widgets/chat_floating_reaction_pill.dart';
 
 void main() {
   group('Mecha Theme Redesign — Tugas 1 (Token, Resolver, Path, Clip)', () {
@@ -376,6 +378,62 @@ void main() {
         (nonMechaInnerCard.decoration! as BoxDecoration).borderRadius,
         isNotNull,
       );
+    });
+  });
+
+  group('Mecha Theme Redesign — Tugas 3 (Reaksi: lencana + pemilih melayang)', () {
+    testWidgets('ReactionsStrip & ChatFloatingReactionPill Mecha ber-ClipPath dan callback tap aktif', (
+      tester,
+    ) async {
+      String? stripEmoji;
+      String? pillEmoji;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                ReactionsStrip(
+                  reactions: const {'👍': ['u1', 'u2']},
+                  isMe: true,
+                  isMecha: true,
+                  onReact: (e) => stripEmoji = e,
+                ),
+                ChatFloatingReactionPill(
+                  isMe: false,
+                  isMecha: true,
+                  onReact: (e) => pillEmoji = e,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.descendant(
+          of: find.byType(ReactionsStrip),
+          matching: find.byType(ClipPath),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(ChatFloatingReactionPill),
+          matching: find.byType(ClipPath),
+        ),
+        findsOneWidget,
+      );
+
+      await tester.tap(find.text('👍 2'));
+      await tester.pump();
+      expect(stripEmoji, '👍');
+
+      await tester.tap(find.text('❤️'));
+      await tester.pump();
+      expect(pillEmoji, '❤️');
     });
   });
 }
