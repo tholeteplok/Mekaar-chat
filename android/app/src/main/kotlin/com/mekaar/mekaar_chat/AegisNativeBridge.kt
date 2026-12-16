@@ -415,23 +415,41 @@ object AegisNativeBridge {
             .getBoolean(KEY_CALL_ACTIVE, false)
     }
 
+    fun cancelNonSosNotifications(context: Context) {
+        MekaarMessageNotificationManager.clearUnreadState(context)
+        MekaarCallNotificationManager.cancelIncomingCall(context, null)
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                for (sbn in nm.activeNotifications) {
+                    val channelId = sbn.notification?.channelId
+                    val isSosChannel = channelId == MekaarSosNotificationManager.SOS_CHANNEL_ID ||
+                        channelId == "sos_alerts_channel_v2"
+                    val isSosId = sbn.id == 999 || (sbn.id in 60001..(60001 + 0x7FFF))
+                    if (!isSosChannel && !isSosId) {
+                        nm.cancel(sbn.tag, sbn.id)
+                    }
+                }
+            } else {
+                nm.cancel(900001)
+                nm.cancel(7001)
+            }
+        } catch (_: Exception) {}
+    }
+
     fun syncAppLocked(context: Context, locked: Boolean) {
         context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_APP_LOCKED, locked)
             .apply()
         if (locked) {
-            MekaarMessageNotificationManager.clearUnreadState(context)
-            try {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-                nm.cancelAll()
-            } catch (_: Exception) {}
+            cancelNonSosNotifications(context)
         }
     }
 
     fun isAppLocked(context: Context): Boolean {
         return context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
-            .getBoolean(KEY_APP_LOCKED, false)
+            .getBoolean(KEY_APP_LOCKED, true)
     }
 
     fun syncLockedNotificationsEnabled(
@@ -448,6 +466,9 @@ object AegisNativeBridge {
             editor.putBoolean(KEY_LOCKED_NOTIF_ENABLED, enabled)
         }
         editor.apply()
+        if (!userId.isNullOrBlank() && !enabled && isAppLocked(context)) {
+            cancelNonSosNotifications(context)
+        }
     }
 
     fun isLockedNotificationsEnabled(context: Context): Boolean {
@@ -669,25 +690,38 @@ object AegisNativeBridge {
         roomId: String?,
         senderId: String?
     ): Boolean {
-        if (isAppLocked(context)) {
-            if (type == "sos" || type == "sos_ended" || type == "device_command") {
-                return false
-            }
-            if (type == "message" || type == "call") {
-                return !isLockedNotificationsEnabled(context)
-            }
-            return false
-        }
         val mode = getSessionMode(context)
         if (mode == "duress") {
             return type != "device_command"
         }
         if (mode == "decoy") {
-            return when (type) {
-                "call" -> isRoomVaultLocked(context, roomId, senderId)
-                "message", "sos" -> isRoomVaultLocked(context, roomId, senderId)
-                else -> false
+            if ((type == "call" || type == "message" || type == "sos") &&
+                isRoomVaultLocked(context, roomId, senderId)
+            ) {
+                return true
             }
+        }
+        if (isAppLocked(context)) {
+            if (type == "sos" ||
+                type == "sos_ended" ||
+                type == "trip_confirm" ||
+                type == "trip_delayed" ||
+                type == "device_command") {
+                return false
+            }
+            if (type == "message" || type == "call") {
+                return !isLockedNotificationsEnabled(context)
+            }
+            return true
+        }
+        if (type != "call" &&
+            type != "message" &&
+            type != "sos" &&
+            type != "sos_ended" &&
+            type != "trip_confirm" &&
+            type != "trip_delayed" &&
+            type != "device_command") {
+            return true
         }
         return false
     }

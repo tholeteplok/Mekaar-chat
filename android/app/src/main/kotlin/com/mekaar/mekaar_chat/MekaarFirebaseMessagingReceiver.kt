@@ -209,9 +209,17 @@ class MekaarFirebaseMessagingReceiver : FlutterFirebaseMessagingReceiver() {
                 }
             }
 
-            else -> {
-                // Delegasikan ke pipeline Flutter standar untuk perintah perangkat & notifikasi umum
+            "trip_confirm", "trip_delayed", "device_command" -> {
+                if (AegisNativeBridge.shouldSuppressPush(context, type, null, null)) {
+                    return
+                }
                 super.onReceive(context, intent)
+                return
+            }
+
+            else -> {
+                AegisNativeBridge.debugLog(context, TAG, "Tipe push tidak dikenal diabaikan (fail-closed)")
+                return
             }
         }
     }

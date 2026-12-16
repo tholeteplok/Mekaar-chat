@@ -1,10 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/services/locked_notification_policy.dart';
 import '../../../data/repositories/sos_repository.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/auto_lock_provider.dart';
+import '../../settings/providers/notification_preferences_provider.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
 import 'chat_provider.dart';
 import 'private_vault_provider.dart';
@@ -89,10 +92,19 @@ class SOSAlertListener {
     final cloakedIds = authState.isGuestActive
         ? _ref.read(cloakedContactUserIdsProvider)
         : const <String>{};
-    if (shouldSuppressSosAlertForMode(
-      isDecoyActive: authState.isGuestActive,
-      isVaultContact: cloakedIds.contains(userId),
-    )) {
+    final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
+    final lockedEnabled = _ref
+        .read(notificationPreferencesProvider)
+        .valueOrNull
+        ?.lockedNotificationsEnabled;
+    final policyAction = LockedNotificationPolicy.evaluate(
+      isLocked: isLocked,
+      lockedNotificationsEnabled: lockedEnabled,
+      kind: LockedNotificationKind.sos,
+      isVaultRestricted: cloakedIds.contains(userId),
+      sessionMode: authState.isGuestActive ? 'decoy' : 'master',
+    );
+    if (policyAction == LockedNotificationAction.suppressSilent) {
       return;
     }
 
@@ -129,14 +141,17 @@ class SOSAlertListener {
     // Trigger update banner darurat di UI Guardian
     _ref.invalidate(activeGuardedSessionsProvider);
 
+    final isGeneric = policyAction == LockedNotificationAction.showGeneric;
     await NotificationService.showLocalSOSNotification(
-      title: '🆘 DARURAT — $victimName',
-      body: 'Butuh bantuan segera! Tap untuk melihat lokasi.',
+      title: isGeneric ? 'Mekaar' : '🆘 DARURAT — $victimName',
+      body: isGeneric
+          ? 'Peringatan darurat baru'
+          : 'Butuh bantuan segera! Tap untuk melihat lokasi.',
       data: {
         'role': 'guardian',
         'sessionId': sessionId,
         'userId': userId,
-        'victimName': victimName,
+        if (!isGeneric) 'victimName': victimName,
       },
     );
   }
@@ -193,37 +208,51 @@ class SOSAlertListener {
         final sessionId = row['id'] as String?;
         final userId = row['user_id'] as String?;
         if (sessionId == null || userId == null) continue;
-        if (shouldSuppressSosAlertForMode(
-          isDecoyActive: authState.isGuestActive,
-          isVaultContact: cloakedIds.contains(userId),
-        )) {
+        final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
+        final lockedEnabled = _ref
+            .read(notificationPreferencesProvider)
+            .valueOrNull
+            ?.lockedNotificationsEnabled;
+        final policyAction = LockedNotificationPolicy.evaluate(
+          isLocked: isLocked,
+          lockedNotificationsEnabled: lockedEnabled,
+          kind: LockedNotificationKind.sos,
+          isVaultRestricted: cloakedIds.contains(userId),
+          sessionMode: authState.isGuestActive ? 'decoy' : 'master',
+        );
+        if (policyAction == LockedNotificationAction.suppressSilent) {
           continue;
         }
 
         if (NotificationDedupService.isDuplicate('sos_$sessionId')) continue;
         NotificationDedupService.markNotified('sos_$sessionId');
 
+        final isGeneric = policyAction == LockedNotificationAction.showGeneric;
         String victimName = 'Seseorang';
-        try {
-          final profile =
-              await _ref.read(chatRepositoryProvider).searchProfileById(userId);
-          if (profile != null) {
-            victimName = (profile['full_name'] as String?) ??
-                (profile['username'] as String?) ??
-                'Seseorang';
-          }
-        } catch (_) {}
+        if (!isGeneric) {
+          try {
+            final profile =
+                await _ref.read(chatRepositoryProvider).searchProfileById(userId);
+            if (profile != null) {
+              victimName = (profile['full_name'] as String?) ??
+                  (profile['username'] as String?) ??
+                  'Seseorang';
+            }
+          } catch (_) {}
+        }
 
         _ref.invalidate(activeGuardedSessionsProvider);
 
         await NotificationService.showLocalSOSNotification(
-          title: '🆘 DARURAT — $victimName',
-          body: 'Butuh bantuan segera! Tap untuk melihat lokasi.',
+          title: isGeneric ? 'Mekaar' : '🆘 DARURAT — $victimName',
+          body: isGeneric
+              ? 'Peringatan darurat baru'
+              : 'Butuh bantuan segera! Tap untuk melihat lokasi.',
           data: {
             'role': 'guardian',
             'sessionId': sessionId,
             'userId': userId,
-            'victimName': victimName,
+            if (!isGeneric) 'victimName': victimName,
           },
         );
       }

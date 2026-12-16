@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -9,6 +10,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../core/services/locked_notification_policy.dart';
 import '../../core/services/session_visibility_gate.dart';
 import 'notification_service.dart';
 import 'opaque_notification_queue_service.dart';
@@ -56,37 +58,44 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
 
       if (isCallCancelled) {
         await NotificationService.cancelIncomingCallNotification(callId: callId);
-        if (callStatus == 'missed' &&
-            callId != null &&
-            callId.isNotEmpty &&
-            !PushNotificationService.shouldSuppressNotificationForSessionMode(
-              sessionMode: sessionMode,
-              type: 'call',
-              isVaultRestricted: false,
-            )) {
+        if (callStatus == 'missed' && callId != null && callId.isNotEmpty) {
+          final callerId =
+              data['callerId'] as String? ?? data['caller_id'] as String?;
+          final isVaultRoom = await PushNotificationService._isVaultRestricted(
+            roomId: roomId,
+            actorId: callerId,
+          );
+          final isLocked = await PushNotificationService.isAppLockedPersisted();
+          final lockedEnabled =
+              await PushNotificationService.getLockedNotificationsEnabledOrNull();
+          final action = LockedNotificationPolicy.evaluate(
+            isLocked: isLocked,
+            lockedNotificationsEnabled: lockedEnabled,
+            kind: LockedNotificationKind.call,
+            isVaultRestricted: isVaultRoom,
+            sessionMode: sessionMode,
+          );
+          if (action == LockedNotificationAction.suppressSilent) {
+            return;
+          }
           final dedupKey = 'missed_$callId';
           if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
             NotificationDedupService.markNotified(dedupKey);
             final callType = data['callType'] as String? ?? 'voice';
-            final callerId =
-                data['callerId'] as String? ?? data['caller_id'] as String?;
-            final isVaultRoom =
-                await PushNotificationService._isVaultRestricted(
-                  roomId: roomId,
-                  actorId: callerId,
-                );
+            final isMasked =
+                isVaultRoom || action == LockedNotificationAction.showGeneric;
             final resolvedCallerName =
                 await PushNotificationService.resolveLocalCallerName(
                   roomId: roomId,
                   callerId: callerId,
-                  isVaultLocked: isVaultRoom,
+                  isVaultLocked: isMasked,
                 );
             await NotificationService.showMissedCallNotification(
               callerName: resolvedCallerName,
               callType: callType,
               roomId: roomId,
               callId: callId,
-              callerId: isVaultRoom ? null : callerId,
+              callerId: isMasked ? null : callerId,
               allowInAppBanner: false,
             );
           }
@@ -94,11 +103,23 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         return;
       }
 
-      if (PushNotificationService.shouldSuppressNotificationForSessionMode(
+      final callerId =
+          data['callerId'] as String? ?? data['caller_id'] as String?;
+      final isVaultRoom = await PushNotificationService._isVaultRestricted(
+        roomId: roomId,
+        actorId: callerId,
+      );
+      final isLocked = await PushNotificationService.isAppLockedPersisted();
+      final lockedEnabled =
+          await PushNotificationService.getLockedNotificationsEnabledOrNull();
+      final callAction = LockedNotificationPolicy.evaluate(
+        isLocked: isLocked,
+        lockedNotificationsEnabled: lockedEnabled,
+        kind: LockedNotificationKind.call,
+        isVaultRestricted: isVaultRoom,
         sessionMode: sessionMode,
-        type: 'call',
-        isVaultRestricted: false,
-      )) {
+      );
+      if (callAction == LockedNotificationAction.suppressSilent) {
         return;
       }
 
@@ -111,15 +132,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       }
 
       final callType = data['callType'] as String? ?? 'voice';
-      final callerId = data['callerId'] as String? ?? data['caller_id'] as String?;
-      final isVaultRoom = await PushNotificationService._isVaultRestricted(
-        roomId: roomId,
-        actorId: callerId,
-      );
+      final isMasked =
+          isVaultRoom || callAction == LockedNotificationAction.showGeneric;
       final callerName = await PushNotificationService.resolveLocalCallerName(
         roomId: roomId,
         callerId: callerId,
-        isVaultLocked: isVaultRoom,
+        isVaultLocked: isMasked,
       );
 
       await NotificationService.showIncomingCallNotification(
@@ -127,12 +145,12 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         callType: callType,
         roomId: roomId,
         callId: callId,
-        callerId: isVaultRoom ? null : callerId,
+        callerId: isMasked ? null : callerId,
         route: NotificationRoute(
           type: NotificationRouteType.call,
           roomId: roomId,
           callId: callId,
-          callerId: isVaultRoom ? null : callerId,
+          callerId: isMasked ? null : callerId,
           callerName: callerName,
           callType: callType,
         ),
@@ -157,11 +175,47 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       );
     } else if (type == 'device_command') {
       await DeviceCommandHandler.handle(data);
-    } else {
+    } else if (type == 'message') {
       // 1. Jika pesan FCM sudah menyertakan blok notification (Hybrid payload),
       // sistem operasi Android OS (Google Play Services) sudah menampilkannya secara native
       // di status bar. Lewati showMessageNotification agar kartu notifikasi tidak ganda.
       if (message.notification != null) {
+        return;
+      }
+
+      final senderId = data['senderId'] as String? ?? data['sender_id'] as String?;
+      final msgType = data['msgType'] as String? ?? data['msg_type'] as String?;
+      final isVaultRoom = await PushNotificationService._isVaultRestricted(
+        roomId: roomId,
+        actorId: senderId,
+      );
+      final isLocked = await PushNotificationService.isAppLockedPersisted();
+      final lockedEnabled =
+          await PushNotificationService.getLockedNotificationsEnabledOrNull();
+      final msgAction = LockedNotificationPolicy.evaluate(
+        isLocked: isLocked,
+        lockedNotificationsEnabled: lockedEnabled,
+        kind: LockedNotificationKind.message,
+        isVaultRestricted: isVaultRoom,
+        sessionMode: sessionMode,
+      );
+      if (msgAction == LockedNotificationAction.suppressSilent) {
+        if (isLocked && !(lockedEnabled ?? false)) {
+          final messageId = data['id'] as String? ?? data['messageId'] as String?;
+          if (messageId != null &&
+              messageId.isNotEmpty &&
+              roomId != null &&
+              roomId.isNotEmpty) {
+            await OpaqueNotificationQueueService.instance.enqueue(
+              OpaqueQueueEnvelope(
+                envelopeId: messageId,
+                roomId: roomId,
+                senderId: senderId ?? '',
+                receivedAtUtc: DateTime.now().toUtc(),
+              ),
+            );
+          }
+        }
         return;
       }
 
@@ -175,28 +229,17 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         NotificationDedupService.markNotified(dedupKey);
       }
 
-      final senderId = data['senderId'] as String? ?? data['sender_id'] as String?;
-      final msgType = data['msgType'] as String? ?? data['msg_type'] as String?;
       if (await PushNotificationService.isRoomMuted(roomId)) {
         return;
       }
-      final isVaultRoom = await PushNotificationService._isVaultRestricted(
-        roomId: roomId,
-        actorId: senderId,
-      );
-      if (PushNotificationService.shouldSuppressNotificationForSessionMode(
-        sessionMode: sessionMode,
-        type: 'message',
-        isVaultRestricted: isVaultRoom,
-      )) {
-        return;
-      }
+      final isMasked =
+          isVaultRoom || msgAction == LockedNotificationAction.showGeneric;
       final resolved =
           await PushNotificationService.resolveLocalMessageDisplay(
             roomId: roomId,
             senderId: senderId,
             msgType: msgType,
-            isVaultLocked: isVaultRoom,
+            isVaultLocked: isMasked,
           );
 
       if (resolved.isGroup) {
@@ -213,19 +256,22 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         body: resolved.body,
         roomId: roomId,
         isGroup: resolved.isGroup,
-        groupName: isVaultRoom ? null : resolved.groupName,
-        senderName: isVaultRoom ? null : resolved.senderName,
-        isVaultLocked: isVaultRoom,
+        groupName: isMasked ? null : resolved.groupName,
+        senderName: isMasked ? null : resolved.senderName,
+        isVaultLocked: isMasked,
         allowInAppBanner: false,
         route: NotificationRoute(
           type: NotificationRouteType.message,
           roomId: roomId,
-          chatName: isVaultRoom ? null : resolved.title,
-          otherUserId: isVaultRoom ? null : senderId,
+          chatName: isMasked ? null : resolved.title,
+          otherUserId: isMasked ? null : senderId,
           isGroup: resolved.isGroup,
-          groupName: isVaultRoom ? null : resolved.groupName,
+          groupName: isMasked ? null : resolved.groupName,
         ),
       );
+    } else {
+      // Fail-closed: tipe tidak dikenal diabaikan secara senyap.
+      return;
     }
   } catch (e) {
     Logger().w('Background messaging handler error: $e');
@@ -315,45 +361,60 @@ class PushNotificationService {
             await NotificationService.cancelIncomingCallNotification(
               callId: callId,
             );
-            if (callStatus == 'missed' &&
-                callId != null &&
-                callId.isNotEmpty &&
-                !shouldSuppressNotificationForSessionMode(
-                  sessionMode: sessionMode,
-                  type: 'call',
-                  isVaultRestricted: false,
-                )) {
-              final dedupKey = 'missed_$callId';
-              if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
-                NotificationDedupService.markNotified(dedupKey);
-                final callType = data['callType'] as String? ?? 'voice';
-                final callerId = data['callerId'] as String? ?? data['caller_id'] as String?;
-                final isVaultRoom = await _isVaultRestricted(
-                  roomId: roomId,
-                  actorId: callerId,
-                );
-                final resolvedCallerName = await resolveLocalCallerName(
-                  roomId: roomId,
-                  callerId: callerId,
-                  isVaultLocked: isVaultRoom,
-                );
-                await NotificationService.showMissedCallNotification(
-                  callerName: resolvedCallerName,
-                  callType: callType,
-                  roomId: roomId,
-                  callId: callId,
-                  callerId: isVaultRoom ? null : callerId,
-                );
+            if (callStatus == 'missed' && callId != null && callId.isNotEmpty) {
+              final callerId =
+                  data['callerId'] as String? ?? data['caller_id'] as String?;
+              final isVaultRoom = await _isVaultRestricted(
+                roomId: roomId,
+                actorId: callerId,
+              );
+              final lockedEnabled = await getLockedNotificationsEnabledOrNull();
+              final action = LockedNotificationPolicy.evaluate(
+                isLocked: _isAppLocked,
+                lockedNotificationsEnabled: lockedEnabled,
+                kind: LockedNotificationKind.call,
+                isVaultRestricted: isVaultRoom,
+                sessionMode: sessionMode,
+              );
+              if (action != LockedNotificationAction.suppressSilent) {
+                final dedupKey = 'missed_$callId';
+                if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
+                  NotificationDedupService.markNotified(dedupKey);
+                  final callType = data['callType'] as String? ?? 'voice';
+                  final isMasked =
+                      isVaultRoom || action == LockedNotificationAction.showGeneric;
+                  final resolvedCallerName = await resolveLocalCallerName(
+                    roomId: roomId,
+                    callerId: callerId,
+                    isVaultLocked: isMasked,
+                  );
+                  await NotificationService.showMissedCallNotification(
+                    callerName: resolvedCallerName,
+                    callType: callType,
+                    roomId: roomId,
+                    callId: callId,
+                    callerId: isMasked ? null : callerId,
+                  );
+                }
               }
             }
             return;
           }
 
-          if (shouldSuppressNotificationForSessionMode(
+          final callerId = data['callerId'] as String? ?? data['caller_id'] as String?;
+          final isVaultRoom = await _isVaultRestricted(
+            roomId: roomId,
+            actorId: callerId,
+          );
+          final lockedEnabled = await getLockedNotificationsEnabledOrNull();
+          final callAction = LockedNotificationPolicy.evaluate(
+            isLocked: _isAppLocked,
+            lockedNotificationsEnabled: lockedEnabled,
+            kind: LockedNotificationKind.call,
+            isVaultRestricted: isVaultRoom,
             sessionMode: sessionMode,
-            type: 'call',
-            isVaultRestricted: false,
-          )) {
+          );
+          if (callAction == LockedNotificationAction.suppressSilent) {
             return;
           }
 
@@ -368,15 +429,12 @@ class PushNotificationService {
           }
 
           final callType = data['callType'] as String? ?? 'voice';
-          final callerId = data['callerId'] as String? ?? data['caller_id'] as String?;
-          final isVaultRoom = await _isVaultRestricted(
-            roomId: roomId,
-            actorId: callerId,
-          );
+          final isMasked =
+              isVaultRoom || callAction == LockedNotificationAction.showGeneric;
           final callerName = await resolveLocalCallerName(
             roomId: roomId,
             callerId: callerId,
-            isVaultLocked: isVaultRoom,
+            isVaultLocked: isMasked,
           );
 
           await NotificationService.showIncomingCallNotification(
@@ -384,12 +442,12 @@ class PushNotificationService {
             callType: callType,
             roomId: roomId,
             callId: callId,
-            callerId: isVaultRoom ? null : callerId,
+            callerId: isMasked ? null : callerId,
             route: NotificationRoute(
               type: NotificationRouteType.call,
               roomId: roomId,
               callId: callId,
-              callerId: isVaultRoom ? null : callerId,
+              callerId: isMasked ? null : callerId,
               callerName: callerName,
               callType: callType,
             ),
@@ -637,6 +695,9 @@ class PushNotificationService {
     }
   }
 
+  static bool _isAppLocked = true;
+  static bool get isAppLocked => _isAppLocked;
+
   static const String _prefAppLocked = 'mekaar_app_locked_v1';
   static const String _prefLockedNotificationsEnabledPrefix =
       'locked_notifications_enabled_v1';
@@ -685,6 +746,9 @@ class PushNotificationService {
         }
       }
     }
+    if (_isAppLocked && !effectiveEnabled) {
+      unawaited(NotificationService.cancelNonSosNotifications());
+    }
   }
 
   static Future<void> resetLockedNotificationOwnerOnLogout() =>
@@ -706,8 +770,29 @@ class PushNotificationService {
     }
   }
 
+  /// Versi fail-closed untuk evaluasi kebijakan terkunci: mengembalikan `null`
+  /// bila UID pemilik atau SharedPreferences tidak terbaca.
+  static Future<bool?> getLockedNotificationsEnabledOrNull({
+    String? userId,
+  }) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = userId ??
+          (SupabaseService.isInitialized
+              ? SupabaseService().currentUserId
+              : null) ??
+          prefs.getString(_prefLockedNotifActiveOwner);
+      if (uid == null || uid.isEmpty) return null;
+      return prefs.getBool('${_prefLockedNotificationsEnabledPrefix}_$uid') ??
+          true;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Menyinkronkan status kunci aplikasi ke layer native Android (`AegisNativeBridge.syncAppLocked`).
   static Future<void> syncAppLocked(bool locked) async {
+    _isAppLocked = locked;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_prefAppLocked, locked);
@@ -730,9 +815,9 @@ class PushNotificationService {
   static Future<bool> isAppLockedPersisted() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      return prefs.getBool(_prefAppLocked) ?? false;
+      return prefs.getBool(_prefAppLocked) ?? true;
     } catch (_) {
-      return false;
+      return true;
     }
   }
 
@@ -823,19 +908,25 @@ class PushNotificationService {
     required String sessionMode,
   }) async {
     final tripId = data['tripId'] as String? ?? data['trip_id'] as String?;
+    final isLocked = await isAppLockedPersisted();
+    final lockedEnabled = await getLockedNotificationsEnabledOrNull();
 
     if (type == 'trip_confirm') {
-      if (shouldSuppressNotificationForSessionMode(
-        sessionMode: sessionMode,
-        type: 'message',
+      final action = LockedNotificationPolicy.evaluate(
+        isLocked: isLocked,
+        lockedNotificationsEnabled: lockedEnabled,
+        kind: LockedNotificationKind.trip,
         isVaultRestricted: false,
-      )) {
+        sessionMode: sessionMode,
+      );
+      if (action == LockedNotificationAction.suppressSilent) {
         return;
       }
       if (tripId == null || tripId.isEmpty) return;
+      final isGeneric = action == LockedNotificationAction.showGeneric;
       await NotificationService.showTripConfirmationNotification(
         tripId: tripId,
-        destinationLabel: 'tujuan Anda',
+        destinationLabel: isGeneric ? 'Mekaar' : 'tujuan Anda',
         graceMinutes: 0,
       );
       return;
@@ -847,11 +938,21 @@ class PushNotificationService {
         roomId: null,
         actorId: userId,
       );
-      if (shouldSuppressNotificationForSessionMode(
-        sessionMode: sessionMode,
-        type: 'sos',
+      final action = LockedNotificationPolicy.evaluate(
+        isLocked: isLocked,
+        lockedNotificationsEnabled: lockedEnabled,
+        kind: LockedNotificationKind.trip,
         isVaultRestricted: isVaultRestricted,
-      )) {
+        sessionMode: sessionMode,
+      );
+      if (action == LockedNotificationAction.suppressSilent) {
+        return;
+      }
+      if (action == LockedNotificationAction.showGeneric) {
+        await NotificationService.showNormalNotification(
+          title: 'Mekaar',
+          body: 'Peringatan perjalanan baru',
+        );
         return;
       }
       final resolvedLocal = await resolveLocalCallerName(
@@ -880,11 +981,17 @@ class PushNotificationService {
       roomId: null,
       actorId: userId,
     );
-    if (shouldSuppressNotificationForSessionMode(
-      sessionMode: sessionMode,
-      type: 'sos',
+    final isLocked =
+        isBackground ? await isAppLockedPersisted() : _isAppLocked;
+    final lockedEnabled = await getLockedNotificationsEnabledOrNull();
+    final action = LockedNotificationPolicy.evaluate(
+      isLocked: isLocked,
+      lockedNotificationsEnabled: lockedEnabled,
+      kind: LockedNotificationKind.sos,
       isVaultRestricted: isVaultRestricted,
-    )) {
+      sessionMode: sessionMode,
+    );
+    if (action == LockedNotificationAction.suppressSilent) {
       return;
     }
     if (isBackground && !kIsWeb && Platform.isAndroid) {
@@ -901,21 +1008,30 @@ class PushNotificationService {
       NotificationDedupService.markNotified(dedupKey);
     }
 
+    final isGeneric = action == LockedNotificationAction.showGeneric;
     final rawName = data['victimName'] as String?;
-    final resolvedLocal = await resolveLocalCallerName(
-      roomId: null,
-      callerId: userId,
-      isVaultLocked: false,
-    );
-    final victimName = (rawName != null && rawName.trim().isNotEmpty)
-        ? rawName.trim()
-        : (resolvedLocal != 'Mekaar' ? resolvedLocal : 'Seseorang');
-    final title = (data['title'] as String?)?.trim().isNotEmpty == true
-        ? data['title'] as String
-        : '🚨 DARURAT — $victimName';
-    final body = (data['body'] as String?)?.trim().isNotEmpty == true
-        ? data['body'] as String
-        : '$victimName memicu sinyal darurat SOS! Tap untuk melihat lokasi.';
+    final resolvedLocal = isGeneric
+        ? 'Mekaar'
+        : await resolveLocalCallerName(
+            roomId: null,
+            callerId: userId,
+            isVaultLocked: false,
+          );
+    final victimName = isGeneric
+        ? null
+        : ((rawName != null && rawName.trim().isNotEmpty)
+            ? rawName.trim()
+            : (resolvedLocal != 'Mekaar' ? resolvedLocal : 'Seseorang'));
+    final title = isGeneric
+        ? 'Mekaar'
+        : ((data['title'] as String?)?.trim().isNotEmpty == true
+            ? data['title'] as String
+            : '🚨 DARURAT — $victimName');
+    final body = isGeneric
+        ? 'Peringatan darurat baru'
+        : ((data['body'] as String?)?.trim().isNotEmpty == true
+            ? data['body'] as String
+            : '$victimName memicu sinyal darurat SOS! Tap untuk melihat lokasi.');
 
     await NotificationService.showLocalSOSNotification(
       title: title,
@@ -930,25 +1046,27 @@ class PushNotificationService {
     );
   }
 
-  /// Kebijakan Opsi 2:
+  /// Kebijakan Opsi 2 + Fase 4:
   /// - `duress`: senyap total 100% untuk semua notifikasi (kecuali `device_command`).
-  /// - `decoy`: membungkam semua panggilan (`call`), pesan Vault, & SOS kontak Vault.
+  /// - `decoy`: membungkam pesan, panggilan, & SOS kontak Vault saja; non-Vault normal.
   /// - `master`: seluruh notifikasi berjalan normal.
   static bool shouldSuppressNotificationForSessionMode({
     required String sessionMode,
     required String type,
     required bool isVaultRestricted,
   }) {
-    final mode = normalizeSessionUnlockMode(sessionMode);
-    if (mode == 'duress') {
-      return type != 'device_command';
-    }
-    if (mode == 'decoy') {
-      if (type == 'call') return true;
-      if (type == 'message' || type == 'sos') return isVaultRestricted;
+    final kind = LockedNotificationPolicy.kindFromTypeString(type);
+    if (kind == LockedNotificationKind.deviceCommand) {
       return false;
     }
-    return false;
+    final action = LockedNotificationPolicy.evaluate(
+      isLocked: false,
+      lockedNotificationsEnabled: true,
+      kind: kind,
+      isVaultRestricted: isVaultRestricted,
+      sessionMode: sessionMode,
+    );
+    return action == LockedNotificationAction.suppressSilent;
   }
 
   static Future<bool> _isVaultRestricted({

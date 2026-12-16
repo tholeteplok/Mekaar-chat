@@ -550,6 +550,33 @@ class NotificationService {
     }
   }
 
+  /// Membatalkan seluruh notifikasi non-SOS (pesan, panggilan, trip) + dering panggilan
+  /// tanpa pernah memanggil `cancelAll()` atau mematikan alarm SOS aktif.
+  static Future<void> cancelNonSosNotifications() async {
+    await AlarmService.stopCallRingtone();
+    final idsToCancel = <int>{
+      ..._activeMessageNotificationIds,
+      ..._activeCallNotificationIds,
+      ..._activeTripNotificationIds,
+      incomingCallNotificationId,
+    };
+    _activeMessageNotificationIds.clear();
+    _activeCallNotificationIds.clear();
+    _activeTripNotificationIds.clear();
+    for (final id in idsToCancel) {
+      if (id == sosNotificationId || id == maskedVictimNotificationId) {
+        continue;
+      }
+      await _safeCancelNotification(id);
+    }
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        await const MethodChannel('com.mekaar.mekaar_chat/call_intent')
+            .invokeMethod('cancelNonSosNotifications');
+      } catch (_) {}
+    }
+  }
+
   /// Sapu bersih seluruh notifikasi aktif di tray OS (misal saat Mode Duress diaktifkan).
   static Future<void> cancelAllNotifications() async {
     await AlarmService.stopCallRingtone();

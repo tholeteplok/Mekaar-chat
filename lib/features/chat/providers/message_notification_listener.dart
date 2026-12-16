@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/constants/strings.dart';
+import '../../../core/services/locked_notification_policy.dart';
 import '../../../core/utils/emoji_shortcode_parser.dart';
 import '../../../core/utils/message_preview_resolver.dart';
 import '../../../data/models/group_sender_key_models.dart';
@@ -15,6 +16,7 @@ import '../../../data/services/group_key_distribution_service.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
+import '../../../data/services/opaque_notification_queue_service.dart';
 import '../../settings/providers/notification_preferences_provider.dart';
 import '../../settings/providers/trip_monitor_scheduler.dart';
 import 'chat_provider.dart';
@@ -22,6 +24,7 @@ import 'emoji_pack_provider.dart';
 import 'private_vault_provider.dart';
 import '../../settings/providers/privacy_provider.dart';
 import '../../../features/auth/providers/auth_provider.dart';
+import '../../../features/auth/providers/auto_lock_provider.dart';
 import 'app_realtime_listener.dart';
 import 'call_invitation_listener.dart';
 import 'call_state_provider.dart';
@@ -253,6 +256,7 @@ class MessageNotificationListener {
       decryptedContent,
       isDecryptionFailed,
       msgType: msgType,
+      messageId: messageId,
     );
   }
 
@@ -358,6 +362,7 @@ class MessageNotificationListener {
     String content,
     bool isEncrypted, {
     String msgType = 'text',
+    String? messageId,
   }) async {
     // Gerbang Prioritas Panggilan (T29-1): selama panggilan aktif, tekan presentasi notifikasi pesan
     final hasActiveCallSession =
@@ -427,19 +432,47 @@ class MessageNotificationListener {
       otherUserId: senderId,
     );
 
-    // Mode Tamu (Decoy): bungkam pesan dari obrolan/kontak Vault, sementara chat non-Vault tetap normal.
     final authState = _ref.read(authProvider);
-    if (authState.isGuestActive && isCloaked) {
+    final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
+    final lockedEnabled = _ref
+        .read(notificationPreferencesProvider)
+        .valueOrNull
+        ?.lockedNotificationsEnabled;
+    final sessionMode = authState.isGuestActive ? 'decoy' : 'master';
+    final policyAction = LockedNotificationPolicy.evaluate(
+      isLocked: isLocked,
+      lockedNotificationsEnabled: lockedEnabled,
+      kind: LockedNotificationKind.message,
+      isActiveCall: shouldSuppressMessagePresentationDuringCall(
+        hasActiveCallSession: false,
+        activeCallId: _ref.read(activeCallIdProvider),
+      ),
+      isVaultRestricted: isCloaked,
+      sessionMode: sessionMode,
+    );
+    if (policyAction == LockedNotificationAction.suppressSilent) {
+      if (isLocked && !(lockedEnabled ?? false) && messageId != null) {
+        await OpaqueNotificationQueueService.instance.enqueue(
+          OpaqueQueueEnvelope(
+            envelopeId: messageId,
+            roomId: roomId,
+            senderId: senderId,
+            receivedAtUtc: DateTime.now().toUtc(),
+          ),
+        );
+      }
       return;
     }
 
+    final isMasked =
+        isCloaked || policyAction == LockedNotificationAction.showGeneric;
     final isStealthPreview = _ref.read(stealthChatPreviewProvider);
 
     final String finalTitle;
     final String finalBody;
 
-    if (isCloaked) {
-      // Masking total ala WhatsApp Locked Chat:
+    if (isMasked) {
+      // Masking total ala WhatsApp Locked Chat / Layar Terkunci:
       // Tampilkan nama brand & teks netral tanpa membocorkan pengirim/isi pesan
       finalTitle = 'Mekaar';
       finalBody = 'Pesan baru masuk';
@@ -465,7 +498,7 @@ class MessageNotificationListener {
       );
     }
 
-    final avatarInitial = isCloaked
+    final avatarInitial = isMasked
         ? null
         : (isGroup
             ? (groupAvatar ??
@@ -474,25 +507,25 @@ class MessageNotificationListener {
                     : 'G'))
             : (senderName.isNotEmpty ? senderName[0].toUpperCase() : 'U'));
 
-    final avatarUrl = isCloaked ? null : (isGroup ? groupAvatarUrl : roomAvatarUrl);
+    final avatarUrl = isMasked ? null : (isGroup ? groupAvatarUrl : roomAvatarUrl);
 
     await NotificationService.showMessageNotification(
       title: finalTitle,
       body: finalBody,
       roomId: roomId,
       isGroup: isGroup,
-      groupName: isCloaked ? null : groupName,
-      senderName: isCloaked ? null : senderName,
-      isVaultLocked: isCloaked,
+      groupName: isMasked ? null : groupName,
+      senderName: isMasked ? null : senderName,
+      isVaultLocked: isMasked,
       route: NotificationRoute(
         type: NotificationRouteType.message,
         roomId: roomId,
-        chatName: isCloaked ? null : (isGroup ? groupName : senderName),
+        chatName: isMasked ? null : (isGroup ? groupName : senderName),
         chatAvatar: avatarInitial,
         chatAvatarUrl: avatarUrl,
-        otherUserId: isCloaked ? null : senderId,
+        otherUserId: isMasked ? null : senderId,
         isGroup: isGroup,
-        groupName: isCloaked ? null : groupName,
+        groupName: isMasked ? null : groupName,
       ),
     );
   }

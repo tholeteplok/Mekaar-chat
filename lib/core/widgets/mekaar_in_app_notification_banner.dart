@@ -8,6 +8,8 @@ import '../constants/shadows.dart';
 import '../constants/typography.dart';
 import '../navigation/app_navigator.dart';
 import '../services/haptic_service.dart';
+import '../services/locked_notification_policy.dart';
+import '../../data/services/push_notification_service.dart';
 import 'animations.dart';
 import 'avatar.dart';
 
@@ -54,6 +56,14 @@ class MekaarInAppNotificationBanner extends StatefulWidget {
     VoidCallback? onTap,
     Duration duration = const Duration(milliseconds: 3500),
   }) {
+    final policyAction = LockedNotificationPolicy.evaluate(
+      isLocked: PushNotificationService.isAppLocked,
+      lockedNotificationsEnabled: null,
+      kind: LockedNotificationKind.message,
+    );
+    if (policyAction != LockedNotificationAction.deliverFull) {
+      return;
+    }
     final targetContext = context ?? AppNavigator.currentContext;
     if (targetContext == null) return;
 

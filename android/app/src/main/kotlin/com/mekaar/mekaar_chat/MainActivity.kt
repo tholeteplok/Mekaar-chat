@@ -237,6 +237,10 @@ class MainActivity : FlutterActivity() {
                         androidx.core.app.NotificationManagerCompat.from(this@MainActivity).cancelAll()
                         result.success(true)
                     }
+                    "cancelNonSosNotifications" -> {
+                        AegisNativeBridge.cancelNonSosNotifications(this@MainActivity)
+                        result.success(true)
+                    }
                     "openNotificationSettings" -> {
                         val channelId = call.argument<String>("channelId") ?: MekaarMessageNotificationManager.MESSAGE_CHANNEL_ID
                         try {

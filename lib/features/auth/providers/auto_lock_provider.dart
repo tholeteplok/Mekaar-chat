@@ -267,6 +267,7 @@ class AutoLockController {
     if (active) {
       _foregroundIdleTimer?.cancel();
       _foregroundIdleTimer = null;
+      unawaited(PushNotificationService.syncAppLocked(true));
     }
   }
 
@@ -334,6 +335,7 @@ class AutoLockController {
         _isLockScreenActive = true;
         _foregroundIdleTimer?.cancel();
         _foregroundIdleTimer = null;
+        unawaited(PushNotificationService.syncAppLocked(true));
         return;
 
       case AutoLockLifecycleEvent.appBackgrounded:
@@ -540,7 +542,7 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
-    unawaited(NotificationService.cancelAllNotifications());
+    unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
 
     final nav = AppNavigator.navigatorKey.currentState;
@@ -567,7 +569,7 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
-    unawaited(NotificationService.cancelAllNotifications());
+    unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
 
     final nav = AppNavigator.navigatorKey.currentState;

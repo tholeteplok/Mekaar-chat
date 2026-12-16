@@ -6,7 +6,9 @@ import '../models/trip_model.dart';
 import '../repositories/sos_repository.dart';
 import '../repositories/trip_repository.dart';
 import '../repositories/chat_repository.dart';
+import '../../core/services/locked_notification_policy.dart';
 import 'notification_service.dart';
+import 'push_notification_service.dart';
 import 'supabase_service.dart';
 
 /// Menyaring penerima trip terhadap relasi guardian aktif-belum-kedaluwarsa
@@ -134,11 +136,26 @@ class TripMonitorService {
         if (status == TripStatus.scheduled || status == TripStatus.snoozed) {
           // Baru pertama kali (atau baru selesai masa tunda) lewat deadline.
           await tripRepository.updateTripStatus(trip.id, TripStatus.delayedWarned);
-          await NotificationService.showTripConfirmationNotification(
-            tripId: trip.id,
-            destinationLabel: trip.destinationZone.label,
-            graceMinutes: trip.gracePeriodMinutes,
+          final sessionMode =
+              await PushNotificationService.getSessionUnlockMode();
+          final lockedEnabled =
+              await PushNotificationService.getLockedNotificationsEnabledOrNull();
+          final policyAction = LockedNotificationPolicy.evaluate(
+            isLocked: PushNotificationService.isAppLocked,
+            lockedNotificationsEnabled: lockedEnabled,
+            kind: LockedNotificationKind.trip,
+            sessionMode: sessionMode,
           );
+          if (policyAction != LockedNotificationAction.suppressSilent) {
+            await NotificationService.showTripConfirmationNotification(
+              tripId: trip.id,
+              destinationLabel:
+                  policyAction == LockedNotificationAction.showGeneric
+                      ? 'Mekaar'
+                      : trip.destinationZone.label,
+              graceMinutes: trip.gracePeriodMinutes,
+            );
+          }
           _logger.i('Konfirmasi kedatangan ditampilkan untuk "${trip.title}"');
         } else if (status == TripStatus.delayedWarned) {
           final warnedAt = trip.lastTriggeredAt;
