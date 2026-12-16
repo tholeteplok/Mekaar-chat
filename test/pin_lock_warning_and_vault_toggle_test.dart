@@ -257,9 +257,9 @@ void main() {
     );
   });
 
-  group('Peringatan & Konfirmasi PIN Master pada Kunci Otomatis (Off)', () {
+  group('Kunci Otomatis Wajib Aktif (Tanpa Opsi Nonaktif)', () {
     testWidgets(
-      'Memilih Nonaktif (Tanpa Kunci) menampilkan dialog peringatan lalu meminta PIN Utama',
+      'auto_lock_sheet_nyata_tanpa_opsi_nonaktif',
       (tester) async {
         late ProviderContainer container;
         final prefs = await SharedPreferences.getInstance();
@@ -296,37 +296,36 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        // Buka bottom sheet Kunci Otomatis
+        // Keadaan awal bawaan: 1 Menit
+        expect(
+          container.read(autoLockTimeoutProvider),
+          AutoLockTimeout.oneMinute,
+        );
+
+        // Buka bottom sheet nyata Kunci Otomatis
         await tester.tap(find.text('Kunci Otomatis'));
         await tester.pumpAndSettle();
 
-        // Pilih Nonaktif (Tanpa Kunci)
-        await tester.tap(find.text('Nonaktif (Tanpa Kunci)'));
+        expect(find.text('Saat Layar Terkunci'), findsOneWidget);
+        expect(find.text('30 Detik'), findsOneWidget);
+        expect(find.text('1 Menit'), findsOneWidget);
+        expect(find.text('Kustom'), findsOneWidget);
+        expect(find.text('Nonaktif (Tanpa Kunci)'), findsNothing);
+        expect(find.text('Nonaktifkan PIN Layar Masuk?'), findsNothing);
+
+        // Ketuk 30 Detik -> langsung tersimpan tanpa dialog peringatan/PIN
+        await tester.tap(find.text('30 Detik'));
         await tester.pumpAndSettle();
 
-        // Verifikasi dialog peringatan muncul
-        expect(find.text('Nonaktifkan PIN Layar Masuk?'), findsOneWidget);
-
-        // Tekan Tetap Aktif -> timeout harus tetap thirtySeconds
-        await tester.tap(find.text('Tetap Aktif'));
-        await tester.pumpAndSettle();
+        expect(find.text('Nonaktifkan PIN Layar Masuk?'), findsNothing);
+        expect(find.text('Verifikasi PIN Utama'), findsNothing);
         expect(
           container.read(autoLockTimeoutProvider),
           AutoLockTimeout.thirtySeconds,
         );
-
-        // Ulangi dan tekan Lanjutkan -> wajib memunculkan MekaarPinVerificationSheet
-        await tester.tap(find.text('Kunci Otomatis'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Nonaktif (Tanpa Kunci)'));
-        await tester.pumpAndSettle();
-        await tester.tap(find.text('Lanjutkan'));
-        await tester.pumpAndSettle();
-
-        expect(find.text('Verifikasi PIN Utama'), findsOneWidget);
         expect(
-          container.read(autoLockTimeoutProvider),
-          AutoLockTimeout.thirtySeconds,
+          prefs.getString(AutoLockTimeoutNotifier.prefKey),
+          AutoLockTimeout.thirtySeconds.keyName,
         );
       },
     );
