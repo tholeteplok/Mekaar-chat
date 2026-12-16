@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/comic_theme_tokens.dart';
+import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/shadows.dart';
@@ -11,10 +12,12 @@ import '../../../core/widgets/comic_theme_widgets.dart';
 class TypingIndicator extends StatefulWidget {
   final Color? dotColor;
   final bool isComic;
+  final bool isMecha;
   const TypingIndicator({
     super.key,
     this.dotColor,
     this.isComic = false,
+    this.isMecha = false,
   });
 
   @override
@@ -51,6 +54,35 @@ class _TypingIndicatorState extends State<TypingIndicator>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.isMecha) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return Semantics(
+        label: 'Sedang mengetik',
+        child: ExcludeSemantics(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                vertical: MekaarSpacing.xs,
+                horizontal: MekaarSpacing.lg,
+              ),
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: (context, _) => CustomPaint(
+                  key: const ValueKey('mecha_typing_robot'),
+                  size: const Size(48, 48),
+                  painter: _MechaTypingRobotPainter(
+                    progress: _controller.value,
+                    isDark: isDark,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (widget.isComic) {
       final comicPalette = MekaarComicPalette.of(context);
       return Semantics(
@@ -132,5 +164,101 @@ class _TypingIndicatorState extends State<TypingIndicator>
         );
       },
     );
+  }
+}
+
+/// Robot mengetik Mecha: kepala chamfer 8 dp ukuran 48x40, antena titik di atas,
+/// dan dua mata cyan jari-jari 3 dp yang berkedip bergantian.
+class _MechaTypingRobotPainter extends CustomPainter {
+  final double progress;
+  final bool isDark;
+
+  const _MechaTypingRobotPainter({
+    required this.progress,
+    required this.isDark,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final bg = isDark
+        ? MechaThemeTokens.incomingDarkBg
+        : MechaThemeTokens.incomingLightBg;
+    final border = isDark
+        ? MechaThemeTokens.incomingDarkBorder
+        : MechaThemeTokens.incomingLightBorder;
+    final cyan = isDark ? MechaThemeTokens.cyanHud : MechaThemeTokens.cyanLight;
+
+    // Antena titik di atas kepala (y: 0..8)
+    final antennaPaint = Paint()
+      ..color = cyan
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.5;
+    canvas.drawLine(const Offset(24, 3), const Offset(24, 8), antennaPaint);
+    canvas.drawCircle(
+      const Offset(24, 3),
+      2.5,
+      Paint()..color = MechaThemeTokens.orangeAccent,
+    );
+
+    // Kepala panel chamfer 8 dp ukuran 48x40 (y: 8..48)
+    const headTop = 8.0;
+    const headSize = Size(48, 40);
+    final headPath = MechaThemeTokens.buildChamferPath(
+      headSize,
+      chamfer: MechaThemeTokens.cardInnerChamfer,
+    ).shift(const Offset(0, headTop));
+
+    canvas.drawPath(
+      headPath,
+      Paint()
+        ..color = bg
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      headPath,
+      Paint()
+        ..color = border
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
+
+    // Mata kiri tertutup pada paruh pertama, mata kanan pada paruh kedua;
+    // pada progress == 0 (termasuk disableAnimations), keduanya terbuka.
+    final leftClosed = progress >= 0.05 && progress < 0.45;
+    final rightClosed = progress > 0.55 && progress < 0.95;
+
+    final eyeFill = Paint()..color = cyan;
+    final eyeLine = Paint()
+      ..color = cyan
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.round;
+
+    const leftCenter = Offset(17, headTop + 20);
+    const rightCenter = Offset(31, headTop + 20);
+
+    if (leftClosed) {
+      canvas.drawLine(
+        leftCenter - const Offset(3, 0),
+        leftCenter + const Offset(3, 0),
+        eyeLine,
+      );
+    } else {
+      canvas.drawCircle(leftCenter, 3.0, eyeFill);
+    }
+
+    if (rightClosed) {
+      canvas.drawLine(
+        rightCenter - const Offset(3, 0),
+        rightCenter + const Offset(3, 0),
+        eyeLine,
+      );
+    } else {
+      canvas.drawCircle(rightCenter, 3.0, eyeFill);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MechaTypingRobotPainter oldDelegate) {
+    return oldDelegate.progress != progress || oldDelegate.isDark != isDark;
   }
 }

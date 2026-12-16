@@ -15,6 +15,7 @@ import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_floating_reaction_pill.dart';
+import 'package:mekaar_chat/features/chat/widgets/typing_indicator.dart';
 
 void main() {
   group('Mecha Theme Redesign — Tugas 1 (Token, Resolver, Path, Clip)', () {
@@ -630,6 +631,65 @@ void main() {
       );
       await tester.pump();
       expect(find.byKey(const Key('mecha_composer_frame')), findsNothing);
+    });
+  });
+
+  group('Mecha Theme Redesign — Tugas 6 (Robot mengetik)', () {
+    testWidgets('TypingIndicator Mecha memuat mecha_typing_robot tanpa tiga titik, aman saat disableAnimations=true, dan non-Mecha tetap tiga titik', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: MediaQuery(
+            data: const MediaQueryData(disableAnimations: true),
+            child: const Scaffold(
+              body: Column(
+                children: [
+                  TypingIndicator(
+                    key: Key('mecha_typing'),
+                    isMecha: true,
+                  ),
+                  TypingIndicator(
+                    key: Key('default_typing'),
+                    isMecha: false,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('mecha_typing')),
+          matching: find.byKey(const ValueKey('mecha_typing_robot')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('mecha_typing')),
+          matching: find.byType(AnimatedBuilder),
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('default_typing')),
+          matching: find.byKey(const ValueKey('mecha_typing_robot')),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('default_typing')),
+          matching: find.byType(Container),
+        ),
+        findsNWidgets(4), // 1 outer bubble + 3 dots
+      );
     });
   });
 }

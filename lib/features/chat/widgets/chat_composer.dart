@@ -2207,6 +2207,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                       child: TypingIndicator(
                         dotColor: primaryAccent,
                         isComic: isComic,
+                        isMecha: isMecha,
                       ),
                     ),
                   )
