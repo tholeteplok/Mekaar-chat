@@ -59,10 +59,10 @@ BEGIN
   v_peer_held := v_outsider;
   UPDATE public.profiles SET legal_hold_active = TRUE WHERE id = v_peer_held;
 
-  INSERT INTO public.chat_rooms (id, is_group) VALUES
-    (v_room_normal, FALSE),
-    (v_room_other_hold, FALSE),
-    (v_room_self_hold, FALSE);
+  INSERT INTO public.chat_rooms (id, room_type) VALUES
+    (v_room_normal, 'normal'),
+    (v_room_other_hold, 'normal'),
+    (v_room_self_hold, 'normal');
 
   INSERT INTO public.room_participants (room_id, profile_id) VALUES
     (v_room_normal, v_caller),
