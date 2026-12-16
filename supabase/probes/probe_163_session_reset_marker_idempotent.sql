@@ -108,7 +108,9 @@ BEGIN
   );
 
   -- 2. self_legal_hold_returns_held_no_markers
+  PERFORM set_config('request.jwt.claim.role', 'service_role', TRUE);
   UPDATE public.profiles SET legal_hold_active = TRUE WHERE id = v_caller;
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', TRUE);
   v_res := public.mark_room_history_cleared_for_reset(v_room_self_hold, v_started_at);
   SELECT history_cleared_at INTO v_cleared_at FROM public.room_participants WHERE room_id = v_room_self_hold AND profile_id = v_caller;
   INSERT INTO _probe_results VALUES (
@@ -117,7 +119,9 @@ BEGIN
          THEN 'PASS' ELSE 'FAIL' END,
     'res=' || v_res::TEXT
   );
+  PERFORM set_config('request.jwt.claim.role', 'service_role', TRUE);
   UPDATE public.profiles SET legal_hold_active = FALSE WHERE id = v_caller;
+  PERFORM set_config('request.jwt.claim.role', 'authenticated', TRUE);
 
   -- 3. normal_room_returns_cleared_with_server_ts_3_markers
   v_res := public.mark_room_history_cleared_for_reset(v_room_normal, v_started_at);
