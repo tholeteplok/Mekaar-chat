@@ -209,11 +209,13 @@ class OpaqueNotificationQueueService {
     return SecretKey(keyBytes);
   }
 
-  Future<_QueueState> _loadState(DateTime nowUtc) async {
+  Future<({ _QueueState state, int expiredCount })> _loadStateWithPrunedCount(
+    DateTime nowUtc,
+  ) async {
     final prefs = await _prefsProvider();
     final raw = prefs.getString(queueBlobPrefKey);
     if (raw == null || raw.isEmpty) {
-      return _QueueState.empty();
+      return (state: _QueueState.empty(), expiredCount: 0);
     }
     try {
       final key = await _getOrCreateQueueKey();
@@ -225,15 +227,18 @@ class OpaqueNotificationQueueService {
       final plainBytes = await _cipher.decrypt(box, secretKey: key);
       final decoded = jsonDecode(utf8.decode(plainBytes));
       if (decoded is! Map<String, dynamic>) {
-        return _QueueState.empty();
+        return (state: _QueueState.empty(), expiredCount: 0);
       }
       final state = _QueueState.fromJson(decoded);
-      _pruneExpired(state, nowUtc);
-      return state;
+      final expiredCount = _pruneExpired(state, nowUtc);
+      return (state: state, expiredCount: expiredCount);
     } catch (_) {
-      return _QueueState.empty();
+      return (state: _QueueState.empty(), expiredCount: 0);
     }
   }
+
+  Future<_QueueState> _loadState(DateTime nowUtc) async =>
+      (await _loadStateWithPrunedCount(nowUtc)).state;
 
   Future<void> _saveState(_QueueState state) async {
     final prefs = await _prefsProvider();
@@ -335,8 +340,9 @@ class OpaqueNotificationQueueService {
     DateTime? nowUtc,
   }) async {
     final now = (nowUtc ?? DateTime.now()).toUtc();
-    final state = await _loadState(now);
-    final expiredCount = _pruneExpired(state, now);
+    final loaded = await _loadStateWithPrunedCount(now);
+    final state = loaded.state;
+    final expiredCount = loaded.expiredCount;
 
     final chronological = List<OpaqueQueueEnvelope>.from(state.envelopes)
       ..sort((a, b) => a.receivedAtUtc.compareTo(b.receivedAtUtc));
