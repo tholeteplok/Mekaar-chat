@@ -42,7 +42,7 @@ class GuardianRepository {
 
     final profiles = await _supabaseService.client
         .from('public_profiles')
-        .select('id, username, full_name')
+        .select('id, username, full_name, display_name, avatar_url')
         .inFilter('id', ids.toList());
 
     final byId = <String, Map<String, dynamic>>{

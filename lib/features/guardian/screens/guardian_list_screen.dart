@@ -496,6 +496,7 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
               children: [
                 Avatar(
                   initial: guardian.name.isNotEmpty ? guardian.name[0] : 'U',
+                  imageUrl: guardian.avatarUrl,
                   size: 44,
                   isGuardian: guardian.status == 'active',
                 ),

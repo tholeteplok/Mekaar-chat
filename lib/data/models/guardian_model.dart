@@ -4,6 +4,7 @@ class Guardian {
   final String guardianId;
   final String name; // Joined profile name / username
   final String email; // Joined profile email
+  final String? avatarUrl; // Joined profile avatar URL
   final Map<String, bool> permissions;
   final String storageOption; // 'stream_only' | 'save_server' | 'save_drive' | 'save_drive_temp'
   final String status; // 'pending' | 'active' | 'expired'
@@ -17,6 +18,7 @@ class Guardian {
     required this.guardianId,
     required this.name,
     required this.email,
+    this.avatarUrl,
     required this.permissions,
     required this.storageOption,
     required this.status,
@@ -49,21 +51,34 @@ class Guardian {
       'video': rawPerms['video'] as bool? ?? false,
     };
 
-    // Extract name and email from profile join if present, otherwise fallback
+    // Extract name, email, and avatarUrl from profile join if present, otherwise fallback
     String guardianName = 'User';
     String guardianEmail = '';
-    
-    if (json['profiles'] != null) {
-      final profile = json['profiles'] as Map<String, dynamic>;
-      guardianName = profile['full_name'] as String? ?? profile['username'] as String? ?? 'User';
-      guardianEmail = profile['email'] as String? ?? '';
-    } else if (json['guardian_profile'] != null) {
-      final profile = json['guardian_profile'] as Map<String, dynamic>;
-      guardianName = profile['full_name'] as String? ?? profile['username'] as String? ?? 'User';
-      guardianEmail = profile['email'] as String? ?? '';
+    String? guardianAvatarUrl;
+
+    String? nonEmptyTrimmed(dynamic raw) {
+      if (raw is! String) return null;
+      final t = raw.trim();
+      return t.isEmpty ? null : t;
+    }
+
+    String resolveProfileName(Map<String, dynamic> profile) {
+      return nonEmptyTrimmed(profile['display_name']) ??
+          nonEmptyTrimmed(profile['full_name']) ??
+          nonEmptyTrimmed(profile['username']) ??
+          'User';
+    }
+
+    final joinedProfile =
+        (json['profiles'] ?? json['guardian_profile']) as Map<String, dynamic>?;
+    if (joinedProfile != null) {
+      guardianName = resolveProfileName(joinedProfile);
+      guardianEmail = joinedProfile['email'] as String? ?? '';
+      guardianAvatarUrl = nonEmptyTrimmed(joinedProfile['avatar_url']);
     } else {
-      guardianName = json['name'] as String? ?? 'User';
+      guardianName = nonEmptyTrimmed(json['name']) ?? 'User';
       guardianEmail = json['email'] as String? ?? '';
+      guardianAvatarUrl = nonEmptyTrimmed(json['avatar_url']);
     }
 
     return Guardian(
@@ -72,6 +87,7 @@ class Guardian {
       guardianId: json['guardian_id']?.toString() ?? '',
       name: guardianName,
       email: guardianEmail,
+      avatarUrl: guardianAvatarUrl,
       permissions: perms,
       storageOption: json['storage_option'] as String? ?? 'stream_only',
       status: json['status'] as String? ?? 'pending',
@@ -107,6 +123,7 @@ class Guardian {
     String? guardianId,
     String? name,
     String? email,
+    String? avatarUrl,
     Map<String, bool>? permissions,
     String? storageOption,
     String? status,
@@ -120,6 +137,7 @@ class Guardian {
       guardianId: guardianId ?? this.guardianId,
       name: name ?? this.name,
       email: email ?? this.email,
+      avatarUrl: avatarUrl ?? this.avatarUrl,
       permissions: permissions ?? this.permissions,
       storageOption: storageOption ?? this.storageOption,
       status: status ?? this.status,
