@@ -384,7 +384,7 @@ class _WhatsNewFeedViewerSheetState
     return ConstrainedBox(
       constraints: const BoxConstraints(maxHeight: 240),
       child: AspectRatio(
-        aspectRatio: 4 / 3,
+        aspectRatio: 3 / 2,
         child: Container(
           decoration: BoxDecoration(
             color: bg,

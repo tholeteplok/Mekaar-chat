@@ -152,6 +152,7 @@ class _SwapGuardianScreenState extends ConsumerState<SwapGuardianScreen> {
                   initial: widget.guardian.name.isNotEmpty
                       ? widget.guardian.name[0]
                       : 'U',
+                  imageUrl: widget.guardian.avatarUrl,
                   size: 40,
                   isGuardian: true,
                 ),

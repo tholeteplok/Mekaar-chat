@@ -3,3 +3,4 @@
 - Fitur baru: SOS terlihat di kedua tampilan dan layar PIN — PIN darurat dihapus; tombol SOS kini terlihat di kedua tampilan maupun layar PIN tanpa panggilan tolong senyap lewat PIN khusus.
 - Fitur baru: Kunci otomatis wajib maksimal 15 menit — Aplikasi selalu mengunci otomatis paling lama 15 menit dan tidak bisa dimatikan.
 - Fitur baru: Saklar Notifikasi saat aplikasi terkunci — Bawaan Aktif menampilkan pesan dan panggilan generik tanpa nama atau isi, Nonaktif menyenyapkannya sama sekali, sedangkan peringatan SOS tetap berbunyi generik.
+- Perbaikan: Identitas Guardian dan tampilan kartu pembaruan — Daftar Guardian kini menampilkan nama tampilan dan foto profil yang sama dengan Kontak, serta video kartu pembaruan tampil utuh tanpa terpotong.
