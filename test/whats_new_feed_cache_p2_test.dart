@@ -381,16 +381,16 @@ void main() {
         );
         expect(liveNotifier.state.verifiedCards.length, 1);
         expect(liveNotifier.state.verifiedCards.single.id, 'c-all');
-        expect(liveNotifier.state.shouldAutoOpenOnce, isFalse);
+        expect(liveNotifier.state.shouldAutoOpenOnce, isTrue);
 
-        // Guest membuka tidak mengonsumsi penanda Master
+        // Penanda bersama lintas sesi (Fase 2): membuka di Guest juga menandai sudah dibaca untuk Master
         await liveNotifier.markOpened();
         expect(
           await instantService.hasUnreadForRelease(
             releaseVersion: '2.9.1',
             space: VaultSpace.master,
           ),
-          isTrue,
+          isFalse,
         );
       },
     );
