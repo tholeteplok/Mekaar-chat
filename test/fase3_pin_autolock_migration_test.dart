@@ -423,5 +423,47 @@ void main() {
       expect(authRepoSrc.contains('setDuressPIN'), isFalse);
       expect(authRepoSrc.contains('last_unlock_was_duress'), isTrue); // hanya untuk cleanup delete
     });
+
+    test('chip guardian kedaluwarsa tidak tampil (temuan 14 Des 2026)', () {
+      final m164 = File(
+        'supabase/migrations/164_guardian_chip_expires_at.sql',
+      ).readAsStringSync();
+      final m161 = File(
+        'supabase/migrations/161_retire_user_contacts_is_vaulted.sql',
+      ).readAsStringSync();
+      final probe164 = File(
+        'supabase/probes/probe_164_guardian_chip_expires_at.sql',
+      ).readAsStringSync();
+
+      // Kedua cabang EXISTS di 164 dan 161 wajib menyaring expires_at
+      final expiresRegex = RegExp(r'g\.expires_at IS NULL OR g\.expires_at > now\(\)');
+      expect(expiresRegex.allMatches(m164).length, greaterThanOrEqualTo(2));
+      expect(expiresRegex.allMatches(m161).length, greaterThanOrEqualTo(2));
+
+      // Definisi view 164 menjaga kolom & keamanan definisi 117
+      for (final token in [
+        'c.is_vaulted',
+        'c.vault_slot',
+        'security_invoker = true',
+        'security_barrier = true',
+        'REVOKE ALL ON public.user_contacts_view FROM anon, PUBLIC',
+        'GRANT SELECT ON public.user_contacts_view TO authenticated',
+      ]) {
+        expect(m164.contains(token), isTrue, reason: '164 harus memuat $token');
+      }
+
+      // Probe 164 membungkus transaksi uji & mencakup seluruh 5 skenario
+      expect(probe164.contains('BEGIN;'), isTrue);
+      expect(probe164.contains('ROLLBACK;'), isTrue);
+      for (final scenario in [
+        'active_not_expired_is_guardian_true',
+        'active_expired_is_guardian_false',
+        'active_null_expires_is_guardian_true',
+        'non_active_status_is_guardian_false',
+        'anon_denied_select_user_contacts_view',
+      ]) {
+        expect(probe164.contains(scenario), isTrue);
+      }
+    });
   });
 }

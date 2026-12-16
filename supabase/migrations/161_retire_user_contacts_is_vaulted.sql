@@ -28,8 +28,8 @@ SELECT
   p.bio,
   EXISTS (
     SELECT 1 FROM public.guardians g
-    WHERE (g.owner_id = c.user_id AND g.guardian_id = c.contact_user_id AND g.status = 'active')
-       OR (g.guardian_id = c.user_id AND g.owner_id = c.contact_user_id AND g.status = 'active')
+    WHERE (g.owner_id = c.user_id AND g.guardian_id = c.contact_user_id AND g.status = 'active' AND (g.expires_at IS NULL OR g.expires_at > now()))
+       OR (g.guardian_id = c.user_id AND g.owner_id = c.contact_user_id AND g.status = 'active' AND (g.expires_at IS NULL OR g.expires_at > now()))
   ) AS is_guardian
 FROM public.user_contacts c
 JOIN public.public_profiles p ON p.id = c.contact_user_id;
