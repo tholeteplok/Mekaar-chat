@@ -10,6 +10,7 @@ import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'notification_service.dart';
+import 'opaque_notification_queue_service.dart';
 import 'supabase_service.dart';
 import 'notification_dedup_service.dart';
 import '../repositories/device_repository.dart';
@@ -699,6 +700,34 @@ class PushNotificationService {
       return prefs.getBool(_prefAppLocked) ?? false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Mengambil amplop buram yang ditampung receiver native saat terkunci (saklar Nonaktif)
+  /// dan memasukkannya ke [OpaqueNotificationQueueService] terenkripsi D-17.
+  static Future<int> ingestNativeOpaqueEnvelopes() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return 0;
+    try {
+      final raw = await _callIntentChannel.invokeMethod<String>(
+        'consumeNativeOpaqueEnvelopes',
+      );
+      if (raw == null || raw.isEmpty || raw == '[]') return 0;
+      final list = jsonDecode(raw);
+      if (list is! List) return 0;
+      var count = 0;
+      for (final item in list) {
+        if (item is Map) {
+          final env = OpaqueQueueEnvelope.fromJson(
+            Map<String, dynamic>.from(item),
+          );
+          if (await OpaqueNotificationQueueService.instance.enqueue(env)) {
+            count++;
+          }
+        }
+      }
+      return count;
+    } catch (_) {
+      return 0;
     }
   }
 
