@@ -79,15 +79,14 @@ void main() {
       expect(find.text('Berbagi Lokasi Berbasis Sesi'), findsOneWidget);
       expect(find.text('Ephemeral Salted Radar'), findsOneWidget);
 
-      // ── Berpindah ke Tab 3: Pertahanan (Data at Rest & Duress) ──
+      // ── Berpindah ke Tab 3: Pertahanan (Data at Rest & Dua PIN) ──
       await tester.tap(find.text('Pertahanan'));
       await tester.pumpAndSettle();
 
       expect(find.text('Pilar 3: Privasi & Brankas Perangkat'), findsOneWidget);
-      expect(
-          find.text('Plausible Deniability (Duress PIN)'), findsOneWidget);
-      expect(
-          find.text('Private Contact Vault Multi-Slot'), findsOneWidget);
+      expect(find.text('Model Dua PIN Terbuka'), findsOneWidget);
+      expect(find.text('Private Contact Vault'), findsOneWidget);
+      expect(find.textContaining('Duress'), findsNothing);
       expect(find.text('Pelindung Layar Bidirectional'), findsOneWidget);
       expect(
           find.text('Pemusnahan Jejak & Scheduled Wipe'), findsOneWidget);
