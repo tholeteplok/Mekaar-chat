@@ -695,9 +695,12 @@ object AegisNativeBridge {
             return type != "device_command"
         }
         if (mode == "decoy") {
-            if ((type == "call" || type == "message" || type == "sos") &&
-                isRoomVaultLocked(context, roomId, senderId)
-            ) {
+            val suppressForVault = when (type) {
+                "call" -> isRoomVaultLocked(context, roomId, senderId)
+                "message", "sos" -> isRoomVaultLocked(context, roomId, senderId)
+                else -> false
+            }
+            if (suppressForVault) {
                 return true
             }
         }
