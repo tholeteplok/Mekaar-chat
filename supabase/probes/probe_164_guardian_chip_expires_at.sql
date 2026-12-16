@@ -76,8 +76,9 @@ BEGIN
   );
 
   -- 3. Aktif & expires_at NULL (permanen) -> is_guardian = true
+  --    (Pulihkan status = 'active' karena skenario 2 memicu trigger_active_guardian_expiry)
   UPDATE public.guardians
-  SET expires_at = NULL
+  SET status = 'active', expires_at = NULL
   WHERE owner_id = v_owner AND guardian_id = v_contact;
 
   SELECT is_guardian INTO v_is_guardian
