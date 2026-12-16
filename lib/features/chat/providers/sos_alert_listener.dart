@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -77,8 +78,13 @@ class SOSAlertListener {
     }
   }
 
+  @visibleForTesting
+  void seedOwnerIdsForTest(List<String> ownerIds) {
+    _cachedOwnerIds = List<String>.from(ownerIds);
+  }
+
   /// Dipanggil oleh `AppRealtimeListener` saat ada INSERT di tabel sos_sessions.
-  void handleInsertSOS(PostgresChangePayload payload) async {
+  Future<void> handleInsertSOS(PostgresChangePayload payload) async {
     if (_disposed) return;
 
     final newRow = payload.newRecord;

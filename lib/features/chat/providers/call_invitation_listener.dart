@@ -26,6 +26,9 @@ class CallInvitationListener {
   final Logger _log = Logger();
   bool _disposed = false;
 
+  @visibleForTesting
+  void Function(Map<String, dynamic> args)? debugIncomingCallScreenSink;
+
   CallInvitationListener(this._ref);
 
   /// Menentukan apakah panggilan masuk harus dibungkam di sesi aktif:
@@ -334,29 +337,41 @@ class CallInvitationListener {
 
       final guard = _ref.read(incomingCallPresentationGuardProvider);
       if (guard.tryClaim(callId)) {
-        final context = AppNavigator.currentContext;
-        if (context != null && context.mounted) {
-          _log.i('[CALL_INVITE] Membuka IncomingCallScreen untuk callId=$callId (isVaultLocked: $isVaultLocked)');
-          navigateToIncomingScreen(context);
-        } else {
-          _log.w(
-            '[CALL_INVITE] PERINGATAN: AppNavigator.currentContext bernilai null atau unmounted! '
-            'Mencoba via addPostFrameCallback...',
-          );
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            final retryContext = AppNavigator.currentContext;
-            if (retryContext != null && retryContext.mounted) {
-              _log.i(
-                '[CALL_INVITE] Membuka IncomingCallScreen (via post-frame retry) untuk callId=$callId (isVaultLocked: $isVaultLocked)',
-              );
-              navigateToIncomingScreen(retryContext);
-            } else {
-              guard.release(callId);
-              _log.e(
-                '[CALL_INVITE] GAGAL TOTAL: Tidak ada context aktif untuk membuka IncomingCallScreen',
-              );
-            }
+        if (debugIncomingCallScreenSink != null) {
+          debugIncomingCallScreenSink!(<String, dynamic>{
+            'callId': callId,
+            'roomId': roomId,
+            'callerId': callerId,
+            'callerName': callerName,
+            'callType': callType,
+            'isVaultLocked': isVaultLocked,
+            'callerSlot': callerSlot,
           });
+        } else {
+          final context = AppNavigator.currentContext;
+          if (context != null && context.mounted) {
+            _log.i('[CALL_INVITE] Membuka IncomingCallScreen untuk callId=$callId (isVaultLocked: $isVaultLocked)');
+            navigateToIncomingScreen(context);
+          } else {
+            _log.w(
+              '[CALL_INVITE] PERINGATAN: AppNavigator.currentContext bernilai null atau unmounted! '
+              'Mencoba via addPostFrameCallback...',
+            );
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              final retryContext = AppNavigator.currentContext;
+              if (retryContext != null && retryContext.mounted) {
+                _log.i(
+                  '[CALL_INVITE] Membuka IncomingCallScreen (via post-frame retry) untuk callId=$callId (isVaultLocked: $isVaultLocked)',
+                );
+                navigateToIncomingScreen(retryContext);
+              } else {
+                guard.release(callId);
+                _log.e(
+                  '[CALL_INVITE] GAGAL TOTAL: Tidak ada context aktif untuk membuka IncomingCallScreen',
+                );
+              }
+            });
+          }
         }
       }
     }
@@ -369,16 +384,18 @@ class CallInvitationListener {
       final notificationCallerName = isMasked ? 'Mekaar' : callerName;
       final notificationAvatarUrl = isMasked ? null : callerAvatarUrl;
 
-      NotificationService.showIncomingCallNotification(
-        callerName: notificationCallerName,
-        callType: callType,
-        roomId: roomId,
-        callId: callId,
-        callerId: isMasked ? null : callerId,
-        callerAvatarUrl: notificationAvatarUrl,
-      ).catchError((e) {
+      try {
+        await NotificationService.showIncomingCallNotification(
+          callerName: notificationCallerName,
+          callType: callType,
+          roomId: roomId,
+          callId: callId,
+          callerId: isMasked ? null : callerId,
+          callerAvatarUrl: notificationAvatarUrl,
+        );
+      } catch (e) {
         _log.e('[CALL_INVITE] Gagal menyalakan notifikasi/ringtone panggilan masuk: $e');
-      });
+      }
     }
   }
 

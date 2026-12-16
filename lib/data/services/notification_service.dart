@@ -191,6 +191,10 @@ class NotificationService {
   static const int maskedVictimNotificationId = 888;
   static const String actionCallAccept = 'call_accept';
   static const String actionCallDecline = 'call_decline';
+
+  @visibleForTesting
+  static Future<void> Function(Map<String, dynamic> event)?
+      debugNotificationSink;
   static const String messageChannelId = 'mekaar_message_channel_v3';
   static const String groupMessageChannelId = 'mekaar_group_message_channel_v1';
   static const String incomingCallChannelId = 'mekaar_calls_channel_v2';
@@ -877,6 +881,20 @@ class NotificationService {
     bool isVaultLocked = false,
     bool allowInAppBanner = true,
   }) async {
+    if (debugNotificationSink != null) {
+      await debugNotificationSink!(<String, dynamic>{
+        'kind': 'message',
+        'title': title,
+        'body': body,
+        'roomId': roomId,
+        'groupName': groupName,
+        'senderName': senderName,
+        'isVaultLocked': isVaultLocked,
+        'isGroup': isGroup,
+        'route': route?.toJson(),
+      });
+      return;
+    }
     // 1. Jika ini notifikasi grup, hormati preferensi switch on/off grup pengguna
     if (isGroup) {
       try {
@@ -1256,6 +1274,19 @@ class NotificationService {
     String? callerAvatarUrl,
     NotificationRoute? route,
   }) async {
+    if (debugNotificationSink != null) {
+      await debugNotificationSink!(<String, dynamic>{
+        'kind': 'call',
+        'callerName': callerName,
+        'callType': callType,
+        'roomId': roomId,
+        'callId': callId,
+        'callerId': callerId,
+        'callerAvatarUrl': callerAvatarUrl,
+        'route': route?.toJson(),
+      });
+      return;
+    }
     await AlarmService.startCallRingtone();
     final notificationId = getIncomingCallNotificationId(callId);
     _activeCallNotificationIds.add(notificationId);
@@ -1363,6 +1394,16 @@ class NotificationService {
     Map<String, dynamic>? data,
     NotificationRoute? route,
   }) async {
+    if (debugNotificationSink != null) {
+      await debugNotificationSink!(<String, dynamic>{
+        'kind': 'sos',
+        'title': title,
+        'body': body,
+        'data': data,
+        'route': route?.toJson(),
+      });
+      return;
+    }
     final isMasked = maskingEnabled;
     final isVictim = data != null && data['role'] == 'victim';
 

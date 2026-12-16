@@ -56,6 +56,12 @@ class MessageNotificationListener {
   final Ref _ref;
   bool _disposed = false;
 
+  @visibleForTesting
+  Future<void>? lastPendingInsertForTest;
+
+  @visibleForTesting
+  static OpaqueNotificationQueueService? debugOpaqueQueueOverride;
+
   MessageNotificationListener(this._ref) {
     _ref.listen<String?>(activeRoomIdProvider, (previous, next) {
       if (next != null && next.isNotEmpty) {
@@ -115,20 +121,20 @@ class MessageNotificationListener {
 
     // Pembaruan Background Local-First:
     // Dekripsi background, simpan ke database SQLite lokal, dan kirim notifikasi sistem.
-    unawaited(
-      _processLocalFirstUpdate(
-        newRow: newRow,
-        roomId: roomId,
-        senderId: senderId,
-        rawContent: content,
-        isEncrypted: isEncrypted,
-        msgType: msgType,
-        isFromOtherUser: isFromOtherUser,
-        isCurrentlyInRoom: isCurrentlyInRoom,
-        currentUserId: currentUserId,
-        createdAt: createdAt,
-      ),
+    final pending = _processLocalFirstUpdate(
+      newRow: newRow,
+      roomId: roomId,
+      senderId: senderId,
+      rawContent: content,
+      isEncrypted: isEncrypted,
+      msgType: msgType,
+      isFromOtherUser: isFromOtherUser,
+      isCurrentlyInRoom: isCurrentlyInRoom,
+      currentUserId: currentUserId,
+      createdAt: createdAt,
     );
+    lastPendingInsertForTest = pending;
+    unawaited(pending);
   }
 
   Future<void> _processLocalFirstUpdate({
@@ -250,7 +256,7 @@ class MessageNotificationListener {
       NotificationDedupService.markNotified('msg_$messageId');
     }
 
-    _notify(
+    await _notify(
       roomId,
       senderId,
       decryptedContent,
@@ -452,7 +458,9 @@ class MessageNotificationListener {
     );
     if (policyAction == LockedNotificationAction.suppressSilent) {
       if (isLocked && !(lockedEnabled ?? false) && messageId != null) {
-        await OpaqueNotificationQueueService.instance.enqueue(
+        final queue =
+            debugOpaqueQueueOverride ?? OpaqueNotificationQueueService.instance;
+        await queue.enqueue(
           OpaqueQueueEnvelope(
             envelopeId: messageId,
             roomId: roomId,

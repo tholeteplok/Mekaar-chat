@@ -1,18 +1,32 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/services/locked_notification_policy.dart';
 import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/models/notification_preferences.dart';
+import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/notification_preferences_repository.dart';
 import 'package:mekaar_chat/data/services/deep_link_service.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
 import 'package:mekaar_chat/data/services/opaque_notification_queue_service.dart';
 import 'package:mekaar_chat/data/services/push_notification_service.dart';
+import 'package:mekaar_chat/data/services/supabase_service.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/call_invitation_listener.dart';
+import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/message_notification_listener.dart';
+import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/sos_alert_listener.dart';
+import 'package:mekaar_chat/features/settings/providers/notification_preferences_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 
 class _InMemorySecureStorage extends Fake implements FlutterSecureStorage {
   final Map<String, String> _store = <String, String>{};
@@ -26,7 +40,8 @@ class _InMemorySecureStorage extends Fake implements FlutterSecureStorage {
     WebOptions? webOptions,
     AppleOptions? mOptions,
     WindowsOptions? wOptions,
-  }) async => _store[key];
+  }) async =>
+      _store[key];
 
   @override
   Future<void> write({
@@ -60,6 +75,89 @@ class _InMemorySecureStorage extends Fake implements FlutterSecureStorage {
   }
 }
 
+class _FakeSupabaseService extends Fake implements SupabaseService {
+  @override
+  String? get currentUserId => 'me-uid';
+}
+
+class _FakeChatRepository extends Fake implements ChatRepository {
+  final Map<String, Map<String, dynamic>> profilesById;
+  _FakeChatRepository(this.profilesById);
+
+  @override
+  Future<Map<String, dynamic>?> searchProfileById(String userId) async =>
+      profilesById[userId];
+
+  @override
+  Future<void> ingestIncomingMessage(dynamic message) async {}
+}
+
+class _FakeAuthNotifier extends StateNotifier<AuthState>
+    implements AuthNotifier {
+  _FakeAuthNotifier(super.initial);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeContactsNotifier
+    extends StateNotifier<AsyncValue<List<ContactItem>>>
+    implements ContactsNotifier {
+  _FakeContactsNotifier() : super(const AsyncValue.data(<ContactItem>[]));
+
+  @override
+  Future<void> refreshContacts({bool forceLoading = false}) async {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeHiddenRoomIdsNotifier extends StateNotifier<Set<String>>
+    implements HiddenRoomIdsNotifier {
+  _FakeHiddenRoomIdsNotifier(super.initial);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeHiddenContactUserIdsNotifier extends StateNotifier<Set<String>>
+    implements HiddenContactUserIdsNotifier {
+  _FakeHiddenContactUserIdsNotifier(super.initial);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeNotificationPreferencesNotifier
+    extends StateNotifier<AsyncValue<NotificationPreferences>>
+    implements NotificationPreferencesNotifier {
+  _FakeNotificationPreferencesNotifier(NotificationPreferences prefs)
+      : super(AsyncValue.data(prefs));
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+class _FakeChatRoomsNotifier
+    extends StateNotifier<AsyncValue<List<Map<String, dynamic>>>>
+    implements ChatRoomsNotifier {
+  _FakeChatRoomsNotifier() : super(const AsyncValue.data(<Map<String, dynamic>>[]));
+
+  @override
+  void updateLastMessageLocally({
+    required String roomId,
+    required String previewText,
+    required DateTime timestamp,
+    required bool isFromOtherUser,
+    required bool isCurrentlyInRoom,
+    bool isSending = false,
+    bool incrementUnread = true,
+  }) {}
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -68,102 +166,323 @@ void main() {
     DeepLinkService.consumePendingPasswordRecovery();
   });
 
+  tearDown(() {
+    NotificationService.debugNotificationSink = null;
+    MessageNotificationListener.debugOpaqueQueueOverride = null;
+  });
+
   OpaqueNotificationQueueService makeQueue() => OpaqueNotificationQueueService(
         secureStorage: _InMemorySecureStorage(),
       );
 
-  group('Matriks Produksi Fase 4 (master/guest/terkunci × terlihat/vault × saklar × jenis)', () {
-    test('Seluruh sel matriks menghasilkan keputusan tepat tanpa kebocoran', () {
-      const states = ['master', 'guest', 'terkunci'];
-      const visibilities = [false, true]; // false = terlihat, true = vault
-      const toggles = [true, false]; // true = Aktif, false = Nonaktif
-      const kinds = [
-        LockedNotificationKind.message,
-        LockedNotificationKind.call,
-        LockedNotificationKind.sos,
-      ];
+  ProviderContainer makeProductionHarness({
+    required bool isLocked,
+    required bool isGuest,
+    required bool isVault,
+    required bool lockedNotifEnabled,
+    required String actorId,
+    required String roomId,
+    required String uniqueSenderName,
+    required AutoLockController autoLock,
+    required OpaqueNotificationQueueService queue,
+  }) {
+    MessageNotificationListener.debugOpaqueQueueOverride = queue;
+    if (isLocked) {
+      autoLock.markPinScreenActive(true);
+    } else {
+      autoLock.markAppUnlocked();
+    }
 
-      for (final state in states) {
-        final isLocked = state == 'terkunci';
-        final sessionMode = state == 'guest' ? 'decoy' : 'master';
+    final cloakedRooms = isVault ? <String>{roomId} : <String>{};
+    final cloakedUsers = isVault ? <String>{actorId} : <String>{};
+    final authState = AuthState(
+      unlockMode: isGuest ? AuthUnlockMode.decoy : AuthUnlockMode.master,
+    );
+    final prefs = NotificationPreferences(
+      lockedNotificationsEnabled: lockedNotifEnabled,
+    );
+    final gate = SessionVisibilityGate(
+      isDuress: false,
+      isGuest: isGuest,
+      vaultedRoomIds: cloakedRooms,
+      vaultedUserIds: cloakedUsers,
+    );
 
-        for (final isVault in visibilities) {
-          for (final toggle in toggles) {
-            for (final kind in kinds) {
-              final action = LockedNotificationPolicy.evaluate(
+    return ProviderContainer(
+      overrides: [
+        supabaseServiceProvider.overrideWithValue(_FakeSupabaseService()),
+        chatRepositoryProvider.overrideWithValue(
+          _FakeChatRepository(<String, Map<String, dynamic>>{
+            actorId: <String, dynamic>{
+              'id': actorId,
+              'full_name': uniqueSenderName,
+              'display_name': uniqueSenderName,
+              'username': 'uname_$actorId',
+            },
+          }),
+        ),
+        chatRoomsProvider.overrideWith((_) => _FakeChatRoomsNotifier()),
+        authProvider.overrideWith((_) => _FakeAuthNotifier(authState)),
+        autoLockControllerProvider.overrideWithValue(autoLock),
+        notificationPreferencesProvider.overrideWith(
+          (_) => _FakeNotificationPreferencesNotifier(prefs),
+        ),
+        cloakedRoomIdsProvider.overrideWith((_) => cloakedRooms),
+        cloakedContactUserIdsProvider.overrideWith((_) => cloakedUsers),
+        hiddenRoomIdsProvider
+            .overrideWith((_) => _FakeHiddenRoomIdsNotifier(cloakedRooms)),
+        hiddenContactUserIdsProvider.overrideWith(
+          (_) => _FakeHiddenContactUserIdsNotifier(cloakedUsers),
+        ),
+        unlockedVaultSlotsProvider.overrideWith((_) => <int>{}),
+        privateVaultUnlockedProvider.overrideWith((_) => false),
+        userContactsProvider.overrideWith((_) => _FakeContactsNotifier()),
+        sessionVisibilityGateProvider.overrideWithValue(gate),
+        activeRoomIdProvider.overrideWith((_) => null),
+        activeCallIdProvider.overrideWith((_) => null),
+      ],
+    );
+  }
+
+  void expectNoLeak(
+    Map<String, dynamic> event, {
+    required String secretName,
+    required String secretBody,
+  }) {
+    final serialized = jsonEncode(event);
+    expect(serialized.contains(secretName), isFalse,
+        reason: 'Nama pengirim "$secretName" bocor di $serialized');
+    expect(serialized.contains(secretBody), isFalse,
+        reason: 'Isi pesan "$secretBody" bocor di $serialized');
+  }
+
+  group('Matriks Produksi 36 Sel Fase 4 (Handler Nyata: Pesan, Panggilan, SOS)', () {
+    const states = ['master', 'guest', 'terkunci'];
+    const visibilities = [false, true]; // false = terlihat, true = vault
+    const toggles = [true, false]; // true = Aktif, false = Nonaktif
+    const kinds = ['pesan', 'panggilan', 'sos'];
+
+    var cellCounter = 0;
+
+    for (final state in states) {
+      for (final isVault in visibilities) {
+        for (final toggle in toggles) {
+          for (final kind in kinds) {
+            final visLabel = isVault ? 'vault' : 'terlihat';
+            final toggleLabel = toggle ? 'Aktif' : 'Nonaktif';
+            test('Sel [$state | $visLabel | saklar=$toggleLabel | $kind]', () async {
+              cellCounter++;
+              final tag = 'c$cellCounter';
+              final actorId = 'actor_$tag';
+              final roomId = 'room_$tag';
+              final msgId = 'msg_$tag';
+              final callId = 'call_$tag';
+              final sosId = 'sos_$tag';
+              final secretName = 'PengirimRahasia_$tag';
+              final secretBody = 'IsiRahasia_$tag';
+
+              final isLocked = state == 'terkunci';
+              final isGuest = state == 'guest';
+              final queue = makeQueue();
+              final autoLock = AutoLockController();
+              final sinkEvents = <Map<String, dynamic>>[];
+              final callScreens = <Map<String, dynamic>>[];
+
+              NotificationService.debugNotificationSink = (e) async {
+                sinkEvents.add(e);
+              };
+
+              final container = makeProductionHarness(
                 isLocked: isLocked,
-                lockedNotificationsEnabled: toggle,
-                kind: kind,
-                isVaultRestricted: isVault,
-                sessionMode: sessionMode,
+                isGuest: isGuest,
+                isVault: isVault,
+                lockedNotifEnabled: toggle,
+                actorId: actorId,
+                roomId: roomId,
+                uniqueSenderName: secretName,
+                autoLock: autoLock,
+                queue: queue,
               );
+              addTearDown(container.dispose);
+
+              if (kind == 'pesan') {
+                final listener = container.read(messageNotificationListenerProvider);
+                listener.handleInsert(
+                  PostgresChangePayload(
+                    schema: 'public',
+                    table: 'messages',
+                    eventType: PostgresChangeEvent.insert,
+                    commitTimestamp: DateTime.now().toUtc(),
+                    newRecord: <String, dynamic>{
+                      'id': msgId,
+                      'room_id': roomId,
+                      'sender_id': actorId,
+                      'content': secretBody,
+                      'msg_type': 'text',
+                      'is_encrypted': false,
+                      'is_deleted': false,
+                      'created_at': DateTime.now().toUtc().toIso8601String(),
+                    },
+                    oldRecord: const <String, dynamic>{},
+                    errors: null,
+                  ),
+                );
+                await listener.lastPendingInsertForTest;
+              } else if (kind == 'panggilan') {
+                final callListener = container.read(callInvitationListenerProvider);
+                callListener.debugIncomingCallScreenSink = (args) {
+                  callScreens.add(args);
+                };
+                await callListener.processIncomingCallRecord(<String, dynamic>{
+                  'id': callId,
+                  'room_id': roomId,
+                  'caller_id': actorId,
+                  'receiver_id': 'me-uid',
+                  'call_type': 'voice',
+                  'status': 'calling',
+                });
+              } else {
+                final sosListener = container.read(sosAlertListenerProvider);
+                sosListener.seedOwnerIdsForTest(<String>[actorId]);
+                await sosListener.handleInsertSOS(
+                  PostgresChangePayload(
+                    schema: 'public',
+                    table: 'sos_sessions',
+                    eventType: PostgresChangeEvent.insert,
+                    commitTimestamp: DateTime.now().toUtc(),
+                    newRecord: <String, dynamic>{
+                      'id': sosId,
+                      'user_id': actorId,
+                      'status': 'active',
+                    },
+                    oldRecord: const <String, dynamic>{},
+                    errors: null,
+                  ),
+                );
+              }
+
+              final queuedEnvelopes = await queue.listEnvelopes();
 
               if (state == 'master') {
-                expect(
-                  action,
-                  LockedNotificationAction.deliverFull,
-                  reason: 'master/$isVault/$toggle/$kind harus normal',
-                );
-              } else if (state == 'guest') {
-                if (isVault) {
-                  expect(
-                    action,
-                    LockedNotificationAction.suppressSilent,
-                    reason: 'guest/vault/$toggle/$kind harus senyap',
-                  );
+                expect(sinkEvents.length, 1);
+                expect(queuedEnvelopes, isEmpty);
+                if (!isVault) {
+                  // Master terlihat: normal bernama + isi
+                  if (kind == 'pesan') {
+                    expect(sinkEvents.single['title'], secretName);
+                    expect(sinkEvents.single['body'], secretBody);
+                  } else if (kind == 'panggilan') {
+                    expect(sinkEvents.single['callerName'], secretName);
+                    expect(callScreens.length, 1);
+                    expect(callScreens.single['callerName'], secretName);
+                  } else {
+                    expect(
+                      sinkEvents.single['title'].toString().contains(secretName),
+                      isTrue,
+                    );
+                  }
                 } else {
-                  expect(
-                    action,
-                    LockedNotificationAction.deliverFull,
-                    reason: 'guest/terlihat/$toggle/$kind harus normal',
-                  );
+                  // Master vault: tampil tersamar vault-slot (pesan/panggilan), SOS bernama
+                  if (kind == 'pesan') {
+                    expect(sinkEvents.single['title'], 'Mekaar');
+                    expect(sinkEvents.single['isVaultLocked'], isTrue);
+                    expectNoLeak(
+                      sinkEvents.single,
+                      secretName: secretName,
+                      secretBody: secretBody,
+                    );
+                  } else if (kind == 'panggilan') {
+                    expect(sinkEvents.single['callerName'], 'Mekaar');
+                    expect(callScreens.length, 1);
+                    expectNoLeak(
+                      sinkEvents.single,
+                      secretName: secretName,
+                      secretBody: secretBody,
+                    );
+                  } else {
+                    expect(
+                      sinkEvents.single['title'].toString().contains(secretName),
+                      isTrue,
+                    );
+                  }
+                }
+              } else if (state == 'guest') {
+                expect(queuedEnvelopes, isEmpty);
+                if (!isVault) {
+                  // Guest terlihat: normal seperti master terlihat
+                  expect(sinkEvents.length, 1);
+                  if (kind == 'pesan') {
+                    expect(sinkEvents.single['title'], secretName);
+                    expect(sinkEvents.single['body'], secretBody);
+                  } else if (kind == 'panggilan') {
+                    expect(sinkEvents.single['callerName'], secretName);
+                    expect(callScreens.length, 1);
+                  } else {
+                    expect(
+                      sinkEvents.single['title'].toString().contains(secretName),
+                      isTrue,
+                    );
+                  }
+                } else {
+                  // Guest vault: senyap total, tanpa layar panggilan, tanpa antrean buram
+                  expect(sinkEvents, isEmpty);
+                  expect(callScreens, isEmpty);
                 }
               } else {
-                // terkunci
-                if (kind == LockedNotificationKind.sos) {
-                  expect(
-                    action,
-                    LockedNotificationAction.showGeneric,
-                    reason: 'terkunci/$isVault/$toggle/sos harus generik',
+                // Terkunci (di layar PIN)
+                expect(callScreens, isEmpty);
+                if (kind == 'sos') {
+                  // SOS guardian selalu generik di kedua keadaan saklar
+                  expect(sinkEvents.length, 1);
+                  expect(sinkEvents.single['title'], 'Mekaar');
+                  expectNoLeak(
+                    sinkEvents.single,
+                    secretName: secretName,
+                    secretBody: secretBody,
                   );
                 } else if (toggle) {
-                  expect(
-                    action,
-                    LockedNotificationAction.showGeneric,
-                    reason: 'terkunci/$isVault/Aktif/$kind harus generik',
+                  // Terkunci + Aktif: pesan/panggilan generik tanpa nama/isi/petunjuk
+                  expect(sinkEvents.length, 1);
+                  expect(queuedEnvelopes, isEmpty);
+                  if (kind == 'pesan') {
+                    expect(sinkEvents.single['title'], 'Mekaar');
+                    expect(sinkEvents.single['body'], 'Pesan baru masuk');
+                  } else {
+                    expect(sinkEvents.single['callerName'], 'Mekaar');
+                  }
+                  expectNoLeak(
+                    sinkEvents.single,
+                    secretName: secretName,
+                    secretBody: secretBody,
                   );
                 } else {
-                  expect(
-                    action,
-                    LockedNotificationAction.suppressSilent,
-                    reason: 'terkunci/$isVault/Nonaktif/$kind harus senyap',
-                  );
+                  // Terkunci + Nonaktif: senyap total; pesan masuk antrean buram
+                  expect(sinkEvents, isEmpty);
+                  if (kind == 'pesan') {
+                    expect(queuedEnvelopes.length, 1);
+                    expect(queuedEnvelopes.single.envelopeId, msgId);
+                  } else {
+                    expect(queuedEnvelopes, isEmpty);
+                  }
                 }
               }
-            }
+            });
           }
         }
       }
+    }
+  });
 
-      // Sinkronisasi kebijakan sesi Dart: panggilan guest terlihat berdering, vault senyap
+  group('Unit Kebijakan Murni (Fail-Closed & Decoy Call Parity)', () {
+    test('Fail-closed untuk null, device_command, jenis tak dikenal, dan parity decoy call', () {
       expect(
-        PushNotificationService.shouldSuppressNotificationForSessionMode(
-          sessionMode: 'decoy',
-          type: 'call',
-          isVaultRestricted: false,
+        LockedNotificationPolicy.evaluate(
+          isLocked: null,
+          lockedNotificationsEnabled: null,
+          kind: LockedNotificationKind.message,
         ),
-        isFalse,
+        LockedNotificationAction.suppressSilent,
       );
-      expect(
-        PushNotificationService.shouldSuppressNotificationForSessionMode(
-          sessionMode: 'decoy',
-          type: 'call',
-          isVaultRestricted: true,
-        ),
-        isTrue,
-      );
-
-      // Fail-closed untuk jenis tak dikenal & device_command
       expect(
         LockedNotificationPolicy.evaluate(
           isLocked: false,
@@ -180,96 +499,144 @@ void main() {
         ),
         LockedNotificationAction.suppressSilent,
       );
-      // Fail-closed saat null
       expect(
-        LockedNotificationPolicy.evaluate(
-          isLocked: null,
-          lockedNotificationsEnabled: null,
-          kind: LockedNotificationKind.message,
+        PushNotificationService.shouldSuppressNotificationForSessionMode(
+          sessionMode: 'decoy',
+          type: 'call',
+          isVaultRestricted: false,
         ),
-        LockedNotificationAction.suppressSilent,
+        isFalse,
+      );
+      expect(
+        PushNotificationService.shouldSuppressNotificationForSessionMode(
+          sessionMode: 'decoy',
+          type: 'call',
+          isVaultRestricted: true,
+        ),
+        isTrue,
       );
     });
   });
 
   group('7 Tes Interleaving Bernama Wajib', () {
     test('fase4_autolock_saat_panggilan_masuk', () async {
-      final controller = AutoLockController();
-      // 1. Panggilan masuk saat aplikasi masih terbuka (unlocked)
-      final unlockedAction = LockedNotificationPolicy.evaluate(
-        isLocked: controller.isLockScreenActive,
-        lockedNotificationsEnabled: true,
-        kind: LockedNotificationKind.call,
-        isVaultRestricted: false,
-      );
-      expect(unlockedAction, LockedNotificationAction.deliverFull);
+      final queue = makeQueue();
+      final autoLock = AutoLockController();
+      final sinkEvents = <Map<String, dynamic>>[];
+      final callScreens = <Map<String, dynamic>>[];
+      NotificationService.debugNotificationSink = (e) async => sinkEvents.add(e);
 
-      // 2. Kunci jatuh di tengah dering (mis. idle/PIN aktif)
-      controller.markPinScreenActive(true);
-      expect(controller.isLockScreenActive, isTrue);
-
-      // 3. Evaluasi ulang saat terkunci: layar panggilan tidak menimpa PIN,
-      //    panggilan hanya generik (jika saklar Aktif) atau senyap (jika Nonaktif),
-      //    sedangkan SOS tetap generik (tidak ikut mati).
-      expect(
-        LockedNotificationPolicy.evaluate(
-          isLocked: controller.isLockScreenActive,
-          lockedNotificationsEnabled: false,
-          kind: LockedNotificationKind.call,
-        ),
-        LockedNotificationAction.suppressSilent,
-      );
-      expect(
-        LockedNotificationPolicy.evaluate(
-          isLocked: controller.isLockScreenActive,
-          lockedNotificationsEnabled: false,
-          kind: LockedNotificationKind.sos,
-        ),
-        LockedNotificationAction.showGeneric,
-      );
-
-      // 4. Bila ketuk notifikasi panggilan masuk sesudah panggilan berakhir -> chatListSilent
-      const gate = SessionVisibilityGate(
-        isDuress: false,
+      final container = makeProductionHarness(
+        isLocked: false,
         isGuest: false,
-        vaultedRoomIds: <String>{},
-        vaultedUserIds: <String>{},
+        isVault: false,
+        lockedNotifEnabled: true,
+        actorId: 'caller-int-1',
+        roomId: 'room-int-1',
+        uniqueSenderName: 'NamaRahasiaInterleaving',
+        autoLock: autoLock,
+        queue: queue,
       );
-      final target = NotificationService.resolvePostUnlockNotificationTarget(
-        route: const NotificationRoute(
-          type: NotificationRouteType.call,
-          roomId: 'room-1',
-          callId: 'call-1',
-          callerId: 'user-1',
+      addTearDown(container.dispose);
+
+      // Kunci jatuh sebelum handler panggilan memproses dering
+      autoLock.markPinScreenActive(true);
+      final callListener = container.read(callInvitationListenerProvider);
+      callListener.debugIncomingCallScreenSink = (a) => callScreens.add(a);
+
+      await callListener.processIncomingCallRecord(<String, dynamic>{
+        'id': 'call-int-1',
+        'room_id': 'room-int-1',
+        'caller_id': 'caller-int-1',
+        'receiver_id': 'me-uid',
+        'call_type': 'voice',
+        'status': 'calling',
+      });
+
+      // Layar panggilan tidak boleh menimpa layar PIN; sink hanya generik tanpa nama
+      expect(callScreens, isEmpty);
+      expect(sinkEvents.length, 1);
+      expect(sinkEvents.single['callerName'], 'Mekaar');
+      expectNoLeak(
+        sinkEvents.single,
+        secretName: 'NamaRahasiaInterleaving',
+        secretBody: 'unused',
+      );
+
+      // SOS saat terkunci tetap generik (tidak ikut mati)
+      final sosListener = container.read(sosAlertListenerProvider);
+      sosListener.seedOwnerIdsForTest(<String>['caller-int-1']);
+      await sosListener.handleInsertSOS(
+        PostgresChangePayload(
+          schema: 'public',
+          table: 'sos_sessions',
+          eventType: PostgresChangeEvent.insert,
+          commitTimestamp: DateTime.now().toUtc(),
+          newRecord: const <String, dynamic>{
+            'id': 'sos-int-1',
+            'user_id': 'caller-int-1',
+            'status': 'active',
+          },
+          oldRecord: const <String, dynamic>{},
+          errors: null,
         ),
-        gate: gate,
-        isCallStillRinging: false,
       );
-      expect(target, PostUnlockRouteTarget.chatListSilent);
+      expect(sinkEvents.length, 2);
+      expect(sinkEvents.last['kind'], 'sos');
+      expect(sinkEvents.last['title'], 'Mekaar');
     });
 
     test('fase4_saklar_dimatikan_saat_antrean_terisi', () async {
       final queue = makeQueue();
-      final repo = const NotificationPreferencesRepository(userIdOverride: 'u1');
+      final autoLock = AutoLockController();
+      final sinkEvents = <Map<String, dynamic>>[];
+      NotificationService.debugNotificationSink = (e) async => sinkEvents.add(e);
 
-      // 1. Antrean sudah terisi amplop buram Kontrak A
-      await queue.enqueue(
-        OpaqueQueueEnvelope(
-          envelopeId: 'msg-q1',
-          roomId: 'room-vis',
-          senderId: 'sender-vis',
-          receivedAtUtc: DateTime.now().toUtc(),
+      // 1. Pesan masuk saat terkunci + saklar Nonaktif -> masuk antrean buram
+      final container = makeProductionHarness(
+        isLocked: true,
+        isGuest: false,
+        isVault: false,
+        lockedNotifEnabled: false,
+        actorId: 'sender-q1',
+        roomId: 'room-q1',
+        uniqueSenderName: 'PengirimQ1',
+        autoLock: autoLock,
+        queue: queue,
+      );
+      addTearDown(container.dispose);
+
+      final listener = container.read(messageNotificationListenerProvider);
+      listener.handleInsert(
+        PostgresChangePayload(
+          schema: 'public',
+          table: 'messages',
+          eventType: PostgresChangeEvent.insert,
+          commitTimestamp: DateTime.now().toUtc(),
+          newRecord: <String, dynamic>{
+            'id': 'msg-q1',
+            'room_id': 'room-q1',
+            'sender_id': 'sender-q1',
+            'content': 'PesanQ1',
+            'msg_type': 'text',
+            'is_encrypted': false,
+            'is_deleted': false,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          },
+          oldRecord: const <String, dynamic>{},
+          errors: null,
         ),
       );
+      await listener.lastPendingInsertForTest;
+      expect(sinkEvents, isEmpty);
       expect((await queue.listEnvelopes()).length, 1);
 
-      // 2. Saklar dimatikan (Nonaktif)
+      // 2. Saklar di repo dimatikan -> antrean tetap utuh dan di-drain normal sesudah PIN
+      const repo = NotificationPreferencesRepository(userIdOverride: 'u1');
       final current = await repo.load();
       await repo.save(current.copyWith(lockedNotificationsEnabled: false));
       expect((await repo.load()).lockedNotificationsEnabled, isFalse);
 
-      // 3. Antrean tetap utuh dan di-drain normal sesudah PIN dibuka
-      expect((await queue.listEnvelopes()).length, 1);
       final delivered = <String>[];
       final report = await queue.drainForUnlockedSession(
         shouldStop: () => false,
@@ -285,7 +652,6 @@ void main() {
 
     test('fase4_deep_link_hangat_terkunci_pin_guest', () {
       final t0 = DateTime.utc(2026, 12, 16, 10, 0, 0);
-      // Deep link datang saat aplikasi terkunci -> ditahan di DeepLinkService
       final decisionLocked = DeepLinkService.evaluateRecoveryNavigation(
         isDuress: false,
         isGuestOrDecoy: true,
@@ -297,14 +663,12 @@ void main() {
       expect(decisionLocked, RecoveryGateDecision.queuePending);
       DeepLinkService.markPendingPasswordRecovery(nowUtc: t0);
 
-      // Melewati gerbang PIN kedua / onboarding (peek tidak mengonsumsi)
       expect(
         DeepLinkService.peekPendingPasswordRecovery(
           nowUtc: t0.add(const Duration(minutes: 5)),
         ),
         isTrue,
       );
-      // Sesudah PIN guest dibuka -> tetap bisa dikonsumsi untuk buka AppRoutes.newPassword
       expect(
         DeepLinkService.consumePendingPasswordRecovery(
           nowUtc: t0.add(const Duration(minutes: 6)),
@@ -313,7 +677,6 @@ void main() {
       );
       expect(DeepLinkService.hasPendingPasswordRecovery, isFalse);
 
-      // Jika kedaluwarsa (> 1 jam) -> buang senyap tanpa navigasi
       DeepLinkService.markPendingPasswordRecovery(nowUtc: t0);
       expect(
         DeepLinkService.consumePendingPasswordRecovery(
@@ -345,7 +708,6 @@ void main() {
       controller.enqueuePendingRoute(vaultSos);
       controller.enqueuePendingRoute(visibleMsg);
 
-      // Konsumsi rute tertunda tidak lagi dibatasi isMasterAuth
       final routes = controller.consumePendingRoutes();
       expect(routes.length, 3);
 
@@ -383,28 +745,59 @@ void main() {
       // Cold start tanpa flag di SharedPreferences -> fail-closed = terkunci
       expect(await PushNotificationService.isAppLockedPersisted(), isTrue);
 
-      final controller = AutoLockController();
-      await controller.handleLifecycleEvent(
+      final autoLock = AutoLockController();
+      await autoLock.handleLifecycleEvent(
         AutoLockLifecycleEvent.processColdStart,
       );
-      expect(controller.isLockScreenActive, isTrue);
+      expect(autoLock.isLockScreenActive, isTrue);
 
-      // Di layar PIN: saklar Aktif -> pesan generik; saklar tidak terbaca (null) -> senyap
-      expect(
-        LockedNotificationPolicy.evaluate(
-          isLocked: controller.isLockScreenActive,
-          lockedNotificationsEnabled: true,
-          kind: LockedNotificationKind.message,
-        ),
-        LockedNotificationAction.showGeneric,
+      final queue = makeQueue();
+      final sinkEvents = <Map<String, dynamic>>[];
+      NotificationService.debugNotificationSink = (e) async => sinkEvents.add(e);
+
+      final container = makeProductionHarness(
+        isLocked: true,
+        isGuest: false,
+        isVault: false,
+        lockedNotifEnabled: true,
+        actorId: 'sender-cs-1',
+        roomId: 'room-cs-1',
+        uniqueSenderName: 'PengirimColdStart',
+        autoLock: autoLock,
+        queue: queue,
       );
-      expect(
-        LockedNotificationPolicy.evaluate(
-          isLocked: controller.isLockScreenActive,
-          lockedNotificationsEnabled: null,
-          kind: LockedNotificationKind.message,
+      addTearDown(container.dispose);
+
+      final listener = container.read(messageNotificationListenerProvider);
+      listener.handleInsert(
+        PostgresChangePayload(
+          schema: 'public',
+          table: 'messages',
+          eventType: PostgresChangeEvent.insert,
+          commitTimestamp: DateTime.now().toUtc(),
+          newRecord: <String, dynamic>{
+            'id': 'msg-cs-1',
+            'room_id': 'room-cs-1',
+            'sender_id': 'sender-cs-1',
+            'content': 'IsiColdStartRahasia',
+            'msg_type': 'text',
+            'is_encrypted': false,
+            'is_deleted': false,
+            'created_at': DateTime.now().toUtc().toIso8601String(),
+          },
+          oldRecord: const <String, dynamic>{},
+          errors: null,
         ),
-        LockedNotificationAction.suppressSilent,
+      );
+      await listener.lastPendingInsertForTest;
+
+      expect(sinkEvents.length, 1);
+      expect(sinkEvents.single['title'], 'Mekaar');
+      expect(sinkEvents.single['body'], 'Pesan baru masuk');
+      expectNoLeak(
+        sinkEvents.single,
+        secretName: 'PengirimColdStart',
+        secretBody: 'IsiColdStartRahasia',
       );
     });
 
@@ -434,7 +827,7 @@ void main() {
         shouldStop: () => !unlocked,
         decryptAndClassify: (env) async {
           delivered.add(env.envelopeId);
-          unlocked = false; // Kunci jatuh di tengah drain
+          unlocked = false;
           return OpaqueDrainVisibility.visible;
         },
       );
@@ -507,7 +900,6 @@ void main() {
       );
       expect(action, LockedNotificationAction.suppressSilent);
 
-      // Panggilan masuk saat terkunci + saklar Nonaktif juga senyap tanpa log
       expect(
         LockedNotificationPolicy.evaluate(
           isLocked: true,
@@ -651,9 +1043,8 @@ void main() {
         NotificationPreferences.lockedNotificationsEnabledKey: false,
       });
 
-      final repoA = const NotificationPreferencesRepository(userIdOverride: 'uid-a');
+      const repoA = NotificationPreferencesRepository(userIdOverride: 'uid-a');
       final prefsAInit = await repoA.load();
-      // Kunci global lama harus diabaikan (default true) dan dihapus
       expect(prefsAInit.lockedNotificationsEnabled, isTrue);
       final sp = await SharedPreferences.getInstance();
       expect(
@@ -661,12 +1052,10 @@ void main() {
         isFalse,
       );
 
-      // Akun A mematikan saklar
       await repoA.save(prefsAInit.copyWith(lockedNotificationsEnabled: false));
       expect((await repoA.load()).lockedNotificationsEnabled, isFalse);
 
-      // Akun B tidak boleh mewarisi nilai Akun A
-      final repoB = const NotificationPreferencesRepository(userIdOverride: 'uid-b');
+      const repoB = NotificationPreferencesRepository(userIdOverride: 'uid-b');
       expect((await repoB.load()).lockedNotificationsEnabled, isTrue);
     });
 
