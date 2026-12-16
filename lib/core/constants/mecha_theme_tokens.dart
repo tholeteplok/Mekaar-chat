@@ -141,3 +141,97 @@ class MechaChamferBorderPainter extends CustomPainter {
         oldDelegate.fillColor != fillColor;
   }
 }
+
+/// Bingkai armor solid chamfer 12 dp + garis cyan tepi bawah + inset tepat 2,5 dp
+/// untuk komposer dan bilah sesi suara Mecha.
+class MechaComposerFrame extends StatelessWidget {
+  final Widget child;
+  final BoxConstraints? constraints;
+  final double? height;
+
+  const MechaComposerFrame({
+    super.key,
+    required this.child,
+    this.constraints,
+    this.height,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fill = isDark ? MechaThemeTokens.incomingDarkBg : MechaThemeTokens.incomingLightBg;
+    final border = isDark ? MechaThemeTokens.incomingDarkBorder : MechaThemeTokens.incomingLightBorder;
+    final cyan = isDark ? MechaThemeTokens.cyanHud : MechaThemeTokens.cyanLight;
+
+    return ClipPath(
+      clipper: const MechaChamferClipper(chamfer: MechaThemeTokens.chamfer),
+      child: CustomPaint(
+        painter: _MechaComposerFramePainter(
+          fillColor: fill,
+          borderColor: border,
+          cyanColor: cyan,
+        ),
+        child: Container(
+          constraints: constraints,
+          height: height,
+          padding: const EdgeInsets.all(MechaThemeTokens.composerGlassInset),
+          child: ClipPath(
+            clipper: const MechaChamferClipper(
+              chamfer: MechaThemeTokens.taillessChamfer,
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MechaComposerFramePainter extends CustomPainter {
+  final Color fillColor;
+  final Color borderColor;
+  final Color cyanColor;
+
+  const _MechaComposerFramePainter({
+    required this.fillColor,
+    required this.borderColor,
+    required this.cyanColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final path = MechaThemeTokens.buildChamferPath(
+      size,
+      chamfer: MechaThemeTokens.chamfer,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = fillColor
+        ..style = PaintingStyle.fill,
+    );
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = borderColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0,
+    );
+    final c = MechaThemeTokens.chamfer.clamp(0.0, size.width / 4);
+    canvas.drawLine(
+      Offset(c, size.height - 0.75),
+      Offset(size.width - c, size.height - 0.75),
+      Paint()
+        ..color = cyanColor
+        ..strokeWidth = 1.5
+        ..strokeCap = StrokeCap.butt,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _MechaComposerFramePainter oldDelegate) {
+    return oldDelegate.fillColor != fillColor ||
+        oldDelegate.borderColor != borderColor ||
+        oldDelegate.cyanColor != cyanColor;
+  }
+}

@@ -13,6 +13,7 @@ import 'package:mekaar_chat/core/widgets/custom_app_bar.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
+import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_floating_reaction_pill.dart';
 
 void main() {
@@ -542,6 +543,93 @@ void main() {
         ),
         findsNothing,
       );
+    });
+  });
+
+  group('Mecha Theme Redesign — Tugas 5 (Komposer + tombol aksi)', () {
+    testWidgets('Komposer Mecha memuat ClipPath chamfer, inset 2,5 dp, tombol kirim oranye & panggil onSend; non-Mecha tetap kapsul', (
+      tester,
+    ) async {
+      final controller = TextEditingController(text: 'Halo Mecha');
+      addTearDown(controller.dispose);
+      var sentCount = 0;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  final mechaRoom = ChatPresetResolver.getRoomThemeSpec(
+                    ChatThemePreference.mecha,
+                    context,
+                  );
+                  return ChatComposer(
+                    key: const Key('mecha_composer'),
+                    controller: controller,
+                    replyMessage: null,
+                    roomThemeSpec: mechaRoom,
+                    onSend: () => sentCount++,
+                    onCancelReply: () {},
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final frameFinder = find.byKey(const Key('mecha_composer_frame'));
+      final glassFinder = find.byKey(const Key('mecha_composer_glass'));
+      expect(frameFinder, findsOneWidget);
+      expect(glassFinder, findsOneWidget);
+      expect(
+        find.descendant(of: frameFinder, matching: find.byType(ClipPath)),
+        findsWidgets,
+      );
+
+      final frameRect = tester.getRect(frameFinder);
+      final glassRect = tester.getRect(glassFinder);
+      expect(glassRect.left - frameRect.left, closeTo(2.5, 0.01));
+      expect(frameRect.right - glassRect.right, closeTo(2.5, 0.01));
+      expect(glassRect.top - frameRect.top, closeTo(2.5, 0.01));
+      expect(frameRect.bottom - glassRect.bottom, closeTo(2.5, 0.01));
+
+      final actionBtnFinder = find.byKey(const Key('mecha_composer_action_btn'));
+      expect(actionBtnFinder, findsOneWidget);
+      await tester.tap(actionBtnFinder);
+      await tester.pump();
+      expect(sentCount, 1);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData.dark(),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  final mekaarRoom = ChatPresetResolver.getRoomThemeSpec(
+                    ChatThemePreference.mekaar,
+                    context,
+                  );
+                  return ChatComposer(
+                    key: const Key('mekaar_composer'),
+                    controller: controller,
+                    replyMessage: null,
+                    roomThemeSpec: mekaarRoom,
+                    onSend: () => sentCount++,
+                    onCancelReply: () {},
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('mecha_composer_frame')), findsNothing);
     });
   });
 }
