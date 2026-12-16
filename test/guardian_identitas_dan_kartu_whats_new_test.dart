@@ -122,5 +122,25 @@ void main() {
       ).readAsStringSync();
       expect(swapSrc, contains('imageUrl: widget.guardian.avatarUrl'));
     });
+
+    test('kartu_whats_new_video_tampil_utuh', () {
+      final timelineSrc = File(
+        'lib/features/chat/screens/whats_new_timeline_screen.dart',
+      ).readAsStringSync();
+      expect(timelineSrc, contains('aspectRatio: 3 / 2'));
+      expect(timelineSrc, isNot(contains('aspectRatio: 4 / 3')));
+
+      final sheetSrc = File(
+        'lib/core/widgets/whats_new_feed_viewer_sheet.dart',
+      ).readAsStringSync();
+      expect(sheetSrc, contains('aspectRatio: 3 / 2'));
+      expect(sheetSrc, isNot(contains('aspectRatio: 4 / 3')));
+
+      final playerSrc = File(
+        'lib/core/widgets/whats_new_inline_video_player.dart',
+      ).readAsStringSync();
+      expect(playerSrc, contains('BoxFit.contain'));
+      expect(playerSrc, isNot(contains('BoxFit.cover')));
+    });
   });
 }

@@ -139,7 +139,7 @@ class _VideoPlayerInlineAdapter implements WhatsNewInlinePlaybackAdapter {
       return const SizedBox.shrink();
     }
     return FittedBox(
-      fit: BoxFit.cover,
+      fit: BoxFit.contain,
       clipBehavior: Clip.hardEdge,
       child: SizedBox(
         width: s.width,

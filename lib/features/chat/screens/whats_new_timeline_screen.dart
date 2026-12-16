@@ -323,7 +323,7 @@ class _WhatsNewTimelineScreenState
           ConstrainedBox(
             constraints: const BoxConstraints(maxHeight: 240),
             child: AspectRatio(
-              aspectRatio: 4 / 3,
+              aspectRatio: 3 / 2,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(MekaarRadius.md),
                 child: ColoredBox(
