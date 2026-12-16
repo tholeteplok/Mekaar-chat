@@ -15,12 +15,15 @@ import '../repositories/trip_repository.dart';
 import '../services/supabase_service.dart';
 import 'alarm_service.dart';
 import '../../core/navigation/app_navigator.dart';
+import '../../core/services/session_visibility_gate.dart';
 import '../../core/services/haptic_service.dart';
 import '../../core/utils/call_history_presenter.dart';
 import '../../core/widgets/mekaar_in_app_notification_banner.dart';
 
 /// Jenis navigasi yang dihasilkan dari tap notifikasi.
 enum NotificationRouteType { message, call, sos }
+
+enum PostUnlockRouteTarget { openRoute, chatListSilent }
 
 /// Payload terstruktur untuk navigasi saat notifikasi diketuk.
 ///
@@ -146,6 +149,30 @@ Future<void> notificationTapBackground(NotificationResponse response) async {
 }
 
 class NotificationService {
+  static PostUnlockRouteTarget resolvePostUnlockNotificationTarget({
+    required NotificationRoute route,
+    required SessionVisibilityGate gate,
+  }) {
+    if (route.type == NotificationRouteType.message) {
+      if (gate.isRoomHiddenInSession(
+        roomId: route.roomId,
+        otherUserId: route.otherUserId,
+      )) {
+        return PostUnlockRouteTarget.chatListSilent;
+      }
+      return PostUnlockRouteTarget.openRoute;
+    }
+    if (route.type == NotificationRouteType.call) {
+      if (gate.isRoomHiddenInSession(
+        roomId: route.roomId,
+        otherUserId: route.callerId,
+      )) {
+        return PostUnlockRouteTarget.chatListSilent;
+      }
+      return PostUnlockRouteTarget.openRoute;
+    }
+    return PostUnlockRouteTarget.openRoute;
+  }
   static const int incomingCallNotificationId = 7001;
   static const int sosNotificationId = 999;
   static const int maskedVictimNotificationId = 888;

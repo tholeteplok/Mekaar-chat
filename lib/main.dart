@@ -404,12 +404,13 @@ void handleNotificationRoute(
       try {
         final container = ProviderScope.containerOf(context, listen: false);
         final gate = container.read(sessionVisibilityGateProvider);
-        if (gate.isRoomHiddenInSession(
-          roomId: roomId,
-          otherUserId: otherUserId,
-          isGroup: isGroup,
-        )) {
+        if (NotificationService.resolvePostUnlockNotificationTarget(
+              route: route,
+              gate: gate,
+            ) ==
+            PostUnlockRouteTarget.chatListSilent) {
           // Rute notifikasi kontak vault di guest mendarat ke daftar chat tanpa penjelasan.
+          Navigator.of(context).popUntil((r) => r.isFirst);
           return;
         }
       } catch (_) {}
@@ -545,6 +546,15 @@ void handleNotificationRoute(
       ProviderContainer? container;
       try {
         container = ProviderScope.containerOf(context, listen: false);
+        final gate = container.read(sessionVisibilityGateProvider);
+        if (NotificationService.resolvePostUnlockNotificationTarget(
+              route: route,
+              gate: gate,
+            ) ==
+            PostUnlockRouteTarget.chatListSilent) {
+          Navigator.of(context).popUntil((r) => r.isFirst);
+          return;
+        }
         try {
           final authState = container.read(authProvider);
           if (authState.isDecoyActive) {

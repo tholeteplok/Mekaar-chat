@@ -540,6 +540,7 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
+    unawaited(NotificationService.cancelAllNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
 
     final nav = AppNavigator.navigatorKey.currentState;
@@ -566,6 +567,7 @@ class AutoLockController {
       VideoInterruptionReason.appLocked,
     );
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
+    unawaited(NotificationService.cancelAllNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
 
     final nav = AppNavigator.navigatorKey.currentState;
