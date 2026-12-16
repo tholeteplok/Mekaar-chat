@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
 import '../constants/icons.dart';
+import '../constants/mecha_theme_tokens.dart';
 import '../constants/typography.dart';
 import 'animations.dart';
 import 'avatar.dart';
@@ -30,6 +31,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool isFloating;
   final bool isMaterialHeader;
   final bool isComic;
+  final bool isMecha;
   final BoxBorder? glassBorder;
   final Color? glassBackgroundColor;
   final Color? iconColor;
@@ -54,6 +56,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.isFloating = false,
     this.isMaterialHeader = false,
     this.isComic = false,
+    this.isMecha = false,
     this.glassBorder,
     this.glassBackgroundColor,
     this.iconColor,
@@ -93,10 +96,18 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
           bottom: BorderSide(
             color: isComic
                 ? comicPalette!.mastheadBorder
+                : isMecha
+                ? (isDark
+                      ? MechaThemeTokens.cyanHud
+                      : MechaThemeTokens.cyanLight)
                 : MekaarColors.borderOf(
                     context,
                   ).withValues(alpha: isDark ? 0.3 : 0.1),
-            width: isComic ? MekaarComicMetrics.borderWidth : 1.0,
+            width: isComic
+                ? MekaarComicMetrics.borderWidth
+                : isMecha
+                ? 1.5
+                : 1.0,
           ),
         ),
         boxShadow: isComic
@@ -176,6 +187,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                             size: 38,
                             isGuardian: isGuardian,
                             heroTag: avatarHeroTag,
+                            showReticle: isMecha ? true : false,
                           ),
                         ),
                       ),

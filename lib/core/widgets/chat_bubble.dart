@@ -912,6 +912,12 @@ class ChatBubble extends ConsumerWidget {
                                     : Avatar(
                                         size: MekaarSizes.avatarMd,
                                         imageUrl: senderAvatarUrl,
+                                        showReticle:
+                                            ChatPresetResolver.isMechaPreference(
+                                              chatPref,
+                                            )
+                                            ? true
+                                            : false,
                                         initial:
                                             (senderName != null &&
                                                 senderName!.trim().isNotEmpty)

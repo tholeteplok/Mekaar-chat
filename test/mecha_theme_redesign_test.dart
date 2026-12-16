@@ -4,10 +4,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/mecha_theme_tokens.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
+import 'package:mekaar_chat/core/widgets/avatar.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/reactions_strip.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_container.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_painter.dart';
 import 'package:mekaar_chat/core/widgets/chat_date_separator.dart';
+import 'package:mekaar_chat/core/widgets/custom_app_bar.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
@@ -434,6 +436,112 @@ void main() {
       await tester.tap(find.text('❤️'));
       await tester.pump();
       expect(pillEmoji, '❤️');
+    });
+  });
+
+  group('Mecha Theme Redesign — Tugas 4 (Avatar reticle + header)', () {
+    testWidgets('Header Mecha memuat avatar reticle & garis bawah cyan 1,5 dp; non-Mecha & Avatar bawaan tanpa reticle', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.dark(),
+          home: Scaffold(
+            body: Column(
+              children: [
+                const CustomAppBar(
+                  key: Key('mecha_header'),
+                  isMaterialHeader: true,
+                  isMecha: true,
+                  title: 'Salma',
+                  subtitle: 'sedang mengetik...',
+                  avatarInitial: 'S',
+                ),
+                const CustomAppBar(
+                  key: Key('default_header'),
+                  isMaterialHeader: true,
+                  isMecha: false,
+                  title: 'Salma',
+                  avatarInitial: 'S',
+                ),
+                const Avatar(
+                  key: Key('plain_avatar'),
+                  initial: 'A',
+                  size: 40,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final mechaAvatar = tester.widget<Avatar>(
+        find.descendant(
+          of: find.byKey(const Key('mecha_header')),
+          matching: find.byType(Avatar),
+        ),
+      );
+      expect(mechaAvatar.showReticle, isTrue);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('mecha_header')),
+          matching: find.byWidgetPredicate(
+            (w) => w is SizedBox && w.width == 44 && w.height == 44,
+          ),
+        ),
+        findsOneWidget,
+      );
+
+      final mechaHeaderContainer = tester.widget<Container>(
+        find.descendant(
+          of: find.byKey(const Key('mecha_header')),
+          matching: find.byWidgetPredicate(
+            (w) =>
+                w is Container &&
+                w.decoration is BoxDecoration &&
+                (w.decoration! as BoxDecoration).border is Border,
+          ),
+        ).first,
+      );
+      final bottomBorder =
+          ((mechaHeaderContainer.decoration! as BoxDecoration).border! as Border)
+              .bottom;
+      expect(bottomBorder.color, MechaThemeTokens.cyanHud);
+      expect(bottomBorder.width, 1.5);
+
+      final defaultAvatar = tester.widget<Avatar>(
+        find.descendant(
+          of: find.byKey(const Key('default_header')),
+          matching: find.byType(Avatar),
+        ),
+      );
+      expect(defaultAvatar.showReticle, isFalse);
+
+      final plainAvatar = tester.widget<Avatar>(
+        find.byKey(const Key('plain_avatar')),
+      );
+      expect(plainAvatar.showReticle, isFalse);
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('mecha_header')),
+          matching: find.byKey(const Key('mecha_avatar_reticle')),
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('default_header')),
+          matching: find.byKey(const Key('mecha_avatar_reticle')),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const Key('plain_avatar')),
+          matching: find.byKey(const Key('mecha_avatar_reticle')),
+        ),
+        findsNothing,
+      );
     });
   });
 }
