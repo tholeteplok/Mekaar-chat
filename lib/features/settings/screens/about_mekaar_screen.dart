@@ -173,7 +173,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
             icon: SolarIconsBold.bellOff,
             title: 'Notifikasi Senyap & Mandiri (Silent FCM)',
             desc:
-                'FCM hanya mengirim sinyal bangun anonim; pesan didekripsi dan dirangkum secara lokal di ponsel tanpa terbaca Google.',
+                'FCM hanya mengirim sinyal bangun anonim; pesan didekripsi secara lokal di ponsel. Saat aplikasi terkunci, saklar Notifikasi saat aplikasi terkunci (bawaan Aktif) menampilkan pesan dan panggilan generik tanpa nama atau isi, atau menyenyapkannya saat Nonaktif; peringatan SOS tetap berbunyi generik.',
           ),
           (
             icon: SolarIconsBold.routing,
@@ -231,7 +231,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
             icon: SolarIconsBold.lockPassword,
             title: 'Model Dua PIN Terbuka',
             desc:
-                'Aplikasi mendukung dua PIN 6-digit untuk memisahkan ruang akses utama dan ruang tamu dengan tampilan aplikasi yang identik.',
+                'Setiap akun menetapkan dua PIN 6-digit sejak registrasi: PIN utama membuka semua kontak, sedangkan PIN kedua membuka tampilan setara tanpa kontak yang disembunyikan. Aplikasi selalu mengunci otomatis paling lama 15 menit (tidak bisa dimatikan), dan tombol SOS terlihat di kedua tampilan maupun layar PIN tanpa PIN darurat tersembunyi.',
           ),
           (
             icon: SolarIconsBold.safeSquare,
