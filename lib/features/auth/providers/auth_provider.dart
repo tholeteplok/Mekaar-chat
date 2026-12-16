@@ -693,11 +693,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   /// Memperbarui PIN untuk mode sesi aktif saat ini secara atomik:
-  /// 1. Validasi PIN lemah, sama dengan PIN lama, dan kolisi lintas sesi lewat
-  ///    [LocalPinVerifierService] ("PIN ini tidak dapat digunakan" + lockout bersama).
-  /// 2. Rekey DB & berkas `.aegis` brankas sesi aktif lebih dulu (terbuka atau terkunci).
-  /// 3. Untuk Master: bungkus ulang backup E2EE terakhir sebelum PIN baru berlaku.
-  ///    Kegagalan di titik mana pun membatalkan perubahan & me-rollback brankas ke PIN lama.
+  /// 1. Validasi PIN baru & kelengkapan `currentPin`, lalu ambil snapshot awal.
+  /// 2. Rekey brankas sesi -> bungkus backup E2EE ketat -> pasang verifier ketat ->
+  ///    perbarui pinless ketat (bila aktif).
+  /// 3. Kegagalan setelah rekey menjalankan kompensasi terbalik penuh:
+  ///    pinless -> verifier -> backup -> rekey balik brankas.
   Future<bool> updateActivePin(
     String newPin, {
     String? currentPin,
@@ -713,6 +713,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
       required String oldPin,
     })? rollbackVaultOverride,
     bool? hasVaultOnDiskOverride,
+    Future<void> Function(String pin)? applyPinOverride,
+    Future<void> Function(String pin)? updatePinlessOverride,
+    bool? hasPinlessOverride,
   }) async {
     if (state.isPinLocked) {
       state = state.copyWith(
@@ -742,7 +745,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
         return false;
       }
 
-      // 1. Rekey brankas sesi aktif lebih dulu (terbuka maupun terkunci di disk).
       final activeSpace = isGuest ? VaultSpace.guest : VaultSpace.master;
       final vaultWasOpen = LocalVaultDatabase.instance.isUnlocked &&
           LocalVaultDatabase.instance.activeSpace == activeSpace;
@@ -751,8 +753,46 @@ class AuthNotifier extends StateNotifier<AuthState> {
             space: activeSpace,
             userId: state.user?.id,
           );
-      var vaultRekeyed = false;
+      final e2ee = E2eeService.instance;
+      final bool shouldWrapBackup = !isGuest &&
+          (backupWithPinOverride != null ||
+              (!e2ee.needsRestore &&
+                  await e2ee.hasLocalIdentity(userId: state.user?.id)));
 
+      if ((vaultWasOpen || vaultOnDisk || shouldWrapBackup) &&
+          (currentPin == null || currentPin.isEmpty)) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'PIN saat ini diperlukan untuk memperbarui kunci dan cadangan.',
+        );
+        return false;
+      }
+
+      // Snapshot awal sebelum perubahan apa pun.
+      final pinHashSnapshot =
+          await _authRepository.readPinHashForSnapshot(guest: isGuest);
+      String? backupBlobSnapshot;
+      if (shouldWrapBackup && backupWithPinOverride == null) {
+        backupBlobSnapshot = await e2ee.fetchBackupBlobStrict();
+      }
+      String? pinlessSnapshot;
+      if (!isGuest && hasPinlessOverride == null) {
+        pinlessSnapshot = await DatabaseKeyService.instance
+            .readPinlessMasterVaultUnlockSnapshot(userId: state.user?.id);
+      }
+      final bool shouldUpdatePinless =
+          !isGuest && (hasPinlessOverride ?? (pinlessSnapshot != null));
+
+      if (shouldUpdatePinless && (currentPin == null || currentPin.isEmpty)) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'PIN saat ini diperlukan untuk memperbarui kunci brankas.',
+        );
+        return false;
+      }
+
+      // 1. Rekey brankas sesi aktif lebih dulu.
+      var vaultRekeyed = false;
       if (rekeyVaultOverride != null) {
         final rekeyed = await rekeyVaultOverride(
           space: activeSpace,
@@ -781,16 +821,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
         }
         vaultRekeyed = true;
       } else if (vaultOnDisk) {
-        if (currentPin == null || currentPin.isEmpty) {
-          state = state.copyWith(
-            isLoading: false,
-            error: 'PIN saat ini diperlukan untuk memperbarui kunci brankas.',
-          );
-          return false;
-        }
         final rekeyed = await LocalVaultDatabase.instance.rekeyVaultWithOldPin(
           space: activeSpace,
-          oldPin: currentPin,
+          oldPin: currentPin!,
           newPin: newPin,
           userId: state.user?.id,
         );
@@ -804,88 +837,110 @@ class AuthNotifier extends StateNotifier<AuthState> {
         vaultRekeyed = true;
       }
 
-      Future<void> rollbackVaultToOldPin() async {
-        if (!vaultRekeyed || currentPin == null || currentPin.isEmpty) return;
+      Future<bool> rollbackVaultToOldPin() async {
+        if (!vaultRekeyed) return true;
+        if (currentPin == null || currentPin.isEmpty) return false;
+        if (rollbackVaultOverride != null) {
+          return await rollbackVaultOverride(
+            space: activeSpace,
+            newPin: newPin,
+            oldPin: currentPin,
+          );
+        }
+        if (vaultWasOpen) {
+          return await LocalVaultDatabase.instance.rekeyOpenVault(
+            space: activeSpace,
+            newPin: currentPin,
+          );
+        }
+        if (vaultOnDisk) {
+          return await LocalVaultDatabase.instance.rekeyVaultWithOldPin(
+            space: activeSpace,
+            oldPin: newPin,
+            newPin: currentPin,
+            userId: state.user?.id,
+          );
+        }
+        return true;
+      }
+
+      var backupAttempted = false;
+      var verifierAttempted = false;
+      var pinlessAttempted = false;
+
+      Future<String> compensateAfterRekey(Object originalError) async {
         try {
-          if (rollbackVaultOverride != null) {
-            await rollbackVaultOverride(
-              space: activeSpace,
-              newPin: newPin,
-              oldPin: currentPin,
+          if (pinlessAttempted) {
+            if (updatePinlessOverride != null) {
+              await updatePinlessOverride(currentPin!);
+            } else {
+              await DatabaseKeyService.instance
+                  .restorePinlessMasterVaultUnlockStrict(
+                userId: state.user?.id,
+                payload: pinlessSnapshot,
+              );
+            }
+          }
+          if (verifierAttempted) {
+            await _authRepository.restorePinHashStrict(
+              guest: isGuest,
+              hash: pinHashSnapshot,
             );
-          } else if (vaultWasOpen) {
-            await LocalVaultDatabase.instance.rekeyOpenVault(
-              space: activeSpace,
-              newPin: currentPin,
-            );
-          } else if (vaultOnDisk) {
-            await LocalVaultDatabase.instance.rekeyVaultWithOldPin(
-              space: activeSpace,
-              oldPin: newPin,
-              newPin: currentPin,
+          }
+          if (backupAttempted) {
+            if (backupWithPinOverride != null) {
+              await backupWithPinOverride(currentPin!);
+            } else {
+              await e2ee.restoreBackupBlobStrict(backupBlobSnapshot);
+            }
+          }
+          final vaultRolledBack = await rollbackVaultToOldPin();
+          if (!vaultRolledBack) {
+            return 'Gagal memperbarui PIN dan pemulihan tidak tuntas. Periksa PIN lama dan PIN baru Anda sebelum mencoba lagi.';
+          }
+          return _translateError(originalError);
+        } catch (_) {
+          return 'Gagal memperbarui PIN dan pemulihan tidak tuntas. Periksa PIN lama dan PIN baru Anda sebelum mencoba lagi.';
+        }
+      }
+
+      try {
+        // 2. Bungkus ulang backup E2EE ketat.
+        if (shouldWrapBackup) {
+          backupAttempted = true;
+          if (backupWithPinOverride != null) {
+            await backupWithPinOverride(newPin);
+          } else {
+            await e2ee.backupWithPinStrict(newPin);
+          }
+        }
+
+        // 3. Pasang verifier ketat.
+        verifierAttempted = true;
+        if (applyPinOverride != null) {
+          await applyPinOverride(newPin);
+        } else if (isGuest) {
+          await _authRepository.setDecoyPINStrict(newPin);
+        } else {
+          await _authRepository.setPINStrict(newPin);
+        }
+
+        // 4. Perbarui pinless ketat bila aktif.
+        if (shouldUpdatePinless) {
+          pinlessAttempted = true;
+          if (updatePinlessOverride != null) {
+            await updatePinlessOverride(newPin);
+          } else {
+            await DatabaseKeyService.instance
+                .storePinlessMasterVaultUnlockStrict(
+              newPin,
               userId: state.user?.id,
             );
           }
-        } catch (_) {}
-      }
-
-      // 2. Untuk Master: bungkus ulang backup E2EE terakhir sebelum PIN baru berlaku.
-      var e2eeBackedUp = false;
-      if (!isGuest) {
-        final e2ee = E2eeService.instance;
-        if (backupWithPinOverride != null) {
-          try {
-            await backupWithPinOverride(newPin);
-            e2eeBackedUp = true;
-          } catch (e) {
-            await rollbackVaultToOldPin();
-            state = state.copyWith(
-              isLoading: false,
-              error: 'Gagal memperbarui cadangan enkripsi: ${_translateError(e)}',
-            );
-            return false;
-          }
-        } else if (!e2ee.needsRestore &&
-            await e2ee.hasLocalIdentity(userId: state.user?.id)) {
-          try {
-            await e2ee.backupWithPin(newPin);
-            e2eeBackedUp = true;
-          } catch (e) {
-            await rollbackVaultToOldPin();
-            state = state.copyWith(
-              isLoading: false,
-              error: 'Gagal memperbarui cadangan enkripsi: ${_translateError(e)}',
-            );
-            return false;
-          }
-        }
-      }
-
-      // 3. Terapkan hash PIN baru setelah rekey & backup E2EE sukses.
-      try {
-        if (isGuest) {
-          await _authRepository.setDecoyPIN(newPin);
-        } else {
-          await _authRepository.setPIN(newPin);
-          try {
-            if (await DatabaseKeyService.instance.hasPinlessMasterVaultUnlock()) {
-              await DatabaseKeyService.instance
-                  .storePinlessMasterVaultUnlock(newPin);
-            }
-          } catch (_) {}
         }
       } catch (e) {
-        if (e2eeBackedUp && currentPin != null && currentPin.isNotEmpty) {
-          try {
-            if (backupWithPinOverride != null) {
-              await backupWithPinOverride(currentPin);
-            } else {
-              await E2eeService.instance.backupWithPin(currentPin);
-            }
-          } catch (_) {}
-        }
-        await rollbackVaultToOldPin();
-        state = state.copyWith(isLoading: false, error: _translateError(e));
+        final errText = await compensateAfterRekey(e);
+        state = state.copyWith(isLoading: false, error: errText);
         return false;
       }
 
