@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -685,6 +686,110 @@ void main() {
         adapters.last.emitPosition(const Duration(seconds: 7));
         await tester.pump();
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'tombol jeda mini player terjangkau TalkBack (temuan 15 Des 2026)',
+      (tester) async {
+        final handle = tester.ensureSemantics();
+        try {
+          late _FakeInlineAdapter adapter;
+          final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: const Locale('id'),
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              supportedLocales: const [Locale('id'), Locale('en')],
+              home: Scaffold(
+                body: SizedBox(
+                  height: 200,
+                  child: WhatsNewInlineVideoPlayer(
+                    file: imageFile,
+                    coordinator: coordinator,
+                    adapterFactory: (_) {
+                      adapter = _FakeInlineAdapter();
+                      return adapter;
+                    },
+                    onOpenFullscreen: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+          await tester.pump();
+
+          expect(find.bySemanticsLabel('Putar video layar penuh'), findsOneWidget);
+          final pauseFinder = find.bySemanticsLabel('Jeda pratinjau');
+          expect(pauseFinder, findsOneWidget);
+          expect(adapter.isPlaying, isTrue);
+
+          // Aktifkan aksi jeda melalui pohon semantik (TalkBack)
+          final pauseNode = tester.getSemantics(pauseFinder);
+          tester.binding.pipelineOwner.semanticsOwner!.performAction(
+            pauseNode.id,
+            SemanticsAction.tap,
+          );
+          await tester.pumpAndSettle();
+
+          expect(adapter.isPlaying, isFalse);
+          expect(find.bySemanticsLabel('Putar pratinjau'), findsOneWidget);
+          expect(find.bySemanticsLabel('Jeda pratinjau'), findsNothing);
+        } finally {
+          handle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'Interleaving: jeda via TalkBack saat autoplay baru mulai -> keadaan akhir konsisten satu',
+      (tester) async {
+        final handle = tester.ensureSemantics();
+        try {
+          late _FakeInlineAdapter adapter;
+          final coordinator = WhatsNewInlineVideoCoordinator.isolated();
+
+          await tester.pumpWidget(
+            MaterialApp(
+              locale: const Locale('id'),
+              localizationsDelegates: GlobalMaterialLocalizations.delegates,
+              supportedLocales: const [Locale('id'), Locale('en')],
+              home: Scaffold(
+                body: SizedBox(
+                  height: 200,
+                  child: WhatsNewInlineVideoPlayer(
+                    file: imageFile,
+                    coordinator: coordinator,
+                    adapterFactory: (_) {
+                      adapter = _FakeInlineAdapter();
+                      return adapter;
+                    },
+                    onOpenFullscreen: () {},
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+          await tester.pump();
+
+          final pauseFinder = find.bySemanticsLabel('Jeda pratinjau');
+          if (pauseFinder.evaluate().isNotEmpty) {
+            final pauseNode = tester.getSemantics(pauseFinder);
+            tester.binding.pipelineOwner.semanticsOwner!.performAction(
+              pauseNode.id,
+              SemanticsAction.tap,
+            );
+            await tester.pumpAndSettle();
+            expect(adapter.isPlaying, isFalse);
+            expect(find.bySemanticsLabel('Putar pratinjau'), findsOneWidget);
+          }
+        } finally {
+          handle.dispose();
+        }
       },
     );
   });

@@ -459,58 +459,64 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
         ? adapter.duration
         : Duration.zero;
 
-    return Semantics(
-      button: true,
-      excludeSemantics: true,
-      label: widget.semanticLabel ??
-          (isEn ? 'Play video in fullscreen' : 'Putar video layar penuh'),
-      onTap: _handleOpenFullscreen,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (_isInitialized && adapter != null)
-            adapter.buildView(context)
-          else
-            ColoredBox(
-              color: MekaarColors.surface2Of(context),
-              child: Center(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    DecoratedBox(
-                      decoration: BoxDecoration(
-                        color: primary,
-                        shape: BoxShape.circle,
-                      ),
-                      child: SizedBox(
-                        width: 52,
-                        height: 52,
-                        child: Icon(
-                          MekaarIcons.playBold,
-                          color: MekaarColors.pickContrastingInk(
-                            primary,
-                            null,
-                            Colors.white,
-                            MekaarColors.nearBlackInk,
-                          ),
-                          size: 26,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      isEn ? 'Play Video' : 'Putar Video',
-                      style: MekaarTypography.labelMD.copyWith(
-                        color: MekaarColors.textPrimaryOf(context),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
+    final fullscreenLabel = widget.semanticLabel ??
+        (isEn ? 'Play video in fullscreen' : 'Putar video layar penuh');
+    final toggleLabel = _isPlaying
+        ? (isEn ? 'Pause preview' : 'Jeda pratinjau')
+        : (isEn ? 'Play preview' : 'Putar pratinjau');
 
-          // Area ketuk utama -> buka pemutar video internal layar penuh
-          Positioned.fill(
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        ExcludeSemantics(
+          child: (_isInitialized && adapter != null)
+              ? adapter.buildView(context)
+              : ColoredBox(
+                  color: MekaarColors.surface2Of(context),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: primary,
+                            shape: BoxShape.circle,
+                          ),
+                          child: SizedBox(
+                            width: 52,
+                            height: 52,
+                            child: Icon(
+                              MekaarIcons.playBold,
+                              color: MekaarColors.pickContrastingInk(
+                                primary,
+                                null,
+                                Colors.white,
+                                MekaarColors.nearBlackInk,
+                              ),
+                              size: 26,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          isEn ? 'Play Video' : 'Putar Video',
+                          style: MekaarTypography.labelMD.copyWith(
+                            color: MekaarColors.textPrimaryOf(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+        ),
+
+        // Area ketuk utama -> buka pemutar video internal layar penuh
+        Positioned.fill(
+          child: Semantics(
+            button: true,
+            excludeSemantics: true,
+            label: fullscreenLabel,
+            onTap: _handleOpenFullscreen,
             child: Material(
               color: Colors.transparent,
               child: InkWell(
@@ -519,11 +525,13 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
               ),
             ),
           ),
+        ),
 
-          // Lencana durasi di kiri bawah
-          Positioned(
-            left: 10,
-            bottom: 10,
+        // Lencana durasi di kiri bawah
+        Positioned(
+          left: 10,
+          bottom: 10,
+          child: ExcludeSemantics(
             child: IgnorePointer(
               child: DecoratedBox(
                 decoration: BoxDecoration(
@@ -580,18 +588,22 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
               ),
             ),
           ),
+        ),
 
-          // Tombol jeda/putar mini di kanan bawah saat video aktif terinisialisasi
-          if (_isInitialized)
-            Positioned(
-              right: 4,
-              bottom: 4,
+        // Tombol jeda/putar mini di kanan bawah saat video aktif terinisialisasi
+        if (_isInitialized)
+          Positioned(
+            right: 4,
+            bottom: 4,
+            child: Semantics(
+              button: true,
+              excludeSemantics: true,
+              label: toggleLabel,
+              onTap: _toggleInlinePlayPause,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
                 child: IconButton(
-                  tooltip: _isPlaying
-                      ? (isEn ? 'Pause preview' : 'Jeda pratinjau')
-                      : (isEn ? 'Play preview' : 'Putar pratinjau'),
+                  tooltip: toggleLabel,
                   onPressed: _toggleInlinePlayPause,
                   icon: DecoratedBox(
                     decoration: BoxDecoration(
@@ -610,8 +622,8 @@ class _WhatsNewInlineVideoPlayerState extends State<WhatsNewInlineVideoPlayer>
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 }
