@@ -151,19 +151,19 @@ void main() {
   group('Vault PIN Lockout & Anti-Brute Force Tests (P2-2)', () {
     test('1. Lima kali verifikasi gagal berturut-turut mengaktifkan lockout', () async {
       final repo = PrivateContactRepository();
-      await repo.setSlotPasscode(1, '123456');
+      await repo.setPasscode('123456');
 
       expect(await repo.isVaultLockedOut(), isFalse);
 
       // Lakukan 4 kali percobaan salah
       for (int i = 0; i < 4; i++) {
-        final match = await repo.verifySlotPasscode(1, '999999');
+        final match = await repo.verifyPasscode('999999');
         expect(match, isFalse);
         expect(await repo.isVaultLockedOut(), isFalse);
       }
 
       // Percobaan ke-5 salah -> trigger lockout
-      final match5 = await repo.verifySlotPasscode(1, '999999');
+      final match5 = await repo.verifyPasscode('999999');
       expect(match5, isFalse);
       expect(await repo.isVaultLockedOut(), isTrue);
 
@@ -171,7 +171,7 @@ void main() {
       expect(remaining, greaterThan(0));
 
       // Saat lockout aktif, PIN yang BENAR pun ditolak untuk mencegah brute-force
-      final matchWhileLocked = await repo.verifySlotPasscode(1, '123456');
+      final matchWhileLocked = await repo.verifyPasscode('123456');
       expect(matchWhileLocked, isFalse);
 
       // checkAnySlotPasscode juga menolak selama lockout
@@ -181,35 +181,19 @@ void main() {
 
     test('2. Verifikasi sukses mereset counter percobaan gagal', () async {
       final repo = PrivateContactRepository();
-      await repo.setSlotPasscode(2, '654321');
+      await repo.setPasscode('654321');
 
       // 3 kali salah
       for (int i = 0; i < 3; i++) {
-        await repo.verifySlotPasscode(2, '000000');
+        await repo.verifyPasscode('000000');
       }
 
       // 1 kali benar
-      final match = await repo.verifySlotPasscode(2, '654321');
+      final match = await repo.verifyPasscode('654321');
       expect(match, isTrue);
 
       // Reset lockout
       expect(await repo.isVaultLockedOut(), isFalse);
-    });
-  });
-
-  group('Slot Deletion SharedPreferences Cleanup Tests (P3-1)', () {
-    test('deleteSlotPasscode membersihkan nama slot di SharedPreferences', () async {
-      final repo = PrivateContactRepository();
-      await repo.setSlotPasscode(2, '112233');
-      await repo.setSlotName(2, 'Lingkaran Rahasia');
-
-      expect(await repo.getSlotName(2), equals('Lingkaran Rahasia'));
-
-      // Hapus slot
-      await repo.deleteSlotPasscode(2);
-
-      // Key terhapus, kembali ke nama default 'Private Vault'
-      expect(await repo.getSlotName(2), equals('Private Vault'));
     });
   });
 }

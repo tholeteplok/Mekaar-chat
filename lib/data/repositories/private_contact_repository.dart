@@ -278,17 +278,6 @@ class PrivateContactRepository {
     }
   }
 
-  /// Mengatur kode akses baru untuk slot tertentu
-  Future<void> setSlotPasscode(int slot, String code) async {
-    if (slot == 1) {
-      await setPasscode(code);
-      return;
-    }
-    final salt = await _getOrCreateSlotSalt(slot);
-    final hash = _hashWithSalt(code, salt);
-    await _secureStorage.write(key: _slotPasscodeKey(slot), value: hash);
-  }
-
   /// Verifikasi kecocokan passcode slot tanpa trigger pencatatan percobaan gagal
   Future<bool> _checkSlotPasscodeNoAttempt(int slot, String code) async {
     final trimmed = code.trim();
@@ -301,24 +290,6 @@ class PrivateContactRepository {
       if (savedHash == null || savedHash.isEmpty) return false;
       return savedHash == _hashWithSalt(trimmed, salt);
     } catch (_) {
-      return false;
-    }
-  }
-
-  /// Verifikasi kode akses slot tertentu (dengan rate limiting & anti brute force)
-  Future<bool> verifySlotPasscode(int slot, String code) async {
-    if (await isVaultLockedOut()) return false;
-    if (slot == 1) return verifyPasscode(code);
-
-    final trimmed = code.trim();
-    if (trimmed.isEmpty) return false;
-
-    final isMatch = await _checkSlotPasscodeNoAttempt(slot, trimmed);
-    if (isMatch) {
-      await resetFailedVaultAttempts();
-      return true;
-    } else {
-      await recordFailedVaultAttempt();
       return false;
     }
   }
@@ -338,26 +309,6 @@ class PrivateContactRepository {
       }
     }
     return null;
-  }
-
-  /// Menghapus kode akses slot (khusus slot 2 atau 3 saat slot dihapus)
-  /// dan membersihkan nama kustom profil di SharedPreferences (P3-1)
-  Future<void> deleteSlotPasscode(int slot) async {
-    try {
-      await _secureStorage.delete(key: _slotPasscodeKey(slot));
-      await _secureStorage.delete(key: _slotSaltKey(slot));
-      if (slot == 1) {
-        _cachedHash = null;
-      }
-    } catch (_) {}
-
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('$_slotNamePrefix$slot');
-      final savedList = List<String>.from(prefs.getStringList(_activeSlotsKey) ?? <String>['1']);
-      savedList.remove(slot.toString());
-      await prefs.setStringList(_activeSlotsKey, savedList);
-    } catch (_) {}
   }
 
   /// Mendapatkan nama profil slot dari preferensi lokal
