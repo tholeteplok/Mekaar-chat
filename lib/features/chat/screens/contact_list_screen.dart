@@ -930,10 +930,9 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     );
 
     if (isCloaked) {
-      final unlocked = await PrivateVaultDialogs.showUnlockPasscodeDialog(
+      final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
         context,
         ref,
-        contact.vaultSlot,
       );
       if (!unlocked || !mounted) return;
     }

@@ -127,8 +127,8 @@ void main() {
   });
 
   group('PrivateVaultDialogs Tests', () {
-    test('showUnlockPasscodeDialog dapat diakses secara statis', () {
-      expect(PrivateVaultDialogs.showUnlockPasscodeDialog, isNotNull);
+    test('verifyVaultAccessWithPin dapat diakses secara statis', () {
+      expect(PrivateVaultDialogs.verifyVaultAccessWithPin, isNotNull);
     });
   });
 

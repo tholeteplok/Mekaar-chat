@@ -8,6 +8,7 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/services/chat_request_coordination_service.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
+import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/models/contact_model.dart';
 import '../../../data/repositories/auth_repository.dart';
@@ -230,6 +231,54 @@ class PrivateVaultDialogs {
       slotName: slotName,
       autoUnlock: true,
     );
+  }
+
+  /// Memverifikasi akses kontak/obrolan tersembunyi menggunakan PIN sesi aktif
+  /// melalui sheet keypad dalam aplikasi (tanpa dialog kode vault lama).
+  static Future<bool> verifyVaultAccessWithPin(
+    BuildContext context, [
+    WidgetRef? ref,
+  ]) async {
+    // Defense-in-depth: jangan pernah membuka sheet vault di atas layar PIN/Splash
+    final routeName = AppNavigator.currentRouteName;
+    if (routeName == AppRoutes.pin || routeName == AppRoutes.splash) {
+      return false;
+    }
+    try {
+      final autoLock = ref != null
+          ? ref.read(autoLockControllerProvider)
+          : ProviderScope.containerOf(context, listen: false)
+              .read(autoLockControllerProvider);
+      if (autoLock.isLockScreenActive) {
+        return false;
+      }
+    } catch (_) {
+      // Tetap lanjut bila dipanggil di unit test terisolasi tanpa ProviderScope
+    }
+
+    if (!context.mounted) return false;
+    final verified = await MekaarPinVerificationSheet.verify(
+      context,
+      title: 'Buka Kontak Tersembunyi',
+      subtitle: 'Masukkan 6 digit PIN sesi aktif untuk melanjutkan',
+      allowDuress: false,
+      allowDecoy: false,
+      bindToActiveSession: true,
+    );
+
+    if (verified && context.mounted) {
+      try {
+        if (ref != null) {
+          ref.read(unlockedVaultSlotsProvider.notifier).state = {1, 2, 3};
+          ref.read(privateVaultUnlockedProvider.notifier).state = true;
+        } else {
+          final container = ProviderScope.containerOf(context, listen: false);
+          container.read(unlockedVaultSlotsProvider.notifier).state = {1, 2, 3};
+          container.read(privateVaultUnlockedProvider.notifier).state = true;
+        }
+      } catch (_) {}
+    }
+    return verified;
   }
 
   /// Dialog verifikasi kode rahasia vault untuk membuka kontak/obrolan tersembunyi

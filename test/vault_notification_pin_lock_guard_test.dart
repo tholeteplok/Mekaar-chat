@@ -83,10 +83,9 @@ void main() {
                       child: ElevatedButton(
                         onPressed: () async {
                           dialogResult =
-                              await PrivateVaultDialogs.showUnlockPasscodeDialog(
+                              await PrivateVaultDialogs.verifyVaultAccessWithPin(
                             context,
                             ref,
-                            1,
                           );
                         },
                         child: const Text('Coba Buka Vault'),
@@ -124,10 +123,8 @@ void main() {
                     child: ElevatedButton(
                       onPressed: () async {
                         dialogResult =
-                            await PrivateVaultDialogs.showUnlockPasscodeDialog(
+                            await PrivateVaultDialogs.verifyVaultAccessWithPin(
                           context,
-                          null,
-                          1,
                         );
                       },
                       child: const Text('Coba Buka Vault'),

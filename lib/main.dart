@@ -479,12 +479,10 @@ void handleNotificationRoute(
             )) {
               return;
             }
-            // Arahkan ke layar utama dan minta kode akses slot Vault terlebih dahulu
+            // Arahkan ke layar utama dan minta verifikasi PIN sesi aktif terlebih dahulu
             Navigator.of(context).popUntil((r) => r.isFirst);
-            final unlocked = await PrivateVaultDialogs.showUnlockPasscodeDialog(
+            final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
               context,
-              null,
-              targetSlot,
             );
             if (!context.mounted) return;
             if (unlocked) {

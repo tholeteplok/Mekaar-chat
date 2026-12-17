@@ -6,10 +6,20 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_bottom_sheet.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_custom_duration_picker_sheet.dart';
+import 'package:mekaar_chat/data/repositories/auth_repository.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
 import 'package:mekaar_chat/features/auth/services/master_session_bootstrap.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
 import 'package:mekaar_chat/features/chat/widgets/private_vault_dialogs.dart';
+
+class _FakePinSetAuthRepository extends Fake implements AuthRepository {}
+
+class _FakePinSetAuthNotifier extends AuthNotifier {
+  _FakePinSetAuthNotifier() : super(_FakePinSetAuthRepository()) {
+    state = AuthState(isLoading: false, isPinSet: true);
+  }
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -73,16 +83,19 @@ void main() {
   });
 
   group('Private Vault Dialog Title & Legacy Elimination Tests', () {
-    testWidgets('showUnlockPasscodeDialog menampilkan judul Buka Kontak Tersembunyi tanpa teks Profil 1', (tester) async {
+    testWidgets('verifyVaultAccessWithPin menampilkan sheet PIN keypad tanpa teks Profil 1 dan tanpa keyboard sistem', (tester) async {
       await tester.pumpWidget(
         ProviderScope(
+          overrides: [
+            authProvider.overrideWith((_) => _FakePinSetAuthNotifier()),
+          ],
           child: MaterialApp(
             home: Scaffold(
               body: Builder(
                 builder: (context) {
                   return ElevatedButton(
                     onPressed: () {
-                      PrivateVaultDialogs.showUnlockPasscodeDialog(context, null, 1);
+                      PrivateVaultDialogs.verifyVaultAccessWithPin(context);
                     },
                     child: const Text('Buka Dialog'),
                   );
@@ -93,7 +106,7 @@ void main() {
         ),
       );
 
-      // Ketuk tombol untuk memunculkan dialog
+      // Ketuk tombol untuk memunculkan sheet PIN
       await tester.tap(find.text('Buka Dialog'));
       await tester.pumpAndSettle();
 
@@ -103,9 +116,9 @@ void main() {
       expect(find.text('Buka Profil 1'), findsNothing);
       expect(find.text('Profil 1'), findsNothing);
 
-      // Verifikasi: Tombol Batal & Buka
-      expect(find.text('Batal'), findsOneWidget);
-      expect(find.text('Buka'), findsOneWidget);
+      // Verifikasi: Memakai keypad dalam aplikasi tanpa TextField keyboard sistem
+      expect(find.byType(TextField), findsNothing);
+      expect(find.text('1'), findsOneWidget);
     });
   });
 
