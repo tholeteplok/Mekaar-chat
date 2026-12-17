@@ -11,6 +11,7 @@ import 'package:mekaar_chat/data/models/emoji_pack_model.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/providers/emoji_pack_provider.dart';
 import 'package:mekaar_chat/core/widgets/hold_to_confirm_button.dart';
+import 'package:mekaar_chat/core/widgets/mekaar_bottom_nav.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
 import 'package:mekaar_chat/features/settings/providers/chat_theme_provider.dart';
 import 'package:mekaar_chat/features/sos/screens/sos_active_screen.dart';
@@ -377,6 +378,69 @@ void main() {
       expect(bannerBottom, greaterThan(baseTop + 64.0)); // Bukti multi-baris > 64dp
       expect(firstMsgTop, greaterThanOrEqualTo(bannerBottom - 0.5));
       expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('Ergonomi Gelombang 1 — Tugas 5 (Navbar 1:1)', () {
+    testWidgets('ergonomi_navbar_1banding1_sempit', (tester) async {
+      const navItems = [
+        MekaarNavItem(
+          label: 'Obrolan',
+          inactiveIcon: Icons.chat_bubble_outline,
+          activeIcon: Icons.chat_bubble,
+        ),
+        MekaarNavItem(
+          label: 'Kontak',
+          inactiveIcon: Icons.people_outline,
+          activeIcon: Icons.people,
+        ),
+        MekaarNavItem(
+          label: 'Peta',
+          inactiveIcon: Icons.map_outlined,
+          activeIcon: Icons.map,
+        ),
+        MekaarNavItem(
+          label: 'Pengaturan',
+          inactiveIcon: Icons.settings_outlined,
+          activeIcon: Icons.settings,
+        ),
+      ];
+
+      for (final screenWidth in const [320.0, 296.0, 280.0, 240.0]) {
+        await tester.binding.setSurfaceSize(Size(screenWidth, 568));
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('nav_$screenWidth'),
+            home: MediaQuery(
+              data: MediaQueryData(size: Size(screenWidth, 568)),
+              child: Scaffold(
+                bottomNavigationBar: MekaarBottomNav(
+                  items: navItems,
+                  currentIndex: 0,
+                  onTap: (_) {},
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final barSize = tester.getSize(
+          find.byKey(const ValueKey('mekaar_bottom_nav_bar')),
+        );
+        final tabWidth = barSize.width / navItems.length;
+        expect(tabWidth, greaterThanOrEqualTo(48.0 - 0.5));
+        expect(tabWidth, closeTo(barSize.height, 0.5));
+
+        if (screenWidth >= 312.0) {
+          expect(barSize.width, closeTo(288.0, 0.5));
+          expect(barSize.height, closeTo(72.0, 0.5));
+        } else if (tabWidth >= 48.0) {
+          expect(barSize.width, lessThanOrEqualTo(screenWidth - 24.0 + 0.5));
+        }
+      }
+      await tester.binding.setSurfaceSize(null);
     });
   });
 }
