@@ -159,18 +159,40 @@ class _HoldToConfirmButtonState extends State<HoldToConfirmButton>
               ),
               child: Stack(
                 children: [
-                  // Progress fill layer (Linear Fill)
-                  if (!animationsDisabled)
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(11),
-                      child: FractionallySizedBox(
-                        alignment: Alignment.centerLeft,
-                        widthFactor: progress,
-                        child: Container(
-                          color: widget.color.withValues(alpha: 0.35),
-                        ),
+                  // Progress fill layer (halus saat normal, statis berlangkah saat Reduce Motion)
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(11),
+                    child: FractionallySizedBox(
+                      key: const ValueKey('hold_to_confirm_fill_layer'),
+                      alignment: Alignment.centerLeft,
+                      widthFactor: animationsDisabled
+                          ? (!isHolding
+                                ? 0.0
+                                : (progress >= 1.0
+                                      ? 1.0
+                                      : ((progress *
+                                                        (durationSeconds >= 2
+                                                            ? durationSeconds
+                                                                  .round()
+                                                            : 2))
+                                                    .floor()
+                                                    .clamp(
+                                                      1,
+                                                      (durationSeconds >= 2
+                                                              ? durationSeconds
+                                                                    .round()
+                                                              : 2) -
+                                                          1,
+                                                    ) /
+                                                (durationSeconds >= 2
+                                                    ? durationSeconds.round()
+                                                    : 2))))
+                          : progress,
+                      child: Container(
+                        color: widget.color.withValues(alpha: 0.35),
                       ),
                     ),
+                  ),
                   // Text & Icon
                   Center(
                     child: Row(
