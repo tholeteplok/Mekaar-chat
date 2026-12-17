@@ -12,6 +12,7 @@ import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/providers/emoji_pack_provider.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
 import 'package:mekaar_chat/features/settings/providers/chat_theme_provider.dart';
+import 'package:mekaar_chat/features/sos/screens/sos_active_screen.dart';
 import 'package:record/record.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -166,6 +167,60 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('voice_preview_send_btn')));
       await tester.pump();
       expect(sentVoiceCount, 1);
+    });
+  });
+
+  group('Ergonomi Gelombang 1 — Tugas 2 (Sheet dispatch senyap)', () {
+    testWidgets('ergonomi_sheet_senyap_gulir_skala2', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final sentTemplates = <String>[];
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 568),
+              textScaler: TextScaler.linear(2.0),
+            ),
+            child: Scaffold(
+              body: Builder(
+                builder: (ctx) => ElevatedButton(
+                  onPressed: () {
+                    SOSActiveScreen.showSilentEmergencyDispatchSheet(
+                      ctx,
+                      onSelectTemplate: sentTemplates.add,
+                    );
+                  },
+                  child: const Text('Buka Sheet'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('Buka Sheet'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+
+      final lastTemplate = find.text(
+        'Saya dalam bahaya akut, ikuti pergerakan GPS saya',
+      );
+      await tester.scrollUntilVisible(
+        lastTemplate,
+        150,
+        scrollable: find.byType(Scrollable).last,
+      );
+      await tester.pumpAndSettle();
+      expect(lastTemplate, findsOneWidget);
+
+      await tester.tap(lastTemplate);
+      await tester.pumpAndSettle();
+
+      expect(sentTemplates, ['Saya dalam bahaya akut, ikuti pergerakan GPS saya']);
+      expect(tester.takeException(), isNull);
     });
   });
 }
