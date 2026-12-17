@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
+import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
+import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
+import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
 import 'package:mekaar_chat/features/settings/providers/chat_theme_provider.dart';
 
 class _TestChatThemeNotifier extends ChatThemeNotifier {
@@ -273,6 +276,67 @@ void main() {
             ),
           );
         }
+      },
+    );
+
+    testWidgets(
+      'font kustom dan textScale hanya memengaruhi teks pesan, bukan komposer atau pesan sistem',
+      (tester) async {
+        const customFontPref = ChatThemePreference(
+          preset: ChatThemePreset.mekaar,
+          customFontFamily: 'DotGothic16',
+          textScale: 1.4,
+        );
+
+        final controller = TextEditingController();
+        addTearDown(controller.dispose);
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            pref: customFontPref,
+            brightness: Brightness.light,
+            child: ChatComposer(
+              controller: controller,
+              replyMessage: null,
+              onSend: () {},
+              onCancelReply: () {},
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final textField = tester.widget<TextField>(find.byType(TextField));
+        expect(textField.style?.fontSize, 16.0);
+        expect(
+          textField.style?.fontFamily,
+          isNot(contains('DotGothic16')),
+        );
+        expect(textField.decoration?.hintStyle?.fontSize, 16.0);
+
+        final systemMessage = Message(
+          id: 'sys-1',
+          roomId: 'room-1',
+          senderId: '',
+          content: 'Enkripsi aktif',
+          type: MessageType.system,
+          createdAt: DateTime.utc(2026, 12, 17, 12, 0),
+          updatedAt: DateTime.utc(2026, 12, 17, 12, 0),
+        );
+
+        await tester.pumpWidget(
+          _wrapWithTheme(
+            pref: customFontPref,
+            brightness: Brightness.light,
+            child: ChatBubble(
+              message: systemMessage,
+              isMe: false,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final sysText = tester.widget<Text>(find.text('Enkripsi aktif'));
+        expect(sysText.style?.fontSize, 11.0);
       },
     );
   });

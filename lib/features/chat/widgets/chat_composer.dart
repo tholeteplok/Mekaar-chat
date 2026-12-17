@@ -2085,8 +2085,10 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
         ? MechaThemeTokens.slateSoft
         : MechaThemeTokens.slateMuted;
     final comicPalette = isComic ? MekaarComicPalette.of(context) : null;
-    final activeFontFamily = chatPref.effectiveFontFamily;
-    final effectiveFontSize = 16.0 * chatPref.textScale;
+    final activeFontFamily = ChatThemePreference.defaultFontForPreset(
+      chatPref.preset,
+    );
+    const effectiveFontSize = 16.0;
     final mentionMatches = _filteredMentionCandidates();
 
     final inputRow = Row(

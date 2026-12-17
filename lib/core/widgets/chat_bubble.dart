@@ -242,7 +242,7 @@ class ChatBubble extends ConsumerWidget {
               message.content,
               style: TextStyle(
                 color: MekaarColors.textSecondaryOf(context),
-                fontSize: 11 * chatPref.textScale,
+                fontSize: 11,
                 fontWeight: FontWeight.w600,
               ),
               textAlign: TextAlign.center,
