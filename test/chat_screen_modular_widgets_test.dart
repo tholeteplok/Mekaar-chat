@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/icons.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_floating_reaction_pill.dart';
-import 'package:mekaar_chat/features/chat/widgets/chat_reconnecting_badge.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_selection_app_bar.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_swipe_action_wrapper.dart';
 import 'package:solar_icons/solar_icons.dart';
@@ -159,20 +158,6 @@ void main() {
       await tester.drag(find.text('Bubble Pesan 2'), const Offset(-60, 0));
       await tester.pumpAndSettle();
       expect(replied, false);
-    });
-
-    testWidgets('ReconnectingBadge renders reconnecting text', (tester) async {
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: ReconnectingBadge(),
-          ),
-        ),
-      );
-      await tester.pump();
-
-      expect(find.text('Menyambung ulang…'), findsOneWidget);
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
     });
   });
 }

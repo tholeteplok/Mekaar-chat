@@ -15,7 +15,6 @@ import 'package:mekaar_chat/core/widgets/comic_theme_widgets.dart';
 import 'package:mekaar_chat/core/widgets/custom_app_bar.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_banner.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_bottom_nav.dart';
-import 'package:mekaar_chat/core/widgets/mekaar_frosted_action_button.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_sliding_segment_bar.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_tab_header.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_toggle_controls.dart';
@@ -23,9 +22,7 @@ import 'package:mekaar_chat/core/widgets/scroll_to_bottom_button.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_app_bar.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_list_tile.dart';
-import 'package:mekaar_chat/features/settings/widgets/settings_tiles.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:solar_icons/solar_icons.dart';
 
 class _FakeAudioPlayer extends Fake implements AudioPlayer {
   final StreamController<PlayerState> stateController =
@@ -425,46 +422,6 @@ void main() {
       }
     });
 
-    testWidgets('SettingsExpandableCard mengekspos status expanded pada Semantics & berubah saat diketuk', (
-      tester,
-    ) async {
-      final handle = tester.ensureSemantics();
-      try {
-        await tester.pumpWidget(
-          MaterialApp(
-            theme: MekaarTheme.lightTheme(),
-            home: const Scaffold(
-              body: SettingsExpandableCard(
-                icon: SolarIconsOutline.shield,
-                title: 'Keamanan Perangkat',
-                children: [Text('Isi detail keamanan')],
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-
-        final headerFinder = find.bySemanticsLabel(
-          RegExp(r'Keamanan Perangkat'),
-        );
-        expect(headerFinder, findsOneWidget);
-        expect(
-          tester.getSemantics(headerFinder).flagsCollection.isExpanded.name,
-          equals('isFalse'),
-        );
-
-        await tester.tap(headerFinder);
-        await tester.pumpAndSettle();
-
-        expect(
-          tester.getSemantics(headerFinder).flagsCollection.isExpanded.name,
-          equals('isTrue'),
-        );
-      } finally {
-        handle.dispose();
-      }
-    });
-
     testWidgets('MekaarSlidingSegmentBar mode gelap teks aktif & badge lulus WCAG AA >= 4.5:1', (
       tester,
     ) async {
@@ -850,12 +807,6 @@ Widget buildSample() => Semantics(
                         textColor: AppColors.darkBlue,
                         player: fakePlayer,
                       ),
-                      SettingsExpandableCard(
-                        icon: SolarIconsOutline.shield,
-                        title: 'Keamanan Akun',
-                        subtitle: 'Detail',
-                        children: const [Text('Isi')],
-                      ),
                     ],
                   ),
                 ),
@@ -920,10 +871,6 @@ Widget buildSample() => Semantics(
         assertAndPerformTap(RegExp(r'^Kecepatan putar'));
         rateTaps++;
         expect(rateTaps, equals(1));
-
-        assertAndPerformTap('Keamanan Akun, Detail');
-        await tester.pump();
-        expect(find.text('Isi'), findsOneWidget);
       } finally {
         handle.dispose();
       }
@@ -978,11 +925,19 @@ Widget buildSample() => Semantics(
                         child: const Text('Buka'),
                       ),
                     ),
-                    // 3. Tooltip + InkResponse (MekaarFrostedActionButton)
-                    MekaarFrostedActionButton(
-                      icon: const Icon(Icons.videocam),
-                      tooltip: 'Aktifkan kamera',
-                      onPressed: () => tooltipTaps++,
+                    // 3. Tooltip + InkResponse
+                    Semantics(
+                      button: true,
+                      excludeSemantics: true,
+                      label: 'Aktifkan kamera',
+                      onTap: () => tooltipTaps++,
+                      child: Tooltip(
+                        message: 'Aktifkan kamera',
+                        child: InkResponse(
+                          onTap: () => tooltipTaps++,
+                          child: const Icon(Icons.videocam),
+                        ),
+                      ),
                     ),
                   ],
                 ),

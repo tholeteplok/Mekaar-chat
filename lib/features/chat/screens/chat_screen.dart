@@ -60,7 +60,6 @@ import '../../../core/routes/app_routes.dart';
 import '../../../data/models/call_model.dart';
 import '../../../data/repositories/call_repository.dart';
 
-export '../widgets/chat_reconnecting_badge.dart';
 export '../widgets/chat_swipe_action_wrapper.dart';
 export '../widgets/chat_message_list_view.dart';
 

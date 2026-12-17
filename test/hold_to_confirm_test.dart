@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mekaar_chat/core/widgets/sos_button.dart';
-import 'package:mekaar_chat/core/widgets/hold_to_confirm_button.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -111,86 +110,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
 
       expect(triggered, isTrue, reason: 'Saat aktif, 1-tap harus membuka info/layar status darurat');
-    });
-  });
-
-  group('HoldToConfirmButton Widget Tests', () {
-    testWidgets('Single tap cepat tidak memicu onTrigger', (tester) async {
-      var triggered = false;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: HoldToConfirmButton(
-                label: 'Akhiri SOS',
-                duration: const Duration(seconds: 3),
-                onTrigger: () => triggered = true,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      await tester.tap(find.byType(HoldToConfirmButton));
-      await tester.pump(const Duration(milliseconds: 200));
-
-      expect(triggered, isFalse);
-    });
-
-    testWidgets('Tahan penuh sesuai durasi memicu onTrigger', (tester) async {
-      var triggered = false;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: HoldToConfirmButton(
-                label: 'Akhiri SOS',
-                duration: const Duration(seconds: 2),
-                onTrigger: () => triggered = true,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToConfirmButton)));
-      await tester.pump(const Duration(milliseconds: 100)); // Tap down resolved
-      await tester.pump(const Duration(milliseconds: 1000)); // 1s
-      expect(triggered, isFalse);
-
-      await tester.pump(const Duration(milliseconds: 1100)); // > 2s
-      expect(triggered, isTrue);
-
-      await gesture.up();
-      await tester.pump(const Duration(milliseconds: 100));
-    });
-
-    testWidgets('Dilepas sebelum durasi selesai membatalkan trigger', (tester) async {
-      var triggered = false;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: HoldToConfirmButton(
-                label: 'Akhiri SOS',
-                duration: const Duration(seconds: 3),
-                onTrigger: () => triggered = true,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final gesture = await tester.startGesture(tester.getCenter(find.byType(HoldToConfirmButton)));
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 1500)); // Tahan 1.6s dari 3s
-      await gesture.up(); // Lepas
-      await tester.pump(const Duration(milliseconds: 500));
-
-      expect(triggered, isFalse);
     });
   });
 }

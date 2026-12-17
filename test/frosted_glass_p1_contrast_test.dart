@@ -7,7 +7,6 @@ import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_bottom_nav.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
-import 'package:mekaar_chat/core/widgets/mekaar_frosted_action_button.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_glass_blur_container.dart';
 import 'package:mekaar_chat/core/widgets/screen_protection_widgets.dart';
 import 'package:mekaar_chat/features/chat/providers/e2ee_room_status_provider.dart';
@@ -126,7 +125,7 @@ void main() {
     );
 
     testWidgets(
-      'MekaarBottomNav, E2eeSecurityChip, MekaarFrostedActionButton & Capsule aktifkan BackdropFilter sigma >= 10 dan aman di TextScaler 2.0x',
+      'MekaarBottomNav, E2eeSecurityChip & Capsule aktifkan BackdropFilter sigma >= 10 dan aman di TextScaler 2.0x',
       (tester) async {
         tester.view.physicalSize = const Size(360, 800);
         tester.view.devicePixelRatio = 1.0;
@@ -175,13 +174,6 @@ void main() {
                           ),
                         ),
                         Align(
-                          alignment: Alignment.centerRight,
-                          child: MekaarFrostedActionButton(
-                            onPressed: () {},
-                            icon: const Icon(SolarIconsOutline.addCircle),
-                          ),
-                        ),
-                        Align(
                           alignment: Alignment.bottomCenter,
                           child: MekaarBottomNav(
                             currentIndex: 0,
@@ -213,7 +205,7 @@ void main() {
           final blurs = tester.widgetList<BackdropFilter>(
             find.byType(BackdropFilter),
           );
-          expect(blurs.length, greaterThanOrEqualTo(4));
+          expect(blurs.length, greaterThanOrEqualTo(3));
           for (final blur in blurs) {
             expect(
               blur.filter,

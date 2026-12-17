@@ -10,7 +10,6 @@ import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/data/models/emoji_pack_model.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/providers/emoji_pack_provider.dart';
-import 'package:mekaar_chat/core/widgets/hold_to_confirm_button.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_bottom_nav.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
 import 'package:mekaar_chat/features/settings/providers/chat_theme_provider.dart';
@@ -223,51 +222,6 @@ void main() {
 
       expect(sentTemplates, ['Saya dalam bahaya akut, ikuti pergerakan GPS saya']);
       expect(tester.takeException(), isNull);
-    });
-  });
-
-  group('Ergonomi Gelombang 1 — Tugas 3 (HoldToConfirm Reduce Motion)', () {
-    testWidgets('ergonomi_hold_reduce_motion_fill', (tester) async {
-      var triggered = false;
-      await tester.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: const MediaQueryData(disableAnimations: true),
-            child: Scaffold(
-              body: Padding(
-                padding: const EdgeInsets.all(16),
-                child: HoldToConfirmButton(
-                  label: 'Konfirmasi SOS',
-                  icon: Icons.warning_amber_rounded,
-                  holdingIcon: Icons.shield,
-                  duration: const Duration(seconds: 3),
-                  onTrigger: () => triggered = true,
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-
-      final buttonFinder = find.byType(HoldToConfirmButton);
-      final fullWidth = tester.getSize(buttonFinder).width;
-
-      final gesture = await tester.startGesture(tester.getCenter(buttonFinder));
-      await tester.pump(const Duration(milliseconds: 100));
-      await tester.pump(const Duration(milliseconds: 1500));
-
-      final fillFinder = find.byKey(const ValueKey('hold_to_confirm_fill_layer'));
-      expect(fillFinder, findsOneWidget);
-      final fillBox = tester.widget<FractionallySizedBox>(fillFinder);
-      final fillWidth = tester.getSize(fillFinder).width;
-      expect(fillBox.widthFactor, greaterThan(0.0));
-      expect(fillBox.widthFactor, lessThan(1.0));
-      expect(fillWidth, greaterThan(0.0));
-      expect(fillWidth, lessThan(fullWidth));
-      expect(triggered, isFalse);
-
-      await gesture.up();
-      await tester.pumpAndSettle();
     });
   });
 
