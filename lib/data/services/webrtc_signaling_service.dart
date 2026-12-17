@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/webrtc_config.dart';
 import '../../core/utils/call_e2ee_helper.dart';
+import '../../features/chat/utils/call_sender_quality_controller.dart';
 
 class WebRtcSignalingService {
   final SupabaseClient _client;
@@ -128,6 +129,17 @@ class WebRtcSignalingService {
   String? _lastEmittedCombinedFingerprint;
   bool _remoteMicMuted = false;
 
+  // Kualitas video adaptif & penjaga serialisasi setParameters
+  int _currentVideoQualityLevel = 0;
+  bool _isApplyingVideoQuality = false;
+  int? _pendingVideoQualityLevel;
+  String? _lastLocalOpusFmtp;
+  String? _lastRemoteOpusFmtp;
+
+  int get currentVideoQualityLevel => _currentVideoQualityLevel;
+  String? get lastLocalOpusFmtp => _lastLocalOpusFmtp;
+  String? get lastRemoteOpusFmtp => _lastRemoteOpusFmtp;
+
   /// Status bisu mikrofon lawan bicara secara efemeral (T1, tidak disimpan).
   bool get remoteMicMuted => _remoteMicMuted;
 
@@ -157,6 +169,7 @@ class WebRtcSignalingService {
       );
 
   void _recordLocalSdpFingerprint(String? sdp) {
+    _inspectOpusFmtp(sdp, direction: 'local');
     final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
     if (fp == null) return;
     _localDtlsFingerprint = fp;
@@ -164,10 +177,32 @@ class WebRtcSignalingService {
   }
 
   void _recordRemoteSdpFingerprint(String? sdp) {
+    _inspectOpusFmtp(sdp, direction: 'remote');
     final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
     if (fp == null) return;
     _remoteDtlsFingerprint = fp;
     _emitCombinedFingerprintIfChanged();
+  }
+
+  void _inspectOpusFmtp(String? sdp, {required String direction}) {
+    if (sdp == null || sdp.isEmpty) return;
+    String? opusPt;
+    for (final line in sdp.split('\n')) {
+      final trimmed = line.trim();
+      if (opusPt == null &&
+          trimmed.startsWith('a=rtpmap:') &&
+          trimmed.toLowerCase().contains('opus/48000')) {
+        opusPt = trimmed.substring('a=rtpmap:'.length).split(' ').first;
+      } else if (opusPt != null && trimmed.startsWith('a=fmtp:$opusPt ')) {
+        if (direction == 'local') {
+          _lastLocalOpusFmtp = trimmed;
+        } else {
+          _lastRemoteOpusFmtp = trimmed;
+        }
+        debugPrint('🎙️ [WebRTC Opus $direction] $trimmed');
+        break;
+      }
+    }
   }
 
   void _emitCombinedFingerprintIfChanged() {
@@ -203,13 +238,10 @@ class WebRtcSignalingService {
       'audio': true,
       'video': videoEnabled
           ? {
-              'mandatory': {
-                'minWidth': '640',
-                'minHeight': '480',
-                'minFrameRate': '30',
-              },
+              'width': {'ideal': 640},
+              'height': {'ideal': 480},
+              'frameRate': {'ideal': 30},
               'facingMode': 'user',
-              'optional': [],
             }
           : false,
     };
@@ -239,7 +271,70 @@ class WebRtcSignalingService {
     }
     _tracksAttached = true;
     for (final track in stream.getTracks()) {
-      await connection.addTrack(track, stream);
+      final sender = await connection.addTrack(track, stream);
+      try {
+        final params = sender.parameters;
+        final encodings = params.encodings;
+        if (encodings != null && encodings.isNotEmpty) {
+          final targetPriority = track.kind == 'audio'
+              ? RTCPriorityType.high
+              : RTCPriorityType.low;
+          for (final enc in encodings) {
+            enc.priority = targetPriority;
+          }
+          await sender.setParameters(params);
+        }
+      } catch (e) {
+        debugPrint('⚠️ [WebRTC] Gagal memasang prioritas sender ${track.kind}: $e');
+      }
+    }
+  }
+
+  /// Menyesuaikan parameter encoding video pengirim berdasarkan tingkat tangga (0..4)
+  /// secara serial (tanpa `setParameters` tumpang tindih). Audio tidak pernah disentuh.
+  Future<void> applyVideoQualityLevel(int level) async {
+    final clamped = level.clamp(0, 4);
+    _currentVideoQualityLevel = clamped;
+    if (_isCleaningUp || _isCleanedUp) return;
+
+    if (_isApplyingVideoQuality) {
+      _pendingVideoQualityLevel = clamped;
+      return;
+    }
+
+    _isApplyingVideoQuality = true;
+    try {
+      int targetLevel = clamped;
+      while (true) {
+        _pendingVideoQualityLevel = null;
+        final connection = _peerConnection;
+        if (connection == null || _isCleaningUp || _isCleanedUp) break;
+
+        final spec = CallSenderQualityController.ladder[targetLevel];
+        final senders = await connection.getSenders();
+        for (final sender in senders) {
+          if (sender.track?.kind != 'video') continue;
+          final params = sender.parameters;
+          final encodings = params.encodings;
+          if (encodings == null || encodings.isEmpty) continue;
+          for (final enc in encodings) {
+            enc.active = spec.videoActive;
+            enc.maxBitrate = spec.maxBitrate;
+            enc.maxFramerate = spec.maxFramerate;
+            enc.scaleResolutionDownBy = spec.scaleResolutionDownBy;
+            enc.priority = RTCPriorityType.low;
+          }
+          await sender.setParameters(params);
+        }
+
+        final nextPending = _pendingVideoQualityLevel;
+        if (nextPending == null || nextPending == targetLevel) break;
+        targetLevel = nextPending;
+      }
+    } catch (e) {
+      debugPrint('⚠️ [WebRTC] Gagal menerapkan tingkat kualitas video $clamped: $e');
+    } finally {
+      _isApplyingVideoQuality = false;
     }
   }
 
@@ -1076,6 +1171,11 @@ class WebRtcSignalingService {
     _remoteDtlsFingerprint = null;
     _lastEmittedCombinedFingerprint = null;
     _remoteMicMuted = false;
+    _currentVideoQualityLevel = 0;
+    _isApplyingVideoQuality = false;
+    _pendingVideoQualityLevel = null;
+    _lastLocalOpusFmtp = null;
+    _lastRemoteOpusFmtp = null;
 
     final channel = _channel;
     _channel = null;
