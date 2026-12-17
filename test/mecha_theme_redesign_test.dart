@@ -834,4 +834,49 @@ void main() {
       expect(bounds.height, closeTo(5.0, 0.01));
     });
   });
+
+  group('Mecha Theme Redesign — Latar Panel Armor Garis Tipis', () {
+    testWidgets('mecha_latar_panel_armor_garis_tipis', (tester) async {
+      expect(MechaArmorPanelPainter.lineStrokeWidth, 1.0);
+      expect(MechaArmorPanelPainter.maxPatternOpacity, lessThanOrEqualTo(0.10));
+
+      for (final brightness in const [Brightness.light, Brightness.dark]) {
+        final isDark = brightness == Brightness.dark;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('wallpaper_$brightness'),
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: Stack(
+                children: [
+                  Builder(
+                    builder: (context) => ChatPresetResolver.buildWallpaper(
+                      ChatThemePreference.mecha,
+                      context,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+
+        final customPaint = tester.widget<CustomPaint>(
+          find.byKey(const Key('mecha_armor_panel_wallpaper')),
+        );
+        expect(customPaint.painter, isA<MechaArmorPanelPainter>());
+
+        final bgContainer = tester.widget<Container>(
+          find.ancestor(
+            of: find.byKey(const Key('mecha_armor_panel_wallpaper')),
+            matching: find.byType(Container),
+          ).first,
+        );
+        expect(
+          bgContainer.color,
+          isDark ? MechaThemeTokens.darkCanvas : MechaThemeTokens.armorWhite,
+        );
+      }
+    });
+  });
 }
