@@ -269,4 +269,114 @@ void main() {
       await tester.pumpAndSettle();
     });
   });
+
+  group('Ergonomi Gelombang 1 — Tugas 4 (Inset atas banner terukur)', () {
+    testWidgets('ergonomi_banner_kunci_tidak_menutup_pesan', (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+
+      final bannerKey = GlobalKey();
+      const baseTop = kToolbarHeight + 6.0;
+      double measuredBannerHeight = 0.0;
+      bool showBanner = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(320, 568),
+              textScaler: TextScaler.linear(2.0),
+            ),
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                void measure() {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    final h = showBanner
+                        ? ((bannerKey.currentContext?.findRenderObject()
+                                    as RenderBox?)
+                                ?.size
+                                .height ??
+                            0.0)
+                        : 0.0;
+                    if ((h - measuredBannerHeight).abs() > 0.5) {
+                      setState(() => measuredBannerHeight = h);
+                    }
+                  });
+                }
+
+                measure();
+                final topAreaHeight = baseTop + measuredBannerHeight;
+                return Scaffold(
+                  body: Stack(
+                    children: [
+                      ListView(
+                        padding: EdgeInsets.only(top: topAreaHeight),
+                        children: const [
+                          Text(
+                            'Pesan teratas',
+                            key: ValueKey('first_chat_message'),
+                          ),
+                        ],
+                      ),
+                      Positioned(
+                        top: 0,
+                        left: 0,
+                        right: 0,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(height: baseTop),
+                            if (showBanner)
+                              Container(
+                                key: bannerKey,
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 10,
+                                ),
+                                color: Colors.amber,
+                                child: const Text(
+                                  'Kunci identitas kontak ini berubah. Ketuk untuk verifikasi ulang sebelum melanjutkan.',
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
+                      Positioned(
+                        bottom: 16,
+                        right: 16,
+                        child: ElevatedButton(
+                          onPressed: () => setState(() => showBanner = true),
+                          child: const Text('Tampilkan Banner'),
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      // Tanpa banner: inset == baseTop
+      expect(
+        tester.getTopLeft(find.byKey(const ValueKey('first_chat_message'))).dy,
+        closeTo(baseTop, 0.5),
+      );
+
+      // Tampilkan banner kunci multi-baris pada skala 2.0x
+      await tester.tap(find.text('Tampilkan Banner'));
+      await tester.pump();
+      await tester.pump();
+
+      final bannerBottom = tester.getBottomLeft(find.byKey(bannerKey)).dy;
+      final firstMsgTop =
+          tester.getTopLeft(find.byKey(const ValueKey('first_chat_message'))).dy;
+      expect(bannerBottom, greaterThan(baseTop + 64.0)); // Bukti multi-baris > 64dp
+      expect(firstMsgTop, greaterThanOrEqualTo(bannerBottom - 0.5));
+      expect(tester.takeException(), isNull);
+    });
+  });
 }
