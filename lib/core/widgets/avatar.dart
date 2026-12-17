@@ -1,5 +1,7 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../constants/colors.dart';
+import '../constants/mecha_theme_tokens.dart';
 import '../constants/typography.dart';
 import '../utils/mekaar_text_encoding.dart';
 
@@ -12,6 +14,7 @@ class Avatar extends StatelessWidget {
   final Color? backgroundColor;
   final bool useCrayonStyle;
   final Object? heroTag;
+  final bool showReticle;
 
   const Avatar({
     super.key,
@@ -23,6 +26,7 @@ class Avatar extends StatelessWidget {
     this.backgroundColor,
     this.useCrayonStyle = true,
     this.heroTag,
+    this.showReticle = false,
   });
 
   @override
@@ -115,9 +119,24 @@ class Avatar extends StatelessWidget {
       result = coreWidget;
     }
 
+    final Widget framedResult = showReticle
+        ? SizedBox(
+            width: size + 6,
+            height: size + 6,
+            child: CustomPaint(
+              key: const Key('mecha_avatar_reticle'),
+              painter: _MechaReticlePainter(
+                avatarSize: size,
+                isDark: isDark,
+              ),
+              child: Center(child: result),
+            ),
+          )
+        : result;
+
     final heroChild = Material(
       type: MaterialType.transparency,
-      child: result,
+      child: framedResult,
     );
 
     if (heroTag != null) {
@@ -200,5 +219,64 @@ class Avatar extends StatelessWidget {
     ];
     final index = text.codeUnits.fold(0, (prev, element) => prev + element);
     return colors[index.abs() % colors.length];
+  }
+}
+
+/// Painter cincin reticle Mecha di luar avatar: 4 busur dengan celah 24°,
+/// potongan atas oranye `#FF7A1A`, tiga potongan lain ikut warna cincin
+/// (terang navy, gelap putih armor).
+class _MechaReticlePainter extends CustomPainter {
+  final double avatarSize;
+  final bool isDark;
+
+  const _MechaReticlePainter({
+    required this.avatarSize,
+    required this.isDark,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = avatarSize / 2 + 3.0;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    const gapRad = 24.0 * math.pi / 180.0;
+    const sweepRad = (math.pi / 2) - gapRad; // 66° per busur
+
+    final orangePaint = Paint()
+      ..color = MechaThemeTokens.orangeMicro
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.butt;
+
+    final ringPaint = Paint()
+      ..color = isDark ? MechaThemeTokens.armorWhite : MechaThemeTokens.navy
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.butt;
+
+    // Empat busur berpusat di atas (-90°), kanan (0°), bawah (90°), kiri (180°).
+    const centers = [
+      -math.pi / 2, // Atas (orangeMicro)
+      0.0, // Kanan (warna cincin)
+      math.pi / 2, // Bawah (warna cincin)
+      math.pi, // Kiri (warna cincin)
+    ];
+
+    for (var i = 0; i < centers.length; i++) {
+      final start = centers[i] - sweepRad / 2;
+      canvas.drawArc(
+        rect,
+        start,
+        sweepRad,
+        false,
+        i == 0 ? orangePaint : ringPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _MechaReticlePainter oldDelegate) {
+    return oldDelegate.avatarSize != avatarSize || oldDelegate.isDark != isDark;
   }
 }

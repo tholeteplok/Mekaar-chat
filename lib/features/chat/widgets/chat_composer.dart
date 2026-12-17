@@ -17,6 +17,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/comic_theme_tokens.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/media_attachment_limits.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/constants/motion.dart';
@@ -1796,8 +1797,9 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
     BuildContext context,
     Color primaryAccent,
     BoxBorder? glassBorder,
-    Color? glassBg,
-  ) {
+    Color? glassBg, {
+    bool isMecha = false,
+  }) {
     if (_voicePhase == _VoiceRecordingPhase.preview) {
       final totalSecs = _previewTotalDuration.inSeconds > 0
           ? _previewTotalDuration.inSeconds
@@ -1809,15 +1811,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
             )
           : 0.0;
 
-      return MekaarGlassBlurContainer(
-        key: const ValueKey('voice_preview_bar'),
-        isFloating: true,
-        height: 48,
-        borderRadius: BorderRadius.circular(24),
-        padding: const EdgeInsets.symmetric(horizontal: 6),
-        border: glassBorder,
-        customColor: glassBg,
-        child: Row(
+      final previewRow = Row(
           children: [
             IconButton(
               key: const ValueKey('voice_preview_discard_btn'),
@@ -1894,22 +1888,37 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               ),
             ),
           ],
-        ),
-      );
+        );
+
+      return isMecha
+          ? MechaComposerFrame(
+              key: const ValueKey('voice_preview_bar'),
+              height: 48 + MechaThemeTokens.composerGlassInset * 2,
+              child: MekaarGlassBlurContainer(
+                isFloating: true,
+                height: 48,
+                borderRadius: BorderRadius.zero,
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                customColor: glassBg,
+                child: previewRow,
+              ),
+            )
+          : MekaarGlassBlurContainer(
+              key: const ValueKey('voice_preview_bar'),
+              isFloating: true,
+              height: 48,
+              borderRadius: BorderRadius.circular(24),
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              border: glassBorder,
+              customColor: glassBg,
+              child: previewRow,
+            );
     }
 
     final isPaused = _voicePhase == _VoiceRecordingPhase.paused;
     final isSwipingToCancel = _recordingSwipeOffset.abs() > 60;
 
-    return MekaarGlassBlurContainer(
-      key: const ValueKey('voice_recording_bar'),
-      isFloating: true,
-      height: 48,
-      borderRadius: BorderRadius.circular(24),
-      padding: const EdgeInsets.symmetric(horizontal: 6),
-      border: glassBorder,
-      customColor: glassBg,
-      child: GestureDetector(
+    final recordingGesture = GestureDetector(
         onHorizontalDragUpdate: (details) {
           setState(() => _recordingSwipeOffset += details.delta.dx);
         },
@@ -2009,8 +2018,31 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
             ),
           ],
         ),
-      ),
-    );
+      );
+
+    return isMecha
+        ? MechaComposerFrame(
+            key: const ValueKey('voice_recording_bar'),
+            height: 48 + MechaThemeTokens.composerGlassInset * 2,
+            child: MekaarGlassBlurContainer(
+              isFloating: true,
+              height: 48,
+              borderRadius: BorderRadius.zero,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              customColor: glassBg,
+              child: recordingGesture,
+            ),
+          )
+        : MekaarGlassBlurContainer(
+            key: const ValueKey('voice_recording_bar'),
+            isFloating: true,
+            height: 48,
+            borderRadius: BorderRadius.circular(24),
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            border: glassBorder,
+            customColor: glassBg,
+            child: recordingGesture,
+          );
   }
 
   @override
@@ -2028,6 +2060,19 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
     final isComic =
         widget.roomThemeSpec?.isComic ??
         ChatPresetResolver.isComicPreference(chatPref);
+    final isMecha =
+        widget.roomThemeSpec?.isMecha ??
+        ChatPresetResolver.isMechaPreference(chatPref);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final mechaGlassBg = isDark
+        ? MechaThemeTokens.composerGlassDark
+        : MechaThemeTokens.composerGlassLight;
+    final mechaInputTextColor = isDark
+        ? MechaThemeTokens.incomingDarkText
+        : MechaThemeTokens.navyText;
+    final mechaMutedIconColor = isDark
+        ? MechaThemeTokens.slateSoft
+        : MechaThemeTokens.slateMuted;
     final comicPalette = isComic ? MekaarComicPalette.of(context) : null;
     final activeFontFamily = chatPref.effectiveFontFamily;
     final effectiveFontSize = 16.0 * chatPref.textScale;
@@ -2052,7 +2097,9 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               child: Icon(
                 _showEmojiPicker ? MekaarIcons.keyboard : MekaarIcons.smile,
                 key: ValueKey<bool>(_showEmojiPicker),
-                color: _showEmojiPicker ? primaryAccent : secondaryAccent,
+                color: _showEmojiPicker
+                    ? primaryAccent
+                    : (isMecha ? mechaMutedIconColor : secondaryAccent),
                 size: 22,
               ),
             ),
@@ -2090,6 +2137,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                 height: 1.3,
                 color: isComic
                     ? comicPalette!.incomingText.withValues(alpha: 0.55)
+                    : isMecha
+                    ? mechaMutedIconColor
                     : (widget.roomThemeSpec?.subtitleColor ??
                           MekaarColors.textMutedOf(context)),
               ),
@@ -2109,6 +2158,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               height: 1.3,
               color: isComic
                   ? comicPalette!.incomingText
+                  : isMecha
+                  ? mechaInputTextColor
                   : (widget.roomThemeSpec?.textColor ??
                         MekaarColors.textPrimaryOf(context)),
             ),
@@ -2126,7 +2177,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
             ),
             icon: Icon(
               SolarIconsOutline.paperclip,
-              color: secondaryAccent,
+              color: isMecha ? mechaMutedIconColor : secondaryAccent,
               size: 22,
             ),
             onPressed: widget.enabled ? _showAttachmentSheet : null,
@@ -2172,6 +2223,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                       child: TypingIndicator(
                         dotColor: primaryAccent,
                         isComic: isComic,
+                        isMecha: isMecha,
                       ),
                     ),
                   )
@@ -2317,6 +2369,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                   primaryAccent,
                   glassBorder,
                   glassBg,
+                  isMecha: isMecha,
                 )
               : Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
@@ -2350,6 +2403,30 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                       MekaarComicMetrics.smallShadowOffset,
                                 ),
                                 child: inputRow,
+                              )
+                            : isMecha
+                            ? MechaComposerFrame(
+                                key: const ValueKey('mecha_composer_frame'),
+                                constraints: BoxConstraints(
+                                  minHeight:
+                                      48 +
+                                      MechaThemeTokens.composerGlassInset * 2,
+                                  maxHeight:
+                                      130.0 * textScale +
+                                      MechaThemeTokens.composerGlassInset * 2,
+                                ),
+                                child: MekaarGlassBlurContainer(
+                                  key: const ValueKey('mecha_composer_glass'),
+                                  isFloating: true,
+                                  constraints: inputBoxConstraints,
+                                  borderRadius: BorderRadius.zero,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 4,
+                                    vertical: 0,
+                                  ),
+                                  customColor: mechaGlassBg,
+                                  child: inputRow,
+                                ),
                               )
                             : MekaarGlassBlurContainer(
                                 isFloating: true,
@@ -2390,57 +2467,123 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                   width: 48,
                                   height: 48,
                                   child: Center(
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 6,
-                                        vertical: 3,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color:
-                                            (Theme.of(context).brightness ==
-                                                Brightness.dark)
-                                            ? Colors.black.withValues(alpha: 0.5)
-                                            : Colors.white.withValues(alpha: 0.85),
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: primaryAccent.withValues(
-                                            alpha: 0.35,
-                                          ),
-                                          width: 0.8,
-                                        ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(
-                                              alpha:
-                                                  (Theme.of(context).brightness ==
-                                                      Brightness.dark)
-                                                  ? 0.3
-                                                  : 0.08,
+                                    child: isMecha
+                                        ? ClipPath(
+                                            clipper: const MechaChamferClipper(
+                                              chamfer:
+                                                  MechaThemeTokens.chipChamfer,
                                             ),
-                                            blurRadius: 4,
-                                            offset: const Offset(0, 1),
+                                            child: CustomPaint(
+                                              painter: MechaChamferBorderPainter(
+                                                chamfer: MechaThemeTokens
+                                                    .chipChamfer,
+                                                borderColor: isDark
+                                                    ? MechaThemeTokens.armorWhite
+                                                    : MechaThemeTokens.navy,
+                                                fillColor: isDark
+                                                    ? MechaThemeTokens
+                                                          .incomingDarkBg
+                                                    : MechaThemeTokens
+                                                          .armorWhite,
+                                              ),
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                      horizontal: 6,
+                                                      vertical: 3,
+                                                    ),
+                                                child: Row(
+                                                  mainAxisSize:
+                                                      MainAxisSize.min,
+                                                  children: [
+                                                    Icon(
+                                                      _quickActionMode ==
+                                                              QuickActionMode
+                                                                  .mic
+                                                          ? SolarIconsOutline
+                                                                .camera
+                                                          : SolarIconsOutline
+                                                                .microphone,
+                                                      size: 12,
+                                                      color:
+                                                          mechaMutedIconColor,
+                                                    ),
+                                                    const SizedBox(width: 2),
+                                                    Icon(
+                                                      SolarIconsOutline
+                                                          .altArrowUp,
+                                                      size: 10,
+                                                      color:
+                                                          mechaMutedIconColor,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                        : Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 3,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color:
+                                                  (Theme.of(
+                                                            context,
+                                                          ).brightness ==
+                                                          Brightness.dark)
+                                                  ? Colors.black.withValues(
+                                                      alpha: 0.5,
+                                                    )
+                                                  : Colors.white.withValues(
+                                                      alpha: 0.85,
+                                                    ),
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                color: primaryAccent.withValues(
+                                                  alpha: 0.35,
+                                                ),
+                                                width: 0.8,
+                                              ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: Colors.black
+                                                      .withValues(
+                                                        alpha:
+                                                            (Theme.of(
+                                                                  context,
+                                                                ).brightness ==
+                                                                Brightness.dark)
+                                                            ? 0.3
+                                                            : 0.08,
+                                                      ),
+                                                  blurRadius: 4,
+                                                  offset: const Offset(0, 1),
+                                                ),
+                                              ],
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  _quickActionMode ==
+                                                          QuickActionMode.mic
+                                                      ? SolarIconsOutline.camera
+                                                      : SolarIconsOutline
+                                                            .microphone,
+                                                  size: 12,
+                                                  color: primaryAccent,
+                                                ),
+                                                const SizedBox(width: 2),
+                                                Icon(
+                                                  SolarIconsOutline.altArrowUp,
+                                                  size: 10,
+                                                  color: primaryAccent,
+                                                ),
+                                              ],
+                                            ),
                                           ),
-                                        ],
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            _quickActionMode == QuickActionMode.mic
-                                                ? SolarIconsOutline.camera
-                                                : SolarIconsOutline.microphone,
-                                            size: 12,
-                                            color: primaryAccent,
-                                          ),
-                                          const SizedBox(width: 2),
-                                          Icon(
-                                            SolarIconsOutline.altArrowUp,
-                                            size: 10,
-                                            color: primaryAccent,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
                                   ),
                                 ),
                               ),
@@ -2502,84 +2645,168 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                                   QuickActionMode.mic
                                               ? _startRecording
                                               : _openUnifiedCamera)),
-                              child: Container(
-                                width: 48,
-                                height: 48,
-                                decoration: isComic
-                                    ? ComicPanelDecoration.panel(
-                                        backgroundColor: widget.enabled
-                                            ? (widget.canSend
-                                                  ? comicPalette!.outgoingBg
-                                                  : comicPalette!.outgoingBg
-                                                        .withValues(alpha: 0.5))
-                                            : comicPalette!.outgoingBg
-                                                  .withValues(alpha: 0.35),
-                                        borderColor:
-                                            comicPalette.outgoingBorder,
-                                        shadowColor: comicPalette.hardShadow,
-                                        borderWidth:
-                                            MekaarComicMetrics.borderWidth,
-                                        borderRadius: BorderRadius.circular(
-                                          MekaarComicMetrics.panelRadius,
+                              child: isMecha
+                                  ? ClipPath(
+                                      clipper: const MechaChamferClipper(
+                                        chamfer:
+                                            MechaThemeTokens.taillessChamfer,
+                                      ),
+                                      child: CustomPaint(
+                                        key: const ValueKey(
+                                          'mecha_composer_action_btn',
                                         ),
-                                        shadowOffset:
-                                            MekaarComicMetrics.smallShadowOffset,
-                                      )
-                                    : BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        color: widget.enabled
-                                            ? (widget.canSend
-                                                  ? primaryAccent
-                                                  : primaryAccent.withValues(
-                                                      alpha: 0.5,
-                                                    ))
-                                            : primaryAccent.withValues(
-                                                alpha: 0.35,
+                                        painter: MechaChamferBorderPainter(
+                                          chamfer:
+                                              MechaThemeTokens.taillessChamfer,
+                                          borderColor:
+                                              MechaThemeTokens.redAccent,
+                                          fillColor: widget.enabled
+                                              ? (widget.canSend
+                                                    ? MechaThemeTokens
+                                                          .redAccent
+                                                    : MechaThemeTokens
+                                                          .redAccent
+                                                          .withValues(
+                                                            alpha: 0.5,
+                                                          ))
+                                              : MechaThemeTokens.redAccent
+                                                    .withValues(alpha: 0.35),
+                                        ),
+                                        child: SizedBox(
+                                          width: 48,
+                                          height: 48,
+                                          child: Center(
+                                            child: AnimatedSwitcher(
+                                              duration: context.motion(
+                                                MekaarMotion.fast,
                                               ),
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: primaryAccent.withValues(
-                                              alpha: 0.28,
+                                              transitionBuilder:
+                                                  (child, anim) =>
+                                                      ScaleTransition(
+                                                        scale: anim,
+                                                        child: child,
+                                                      ),
+                                              child: Icon(
+                                                _isEditMode
+                                                    ? SolarIconsOutline
+                                                          .checkCircle
+                                                    : (_hasText
+                                                          ? SolarIconsOutline
+                                                                .plain
+                                                          : (_quickActionMode ==
+                                                                    QuickActionMode
+                                                                        .mic
+                                                                ? SolarIconsOutline
+                                                                      .microphone
+                                                                : SolarIconsOutline
+                                                                      .camera)),
+                                                key: ValueKey(
+                                                  _isEditMode
+                                                      ? 'check'
+                                                      : (_hasText
+                                                            ? 'send'
+                                                            : _quickActionMode
+                                                                  .name),
+                                                ),
+                                                color: Colors.white,
+                                                size: 22,
+                                              ),
                                             ),
-                                            blurRadius: 8,
-                                            offset: const Offset(0, 2),
                                           ),
-                                        ],
-                                      ),
-                                child: Center(
-                                  child: AnimatedSwitcher(
-                                    duration: context.motion(MekaarMotion.fast),
-                                    transitionBuilder: (child, anim) =>
-                                        ScaleTransition(
-                                          scale: anim,
-                                          child: child,
                                         ),
-                                    child: Icon(
-                                      _isEditMode
-                                          ? SolarIconsOutline.checkCircle
-                                          : (_hasText
-                                                ? SolarIconsOutline.plain
-                                                : (_quickActionMode ==
-                                                          QuickActionMode.mic
-                                                      ? SolarIconsOutline
-                                                            .microphone
-                                                      : SolarIconsOutline
-                                                            .camera)),
-                                      key: ValueKey(
-                                        _isEditMode
-                                            ? 'check'
-                                            : (_hasText
-                                                  ? 'send'
-                                                  : _quickActionMode.name),
                                       ),
-                                      color: isComic
-                                          ? comicPalette!.outgoingText
-                                          : Colors.white,
-                                      size: 22,
+                                    )
+                                  : Container(
+                                      width: 48,
+                                      height: 48,
+                                      decoration: isComic
+                                          ? ComicPanelDecoration.panel(
+                                              backgroundColor: widget.enabled
+                                                  ? (widget.canSend
+                                                        ? comicPalette!
+                                                              .outgoingBg
+                                                        : comicPalette!
+                                                              .outgoingBg
+                                                              .withValues(
+                                                                alpha: 0.5,
+                                                              ))
+                                                  : comicPalette!.outgoingBg
+                                                        .withValues(
+                                                          alpha: 0.35,
+                                                        ),
+                                              borderColor:
+                                                  comicPalette.outgoingBorder,
+                                              shadowColor:
+                                                  comicPalette.hardShadow,
+                                              borderWidth: MekaarComicMetrics
+                                                  .borderWidth,
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                    MekaarComicMetrics
+                                                        .panelRadius,
+                                                  ),
+                                              shadowOffset: MekaarComicMetrics
+                                                  .smallShadowOffset,
+                                            )
+                                          : BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: widget.enabled
+                                                  ? (widget.canSend
+                                                        ? primaryAccent
+                                                        : primaryAccent
+                                                              .withValues(
+                                                                alpha: 0.5,
+                                                              ))
+                                                  : primaryAccent.withValues(
+                                                      alpha: 0.35,
+                                                    ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: primaryAccent
+                                                      .withValues(alpha: 0.28),
+                                                  blurRadius: 8,
+                                                  offset: const Offset(0, 2),
+                                                ),
+                                              ],
+                                            ),
+                                      child: Center(
+                                        child: AnimatedSwitcher(
+                                          duration: context.motion(
+                                            MekaarMotion.fast,
+                                          ),
+                                          transitionBuilder: (child, anim) =>
+                                              ScaleTransition(
+                                                scale: anim,
+                                                child: child,
+                                              ),
+                                          child: Icon(
+                                            _isEditMode
+                                                ? SolarIconsOutline.checkCircle
+                                                : (_hasText
+                                                      ? SolarIconsOutline.plain
+                                                      : (_quickActionMode ==
+                                                                QuickActionMode
+                                                                    .mic
+                                                            ? SolarIconsOutline
+                                                                  .microphone
+                                                            : SolarIconsOutline
+                                                                  .camera)),
+                                            key: ValueKey(
+                                              _isEditMode
+                                                  ? 'check'
+                                                  : (_hasText
+                                                        ? 'send'
+                                                        : _quickActionMode
+                                                              .name),
+                                            ),
+                                            color: isComic
+                                                ? comicPalette!.outgoingText
+                                                : Colors.white,
+                                            size: 22,
+                                          ),
+                                        ),
+                                      ),
                                     ),
-                                  ),
-                                ),
-                              ),
                             ),
                           ),
                         ),

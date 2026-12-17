@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/webrtc_config.dart';
 import '../../core/utils/call_e2ee_helper.dart';
+import '../../features/chat/utils/call_sender_quality_controller.dart';
 
 class WebRtcSignalingService {
   final SupabaseClient _client;
@@ -48,18 +49,96 @@ class WebRtcSignalingService {
   static const int _channelSubscribeMaxRetries = 2;
   static const Duration _channelRetryDelay = Duration(seconds: 2);
 
+  // ICE Restart state & single-flight guard
+  final Duration _iceDisconnectedGrace;
+  final Duration _iceRestartAttemptTimeout;
+  final Duration _iceRestartRetryDelay;
+  final int _maxIceRestartAttempts;
+  String? _activeChannelTopic;
+  String? _activeUserId;
+  bool _isCaller = false;
+  bool _everConnected = false;
+  bool _isIceRestartInProgress = false;
+  bool _hasPendingIceRestart = false;
+  bool _isChannelDisconnected = false;
+  int _iceRestartAttempts = 0;
+  String? _lastNetworkSignature;
+  String? _lastRemoteOfferSdp;
+  Timer? _iceDisconnectedGraceTimer;
+  Timer? _iceRestartTimeoutTimer;
+  Timer? _iceRestartRetryTimer;
+
   Function(MediaStream stream)? onLocalStream;
   Function(MediaStream stream)? onRemoteStream;
   Function(String state)? onCallStateChange;
+  Function(String reason)? onIceRestartFailed;
   Function(String? combinedFingerprint)? onDtlsFingerprintReady;
   Function(bool micMuted)? onRemoteMediaStateChanged;
   Function()? onHangup;
   Function(Object error)? onError;
 
+  @visibleForTesting
+  Future<void> Function()? reconnectChannelOverride;
+
+  @visibleForTesting
+  Future<void> Function(String senderId, String type, Map<String, dynamic> data)?
+  sendSignalOverride;
+
+  @visibleForTesting
+  bool get isIceRestartInProgress => _isIceRestartInProgress;
+
+  @visibleForTesting
+  int get iceRestartAttempts => _iceRestartAttempts;
+
+  @visibleForTesting
+  void configureSessionForTest({
+    required RTCPeerConnection peerConnection,
+    required String myUserId,
+    required bool isCaller,
+    String channelTopic = 'call_room_test',
+    bool everConnected = true,
+  }) {
+    _peerConnection = peerConnection;
+    _activeUserId = myUserId;
+    _isCaller = isCaller;
+    _activeChannelTopic = channelTopic;
+    _everConnected = everConnected;
+    _hasCreatedOffer = isCaller && everConnected;
+    _hasReceivedAnswer = isCaller && everConnected;
+    _remoteDescriptionSet = everConnected;
+  }
+
+  @visibleForTesting
+  Future<void> handleSignalForTest(
+    Map<String, dynamic> payload,
+    String myUserId,
+    bool isCaller,
+  ) => _handleSignal(payload, myUserId, isCaller);
+
+  @visibleForTesting
+  void handleIceConnectionStateForTest(RTCIceConnectionState state) =>
+      _handleIceConnectionState(state);
+
+  @visibleForTesting
+  void markChannelDisconnectedForTest(bool disconnected) {
+    _isChannelDisconnected = disconnected;
+  }
+
   String? _localDtlsFingerprint;
   String? _remoteDtlsFingerprint;
   String? _lastEmittedCombinedFingerprint;
   bool _remoteMicMuted = false;
+
+  // Kualitas video adaptif & penjaga serialisasi setParameters
+  int _currentVideoQualityLevel = 0;
+  bool _isApplyingVideoQuality = false;
+  int? _pendingVideoQualityLevel;
+  String? _lastLocalOpusFmtp;
+  String? _lastRemoteOpusFmtp;
+
+  int get currentVideoQualityLevel => _currentVideoQualityLevel;
+  String? get lastLocalOpusFmtp => _lastLocalOpusFmtp;
+  String? get lastRemoteOpusFmtp => _lastRemoteOpusFmtp;
 
   /// Status bisu mikrofon lawan bicara secara efemeral (T1, tidak disimpan).
   bool get remoteMicMuted => _remoteMicMuted;
@@ -90,6 +169,7 @@ class WebRtcSignalingService {
       );
 
   void _recordLocalSdpFingerprint(String? sdp) {
+    _inspectOpusFmtp(sdp, direction: 'local');
     final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
     if (fp == null) return;
     _localDtlsFingerprint = fp;
@@ -97,10 +177,32 @@ class WebRtcSignalingService {
   }
 
   void _recordRemoteSdpFingerprint(String? sdp) {
+    _inspectOpusFmtp(sdp, direction: 'remote');
     final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
     if (fp == null) return;
     _remoteDtlsFingerprint = fp;
     _emitCombinedFingerprintIfChanged();
+  }
+
+  void _inspectOpusFmtp(String? sdp, {required String direction}) {
+    if (sdp == null || sdp.isEmpty) return;
+    String? opusPt;
+    for (final line in sdp.split('\n')) {
+      final trimmed = line.trim();
+      if (opusPt == null &&
+          trimmed.startsWith('a=rtpmap:') &&
+          trimmed.toLowerCase().contains('opus/48000')) {
+        opusPt = trimmed.substring('a=rtpmap:'.length).split(' ').first;
+      } else if (opusPt != null && trimmed.startsWith('a=fmtp:$opusPt ')) {
+        if (direction == 'local') {
+          _lastLocalOpusFmtp = trimmed;
+        } else {
+          _lastRemoteOpusFmtp = trimmed;
+        }
+        debugPrint('🎙️ [WebRTC Opus $direction] $trimmed');
+        break;
+      }
+    }
   }
 
   void _emitCombinedFingerprintIfChanged() {
@@ -118,21 +220,28 @@ class WebRtcSignalingService {
     if (remoteSdp != null) _recordRemoteSdpFingerprint(remoteSdp);
   }
 
-  WebRtcSignalingService(this._client, {Map<String, dynamic>? configuration})
-    : _configuration = configuration ?? WebRtcConfig.buildIceConfiguration();
+  WebRtcSignalingService(
+    this._client, {
+    Map<String, dynamic>? configuration,
+    Duration iceDisconnectedGrace = const Duration(seconds: 3),
+    Duration iceRestartAttemptTimeout = const Duration(seconds: 8),
+    Duration iceRestartRetryDelay = const Duration(seconds: 2),
+    int maxIceRestartAttempts = 3,
+  }) : _configuration = configuration ?? WebRtcConfig.buildIceConfiguration(),
+       _iceDisconnectedGrace = iceDisconnectedGrace,
+       _iceRestartAttemptTimeout = iceRestartAttemptTimeout,
+       _iceRestartRetryDelay = iceRestartRetryDelay,
+       _maxIceRestartAttempts = maxIceRestartAttempts;
 
   Future<void> initMedia(bool videoEnabled) async {
     final Map<String, dynamic> mediaConstraints = {
       'audio': true,
       'video': videoEnabled
           ? {
-              'mandatory': {
-                'minWidth': '640',
-                'minHeight': '480',
-                'minFrameRate': '30',
-              },
+              'width': {'ideal': 640},
+              'height': {'ideal': 480},
+              'frameRate': {'ideal': 30},
               'facingMode': 'user',
-              'optional': [],
             }
           : false,
     };
@@ -162,7 +271,70 @@ class WebRtcSignalingService {
     }
     _tracksAttached = true;
     for (final track in stream.getTracks()) {
-      await connection.addTrack(track, stream);
+      final sender = await connection.addTrack(track, stream);
+      try {
+        final params = sender.parameters;
+        final encodings = params.encodings;
+        if (encodings != null && encodings.isNotEmpty) {
+          final targetPriority = track.kind == 'audio'
+              ? RTCPriorityType.high
+              : RTCPriorityType.low;
+          for (final enc in encodings) {
+            enc.priority = targetPriority;
+          }
+          await sender.setParameters(params);
+        }
+      } catch (e) {
+        debugPrint('⚠️ [WebRTC] Gagal memasang prioritas sender ${track.kind}: $e');
+      }
+    }
+  }
+
+  /// Menyesuaikan parameter encoding video pengirim berdasarkan tingkat tangga (0..4)
+  /// secara serial (tanpa `setParameters` tumpang tindih). Audio tidak pernah disentuh.
+  Future<void> applyVideoQualityLevel(int level) async {
+    final clamped = level.clamp(0, 4);
+    _currentVideoQualityLevel = clamped;
+    if (_isCleaningUp || _isCleanedUp) return;
+
+    if (_isApplyingVideoQuality) {
+      _pendingVideoQualityLevel = clamped;
+      return;
+    }
+
+    _isApplyingVideoQuality = true;
+    try {
+      int targetLevel = clamped;
+      while (true) {
+        _pendingVideoQualityLevel = null;
+        final connection = _peerConnection;
+        if (connection == null || _isCleaningUp || _isCleanedUp) break;
+
+        final spec = CallSenderQualityController.ladder[targetLevel];
+        final senders = await connection.getSenders();
+        for (final sender in senders) {
+          if (sender.track?.kind != 'video') continue;
+          final params = sender.parameters;
+          final encodings = params.encodings;
+          if (encodings == null || encodings.isEmpty) continue;
+          for (final enc in encodings) {
+            enc.active = spec.videoActive;
+            enc.maxBitrate = spec.maxBitrate;
+            enc.maxFramerate = spec.maxFramerate;
+            enc.scaleResolutionDownBy = spec.scaleResolutionDownBy;
+            enc.priority = RTCPriorityType.low;
+          }
+          await sender.setParameters(params);
+        }
+
+        final nextPending = _pendingVideoQualityLevel;
+        if (nextPending == null || nextPending == targetLevel) break;
+        targetLevel = nextPending;
+      }
+    } catch (e) {
+      debugPrint('⚠️ [WebRTC] Gagal menerapkan tingkat kualitas video $clamped: $e');
+    } finally {
+      _isApplyingVideoQuality = false;
     }
   }
 
@@ -270,6 +442,9 @@ class WebRtcSignalingService {
         'hasDynamicTurn=${WebRtcConfig.hasDynamicTurn}, '
         'relayPolicy=${_configuration['iceTransportPolicy'] ?? 'all'})',
       );
+      _activeUserId = myUserId;
+      _isCaller = isCaller;
+      _activeChannelTopic = 'call_room_$roomId';
       _peerConnection = await createPeerConnection(_configuration);
       await _attachLocalTracksIfReady();
 
@@ -614,6 +789,12 @@ class WebRtcSignalingService {
           }
           break;
 
+        case 'ice_restart_request':
+          if (isCaller && _everConnected) {
+            unawaited(_triggerIceRestart(immediate: true));
+          }
+          break;
+
         case 'candidate':
           if (data != null) {
             final candidate = RTCIceCandidate(
@@ -656,18 +837,24 @@ class WebRtcSignalingService {
     String myUserId,
     Map<String, dynamic> data,
   ) async {
-    // Guard duplikat offer: jika answer sudah di-cache, kirim ulang
-    // tanpa memanggil setRemoteDescription lagi (mencegah InvalidStateError).
-    if (_cachedAnswer != null && _remoteDescriptionSet) {
+    final incomingSdp = data['sdp'] as String?;
+    // Guard duplikat offer: hanya lewati bila SDP identik dengan offer terakhir
+    // (offer baru untuk ICE restart harus diproses ulang dan dijawab answer baru).
+    if (_cachedAnswer != null &&
+        _remoteDescriptionSet &&
+        incomingSdp != null &&
+        incomingSdp == _lastRemoteOfferSdp) {
       await _sendSignal(myUserId, 'answer', _cachedAnswer!);
       _retransmitLocalCandidates(myUserId);
       return;
     }
 
+    _lastRemoteOfferSdp = incomingSdp;
+    _myLocalCandidates.clear();
     await connection.setRemoteDescription(
       RTCSessionDescription(data['sdp'], data['type']),
     );
-    _recordRemoteSdpFingerprint(data['sdp'] as String?);
+    _recordRemoteSdpFingerprint(incomingSdp);
     _remoteDescriptionSet = true;
     await _flushPendingCandidates();
 
@@ -731,27 +918,187 @@ class WebRtcSignalingService {
       'relay=$_localRelayCandidates, hasStaticTurn=${WebRtcConfig.hasTurnServer}, '
       'hasDynamicTurn=${WebRtcConfig.hasDynamicTurn})',
     );
-    if (onCallStateChange == null) {
-      return;
-    }
     switch (state) {
       case RTCIceConnectionState.RTCIceConnectionStateConnected:
       case RTCIceConnectionState.RTCIceConnectionStateCompleted:
+        _everConnected = true;
         _retryTimer?.cancel();
-        onCallStateChange!('connected');
+        _cancelIceRestartTimers();
+        _isIceRestartInProgress = false;
+        _hasPendingIceRestart = false;
+        _iceRestartAttempts = 0;
+        onCallStateChange?.call('connected');
         break;
       case RTCIceConnectionState.RTCIceConnectionStateFailed:
-        onCallStateChange!('failed');
+        if (_everConnected && _iceRestartAttempts < _maxIceRestartAttempts) {
+          onCallStateChange?.call('reconnecting');
+          unawaited(_triggerIceRestart(immediate: true));
+        } else {
+          onCallStateChange?.call('failed');
+          if (_everConnected) {
+            onIceRestartFailed?.call('Koneksi terputus');
+          }
+        }
         break;
       case RTCIceConnectionState.RTCIceConnectionStateDisconnected:
-        onCallStateChange!('disconnected');
+        onCallStateChange?.call('reconnecting');
+        if (_everConnected) {
+          _scheduleDisconnectedIceRestart();
+        }
         break;
       case RTCIceConnectionState.RTCIceConnectionStateClosed:
-        onCallStateChange!('closed');
+        _cancelIceRestartTimers();
+        onCallStateChange?.call('closed');
         break;
       default:
         break;
     }
+  }
+
+  /// Dipanggil saat jaringan perangkat berubah (mis. Wi-Fi <-> seluler) selama panggilan aktif.
+  void notifyNetworkChanged(String networkSignature) {
+    if (_isCleaningUp || _isCleanedUp) return;
+    if (_lastNetworkSignature == null) {
+      _lastNetworkSignature = networkSignature;
+      return;
+    }
+    if (networkSignature == _lastNetworkSignature) return;
+    _lastNetworkSignature = networkSignature;
+
+    if (!_everConnected) return;
+    _isChannelDisconnected = true;
+    onCallStateChange?.call('reconnecting');
+    if (networkSignature == 'none') {
+      _scheduleDisconnectedIceRestart();
+    } else {
+      unawaited(_triggerIceRestart(immediate: true));
+    }
+  }
+
+  void _scheduleDisconnectedIceRestart() {
+    if (_isIceRestartInProgress || _iceDisconnectedGraceTimer?.isActive == true) {
+      return;
+    }
+    _iceDisconnectedGraceTimer = Timer(_iceDisconnectedGrace, () {
+      if (_isCleaningUp || _isCleanedUp) return;
+      unawaited(_triggerIceRestart(immediate: true));
+    });
+  }
+
+  Future<void> _ensureSignalingChannelReady() async {
+    if (!_isChannelDisconnected && _channel != null) return;
+    if (reconnectChannelOverride != null) {
+      await reconnectChannelOverride!();
+      _isChannelDisconnected = false;
+      return;
+    }
+    final topic = _activeChannelTopic;
+    final uid = _activeUserId;
+    if (topic == null || uid == null || _isCleaningUp || _isCleanedUp) return;
+    _channel ??= _client.channel(topic);
+    try {
+      await _subscribeChannelWithRetry(topic, uid, _isCaller);
+      _isChannelDisconnected = false;
+    } catch (e) {
+      debugPrint('⚠️ [WebRTC ICE Restart] Gagal menyambung ulang kanal sinyal: $e');
+    }
+  }
+
+  Future<void> _triggerIceRestart({required bool immediate}) async {
+    if (_isCleaningUp || _isCleanedUp || !_everConnected) return;
+    if (_peerConnection == null || _activeUserId == null) return;
+
+    if (_isIceRestartInProgress) {
+      _hasPendingIceRestart = true;
+      return;
+    }
+    if (_iceRestartAttempts >= _maxIceRestartAttempts) {
+      _failIceRestart('Koneksi terputus');
+      return;
+    }
+
+    _iceDisconnectedGraceTimer?.cancel();
+    _iceRestartRetryTimer?.cancel();
+    _isIceRestartInProgress = true;
+    _hasPendingIceRestart = false;
+    _iceRestartAttempts++;
+    onCallStateChange?.call('reconnecting');
+
+    try {
+      await _ensureSignalingChannelReady();
+      if (_isCleaningUp || _isCleanedUp) return;
+
+      final connection = _peerConnection;
+      final uid = _activeUserId;
+      if (connection == null || uid == null) return;
+
+      if (_isCaller) {
+        _hasReceivedAnswer = false;
+        _myLocalCandidates.clear();
+        await connection.restartIce();
+        final offer = await connection.createOffer({
+          'mandatory': {'IceRestart': true},
+        });
+        await connection.setLocalDescription(offer);
+        _recordLocalSdpFingerprint(offer.sdp);
+        final offerData = {'sdp': offer.sdp, 'type': offer.type};
+        _cachedOffer = offerData;
+        _startHandshakeRetry(uid, 'offer', offerData);
+        _retransmitLocalCandidates(uid);
+      } else {
+        // Penerima tidak pernah membuat offer; kirim permintaan restart ke pemanggil.
+        await _sendSignal(uid, 'ice_restart_request', {});
+      }
+
+      _iceRestartTimeoutTimer?.cancel();
+      _iceRestartTimeoutTimer = Timer(_iceRestartAttemptTimeout, () {
+        if (_isCleaningUp || _isCleanedUp || !_isIceRestartInProgress) return;
+        _isIceRestartInProgress = false;
+        final runNow = _hasPendingIceRestart;
+        _hasPendingIceRestart = false;
+        if (_iceRestartAttempts < _maxIceRestartAttempts) {
+          if (runNow) {
+            unawaited(_triggerIceRestart(immediate: true));
+          } else {
+            _iceRestartRetryTimer?.cancel();
+            _iceRestartRetryTimer = Timer(_iceRestartRetryDelay, () {
+              if (_isCleaningUp || _isCleanedUp) return;
+              unawaited(_triggerIceRestart(immediate: true));
+            });
+          }
+        } else {
+          _failIceRestart('Koneksi terputus');
+        }
+      });
+    } catch (error) {
+      _isIceRestartInProgress = false;
+      if (_iceRestartAttempts < _maxIceRestartAttempts) {
+        _iceRestartRetryTimer?.cancel();
+        _iceRestartRetryTimer = Timer(_iceRestartRetryDelay, () {
+          if (_isCleaningUp || _isCleanedUp) return;
+          unawaited(_triggerIceRestart(immediate: true));
+        });
+      } else {
+        _failIceRestart('Koneksi terputus');
+      }
+    }
+  }
+
+  void _failIceRestart(String reason) {
+    _cancelIceRestartTimers();
+    _isIceRestartInProgress = false;
+    _hasPendingIceRestart = false;
+    onCallStateChange?.call('failed');
+    onIceRestartFailed?.call(reason);
+  }
+
+  void _cancelIceRestartTimers() {
+    _iceDisconnectedGraceTimer?.cancel();
+    _iceDisconnectedGraceTimer = null;
+    _iceRestartTimeoutTimer?.cancel();
+    _iceRestartTimeoutTimer = null;
+    _iceRestartRetryTimer?.cancel();
+    _iceRestartRetryTimer = null;
   }
 
   Future<void> _sendSignal(
@@ -759,6 +1106,10 @@ class WebRtcSignalingService {
     String type,
     Map<String, dynamic> data,
   ) async {
+    if (sendSignalOverride != null) {
+      await sendSignalOverride!(senderId, type, data);
+      return;
+    }
     final channel = _channel;
     if (channel == null) {
       return;
@@ -794,6 +1145,14 @@ class WebRtcSignalingService {
     }
     _isCleaningUp = true;
     _retryTimer?.cancel();
+    _cancelIceRestartTimers();
+    _isIceRestartInProgress = false;
+    _hasPendingIceRestart = false;
+    _iceRestartAttempts = 0;
+    _everConnected = false;
+    _lastRemoteOfferSdp = null;
+    _lastNetworkSignature = null;
+    _isChannelDisconnected = false;
 
     _pendingCandidates.clear();
     _myLocalCandidates.clear();
@@ -812,6 +1171,11 @@ class WebRtcSignalingService {
     _remoteDtlsFingerprint = null;
     _lastEmittedCombinedFingerprint = null;
     _remoteMicMuted = false;
+    _currentVideoQualityLevel = 0;
+    _isApplyingVideoQuality = false;
+    _pendingVideoQualityLevel = null;
+    _lastLocalOpusFmtp = null;
+    _lastRemoteOpusFmtp = null;
 
     final channel = _channel;
     _channel = null;

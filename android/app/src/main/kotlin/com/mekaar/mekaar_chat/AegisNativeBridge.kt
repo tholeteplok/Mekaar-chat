@@ -694,6 +694,11 @@ object AegisNativeBridge {
         if (mode == "duress") {
             return type != "device_command"
         }
+        // Keputusan Terkunci 3: "Senyapkan" membungkam pesan dan panggilan masuk
+        // (terbuka/terkunci, kedua sesi PIN, mengalahkan saklar global). SOS tetap lolos.
+        if ((type == "message" || type == "call") && isRoomMuted(context, roomId)) {
+            return true
+        }
         if (mode == "decoy") {
             val suppressForVault = when (type) {
                 "call" -> isRoomVaultLocked(context, roomId, senderId)

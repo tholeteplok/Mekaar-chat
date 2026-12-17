@@ -11,6 +11,7 @@ import '../../settings/providers/notification_preferences_provider.dart';
 import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
+import '../../../data/services/push_notification_service.dart';
 import 'chat_provider.dart';
 import 'call_state_provider.dart';
 import 'private_vault_provider.dart';
@@ -118,6 +119,10 @@ class CallInvitationListener {
         final dedupKey = 'missed_$callId';
         if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
           NotificationDedupService.markNotified(dedupKey);
+
+          if (await _isRoomMuted(roomId)) {
+            return;
+          }
 
           final gate = _ref.read(sessionVisibilityGateProvider);
           if (shouldSuppressMissedCallNotification(
@@ -286,6 +291,11 @@ class CallInvitationListener {
       _log.w('[CALL_INVITE] Gagal memuat profil pemanggil ($callerId): $e');
     }
 
+    if (await _isRoomMuted(roomId)) {
+      _log.d('[CALL_INVITE] Ruang $roomId dibisukan; lewati dering & notifikasi.');
+      return;
+    }
+
     // Cek apakah room/caller termasuk kontak Private Vault yang sedang terkunci (terisolasi per-slot)
     final isVaultLocked = VaultIsolationHelper.isRoomCloaked(
       _ref,
@@ -443,6 +453,10 @@ class CallInvitationListener {
         if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
           NotificationDedupService.markNotified(dedupKey);
 
+          if (await _isRoomMuted(roomId)) {
+            continue;
+          }
+
           final gate = _ref.read(sessionVisibilityGateProvider);
           if (shouldSuppressMissedCallNotification(
             gate: gate,
@@ -500,6 +514,34 @@ class CallInvitationListener {
       }
     } catch (e) {
       _log.w('[CALL_RESUME] Gagal memeriksa antrian panggilan offline: $e');
+    }
+  }
+
+  /// Gerbang senyap per-ruang (Keputusan Terkunci 3): membungkam panggilan masuk
+  /// dan tak terjawab saat ruang disenyapkan (terbuka/terkunci, kedua sesi PIN).
+  Future<bool> _isRoomMuted(String? roomId) async {
+    if (roomId == null || roomId.isEmpty) return false;
+    if (await PushNotificationService.isRoomMuted(roomId)) {
+      return true;
+    }
+    try {
+      final client = _ref.read(supabaseServiceProvider).client;
+      final userId = client.auth.currentUser?.id;
+      if (userId == null) return false;
+      final response = await client
+          .from('room_participants')
+          .select('is_muted, muted_until')
+          .eq('room_id', roomId)
+          .eq('profile_id', userId)
+          .maybeSingle();
+      if (response == null) return false;
+      final isMuted = response['is_muted'] as bool? ?? false;
+      if (!isMuted) return false;
+      final mutedUntilStr = response['muted_until'] as String?;
+      if (mutedUntilStr == null) return true;
+      return DateTime.parse(mutedUntilStr).isAfter(DateTime.now().toUtc());
+    } catch (_) {
+      return false;
     }
   }
 

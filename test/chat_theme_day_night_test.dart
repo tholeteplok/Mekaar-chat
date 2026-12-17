@@ -99,7 +99,8 @@ void main() {
                 context,
                 isMe: true,
               );
-              expect(mechaOutgoing.border, isNull);
+              expect(mechaOutgoing.border?.top.color,
+                  equals(const Color(0xFFF4F7FA)));
               expect(mechaOutgoing.shapeType, equals(BubbleShapeType.mechaChamfered));
 
               // Legacy glass alias resolves to mecha
@@ -108,7 +109,8 @@ void main() {
                 context,
                 isMe: true,
               );
-              expect(glassOutgoing.border, isNull);
+              expect(glassOutgoing.border?.top.color,
+                  equals(const Color(0xFFF4F7FA)));
               expect(glassOutgoing.shapeType, equals(BubbleShapeType.mechaChamfered));
               expect(glassOutgoing.backgroundColor,
                   equals(mechaOutgoing.backgroundColor));

@@ -932,6 +932,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         accentColor: roomThemeSpec?.secondaryAccentColor,
         textColor: roomThemeSpec?.textColor,
         isComic: roomThemeSpec?.isComic ?? false,
+        isMecha: roomThemeSpec?.isMecha ?? false,
       );
     }
 
@@ -1167,6 +1168,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         if (showFloatingReactions)
           ChatFloatingReactionPill(
             isMe: isMe,
+            isMecha: roomThemeSpec?.isMecha ?? false,
             onReact: (emoji) => widget.onReactToMessage(msg, emoji),
           ),
         bubble,

@@ -1,6 +1,4 @@
-- Fitur baru: Dua PIN untuk dua tampilan — Setiap akun kini membuat dua PIN sejak registrasi: PIN utama membuka semua kontak, sedangkan PIN kedua membuka tampilan tanpa kontak yang disembunyikan.
-- Fitur baru: Tampilan kedua setara penuh — Menu dan pengaturan sama di kedua tampilan, panggilan kontak terlihat berdering seperti biasa, dan menghapus obrolan yang terlihat benar-benar menghapusnya.
-- Fitur baru: SOS terlihat di kedua tampilan dan layar PIN — PIN darurat dihapus; tombol SOS kini terlihat di kedua tampilan maupun layar PIN tanpa panggilan tolong senyap lewat PIN khusus.
-- Fitur baru: Kunci otomatis wajib maksimal 15 menit — Aplikasi selalu mengunci otomatis paling lama 15 menit dan tidak bisa dimatikan.
-- Fitur baru: Saklar Notifikasi saat aplikasi terkunci — Bawaan Aktif menampilkan pesan dan panggilan generik tanpa nama atau isi, Nonaktif menyenyapkannya sama sekali, sedangkan peringatan SOS tetap berbunyi generik.
-- Perbaikan: Identitas Guardian dan tampilan kartu pembaruan — Daftar Guardian kini menampilkan nama tampilan dan foto profil yang sama dengan Kontak, serta video kartu pembaruan tampil utuh tanpa terpotong.
+- Tampilan: Tema obrolan Mecha baru — Panel armor putih, navy, dan aksen merah dengan latar garis tipis, robot mengetik, dan cincin reticle avatar, terang dan gelap.
+- Perbaikan: Panggilan pulih saat pindah jaringan — Panggilan kini pulih sendiri saat berpindah Wi-Fi ke seluler atau sebaliknya, tanpa menutup dan menelepon ulang.
+- Perbaikan: Kualitas adaptif sinyal lemah — Suara diprioritaskan, gambar menurun bertahap dan pulih saat jaringan membaik.
+- Perbaikan: Senyapkan membungkam pesan dan panggilan — Senyapkan kini benar-benar membungkam notifikasi pesan dan panggilan ruang itu, termasuk saat aplikasi terkunci. Peringatan SOS tetap berbunyi.

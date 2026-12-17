@@ -10,6 +10,7 @@ import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
 import '../constants/dimensions.dart';
 import '../constants/icons.dart';
+import '../constants/mecha_theme_tokens.dart';
 import '../routes/app_routes.dart';
 import '../services/haptic_service.dart';
 import '../theme/chat_preset_resolver.dart';
@@ -325,7 +326,8 @@ class ChatBubble extends ConsumerWidget {
     final bubbleMaxWidth = MediaQuery.sizeOf(context).width *
         ((showSenderAvatar && !isMe) ? 0.68 : 0.76);
 
-    final bubbleWidget = isFrameless
+    final isMecha = ChatPresetResolver.isMechaPreference(chatPref);
+    final framelessContainer = isFrameless
         ? Container(
             padding: isPureFramelessImage
                 ? EdgeInsets.zero
@@ -571,6 +573,19 @@ class ChatBubble extends ConsumerWidget {
               },
             ),
           )
+        : null;
+
+    final bubbleWidget = isFrameless
+        ? (isPureFramelessImage && isMecha
+              ? ClipPath(
+                  clipper: MechaChamferClipper(
+                    chamfer: MechaThemeTokens.chamfer,
+                    sharpBottomRight: isMe,
+                    sharpTopLeft: !isMe,
+                  ),
+                  child: framelessContainer!,
+                )
+              : framelessContainer!)
         : ThemedBubbleContainer(
             spec: activeSpec,
             isMe: isMe,
@@ -602,8 +617,19 @@ class ChatBubble extends ConsumerWidget {
                           ? MekaarColors.compositeOver(activeScrim, baseBg2)
                           : baseBg2)
                     : null;
+                final isMecha = ChatPresetResolver.isMechaPreference(chatPref);
+                final isDarkBubble =
+                    Theme.of(context).brightness == Brightness.dark;
                 final metaColor = isOnlyEmoji
                     ? MekaarColors.textMutedOf(context)
+                    : isMecha
+                    ? (isMe
+                          ? (isDarkBubble
+                                ? MechaThemeTokens.slateMuted
+                                : MechaThemeTokens.timestampLightOnNavy)
+                          : (isDarkBubble
+                                ? MechaThemeTokens.timestampDarkIncoming
+                                : MechaThemeTokens.slateMuted))
                     : MekaarColors.metaInkFor(bg1, bg2);
 
                 Widget buildTimestampWidget() {
@@ -647,6 +673,10 @@ class ChatBubble extends ConsumerWidget {
                           color: metaColor,
                           readColor: isComic
                               ? MekaarComicPalette.of(context).readCheck
+                              : isMecha
+                              ? (isDarkBubble
+                                    ? MechaThemeTokens.cyanLight
+                                    : MechaThemeTokens.cyanHud)
                               : MekaarColors.readReceiptColorFor(
                                   bg1,
                                   bg2,
@@ -897,6 +927,12 @@ class ChatBubble extends ConsumerWidget {
                                     : Avatar(
                                         size: MekaarSizes.avatarMd,
                                         imageUrl: senderAvatarUrl,
+                                        showReticle:
+                                            ChatPresetResolver.isMechaPreference(
+                                              chatPref,
+                                            )
+                                            ? true
+                                            : false,
                                         initial:
                                             (senderName != null &&
                                                 senderName!.trim().isNotEmpty)
@@ -922,6 +958,7 @@ class ChatBubble extends ConsumerWidget {
                 reactions: message.reactions,
                 isMe: isMe,
                 isComic: isComic,
+                isMecha: ChatPresetResolver.isMechaPreference(chatPref),
                 leftIndent: (showSenderAvatar && !isMe) ? 50.0 : 0.0,
                 onReact: onReact != null
                     ? (emoji) => onReact!(message, emoji)

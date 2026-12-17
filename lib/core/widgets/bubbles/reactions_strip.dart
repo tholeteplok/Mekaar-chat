@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../constants/colors.dart';
+import '../../constants/mecha_theme_tokens.dart';
 import '../../constants/motion.dart';
 import '../animations.dart';
 import '../comic_theme_widgets.dart';
@@ -9,6 +10,7 @@ class PopReaction extends StatefulWidget {
   final String emoji;
   final int count;
   final bool isComic;
+  final bool isMecha;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
@@ -17,6 +19,7 @@ class PopReaction extends StatefulWidget {
     required this.emoji,
     required this.count,
     this.isComic = false,
+    this.isMecha = false,
     this.onTap,
     this.onLongPress,
   });
@@ -72,18 +75,48 @@ class _PopReactionState extends State<PopReaction>
     }
 
     final curved = CurvedAnimation(parent: _ctrl, curve: MekaarMotion.bounce);
-    final badge = Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: MekaarColors.surface2Of(context),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: MekaarColors.borderLight),
-      ),
-      child: Text(
-        '${widget.emoji} ${widget.count}',
-        style: const TextStyle(fontSize: 12),
-      ),
-    );
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final Widget badge = widget.isMecha
+        ? ClipPath(
+            clipper: const MechaChamferClipper(
+              chamfer: MechaThemeTokens.cardInnerChamfer,
+            ),
+            child: CustomPaint(
+              painter: MechaChamferBorderPainter(
+                chamfer: MechaThemeTokens.cardInnerChamfer,
+                borderColor: isDark
+                    ? MechaThemeTokens.armorWhite
+                    : MechaThemeTokens.navy,
+                fillColor: isDark
+                    ? MechaThemeTokens.armorWhiteInner
+                    : MechaThemeTokens.navyInner,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                child: Text(
+                  '${widget.emoji} ${widget.count}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: isDark
+                        ? MechaThemeTokens.navyText
+                        : Colors.white,
+                  ),
+                ),
+              ),
+            ),
+          )
+        : Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: MekaarColors.surface2Of(context),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: MekaarColors.borderLight),
+            ),
+            child: Text(
+              '${widget.emoji} ${widget.count}',
+              style: const TextStyle(fontSize: 12),
+            ),
+          );
 
     final scaledBadge = context.reduceMotion
         ? badge
@@ -128,6 +161,7 @@ class ReactionsStrip extends StatelessWidget {
   final Map<String, List<String>> reactions;
   final bool isMe;
   final bool isComic;
+  final bool isMecha;
   final Function(String emoji)? onReact;
   final void Function(String emoji)? onLongPressReaction;
   final double leftIndent;
@@ -137,6 +171,7 @@ class ReactionsStrip extends StatelessWidget {
     required this.reactions,
     required this.isMe,
     this.isComic = false,
+    this.isMecha = false,
     this.onReact,
     this.onLongPressReaction,
     this.leftIndent = 0.0,
@@ -160,6 +195,7 @@ class ReactionsStrip extends StatelessWidget {
             emoji: emoji,
             count: count,
             isComic: isComic,
+            isMecha: isMecha,
             onTap: () => onReact?.call(emoji),
             onLongPress: onLongPressReaction != null
                 ? () => onLongPressReaction!(emoji)

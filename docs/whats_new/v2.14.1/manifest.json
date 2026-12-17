@@ -1,0 +1,24 @@
+{
+  "version": "2.14.1",
+  "title_id": "Panggilan Tangguh & Tema Mecha Baru",
+  "title_en": "Resilient Calls & New Mecha Theme",
+  "github_url": "https://github.com/tholeteplok/Mekaar-chat/releases/tag/v2.14.1",
+  "cards": [
+    {
+      "sort_order": 1,
+      "audience": "all",
+      "media_type": "image",
+      "file": "TODO_MEDIA_BELUM_DISERTAKAN",
+      "caption_id": "Perbaikan\nPanggilan kini pulih sendiri saat berpindah Wi-Fi dan seluler tanpa menutup dan menelepon ulang. Saat sinyal lemah, suara diprioritaskan dan gambar menurun bertahap lalu pulih saat jaringan membaik. Senyapkan kini membungkam notifikasi pesan dan panggilan ruang itu termasuk saat aplikasi terkunci, sedangkan peringatan SOS tetap berbunyi.",
+      "caption_en": "Fixes\nCalls now recover automatically when switching between Wi-Fi and cellular without hanging up and calling back. On weak connections, voice is prioritized while video steps down gradually and recovers as the network improves. Mute now silences both message and call notifications for that room even while the app is locked, while SOS alerts still sound."
+    },
+    {
+      "sort_order": 2,
+      "audience": "all",
+      "media_type": "image",
+      "file": "TODO_MEDIA_BELUM_DISERTAKAN",
+      "caption_id": "Redesign tema Mecha\nPanel armor putih, navy, dan aksen merah dengan latar panel armor garis tipis, robot mengetik, dan cincin reticle avatar, tersedia dalam mode terang dan gelap.",
+      "caption_en": "Mecha theme redesign\nArmor white, navy, and red accent panels with a thin-line armor background, typing robot, and avatar reticle ring, available in both light and dark modes."
+    }
+  ]
+}

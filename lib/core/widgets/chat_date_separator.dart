@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
+import '../constants/mecha_theme_tokens.dart';
 import '../constants/typography.dart';
 import 'comic_theme_widgets.dart';
 
@@ -11,6 +12,7 @@ class ChatDateSeparator extends StatelessWidget {
   final Color? accentColor;
   final Color? textColor;
   final bool isComic;
+  final bool isMecha;
 
   const ChatDateSeparator({
     super.key,
@@ -18,6 +20,7 @@ class ChatDateSeparator extends StatelessWidget {
     this.accentColor,
     this.textColor,
     this.isComic = false,
+    this.isMecha = false,
   });
 
   String _formatLabel(BuildContext context) {
@@ -56,6 +59,46 @@ class ChatDateSeparator extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
         child: Center(
           child: ComicNarrationBox(text: _formatLabel(context)),
+        ),
+      );
+    }
+
+    if (isMecha) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final bg = isDark
+          ? MechaThemeTokens.incomingDarkBg
+          : MechaThemeTokens.armorWhite;
+      final border = isDark
+          ? MechaThemeTokens.slateFrame
+          : MechaThemeTokens.slateSoft;
+      final txt = isDark
+          ? MechaThemeTokens.incomingDarkText
+          : MechaThemeTokens.navyText;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
+        child: Center(
+          child: ClipPath(
+            clipper: const MechaChamferClipper(
+              chamfer: MechaThemeTokens.cardInnerChamfer,
+            ),
+            child: CustomPaint(
+              painter: MechaChamferBorderPainter(
+                chamfer: MechaThemeTokens.cardInnerChamfer,
+                borderColor: border,
+                fillColor: bg,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MekaarSpacing.lg,
+                  vertical: MekaarSpacing.xs + 2,
+                ),
+                child: Text(
+                  _formatLabel(context),
+                  style: MekaarTypography.labelSM.copyWith(color: txt),
+                ),
+              ),
+            ),
+          ),
         ),
       );
     }

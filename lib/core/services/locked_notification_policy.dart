@@ -59,6 +59,7 @@ class LockedNotificationPolicy {
     required LockedNotificationKind kind,
     bool isActiveCall = false,
     bool isVaultRestricted = false,
+    bool isRoomMuted = false,
     String sessionMode = 'master',
   }) {
     if (kind == LockedNotificationKind.deviceCommand ||
@@ -68,6 +69,13 @@ class LockedNotificationPolicy {
 
     final mode = normalizeSessionMode(sessionMode);
     if (mode == 'duress') {
+      return LockedNotificationAction.suppressSilent;
+    }
+    // Keputusan terkunci 3: "Senyapkan" membungkam pesan & panggilan masuk
+    // (terbuka/terkunci, kedua sesi PIN, mengalahkan saklar global). SOS tetap lolos.
+    if (isRoomMuted &&
+        (kind == LockedNotificationKind.message ||
+            kind == LockedNotificationKind.call)) {
       return LockedNotificationAction.suppressSilent;
     }
     if (mode == 'decoy' && isVaultRestricted) {

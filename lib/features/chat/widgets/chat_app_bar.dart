@@ -6,6 +6,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/themes.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
@@ -308,15 +309,18 @@ class ChatAppBar extends ConsumerWidget {
     // ──────────────────────────────────────────
     if (isSearching) {
       final topPadding = MediaQuery.of(context).padding.top;
-      return Padding(
-        padding: EdgeInsets.only(top: topPadding + 4, left: 12, right: 12),
-        child: MekaarGlassBlurContainer(
-          constraints: const BoxConstraints(minHeight: 52),
-          borderRadius: BorderRadius.circular(MekaarRadius.pill),
-          border: Border.all(color: frostedBorder, width: 1),
-          customColor: frostedBg,
-          padding: const EdgeInsets.symmetric(horizontal: 6),
-          child: Row(
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final searchBlur = MekaarGlassBlurContainer(
+        constraints: const BoxConstraints(minHeight: 52),
+        borderRadius: roomThemeSpec.isMecha
+            ? BorderRadius.zero
+            : BorderRadius.circular(MekaarRadius.pill),
+        border: roomThemeSpec.isMecha
+            ? null
+            : Border.all(color: frostedBorder, width: 1),
+        customColor: frostedBg,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Row(
             children: [
               IconButton(
                 tooltip: 'Tutup pencarian',
@@ -456,7 +460,28 @@ class ChatAppBar extends ConsumerWidget {
               ],
             ],
           ),
-        ),
+      );
+
+      return Padding(
+        padding: EdgeInsets.only(top: topPadding + 4, left: 12, right: 12),
+        child: roomThemeSpec.isMecha
+            ? ClipPath(
+                clipper: const MechaChamferClipper(
+                  chamfer: MechaThemeTokens.taillessChamfer,
+                ),
+                child: CustomPaint(
+                  foregroundPainter: MechaChamferBorderPainter(
+                    chamfer: MechaThemeTokens.taillessChamfer,
+                    borderColor: isDark
+                        ? MechaThemeTokens.armorWhite
+                        : MechaThemeTokens.navy,
+                    bottomAccentColor: MechaThemeTokens.redAccent,
+                    strokeWidth: 1.0,
+                  ),
+                  child: searchBlur,
+                ),
+              )
+            : searchBlur,
       );
     }
 
@@ -480,6 +505,7 @@ class ChatAppBar extends ConsumerWidget {
         return CustomAppBar(
           isMaterialHeader: true,
           isComic: roomThemeSpec.isComic,
+          isMecha: roomThemeSpec.isMecha,
           title: chatName,
           avatarInitial: avatarInitial,
           avatarUrl: avatarUrl,
@@ -500,7 +526,11 @@ class ChatAppBar extends ConsumerWidget {
           glassBackgroundColor: roomThemeSpec.glassBackgroundColor,
           iconColor: roomThemeSpec.iconColor,
           textColor: roomThemeSpec.textColor,
-          subtitleColor: roomThemeSpec.subtitleColor,
+          subtitleColor: roomThemeSpec.isMecha && isTyping
+              ? (Theme.of(context).brightness == Brightness.dark
+                    ? MechaThemeTokens.cyanHud
+                    : MechaThemeTokens.cyanLight)
+              : roomThemeSpec.subtitleColor,
           onAvatarTap: onAvatarTap,
           actions: [
             if (showCalls) ...[

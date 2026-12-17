@@ -17,6 +17,7 @@ import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
 import '../../../data/services/opaque_notification_queue_service.dart';
+import '../../../data/services/push_notification_service.dart';
 import '../../settings/providers/notification_preferences_provider.dart';
 import '../../settings/providers/trip_monitor_scheduler.dart';
 import 'chat_provider.dart';
@@ -540,6 +541,9 @@ class MessageNotificationListener {
 
   /// Cek apakah room saat ini di-mute oleh user yang sedang login (dengan TTL 5 menit).
   Future<bool> _isRoomMuted(String roomId) async {
+    if (await PushNotificationService.isRoomMuted(roomId)) {
+      return true;
+    }
     final now = DateTime.now();
     final cached = _roomMuteCache[roomId];
     if (cached != null && now.difference(cached.cachedAt) < const Duration(minutes: 5)) {

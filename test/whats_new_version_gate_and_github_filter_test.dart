@@ -210,7 +210,9 @@ void main() {
           initialLocked: false,
         );
 
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        for (var i = 0; i < 20 && notifier.state.historyReleases.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
 
         expect(notifier.state.release, isNull);
         expect(notifier.state.verifiedCards, isEmpty);
@@ -337,14 +339,18 @@ void main() {
           initialSpace: VaultSpace.master,
           initialLocked: false,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        for (var i = 0; i < 20 && notifier.state.historyReleases.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
         expect(notifier.state.release, isNull);
 
         notifier.handleLifecycleOrModeChange(
           space: VaultSpace.guest,
           isLocked: false,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        for (var i = 0; i < 20 && notifier.state.historyReleases.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
         expect(notifier.state.release, isNull);
         expect(notifier.state.verifiedCards, isEmpty);
 
@@ -425,7 +431,9 @@ void main() {
           initialSpace: VaultSpace.master,
           initialLocked: false,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        for (var i = 0; i < 20 && notifierA.state.release == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
 
         expect(notifierA.state.release?.version, '2.11.0');
         expect(
@@ -520,7 +528,9 @@ void main() {
           initialSpace: VaultSpace.master,
           initialLocked: false,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 60));
+        for (var i = 0; i < 20 && notifierB.state.release == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
 
         expect(notifierB.state.release?.version, '2.11.0');
         expect(notifierB.state.verifiedCards.map((c) => c.id).toList(), ['c-old']);
@@ -777,7 +787,9 @@ void main() {
           initialSpace: VaultSpace.master,
           initialLocked: false,
         );
-        await Future<void>.delayed(const Duration(milliseconds: 50));
+        for (var i = 0; i < 20 && notifier.state.historyReleases.isEmpty; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 25));
+        }
 
         expect(notifier.state.historyReleases.map((r) => r.version).toList(), ['2.11.0']);
         expect(notifier.state.historyReleases.first.cards.map((c) => c.id).toList(), ['c-feat-old']);

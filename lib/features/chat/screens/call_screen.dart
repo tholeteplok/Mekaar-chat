@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +29,7 @@ import '../../auth/providers/auto_lock_provider.dart';
 import '../providers/screen_protection_provider.dart';
 import '../providers/call_state_provider.dart';
 import '../providers/chat_provider.dart';
+import '../utils/call_sender_quality_controller.dart';
 import '../utils/call_connection_quality_evaluator.dart';
 import '../utils/call_audio_output_helper.dart';
 import '../widgets/call_e2ee_badge.dart';
@@ -105,6 +107,7 @@ String localizedCallStatusLabel(String state) {
     case 'connected':
       return 'Terhubung';
     case 'disconnected':
+    case 'reconnecting':
       return 'Menyambung kembali...';
     case 'failed':
     case 'closed':
@@ -124,7 +127,8 @@ bool isCallStatusErrorState(String state) {
 
 /// `true` saat koneksi mengalami gangguan sementara dan mencoba menyambung ulang.
 bool isCallStatusReconnectingState(String state) {
-  return state.toLowerCase() == 'disconnected';
+  final normalized = state.toLowerCase();
+  return normalized == 'disconnected' || normalized == 'reconnecting';
 }
 
 /// Pengelola penempelan stream remote untuk [CallScreen] (Temuan #16).
@@ -254,10 +258,14 @@ class _CallScreenState extends ConsumerState<CallScreen>
   bool _isReconnecting = false;
   bool _remoteMicMuted = false;
   bool _isWeakConnection = false;
+  bool _isVideoPausedByWeakSignal = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _statsPollTimer;
   int _statsPollGeneration = 0;
   final CallConnectionQualityEvaluator _qualityEvaluator =
       CallConnectionQualityEvaluator();
+  final CallSenderQualityController _senderQualityController =
+      CallSenderQualityController();
   bool _controlsVisible = true;
   Offset? _selfViewOffset;
   bool _isDraggingSelfView = false;
@@ -536,10 +544,26 @@ class _CallScreenState extends ConsumerState<CallScreen>
       final sample = CallConnectionQualityEvaluator.extractVideoInboundSample(
         reports,
       );
-      if (sample == null) return;
-      final nextWeak = _qualityEvaluator.evaluate(sample);
-      if (mounted && nextWeak != _isWeakConnection) {
-        setState(() => _isWeakConnection = nextWeak);
+      if (sample != null) {
+        final nextWeak = _qualityEvaluator.evaluate(sample);
+        if (mounted && nextWeak != _isWeakConnection) {
+          setState(() => _isWeakConnection = nextWeak);
+        }
+      }
+
+      final outboundSample = CallSenderQualityController.extractOutboundSample(
+        reports,
+      );
+      if (outboundSample != null) {
+        final prevLevel = _senderQualityController.currentLevel;
+        final nextLevel = _senderQualityController.evaluate(outboundSample);
+        if (nextLevel != prevLevel) {
+          unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
+          final nextPaused = nextLevel >= 4;
+          if (mounted && nextPaused != _isVideoPausedByWeakSignal) {
+            setState(() => _isVideoPausedByWeakSignal = nextPaused);
+          }
+        }
       }
     });
   }
@@ -1013,6 +1037,18 @@ class _CallScreenState extends ConsumerState<CallScreen>
     signaling.onHangup = () {
       _finishCall('Panggilan berakhir');
     };
+
+    signaling.onIceRestartFailed = (reason) {
+      if (!mounted || _isDisposed || _isEnding) return;
+      _finishCall(reason);
+    };
+
+    _connectivitySub?.cancel();
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+      if (!mounted || _isDisposed || _isEnding) return;
+      final sig = results.map((r) => r.name).toList()..sort();
+      _signaling?.notifyNetworkChanged(sig.isEmpty ? 'none' : sig.join('+'));
+    });
 
     signaling.onError = (error) {
       if (!mounted || _isDisposed || _isEnding) {
@@ -1494,6 +1530,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
       callId: _currentCallId ?? widget.callId,
     );
     final signaling = _signaling;
+    _connectivitySub?.cancel();
+    _connectivitySub = null;
     _stopStatsPolling();
     if (signaling != null) {
       signaling.onLocalStream = null;
@@ -1501,10 +1539,13 @@ class _CallScreenState extends ConsumerState<CallScreen>
       signaling.onDtlsFingerprintReady = null;
       signaling.onRemoteMediaStateChanged = null;
       signaling.onCallStateChange = null;
+      signaling.onIceRestartFailed = null;
       signaling.onHangup = null;
       await signaling.cleanUp();
     }
     _remoteMicMuted = false;
+    _senderQualityController.reset();
+    _isVideoPausedByWeakSignal = false;
     if (_localRendererInitialized) {
       _localRenderer.srcObject = null;
     }
@@ -1550,6 +1591,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _statsPollTimer?.cancel();
     _statsPollTimer = null;
     _statsPollGeneration++;
+    _connectivitySub?.cancel();
+    _connectivitySub = null;
     _cleanUp();
     if (_localRendererInitialized) {
       _localRenderer.dispose();
@@ -1854,6 +1897,38 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 right: 20,
                 child: const SafeArea(
                   child: Center(child: CallWeakConnectionChip()),
+                ),
+              ),
+
+            // Keterangan video dijeda sementara saat tingkat adaptif 4 (prioritas suara)
+            if (_isVideoCall && _isVideoOn && _isVideoPausedByWeakSignal)
+              Positioned(
+                top: (_isReconnecting ? 106 : 64) +
+                    (_hasRemoteVideoTrack && _remoteMicMuted ? 42 : 0) +
+                    (_isWeakConnection ? 42 : 0),
+                left: 20,
+                right: 20,
+                child: SafeArea(
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.65),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: const Text(
+                        'Video dijeda sementara karena sinyal lemah',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
 
