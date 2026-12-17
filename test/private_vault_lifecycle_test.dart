@@ -5,7 +5,6 @@ import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
-import 'package:mekaar_chat/features/chat/widgets/private_vault_active_banner.dart';
 import 'package:mekaar_chat/features/chat/widgets/private_vault_dialogs.dart';
 
 class _FakeContactsNotifier
@@ -135,9 +134,9 @@ void main() {
     vaultSlot: 1,
   );
 
-  group('PrivateVaultActiveBanner & Dialogs Lifecycle Tests', () {
+  group('PrivateVault Lifecycle Tests', () {
     testWidgets(
-      'Skenario 1 (Kontak Tunggal): Unhide kontak terakhir langsung menutup vault dan menyembunyikan banner',
+      'Skenario 1 (Kontak Tunggal): Unhide kontak terakhir langsung menutup vault',
       (tester) async {
         late WidgetRef capturedRef;
 
@@ -163,11 +162,7 @@ void main() {
                 body: Consumer(
                   builder: (context, ref, child) {
                     capturedRef = ref;
-                    return const Column(
-                      children: [
-                        PrivateVaultActiveBanner(),
-                      ],
-                    );
+                    return const SizedBox.shrink();
                   },
                 ),
               ),
@@ -203,7 +198,7 @@ void main() {
     );
 
     testWidgets(
-      'Skenario 2 (Multi Kontak): Unhide 1 kontak dari 2 membuat banner tetap aktif; unhide kontak ke-2 langsung menghilangkan banner',
+      'Skenario 2 (Multi Kontak): Unhide 1 kontak dari 2 menjaga vault terbuka; unhide kontak ke-2 langsung mengunci vault',
       (tester) async {
         late WidgetRef capturedRef;
 
@@ -229,11 +224,7 @@ void main() {
                 body: Consumer(
                   builder: (context, ref, child) {
                     capturedRef = ref;
-                    return const Column(
-                      children: [
-                        PrivateVaultActiveBanner(),
-                      ],
-                    );
+                    return const SizedBox.shrink();
                   },
                 ),
               ),
@@ -272,46 +263,6 @@ void main() {
         // 5. Verifikasi: Sekarang semua kontak vault telah ditampilkan -> vault otomatis terkunci
         expect(capturedRef.read(privateVaultUnlockedProvider), isFalse);
         expect(capturedRef.read(unlockedVaultSlotsProvider), isEmpty);
-        expect(find.text('Vault Terbuka (Sesi Aktif)'), findsNothing);
-      },
-    );
-
-    testWidgets(
-      'Skenario 3 (Reaktif Fallback Banner): Banner otomatis hilang jika daftar kontak vaulted kosong meski provider belum di-relock',
-      (tester) async {
-        final container = ProviderContainer(
-          overrides: [
-            userContactsProvider.overrideWith(
-              (ref) => _FakeContactsNotifier([]),
-            ),
-            hiddenContactUserIdsProvider.overrideWith(
-              (ref) => _FakeHiddenContactUserIdsNotifier({}),
-            ),
-            hiddenRoomIdsProvider.overrideWith(
-              (ref) => _FakeHiddenRoomIdsNotifier({}),
-            ),
-            unlockedVaultSlotsProvider.overrideWith((ref) => {1}),
-            // Flag provider sengaja diset true untuk menguji reaktif fallback guard
-            privateVaultUnlockedProvider.overrideWith((ref) => true),
-          ],
-        );
-        addTearDown(container.dispose);
-
-        await tester.pumpWidget(
-          UncontrolledProviderScope(
-            container: container,
-            child: const MaterialApp(
-              home: Scaffold(
-                body: PrivateVaultActiveBanner(),
-              ),
-            ),
-          ),
-        );
-
-        await tester.pumpAndSettle();
-
-        // Banner TIDAK boleh tampil karena tidak ada kontak/obrolan vault yang aktif
-        expect(find.text('Vault Terbuka (Sesi Aktif)'), findsNothing);
       },
     );
   });
