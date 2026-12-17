@@ -63,7 +63,7 @@ class CallHistoryBubble extends ConsumerWidget {
     final baseSpec =
         bubbleSpec ??
         ChatPresetResolver.getBubbleSpec(
-          chatPref,
+          ChatPresetResolver.presetOnlyPreference(chatPref),
           context,
           isMe: isOutgoing,
         );

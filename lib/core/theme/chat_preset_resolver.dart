@@ -270,8 +270,14 @@ class ChatPresetResolver {
       preset == ChatThemePreset.comicPopArt ||
       preset == ChatThemePreset.diary;
 
-  /// Mengembalikan `true` bila preferensi aktif memakai tema atau bentuk Comic v2.
+  /// Mengembalikan `true` bila preferensi aktif memakai tema Comic v2.
+  /// Hanya membaca preset: dipakai komponen ruang (header, komposer, chip, kartu).
   static bool isComicPreference(ChatThemePreference pref) =>
+      isComicPreset(pref.preset);
+
+  /// Bahasa Comic pada bentuk bubble: preset ATAU pilihan bentuk bubble.
+  /// Hanya untuk bubble teks/media/album/video.
+  static bool isComicBubbleStyle(ChatThemePreference pref) =>
       isComicPreset(pref.preset) ||
       pref.bubbleStyle == ChatBubbleStyle.playfulOutlined;
 
@@ -282,11 +288,49 @@ class ChatPresetResolver {
       preset == ChatThemePreset.glassmorphism ||
       preset == ChatThemePreset.fireflyNight;
 
-  /// Mengembalikan `true` bila preferensi aktif memakai tema atau bentuk Mecha.
+  /// Mengembalikan `true` bila preferensi aktif memakai tema Mecha.
+  /// Hanya membaca preset: dipakai komponen ruang (header, komposer, chip, kartu).
   static bool isMechaPreference(ChatThemePreference pref) =>
+      isMechaPreset(pref.preset);
+
+  /// Bahasa Mecha pada bentuk bubble: preset ATAU pilihan bentuk bubble.
+  /// Hanya untuk bubble teks/media/album/video.
+  static bool isMechaBubbleStyle(ChatThemePreference pref) =>
       isMechaPreset(pref.preset) ||
       pref.bubbleStyle == ChatBubbleStyle.mechaChamfer ||
       pref.bubbleStyle == ChatBubbleStyle.glassmorphism;
+
+  /// Preferensi kanonik sebuah preset tanpa kustomisasi pengguna (warna bubble,
+  /// bentuk bubble, ukuran/jenis font). Dipakai komponen non-bubble (mis. kartu
+  /// panggilan) agar tidak terpengaruh kustomisasi lokal bubble.
+  static ChatThemePreference presetOnlyPreference(ChatThemePreference pref) {
+    final p = pref.preset;
+    final ChatThemePreference base;
+    if (isComicPreset(p)) {
+      base = ChatThemePreference.comic;
+    } else if (isMechaPreset(p)) {
+      base = ChatThemePreference.mecha;
+    } else if (p == ChatThemePreset.neuro ||
+        p == ChatThemePreset.neumorphism ||
+        p == ChatThemePreset.neonDreams ||
+        p == ChatThemePreset.neonCyberpunk) {
+      base = ChatThemePreference.neuro;
+    } else if (p == ChatThemePreset.pixel ||
+        p == ChatThemePreset.pixelGarden ||
+        p == ChatThemePreset.retroWave ||
+        p == ChatThemePreset.retroY2K) {
+      base = ChatThemePreference.pixel;
+    } else if (p == ChatThemePreset.candy ||
+        p == ChatThemePreset.candyPop ||
+        p == ChatThemePreset.isometric3d) {
+      base = ChatThemePreference.candy;
+    } else if (p == ChatThemePreset.eco || p == ChatThemePreset.solarpunk) {
+      base = ChatThemePreference.eco;
+    } else {
+      base = ChatThemePreference.mekaar;
+    }
+    return base.copyWith(preset: p);
+  }
 
   /// Mendapatkan spesifikasi animasi masuk signature untuk preset tema yang dipilih.
   static BubbleEntranceSpec getEntranceAnimation(ChatThemePreset preset) {
@@ -478,7 +522,7 @@ class ChatPresetResolver {
 
 
     // 1. Comic Pop Art / Buku Komik v2 (Corner Beak & Hard Comic Shadow)
-    if (isComicPreference(pref)) {
+    if (isComicBubbleStyle(pref)) {
       const r = Radius.circular(MekaarComicMetrics.bubbleRadius);
       final borderRad = isMe
           ? const BorderRadius.only(
@@ -637,7 +681,7 @@ class ChatPresetResolver {
     }
 
     // 3. Mecha Style (Panel Armor Chamfer Asimetris Tanpa Paruh)
-    if (isMechaPreference(pref)) {
+    if (isMechaBubbleStyle(pref)) {
       const padding = EdgeInsets.symmetric(horizontal: 14, vertical: 9);
 
       if (isMe) {
@@ -1183,43 +1227,8 @@ class ChatPresetResolver {
     final defaultText = MekaarColors.textPrimaryOf(context);
     final defaultSubtitle = MekaarColors.textMutedOf(context);
 
-    // Helper parsing Hex Color
-    Color? parseHexColor(String? hex) {
-      if (hex == null || hex.isEmpty) return null;
-      try {
-        final cleaned = hex.replaceAll('#', '').trim();
-        final val = int.parse(cleaned, radix: 16);
-        return Color(cleaned.length == 6 ? 0xFF000000 | val : val);
-      } catch (_) {
-        return null;
-      }
-    }
-
-    // 0. Custom Color Override jika pengguna memilih warna manual
-    if (pref.useCustomBubbleColors) {
-      final custom1 = parseHexColor(pref.outgoingColor1);
-      if (custom1 != null) {
-        final accent = custom1;
-        final isAccentContrastEnough =
-            MekaarColors.contrastRatio(accent, Colors.white) >= 4.5;
-        final iconClr = isDark
-            ? Colors.white
-            : (isAccentContrastEnough ? accent : const Color(0xFF1E293B));
-        return ChatRoomThemeSpec(
-          preset: isComicPreference(pref) ? ChatThemePreset.comic : pref.preset,
-          primaryAccentColor: accent,
-          secondaryAccentColor: custom1.withValues(alpha: 0.8),
-          iconColor: iconClr,
-          textColor: defaultText,
-          subtitleColor: defaultSubtitle,
-          glassBorder: Border.all(
-            color: accent.withValues(alpha: isDark ? 0.4 : 0.3),
-            width: 1.2,
-          ),
-          glassBackgroundColor: accent.withValues(alpha: isDark ? 0.12 : 0.08),
-        );
-      }
-    }
+    // Kustomisasi pengguna (warna/bentuk/font bubble) bersifat lokal: spesifikasi
+    // ruang hanya mengikuti preset. Tidak ada jalur warna kustom di sini.
 
     // 1. Comic Pop Art / Buku Komik v2
     if (isComicPreference(pref)) {
