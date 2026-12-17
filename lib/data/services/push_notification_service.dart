@@ -59,6 +59,9 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       if (isCallCancelled) {
         await NotificationService.cancelIncomingCallNotification(callId: callId);
         if (callStatus == 'missed' && callId != null && callId.isNotEmpty) {
+          if (await PushNotificationService.isRoomMuted(roomId)) {
+            return;
+          }
           final callerId =
               data['callerId'] as String? ?? data['caller_id'] as String?;
           final isVaultRoom = await PushNotificationService._isVaultRestricted(
@@ -103,6 +106,9 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         return;
       }
 
+      if (await PushNotificationService.isRoomMuted(roomId)) {
+        return;
+      }
       final callerId =
           data['callerId'] as String? ?? data['caller_id'] as String?;
       final isVaultRoom = await PushNotificationService._isVaultRestricted(
@@ -183,6 +189,9 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         return;
       }
 
+      if (await PushNotificationService.isRoomMuted(roomId)) {
+        return;
+      }
       final senderId = data['senderId'] as String? ?? data['sender_id'] as String?;
       final msgType = data['msgType'] as String? ?? data['msg_type'] as String?;
       final isVaultRoom = await PushNotificationService._isVaultRestricted(
@@ -229,9 +238,6 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         NotificationDedupService.markNotified(dedupKey);
       }
 
-      if (await PushNotificationService.isRoomMuted(roomId)) {
-        return;
-      }
       final isMasked =
           isVaultRoom || msgAction == LockedNotificationAction.showGeneric;
       final resolved =
@@ -362,6 +368,9 @@ class PushNotificationService {
               callId: callId,
             );
             if (callStatus == 'missed' && callId != null && callId.isNotEmpty) {
+              if (await isRoomMuted(roomId)) {
+                return;
+              }
               final callerId =
                   data['callerId'] as String? ?? data['caller_id'] as String?;
               final isVaultRoom = await _isVaultRestricted(
@@ -401,6 +410,9 @@ class PushNotificationService {
             return;
           }
 
+          if (await isRoomMuted(roomId)) {
+            return;
+          }
           final callerId = data['callerId'] as String? ?? data['caller_id'] as String?;
           final isVaultRoom = await _isVaultRestricted(
             roomId: roomId,

@@ -174,6 +174,12 @@ class MekaarFirebaseMessagingReceiver : FlutterFirebaseMessagingReceiver() {
                 val messageId = data["messageId"] ?: data["id"]
                 val roomId = data["roomId"] ?: data["room_id"]
                 val senderId = data["senderId"] ?: data["sender_id"]
+                // Gerbang Senyap Per-Ruang (Keputusan Terkunci 3): membungkam pesan
+                // terbuka/terkunci di kedua sesi PIN, tanpa masuk antrean ringkasan.
+                if (AegisNativeBridge.isRoomMuted(context, roomId)) {
+                    AegisNativeBridge.debugLog(context, TAG, "Ruang dibisukan oleh pengguna. Lewati push pesan.")
+                    return
+                }
                 if (AegisNativeBridge.isAppLocked(context) &&
                     !AegisNativeBridge.isLockedNotificationsEnabled(context)
                 ) {

@@ -406,15 +406,15 @@ object MekaarMessageNotificationManager {
         val senderId = data["senderId"] ?: data["sender_id"]
         val msgType = data["msgType"] ?: data["msg_type"]
 
-        val isAppLocked = AegisNativeBridge.isAppLocked(context)
-        if (isAppLocked && !AegisNativeBridge.isLockedNotificationsEnabled(context)) {
+        // Gerbang Senyap Per-Ruang (Keputusan Terkunci 3): membungkam pesan saat
+        // terbuka maupun terkunci, kedua sesi PIN, dan mengalahkan saklar global.
+        if (AegisNativeBridge.isRoomMuted(context, roomId)) {
+            AegisNativeBridge.debugLog(context, TAG, "Ruang dibisukan oleh pengguna. Lewati notifikasi pesan.")
             return
         }
 
-        // Gerbang Bisu Per-Ruang (NU-01): hanya berlaku saat tidak terkunci agar
-        // keadaan terkunci tidak membocorkan status bisu atau sesi.
-        if (!isAppLocked && AegisNativeBridge.isRoomMuted(context, roomId)) {
-            AegisNativeBridge.debugLog(context, TAG, "Ruang dibisukan oleh pengguna. Lewati notifikasi pesan.")
+        val isAppLocked = AegisNativeBridge.isAppLocked(context)
+        if (isAppLocked && !AegisNativeBridge.isLockedNotificationsEnabled(context)) {
             return
         }
 
