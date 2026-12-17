@@ -1870,20 +1870,29 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               ),
             ),
             const SizedBox(width: 4),
-            PressableScale(
-              key: const ValueKey('voice_preview_send_btn'),
+            Semantics(
+              button: true,
+              excludeSemantics: true,
+              label: 'Kirim pesan suara',
               onTap: _sendVoicePreview,
-              child: Container(
-                width: MekaarSizes.touchTargetMin,
-                height: MekaarSizes.touchTargetMin,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: primaryAccent,
-                ),
-                child: const Icon(
-                  SolarIconsOutline.plain,
-                  color: Colors.white,
-                  size: 20,
+              child: Tooltip(
+                message: 'Kirim pesan suara',
+                child: PressableScale(
+                  key: const ValueKey('voice_preview_send_btn'),
+                  onTap: _sendVoicePreview,
+                  child: Container(
+                    width: MekaarSizes.touchTargetMin,
+                    height: MekaarSizes.touchTargetMin,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: primaryAccent,
+                    ),
+                    child: const Icon(
+                      SolarIconsOutline.plain,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -1893,10 +1902,12 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
       return isMecha
           ? MechaComposerFrame(
               key: const ValueKey('voice_preview_bar'),
-              height: 48 + MechaThemeTokens.composerGlassInset * 2,
+              constraints: const BoxConstraints(
+                minHeight: 48 + MechaThemeTokens.composerGlassInset * 2,
+              ),
               child: MekaarGlassBlurContainer(
                 isFloating: true,
-                height: 48,
+                constraints: const BoxConstraints(minHeight: 48),
                 borderRadius: BorderRadius.zero,
                 padding: const EdgeInsets.symmetric(horizontal: 6),
                 customColor: glassBg,
@@ -1906,7 +1917,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
           : MekaarGlassBlurContainer(
               key: const ValueKey('voice_preview_bar'),
               isFloating: true,
-              height: 48,
+              constraints: const BoxConstraints(minHeight: 48),
               borderRadius: BorderRadius.circular(24),
               padding: const EdgeInsets.symmetric(horizontal: 6),
               border: glassBorder,
