@@ -164,11 +164,12 @@ class _ChatFloatingReactionPillState extends State<ChatFloatingReactionPill>
                 painter: MechaChamferBorderPainter(
                   chamfer: MechaThemeTokens.taillessChamfer,
                   borderColor: isDark
-                      ? MechaThemeTokens.cyanHud
-                      : MechaThemeTokens.cyanLight,
+                      ? MechaThemeTokens.armorWhite
+                      : MechaThemeTokens.navy,
                   fillColor: isDark
                       ? MechaThemeTokens.incomingDarkBg
-                      : MechaThemeTokens.incomingLightBg,
+                      : MechaThemeTokens.armorWhite,
+                  bottomAccentColor: MechaThemeTokens.redAccent,
                 ),
                 child: Padding(
                   padding: const EdgeInsets.symmetric(

@@ -182,22 +182,24 @@ class _MechaTypingRobotPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     final bg = isDark
         ? MechaThemeTokens.incomingDarkBg
-        : MechaThemeTokens.incomingLightBg;
-    final border = isDark
-        ? MechaThemeTokens.incomingDarkBorder
-        : MechaThemeTokens.incomingLightBorder;
+        : MechaThemeTokens.armorWhite;
+    final faceBg = isDark
+        ? MechaThemeTokens.robotFaceDark
+        : MechaThemeTokens.armorWhiteInner;
+    const navy = MechaThemeTokens.navy;
     final cyan = isDark ? MechaThemeTokens.cyanHud : MechaThemeTokens.cyanLight;
 
     // Antena titik di atas kepala (y: 0..8)
     final antennaPaint = Paint()
-      ..color = cyan
+      ..color = navy
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.5;
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
     canvas.drawLine(const Offset(24, 3), const Offset(24, 8), antennaPaint);
     canvas.drawCircle(
       const Offset(24, 3),
       2.5,
-      Paint()..color = MechaThemeTokens.orangeAccent,
+      Paint()..color = MechaThemeTokens.orangeMicro,
     );
 
     // Kepala panel chamfer 8 dp ukuran 48x40 (y: 8..48)
@@ -217,9 +219,21 @@ class _MechaTypingRobotPainter extends CustomPainter {
     canvas.drawPath(
       headPath,
       Paint()
-        ..color = border
+        ..color = navy
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
+        ..strokeWidth = 1.2,
+    );
+
+    // Pelat wajah di dalam kepala
+    final facePath = MechaThemeTokens.buildChamferPath(
+      const Size(36, 24),
+      chamfer: 5.0,
+    ).shift(const Offset(6, headTop + 8));
+    canvas.drawPath(
+      facePath,
+      Paint()
+        ..color = faceBg
+        ..style = PaintingStyle.fill,
     );
 
     // Mata kiri tertutup pada paruh pertama, mata kanan pada paruh kedua;

@@ -2063,6 +2063,16 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
     final isMecha =
         widget.roomThemeSpec?.isMecha ??
         ChatPresetResolver.isMechaPreference(chatPref);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final mechaGlassBg = isDark
+        ? MechaThemeTokens.composerGlassDark
+        : MechaThemeTokens.composerGlassLight;
+    final mechaInputTextColor = isDark
+        ? MechaThemeTokens.incomingDarkText
+        : MechaThemeTokens.navyText;
+    final mechaMutedIconColor = isDark
+        ? MechaThemeTokens.slateSoft
+        : MechaThemeTokens.slateMuted;
     final comicPalette = isComic ? MekaarComicPalette.of(context) : null;
     final activeFontFamily = chatPref.effectiveFontFamily;
     final effectiveFontSize = 16.0 * chatPref.textScale;
@@ -2087,7 +2097,9 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               child: Icon(
                 _showEmojiPicker ? MekaarIcons.keyboard : MekaarIcons.smile,
                 key: ValueKey<bool>(_showEmojiPicker),
-                color: _showEmojiPicker ? primaryAccent : secondaryAccent,
+                color: _showEmojiPicker
+                    ? primaryAccent
+                    : (isMecha ? mechaMutedIconColor : secondaryAccent),
                 size: 22,
               ),
             ),
@@ -2125,6 +2137,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                 height: 1.3,
                 color: isComic
                     ? comicPalette!.incomingText.withValues(alpha: 0.55)
+                    : isMecha
+                    ? mechaMutedIconColor
                     : (widget.roomThemeSpec?.subtitleColor ??
                           MekaarColors.textMutedOf(context)),
               ),
@@ -2144,6 +2158,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               height: 1.3,
               color: isComic
                   ? comicPalette!.incomingText
+                  : isMecha
+                  ? mechaInputTextColor
                   : (widget.roomThemeSpec?.textColor ??
                         MekaarColors.textPrimaryOf(context)),
             ),
@@ -2161,7 +2177,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
             ),
             icon: Icon(
               SolarIconsOutline.paperclip,
-              color: secondaryAccent,
+              color: isMecha ? mechaMutedIconColor : secondaryAccent,
               size: 22,
             ),
             onPressed: widget.enabled ? _showAttachmentSheet : null,
@@ -2408,7 +2424,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                     horizontal: 4,
                                     vertical: 0,
                                   ),
-                                  customColor: glassBg,
+                                  customColor: mechaGlassBg,
                                   child: inputRow,
                                 ),
                               )
@@ -2461,24 +2477,14 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                               painter: MechaChamferBorderPainter(
                                                 chamfer: MechaThemeTokens
                                                     .chipChamfer,
-                                                borderColor:
-                                                    (Theme.of(
-                                                              context,
-                                                            ).brightness ==
-                                                            Brightness.dark)
-                                                    ? MechaThemeTokens
-                                                          .incomingDarkBorder
-                                                    : MechaThemeTokens
-                                                          .incomingLightBorder,
-                                                fillColor:
-                                                    (Theme.of(
-                                                              context,
-                                                            ).brightness ==
-                                                            Brightness.dark)
+                                                borderColor: isDark
+                                                    ? MechaThemeTokens.armorWhite
+                                                    : MechaThemeTokens.navy,
+                                                fillColor: isDark
                                                     ? MechaThemeTokens
                                                           .incomingDarkBg
                                                     : MechaThemeTokens
-                                                          .incomingLightBg,
+                                                          .armorWhite,
                                               ),
                                               child: Padding(
                                                 padding:
@@ -2499,14 +2505,16 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                                           : SolarIconsOutline
                                                                 .microphone,
                                                       size: 12,
-                                                      color: primaryAccent,
+                                                      color:
+                                                          mechaMutedIconColor,
                                                     ),
                                                     const SizedBox(width: 2),
                                                     Icon(
                                                       SolarIconsOutline
                                                           .altArrowUp,
                                                       size: 10,
-                                                      color: primaryAccent,
+                                                      color:
+                                                          mechaMutedIconColor,
                                                     ),
                                                   ],
                                                 ),
@@ -2651,17 +2659,17 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                           chamfer:
                                               MechaThemeTokens.taillessChamfer,
                                           borderColor:
-                                              MechaThemeTokens.outgoingBorder,
+                                              MechaThemeTokens.redAccent,
                                           fillColor: widget.enabled
                                               ? (widget.canSend
                                                     ? MechaThemeTokens
-                                                          .orangeAccent
+                                                          .redAccent
                                                     : MechaThemeTokens
-                                                          .orangeAccent
+                                                          .redAccent
                                                           .withValues(
                                                             alpha: 0.5,
                                                           ))
-                                              : MechaThemeTokens.orangeAccent
+                                              : MechaThemeTokens.redAccent
                                                     .withValues(alpha: 0.35),
                                         ),
                                         child: SizedBox(

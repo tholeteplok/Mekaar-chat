@@ -74,7 +74,15 @@ class CallHistoryBubble extends ConsumerWidget {
       tailType: isMecha ? BubbleTailType.none : null,
     );
 
-    final cardBg = isOutgoing
+    final cardBg = isMecha
+        ? (isOutgoing
+              ? (isDark
+                    ? MechaThemeTokens.armorWhiteInner
+                    : MechaThemeTokens.navyInner)
+              : (isDark
+                    ? MechaThemeTokens.incomingDarkBg
+                    : MechaThemeTokens.armorWhite))
+        : isOutgoing
         ? Colors.black.withValues(alpha: 0.12)
         : (isDark
               ? Colors.white.withValues(alpha: 0.08)
@@ -85,25 +93,47 @@ class CallHistoryBubble extends ConsumerWidget {
       MekaarColors.backgroundOf(context),
     );
     final compositedCardBg = Color.alphaBlend(cardBg, compositedBubbleBg);
-    final labelColor = presentation.resolveLabelColor(
-      cardSurfaceBg: compositedCardBg,
-      context: context,
-    );
-    final badgeColors = presentation.resolveBadgeColors(
-      cardSurfaceBg: compositedCardBg,
-      context: context,
-    );
-    final titleColor =
-        MekaarColors.contrastRatio(effectiveSpec.textColor, compositedCardBg) >=
-                4.5
-            ? effectiveSpec.textColor
-            : MekaarColors.pickContrastingInk(
-                compositedCardBg,
-                null,
-                Colors.white,
-                MekaarColors.nearBlackInk,
-              );
-    final metaColor = effectiveSpec.contentScrimColor != null
+    final labelColor = isMecha
+        ? (isOutgoing
+              ? (isDark
+                    ? MechaThemeTokens.slateMuted
+                    : MechaThemeTokens.timestampLightOnNavy)
+              : (isDark
+                    ? MechaThemeTokens.slateSoft
+                    : MechaThemeTokens.slateMuted))
+        : presentation.resolveLabelColor(
+            cardSurfaceBg: compositedCardBg,
+            context: context,
+          );
+    final badgeColors = isMecha && !isOutgoing
+        ? (
+            badgeBg: isDark
+                ? MechaThemeTokens.callIconDarkBg
+                : MechaThemeTokens.armorWhiteInner,
+            iconColor: MechaThemeTokens.redAccent,
+          )
+        : presentation.resolveBadgeColors(
+            cardSurfaceBg: compositedCardBg,
+            context: context,
+          );
+    final titleColor = isMecha
+        ? (isOutgoing
+              ? (isDark ? MechaThemeTokens.navyText : Colors.white)
+              : (isDark
+                    ? MechaThemeTokens.incomingDarkText
+                    : MechaThemeTokens.navyText))
+        : MekaarColors.contrastRatio(effectiveSpec.textColor, compositedCardBg) >=
+                  4.5
+              ? effectiveSpec.textColor
+              : MekaarColors.pickContrastingInk(
+                  compositedCardBg,
+                  null,
+                  Colors.white,
+                  MekaarColors.nearBlackInk,
+                );
+    final metaColor = isMecha
+        ? labelColor
+        : effectiveSpec.contentScrimColor != null
         ? effectiveSpec.textColor
         : MekaarColors.metaInkFor(compositedBubbleBg);
 
@@ -202,8 +232,17 @@ class CallHistoryBubble extends ConsumerWidget {
             child: CustomPaint(
               painter: MechaChamferBorderPainter(
                 chamfer: MechaThemeTokens.cardInnerChamfer,
-                borderColor: effectiveSpec.textColor.withValues(alpha: 0.15),
+                borderColor: isOutgoing
+                    ? (isDark
+                          ? MechaThemeTokens.armorWhite
+                          : MechaThemeTokens.navy)
+                    : (isDark
+                          ? MechaThemeTokens.slateFrame
+                          : MechaThemeTokens.navy),
                 fillColor: cardBg,
+                topAccentColor: !isOutgoing ? MechaThemeTokens.redAccent : null,
+                bottomAccentColor: MechaThemeTokens.redAccent,
+                sideAccentColor: !isOutgoing ? MechaThemeTokens.redAccent : null,
               ),
               child: Container(
                 key: const Key('call_history_inner_card'),

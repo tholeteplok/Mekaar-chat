@@ -100,8 +100,15 @@ void main() {
             ),
           );
 
-          expect(outSpec.backgroundColor, const Color(0xFFC24E00));
-          expect(outSpec.textColor, Colors.white);
+          if (brightness == Brightness.dark) {
+            expect(outSpec.backgroundColor, MechaThemeTokens.armorWhite);
+            expect(outSpec.textColor, MechaThemeTokens.navyText);
+            expect(outSpec.border?.top.color, MechaThemeTokens.armorWhite);
+          } else {
+            expect(outSpec.backgroundColor, MechaThemeTokens.navy);
+            expect(outSpec.textColor, Colors.white);
+            expect(outSpec.border?.top.color, MechaThemeTokens.navy);
+          }
           expect(
             MekaarColors.contrastRatio(
               outSpec.textColor,
@@ -115,11 +122,11 @@ void main() {
           if (brightness == Brightness.dark) {
             expect(inSpec.backgroundColor, MechaThemeTokens.incomingDarkBg);
             expect(inSpec.textColor, MechaThemeTokens.incomingDarkText);
-            expect(inSpec.border?.top.color, MechaThemeTokens.incomingDarkBorder);
+            expect(inSpec.border?.top.color, MechaThemeTokens.slateFrame);
           } else {
-            expect(inSpec.backgroundColor, MechaThemeTokens.incomingLightBg);
-            expect(inSpec.textColor, MechaThemeTokens.incomingLightText);
-            expect(inSpec.border?.top.color, MechaThemeTokens.incomingLightBorder);
+            expect(inSpec.backgroundColor, MechaThemeTokens.armorWhite);
+            expect(inSpec.textColor, MechaThemeTokens.navyText);
+            expect(inSpec.border?.top.color, MechaThemeTokens.navy);
           }
           expect(
             MekaarColors.contrastRatio(inSpec.textColor, inSpec.backgroundColor),
@@ -494,22 +501,13 @@ void main() {
         findsOneWidget,
       );
 
-      final mechaHeaderContainer = tester.widget<Container>(
+      expect(
         find.descendant(
           of: find.byKey(const Key('mecha_header')),
-          matching: find.byWidgetPredicate(
-            (w) =>
-                w is Container &&
-                w.decoration is BoxDecoration &&
-                (w.decoration! as BoxDecoration).border is Border,
-          ),
-        ).first,
+          matching: find.byKey(const Key('mecha_header_polyline')),
+        ),
+        findsOneWidget,
       );
-      final bottomBorder =
-          ((mechaHeaderContainer.decoration! as BoxDecoration).border! as Border)
-              .bottom;
-      expect(bottomBorder.color, MechaThemeTokens.cyanHud);
-      expect(bottomBorder.width, 1.5);
 
       final defaultAvatar = tester.widget<Avatar>(
         find.descendant(
@@ -699,7 +697,14 @@ void main() {
       expect(
         MekaarColors.contrastRatio(
           Colors.white,
-          MechaThemeTokens.outgoingInnerFill,
+          MechaThemeTokens.navyInner,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+      expect(
+        MekaarColors.contrastRatio(
+          MechaThemeTokens.navyText,
+          MechaThemeTokens.armorWhiteInner,
         ),
         greaterThanOrEqualTo(4.5),
       );
@@ -739,6 +744,94 @@ void main() {
         expect(path.contains(const Offset(1, 1)), isFalse);
         expect(find.byType(ClipPath), findsOneWidget);
       }
+    });
+  });
+
+  group('Mecha Theme Redesign — Palet Putih Armor, Navy, Merah Aksen', () {
+    testWidgets('mecha_palet_putih_navy_merah_terang_gelap', (tester) async {
+      // 1. Verifikasi seluruh token warna persis dari acuan
+      expect(MechaThemeTokens.armorWhite, const Color(0xFFF4F7FA));
+      expect(MechaThemeTokens.armorWhiteInner, const Color(0xFFE2EAF1));
+      expect(MechaThemeTokens.headerLightBg, const Color(0xFFEBF0F5));
+      expect(MechaThemeTokens.navy, const Color(0xFF1D4E6B));
+      expect(MechaThemeTokens.navyInner, const Color(0xFF173F5C));
+      expect(MechaThemeTokens.navyText, const Color(0xFF102A43));
+      expect(MechaThemeTokens.slateFrame, const Color(0xFF334E68));
+      expect(MechaThemeTokens.slateSoft, const Color(0xFF9FB3C8));
+      expect(MechaThemeTokens.slateMuted, const Color(0xFF486581));
+      expect(MechaThemeTokens.incomingDarkBg, const Color(0xFF16283C));
+      expect(MechaThemeTokens.incomingDarkInner, const Color(0xFF122132));
+      expect(MechaThemeTokens.incomingDarkText, const Color(0xFFE6F2FA));
+      expect(MechaThemeTokens.headerDarkBg, const Color(0xFF122030));
+      expect(MechaThemeTokens.darkCanvas, const Color(0xFF0D1622));
+      expect(MechaThemeTokens.redAccent, const Color(0xFFE63A2E));
+      expect(MechaThemeTokens.orangeMicro, const Color(0xFFFF7A1A));
+      expect(MechaThemeTokens.cyanHud, const Color(0xFF00E5FF));
+      expect(MechaThemeTokens.cyanLight, const Color(0xFF0891B2));
+
+      // 2. Kontras wajib >= 4.5 untuk seluruh pasangan teks/latar utama & subteks
+      expect(MekaarColors.contrastRatio(Colors.white, MechaThemeTokens.navy), greaterThanOrEqualTo(4.5));
+      expect(MekaarColors.contrastRatio(Colors.white, MechaThemeTokens.navyInner), greaterThanOrEqualTo(4.5));
+      expect(MekaarColors.contrastRatio(MechaThemeTokens.navyText, MechaThemeTokens.armorWhite), greaterThanOrEqualTo(4.5));
+      expect(MekaarColors.contrastRatio(MechaThemeTokens.navyText, MechaThemeTokens.armorWhiteInner), greaterThanOrEqualTo(4.5));
+      expect(MekaarColors.contrastRatio(MechaThemeTokens.navyText, MechaThemeTokens.headerLightBg), greaterThanOrEqualTo(4.5));
+      expect(MekaarColors.contrastRatio(MechaThemeTokens.slateMuted, MechaThemeTokens.headerLightBg), greaterThanOrEqualTo(4.5));
+      expect(MekaarColors.contrastRatio(MechaThemeTokens.slateSoft, MechaThemeTokens.headerDarkBg), greaterThanOrEqualTo(4.5));
+      expect(MekaarColors.contrastRatio(MechaThemeTokens.incomingDarkText, MechaThemeTokens.incomingDarkBg), greaterThanOrEqualTo(4.5));
+
+      // 3. Pemetaan bubble keluar-masuk & header terang/gelap + polyline turun 5 dp
+      for (final brightness in const [Brightness.light, Brightness.dark]) {
+        final isDark = brightness == Brightness.dark;
+        late ChatBubbleSpec outSpec;
+        late ChatBubbleSpec inSpec;
+        late ChatRoomThemeSpec roomSpec;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('palet_$brightness'),
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  outSpec = ChatPresetResolver.getBubbleSpec(
+                    ChatThemePreference.mecha,
+                    context,
+                    isMe: true,
+                  );
+                  inSpec = ChatPresetResolver.getBubbleSpec(
+                    ChatThemePreference.mecha,
+                    context,
+                    isMe: false,
+                  );
+                  roomSpec = ChatPresetResolver.getRoomThemeSpec(
+                    ChatThemePreference.mecha,
+                    context,
+                  );
+                  return const CustomAppBar(
+                    isMaterialHeader: true,
+                    isMecha: true,
+                    title: 'Salma',
+                    avatarInitial: 'S',
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        expect(outSpec.backgroundColor, isDark ? MechaThemeTokens.armorWhite : MechaThemeTokens.navy);
+        expect(outSpec.textColor, isDark ? MechaThemeTokens.navyText : Colors.white);
+        expect(inSpec.backgroundColor, isDark ? MechaThemeTokens.incomingDarkBg : MechaThemeTokens.armorWhite);
+        expect(inSpec.border?.top.color, isDark ? MechaThemeTokens.slateFrame : MechaThemeTokens.navy);
+        expect(roomSpec.glassBackgroundColor, isDark ? MechaThemeTokens.headerDarkBg : MechaThemeTokens.headerLightBg);
+        expect(find.byKey(const Key('mecha_header_polyline')), findsOneWidget);
+      }
+
+      // 4. Polyline header acuan 360: dari y=1 turun 5 dp ke y=6
+      final dividerPath = MechaThemeTokens.buildHeaderDividerPath(360);
+      final bounds = dividerPath.getBounds();
+      expect(bounds.top, closeTo(1.0, 0.01));
+      expect(bounds.bottom, closeTo(6.0, 0.01));
+      expect(bounds.height, closeTo(5.0, 0.01));
     });
   });
 }

@@ -223,7 +223,8 @@ class Avatar extends StatelessWidget {
 }
 
 /// Painter cincin reticle Mecha di luar avatar: 4 busur dengan celah 24°,
-/// busur atas oranye `#FF7A1A`, tiga busur lainnya cyan.
+/// potongan atas oranye `#FF7A1A`, tiga potongan lain ikut warna cincin
+/// (terang navy, gelap putih armor).
 class _MechaReticlePainter extends CustomPainter {
   final double avatarSize;
   final bool isDark;
@@ -243,23 +244,23 @@ class _MechaReticlePainter extends CustomPainter {
     const sweepRad = (math.pi / 2) - gapRad; // 66° per busur
 
     final orangePaint = Paint()
-      ..color = MechaThemeTokens.orangeAccent
+      ..color = MechaThemeTokens.orangeMicro
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.0
       ..strokeCap = StrokeCap.butt;
 
-    final cyanPaint = Paint()
-      ..color = isDark ? MechaThemeTokens.cyanHud : MechaThemeTokens.cyanLight
+    final ringPaint = Paint()
+      ..color = isDark ? MechaThemeTokens.armorWhite : MechaThemeTokens.navy
       ..style = PaintingStyle.stroke
       ..strokeWidth = 2.0
       ..strokeCap = StrokeCap.butt;
 
     // Empat busur berpusat di atas (-90°), kanan (0°), bawah (90°), kiri (180°).
     const centers = [
-      -math.pi / 2, // Atas (oranye)
-      0.0, // Kanan (cyan)
-      math.pi / 2, // Bawah (cyan)
-      math.pi, // Kiri (cyan)
+      -math.pi / 2, // Atas (orangeMicro)
+      0.0, // Kanan (warna cincin)
+      math.pi / 2, // Bawah (warna cincin)
+      math.pi, // Kiri (warna cincin)
     ];
 
     for (var i = 0; i < centers.length; i++) {
@@ -269,7 +270,7 @@ class _MechaReticlePainter extends CustomPainter {
         start,
         sweepRad,
         false,
-        i == 0 ? orangePaint : cyanPaint,
+        i == 0 ? orangePaint : ringPaint,
       );
     }
   }

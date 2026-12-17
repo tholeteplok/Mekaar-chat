@@ -641,25 +641,47 @@ class ChatPresetResolver {
       const padding = EdgeInsets.symmetric(horizontal: 14, vertical: 9);
 
       if (isMe) {
-        const txt = Colors.white;
-        return ChatBubbleSpec(
-          backgroundColor: MechaThemeTokens.orangeFill,
-          borderRadius: const BorderRadius.only(
-            topLeft: Radius.circular(12),
-            topRight: Radius.circular(12),
-            bottomLeft: Radius.circular(12),
-            bottomRight: Radius.circular(0),
-          ),
-          border: Border.all(
-            color: MechaThemeTokens.outgoingBorder,
-            width: 1,
-          ),
-          textColor: txt,
-          textStyle: resolveTextStyle(txt),
-          tailType: BubbleTailType.mechaChamfer,
-          shapeType: BubbleShapeType.mechaChamfered,
-          contentPadding: padding,
-        );
+        if (isDark) {
+          const txt = MechaThemeTokens.navyText;
+          return ChatBubbleSpec(
+            backgroundColor: MechaThemeTokens.armorWhite,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(12),
+              topRight: Radius.circular(12),
+              bottomLeft: Radius.circular(12),
+              bottomRight: Radius.circular(0),
+            ),
+            border: Border.all(
+              color: MechaThemeTokens.armorWhite,
+              width: 1,
+            ),
+            textColor: txt,
+            textStyle: resolveTextStyle(txt),
+            tailType: BubbleTailType.mechaChamfer,
+            shapeType: BubbleShapeType.mechaChamfered,
+            contentPadding: padding,
+          );
+        } else {
+          const txt = Colors.white;
+          return ChatBubbleSpec(
+            backgroundColor: MechaThemeTokens.navy,
+            borderRadius: const BorderRadius.only(
+              topLeft: Radius.circular(12),
+              topRight: Radius.circular(12),
+              bottomLeft: Radius.circular(12),
+              bottomRight: Radius.circular(0),
+            ),
+            border: Border.all(
+              color: MechaThemeTokens.navy,
+              width: 1,
+            ),
+            textColor: txt,
+            textStyle: resolveTextStyle(txt),
+            tailType: BubbleTailType.mechaChamfer,
+            shapeType: BubbleShapeType.mechaChamfered,
+            contentPadding: padding,
+          );
+        }
       }
 
       if (isDark) {
@@ -673,7 +695,7 @@ class ChatPresetResolver {
             bottomRight: Radius.circular(12),
           ),
           border: Border.all(
-            color: MechaThemeTokens.incomingDarkBorder,
+            color: MechaThemeTokens.slateFrame,
             width: 1,
           ),
           textColor: txt,
@@ -683,9 +705,9 @@ class ChatPresetResolver {
           contentPadding: padding,
         );
       } else {
-        const txt = MechaThemeTokens.incomingLightText;
+        const txt = MechaThemeTokens.navyText;
         return ChatBubbleSpec(
-          backgroundColor: MechaThemeTokens.incomingLightBg,
+          backgroundColor: MechaThemeTokens.armorWhite,
           borderRadius: const BorderRadius.only(
             topLeft: Radius.circular(0),
             topRight: Radius.circular(12),
@@ -693,7 +715,7 @@ class ChatPresetResolver {
             bottomRight: Radius.circular(12),
           ),
           border: Border.all(
-            color: MechaThemeTokens.incomingLightBorder,
+            color: MechaThemeTokens.navy,
             width: 1,
           ),
           textColor: txt,
@@ -1237,33 +1259,39 @@ class ChatPresetResolver {
       );
     }
 
-    // 3. Mecha Style (Panel Armor & HUD)
+    // 3. Mecha Style (Putih Armor, Navy, Merah Aksen)
     if (isMechaPreference(pref)) {
       if (isDark) {
         return ChatRoomThemeSpec(
           preset: pref.preset,
-          primaryAccentColor: MechaThemeTokens.orangeAccent,
+          primaryAccentColor: MechaThemeTokens.redAccent,
           secondaryAccentColor: MechaThemeTokens.cyanHud,
-          iconColor: MechaThemeTokens.incomingDarkText,
-          textColor: MechaThemeTokens.incomingDarkText,
-          subtitleColor: MechaThemeTokens.cyanHud,
+          iconColor: MechaThemeTokens.armorWhite,
+          textColor: MechaThemeTokens.armorWhite,
+          subtitleColor: MechaThemeTokens.slateSoft,
           glassBorder: const Border(
-            bottom: BorderSide(color: MechaThemeTokens.cyanHud, width: 1.5),
+            bottom: BorderSide(
+              color: MechaThemeTokens.headerDividerDark,
+              width: 1.2,
+            ),
           ),
-          glassBackgroundColor: MechaThemeTokens.roomGlassDarkBg,
+          glassBackgroundColor: MechaThemeTokens.headerDarkBg,
         );
       } else {
         return ChatRoomThemeSpec(
           preset: pref.preset,
-          primaryAccentColor: MechaThemeTokens.orangeAccent,
+          primaryAccentColor: MechaThemeTokens.redAccent,
           secondaryAccentColor: MechaThemeTokens.cyanLight,
-          iconColor: defaultText,
-          textColor: defaultText,
-          subtitleColor: defaultSubtitle,
+          iconColor: MechaThemeTokens.navyText,
+          textColor: MechaThemeTokens.navyText,
+          subtitleColor: MechaThemeTokens.slateMuted,
           glassBorder: const Border(
-            bottom: BorderSide(color: MechaThemeTokens.cyanHud, width: 1.5),
+            bottom: BorderSide(
+              color: MechaThemeTokens.headerDividerLight,
+              width: 1.2,
+            ),
           ),
-          glassBackgroundColor: MechaThemeTokens.roomGlassLightBg,
+          glassBackgroundColor: MechaThemeTokens.headerLightBg,
         );
       }
     }

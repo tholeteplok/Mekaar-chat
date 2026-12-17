@@ -617,8 +617,19 @@ class ChatBubble extends ConsumerWidget {
                           ? MekaarColors.compositeOver(activeScrim, baseBg2)
                           : baseBg2)
                     : null;
+                final isMecha = ChatPresetResolver.isMechaPreference(chatPref);
+                final isDarkBubble =
+                    Theme.of(context).brightness == Brightness.dark;
                 final metaColor = isOnlyEmoji
                     ? MekaarColors.textMutedOf(context)
+                    : isMecha
+                    ? (isMe
+                          ? (isDarkBubble
+                                ? MechaThemeTokens.slateMuted
+                                : MechaThemeTokens.timestampLightOnNavy)
+                          : (isDarkBubble
+                                ? MechaThemeTokens.timestampDarkIncoming
+                                : MechaThemeTokens.slateMuted))
                     : MekaarColors.metaInkFor(bg1, bg2);
 
                 Widget buildTimestampWidget() {
@@ -662,6 +673,10 @@ class ChatBubble extends ConsumerWidget {
                           color: metaColor,
                           readColor: isComic
                               ? MekaarComicPalette.of(context).readCheck
+                              : isMecha
+                              ? (isDarkBubble
+                                    ? MechaThemeTokens.cyanLight
+                                    : MechaThemeTokens.cyanHud)
                               : MekaarColors.readReceiptColorFor(
                                   bg1,
                                   bg2,

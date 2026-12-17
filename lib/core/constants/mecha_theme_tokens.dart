@@ -1,28 +1,42 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
-/// Token visual tersentralisasi untuk tema obrolan Mecha (panel armor chamfer).
+/// Token visual tersentralisasi untuk tema obrolan Mecha (Putih Armor, Navy, Merah Aksen).
 class MechaThemeTokens {
   MechaThemeTokens._();
 
-  static const Color orangeAccent = Color(0xFFFF7A1A);
-  static const Color orangeFill = Color(0xFFC24E00);
+  static const Color armorWhite = Color(0xFFF4F7FA);
+  static const Color armorWhiteInner = Color(0xFFE2EAF1);
+  static const Color headerLightBg = Color(0xFFEBF0F5);
+
+  static const Color navy = Color(0xFF1D4E6B);
+  static const Color navyInner = Color(0xFF173F5C);
+  static const Color navyText = Color(0xFF102A43);
+  static const Color slateFrame = Color(0xFF334E68);
+  static const Color slateSoft = Color(0xFF9FB3C8);
+  static const Color slateMuted = Color(0xFF486581);
+
+  static const Color incomingDarkBg = Color(0xFF16283C);
+  static const Color incomingDarkInner = Color(0xFF122132);
+  static const Color incomingDarkText = Color(0xFFE6F2FA);
+  static const Color headerDarkBg = Color(0xFF122030);
+  static const Color darkCanvas = Color(0xFF0D1622);
+
+  static const Color redAccent = Color(0xFFE63A2E);
+  static const Color orangeMicro = Color(0xFFFF7A1A);
   static const Color cyanHud = Color(0xFF00E5FF);
   static const Color cyanLight = Color(0xFF0891B2);
 
-  static const Color incomingDarkBg = Color(0xFF16283C);
-  static const Color incomingDarkText = Color(0xFFE6F2FA);
-  static const Color incomingDarkBorder = Color(0x5900E5FF);
+  static const Color timestampLightOnNavy = Color(0xFFBCCCDC);
+  static const Color timestampDarkIncoming = Color(0xFF829AB1);
+  static const Color callIconDarkBg = Color(0xFF243B53);
+  static const Color robotFaceDark = Color(0xFF0F1E2E);
 
-  static const Color incomingLightBg = Color(0xFFF8FAFC);
-  static const Color incomingLightText = Color(0xFF0F172A);
-  static const Color incomingLightBorder = Color(0x2E0F172A);
+  static const Color composerGlassLight = Color(0xEBF4F7FA); // armorWhite 92%
+  static const Color composerGlassDark = Color(0xDB16283C); // incomingDarkBg 86%
 
-  static const Color outgoingBorder = Color(0x8CFF7A1A);
-  static const Color outgoingInnerFill = Color(0xFF9E3B00);
-
-  static const Color roomGlassDarkBg = Color(0xEE0B1622);
-  static const Color roomGlassLightBg = Color(0xEEF1F5F9);
+  static const Color headerDividerLight = Color(0x731D4E6B); // navy 45%
+  static const Color headerDividerDark = Color(0x59F4F7FA); // armorWhite 35%
 
   static const double chamfer = 12.0;
   static const double taillessChamfer = 10.0;
@@ -69,6 +83,17 @@ class MechaThemeTokens {
     path.close();
     return path;
   }
+
+  /// Polyline teknis bersudut untuk garis bawah header Mecha:
+  /// acuan lebar 360: (0,1) -> (245,1) -> (253,6) -> (360,6) diskalakan ke [width].
+  static Path buildHeaderDividerPath(double width) {
+    final sx = width / 360.0;
+    return Path()
+      ..moveTo(0, 1)
+      ..lineTo(245 * sx, 1)
+      ..lineTo(253 * sx, 6)
+      ..lineTo(width, 6);
+  }
 }
 
 /// Clipper poligon panel chamfer untuk widget Mecha (chip, kartu, reaksi, komposer).
@@ -105,12 +130,18 @@ class MechaChamferBorderPainter extends CustomPainter {
   final Color borderColor;
   final double strokeWidth;
   final Color? fillColor;
+  final Color? bottomAccentColor;
+  final Color? topAccentColor;
+  final Color? sideAccentColor;
 
   const MechaChamferBorderPainter({
     this.chamfer = MechaThemeTokens.cardInnerChamfer,
     required this.borderColor,
     this.strokeWidth = 1.0,
     this.fillColor,
+    this.bottomAccentColor,
+    this.topAccentColor,
+    this.sideAccentColor,
   });
 
   @override
@@ -133,6 +164,44 @@ class MechaChamferBorderPainter extends CustomPainter {
           ..strokeWidth = strokeWidth,
       );
     }
+    if (topAccentColor != null && size.width > 16) {
+      final segW = math.min(48.0, size.width * 0.25);
+      final cx = size.width / 2;
+      canvas.drawLine(
+        Offset(cx - segW / 2, 1.0),
+        Offset(cx + segW / 2, 1.0),
+        Paint()
+          ..color = topAccentColor!
+          ..strokeWidth = 2.0
+          ..strokeCap = StrokeCap.butt,
+      );
+    }
+    if (bottomAccentColor != null && size.width > 16) {
+      final segW = math.min(56.0, size.width * 0.30);
+      final cx = size.width / 2;
+      canvas.drawLine(
+        Offset(cx - segW / 2, size.height - 1.0),
+        Offset(cx + segW / 2, size.height - 1.0),
+        Paint()
+          ..color = bottomAccentColor!
+          ..strokeWidth = 2.0
+          ..strokeCap = StrokeCap.butt,
+      );
+    }
+    if (sideAccentColor != null && size.height > 20) {
+      final segH = math.min(20.0, size.height * 0.35);
+      final cy = size.height / 2;
+      final p = Paint()
+        ..color = sideAccentColor!
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.butt;
+      canvas.drawLine(Offset(1.0, cy - segH / 2), Offset(1.0, cy + segH / 2), p);
+      canvas.drawLine(
+        Offset(size.width - 1.0, cy - segH / 2),
+        Offset(size.width - 1.0, cy + segH / 2),
+        p,
+      );
+    }
   }
 
   @override
@@ -140,11 +209,14 @@ class MechaChamferBorderPainter extends CustomPainter {
     return oldDelegate.chamfer != chamfer ||
         oldDelegate.borderColor != borderColor ||
         oldDelegate.strokeWidth != strokeWidth ||
-        oldDelegate.fillColor != fillColor;
+        oldDelegate.fillColor != fillColor ||
+        oldDelegate.bottomAccentColor != bottomAccentColor ||
+        oldDelegate.topAccentColor != topAccentColor ||
+        oldDelegate.sideAccentColor != sideAccentColor;
   }
 }
 
-/// Bingkai armor solid chamfer 12 dp + garis cyan tepi bawah + inset tepat 2,5 dp
+/// Bingkai armor solid chamfer 12 dp + segmen aksen merah atas/bawah + inset tepat 2,5 dp
 /// untuk komposer dan bilah sesi suara Mecha.
 class MechaComposerFrame extends StatelessWidget {
   final Widget child;
@@ -161,17 +233,16 @@ class MechaComposerFrame extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final fill = isDark ? MechaThemeTokens.incomingDarkBg : MechaThemeTokens.incomingLightBg;
-    final border = isDark ? MechaThemeTokens.incomingDarkBorder : MechaThemeTokens.incomingLightBorder;
-    final cyan = isDark ? MechaThemeTokens.cyanHud : MechaThemeTokens.cyanLight;
+    final frameColor = isDark
+        ? MechaThemeTokens.armorWhite
+        : MechaThemeTokens.navy;
 
     return ClipPath(
       clipper: const MechaChamferClipper(chamfer: MechaThemeTokens.chamfer),
       child: CustomPaint(
         painter: _MechaComposerFramePainter(
-          fillColor: fill,
-          borderColor: border,
-          cyanColor: cyan,
+          fillColor: frameColor,
+          accentColor: MechaThemeTokens.redAccent,
         ),
         child: Container(
           constraints: constraints,
@@ -191,13 +262,11 @@ class MechaComposerFrame extends StatelessWidget {
 
 class _MechaComposerFramePainter extends CustomPainter {
   final Color fillColor;
-  final Color borderColor;
-  final Color cyanColor;
+  final Color accentColor;
 
   const _MechaComposerFramePainter({
     required this.fillColor,
-    required this.borderColor,
-    required this.cyanColor,
+    required this.accentColor,
   });
 
   @override
@@ -212,28 +281,30 @@ class _MechaComposerFramePainter extends CustomPainter {
         ..color = fillColor
         ..style = PaintingStyle.fill,
     );
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = borderColor
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.0,
-    );
-    final c = MechaThemeTokens.chamfer.clamp(0.0, size.width / 4);
-    canvas.drawLine(
-      Offset(c, size.height - 0.75),
-      Offset(size.width - c, size.height - 0.75),
-      Paint()
-        ..color = cyanColor
-        ..strokeWidth = 1.5
-        ..strokeCap = StrokeCap.butt,
-    );
+    final cx = size.width / 2;
+    final topW = math.min(64.0, size.width * 0.25);
+    final botW = math.min(56.0, size.width * 0.22);
+    final accentPaint = Paint()
+      ..color = accentColor
+      ..strokeWidth = 2.0
+      ..strokeCap = StrokeCap.butt;
+    if (size.width > 24) {
+      canvas.drawLine(
+        Offset(cx - topW / 2, 1.0),
+        Offset(cx + topW / 2, 1.0),
+        accentPaint,
+      );
+      canvas.drawLine(
+        Offset(cx - botW / 2, size.height - 1.0),
+        Offset(cx + botW / 2, size.height - 1.0),
+        accentPaint,
+      );
+    }
   }
 
   @override
   bool shouldRepaint(covariant _MechaComposerFramePainter oldDelegate) {
     return oldDelegate.fillColor != fillColor ||
-        oldDelegate.borderColor != borderColor ||
-        oldDelegate.cyanColor != cyanColor;
+        oldDelegate.accentColor != accentColor;
   }
 }

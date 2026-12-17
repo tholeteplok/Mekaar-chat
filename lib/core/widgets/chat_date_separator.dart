@@ -67,13 +67,13 @@ class ChatDateSeparator extends StatelessWidget {
       final isDark = Theme.of(context).brightness == Brightness.dark;
       final bg = isDark
           ? MechaThemeTokens.incomingDarkBg
-          : MechaThemeTokens.incomingLightBg;
+          : MechaThemeTokens.armorWhite;
       final border = isDark
-          ? MechaThemeTokens.incomingDarkBorder
-          : MechaThemeTokens.incomingLightBorder;
+          ? MechaThemeTokens.slateFrame
+          : MechaThemeTokens.slateSoft;
       final txt = isDark
           ? MechaThemeTokens.incomingDarkText
-          : MechaThemeTokens.incomingLightText;
+          : MechaThemeTokens.navyText;
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
         child: Center(

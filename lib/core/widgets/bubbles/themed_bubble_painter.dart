@@ -584,14 +584,13 @@ class ThemedBubblePainter extends CustomPainter {
       return;
     }
 
-    // 2. Mecha Style: Panel dalam keluar + garis tepi panel + aksen cyan HUD tepi bawah + aksen oranye chamfer
+    // 2. Mecha Style: Panel dalam keluar + garis tepi panel + segmen aksen merah tepi bawah
     if (spec.shapeType == BubbleShapeType.mechaChamfered) {
       final w = size.width;
       final h = size.height;
       final isTailless = spec.tailType == BubbleTailType.none;
       final chamferTarget =
           isTailless ? MechaThemeTokens.taillessChamfer : MechaThemeTokens.chamfer;
-      final c = math.max(0.0, math.min(chamferTarget, math.min(w / 4, h / 4)));
 
       if (isMe) {
         const inset = MechaThemeTokens.bubbleInnerPanelInset;
@@ -604,14 +603,18 @@ class ThemedBubblePainter extends CustomPainter {
           canvas.drawPath(
             innerPath,
             Paint()
-              ..color = MechaThemeTokens.outgoingInnerFill
+              ..color = isDark
+                  ? MechaThemeTokens.armorWhiteInner
+                  : MechaThemeTokens.navyInner
               ..style = PaintingStyle.fill,
           );
         }
         canvas.drawPath(
           path,
           Paint()
-            ..color = MechaThemeTokens.orangeAccent
+            ..color = isDark
+                ? MechaThemeTokens.armorWhite
+                : MechaThemeTokens.navy
             ..strokeWidth = 1.0
             ..style = PaintingStyle.stroke,
         );
@@ -624,39 +627,20 @@ class ThemedBubblePainter extends CustomPainter {
         canvas.drawPath(path, borderPaint);
       }
 
-      // Garis aksen cyan HUD tepi bawah (segmen tengah 25%-75% lebar, tebal 2 dp)
+      // Garis aksen merah tepi bawah (kedua tema, keluar dan masuk)
       if (w > 4 && h > 2) {
-        final cyanPaint = Paint()
-          ..color = isDark ? MechaThemeTokens.cyanHud : MechaThemeTokens.cyanLight
+        final segW = math.min(56.0, w * 0.45);
+        final cx = w / 2;
+        final redPaint = Paint()
+          ..color = MechaThemeTokens.redAccent
           ..strokeWidth = 2.0
           ..style = PaintingStyle.stroke
           ..strokeCap = StrokeCap.square;
         canvas.drawLine(
-          Offset(w * 0.25, h - 1.0),
-          Offset(w * 0.75, h - 1.0),
-          cyanPaint,
+          Offset(cx - segW / 2, h - 1.0),
+          Offset(cx + segW / 2, h - 1.0),
+          redPaint,
         );
-      }
-
-      // Aksen oranye pada potongan chamfer kiri bawah (dan kanan bawah bila tailless)
-      if (c > 0) {
-        final orangePaint = Paint()
-          ..color = MechaThemeTokens.orangeAccent
-          ..strokeWidth = 1.5
-          ..style = PaintingStyle.stroke
-          ..strokeCap = StrokeCap.square;
-        canvas.drawLine(
-          Offset(0, h - c),
-          Offset(c, h),
-          orangePaint,
-        );
-        if (isTailless) {
-          canvas.drawLine(
-            Offset(w - c, h),
-            Offset(w, h - c),
-            orangePaint,
-          );
-        }
       }
       return;
     }

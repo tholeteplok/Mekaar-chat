@@ -32,7 +32,7 @@ import '../widgets/settings_tiles.dart';
 const Color _kSwatchMekaar = AppColors.blue;
 const Color _kSwatchComic = Color(0xFFFFD84D);
 const Color _kSwatchNeuro = Color(0xFF94A3B8);
-const Color _kSwatchMecha = Color(0xFFFF7A1A);
+const Color _kSwatchMecha = Color(0xFF1D4E6B);
 const Color _kSwatchPixel = Color(0xFF3B567D);
 const Color _kSwatchCandy = Color(0xFFFF6B9D);
 const Color _kSwatchEco = Color(0xFF10B981);

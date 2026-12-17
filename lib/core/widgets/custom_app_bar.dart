@@ -86,30 +86,29 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
     final comicPalette = isComic ? MekaarComicPalette.of(context) : null;
     final surfaceColor = isComic
         ? (glassBackgroundColor ?? comicPalette!.mastheadBg)
+        : isMecha
+        ? (glassBackgroundColor ??
+              (isDark
+                  ? MechaThemeTokens.headerDarkBg
+                  : MechaThemeTokens.headerLightBg))
         : (glassBackgroundColor ?? MekaarColors.surfaceOf(context));
 
-    return Container(
+    final headerContainer = Container(
       padding: EdgeInsets.only(top: topPadding),
       decoration: BoxDecoration(
         color: surfaceColor,
-        border: Border(
-          bottom: BorderSide(
-            color: isComic
-                ? comicPalette!.mastheadBorder
-                : isMecha
-                ? (isDark
-                      ? MechaThemeTokens.cyanHud
-                      : MechaThemeTokens.cyanLight)
-                : MekaarColors.borderOf(
-                    context,
-                  ).withValues(alpha: isDark ? 0.3 : 0.1),
-            width: isComic
-                ? MekaarComicMetrics.borderWidth
-                : isMecha
-                ? 1.5
-                : 1.0,
-          ),
-        ),
+        border: isMecha
+            ? null
+            : Border(
+                bottom: BorderSide(
+                  color: isComic
+                      ? comicPalette!.mastheadBorder
+                      : MekaarColors.borderOf(
+                          context,
+                        ).withValues(alpha: isDark ? 0.3 : 0.1),
+                  width: isComic ? MekaarComicMetrics.borderWidth : 1.0,
+                ),
+              ),
         boxShadow: isComic
             ? [
                 BoxShadow(
@@ -243,7 +242,9 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                               height: 7,
                               decoration: BoxDecoration(
                                 shape: BoxShape.circle,
-                                color: isOnline
+                                color: isMecha && subtitleColor != null
+                                    ? subtitleColor
+                                    : isOnline
                                     ? MekaarColors.successTextOf(context)
                                     : (subtitleColor ??
                                           MekaarColors.textMutedOf(context)),
@@ -257,7 +258,9 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                               style: TextStyle(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w400,
-                                color: isOnline && showOnlineIndicator
+                                color: isMecha && subtitleColor != null
+                                    ? subtitleColor
+                                    : isOnline && showOnlineIndicator
                                     ? MekaarColors.successTextOf(context)
                                     : (subtitleColor ??
                                           MekaarColors.textMutedOf(context)),
@@ -278,6 +281,31 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
           ],
         ),
       ),
+    );
+
+    if (!isMecha) return headerContainer;
+
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        headerContainer,
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: -6,
+          height: 7,
+          child: IgnorePointer(
+            child: CustomPaint(
+              key: const Key('mecha_header_polyline'),
+              painter: _MechaHeaderDividerPainter(
+                color: isDark
+                    ? MechaThemeTokens.headerDividerDark
+                    : MechaThemeTokens.headerDividerLight,
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 
@@ -625,4 +653,27 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
     final scale = WidgetsBinding.instance.platformDispatcher.textScaleFactor;
     return Size.fromHeight(_toolbarHeightForScale(scale));
   }
+}
+
+class _MechaHeaderDividerPainter extends CustomPainter {
+  final Color color;
+
+  const _MechaHeaderDividerPainter({required this.color});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0) return;
+    canvas.drawPath(
+      MechaThemeTokens.buildHeaderDividerPath(size.width),
+      Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.2
+        ..strokeCap = StrokeCap.square,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _MechaHeaderDividerPainter oldDelegate) =>
+      oldDelegate.color != color;
 }

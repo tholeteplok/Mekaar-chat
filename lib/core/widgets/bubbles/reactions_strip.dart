@@ -85,11 +85,11 @@ class _PopReactionState extends State<PopReaction>
               painter: MechaChamferBorderPainter(
                 chamfer: MechaThemeTokens.cardInnerChamfer,
                 borderColor: isDark
-                    ? MechaThemeTokens.incomingDarkBorder
-                    : MechaThemeTokens.incomingLightBorder,
+                    ? MechaThemeTokens.armorWhite
+                    : MechaThemeTokens.navy,
                 fillColor: isDark
-                    ? MechaThemeTokens.incomingDarkBg
-                    : MechaThemeTokens.incomingLightBg,
+                    ? MechaThemeTokens.armorWhiteInner
+                    : MechaThemeTokens.navyInner,
               ),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -98,8 +98,8 @@ class _PopReactionState extends State<PopReaction>
                   style: TextStyle(
                     fontSize: 12,
                     color: isDark
-                        ? MechaThemeTokens.incomingDarkText
-                        : MechaThemeTokens.incomingLightText,
+                        ? MechaThemeTokens.navyText
+                        : Colors.white,
                   ),
                 ),
               ),

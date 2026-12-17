@@ -473,8 +473,9 @@ class ChatAppBar extends ConsumerWidget {
                   foregroundPainter: MechaChamferBorderPainter(
                     chamfer: MechaThemeTokens.taillessChamfer,
                     borderColor: isDark
-                        ? MechaThemeTokens.cyanHud
-                        : MechaThemeTokens.cyanLight,
+                        ? MechaThemeTokens.armorWhite
+                        : MechaThemeTokens.navy,
+                    bottomAccentColor: MechaThemeTokens.redAccent,
                     strokeWidth: 1.0,
                   ),
                   child: searchBlur,
@@ -525,7 +526,11 @@ class ChatAppBar extends ConsumerWidget {
           glassBackgroundColor: roomThemeSpec.glassBackgroundColor,
           iconColor: roomThemeSpec.iconColor,
           textColor: roomThemeSpec.textColor,
-          subtitleColor: roomThemeSpec.subtitleColor,
+          subtitleColor: roomThemeSpec.isMecha && isTyping
+              ? (Theme.of(context).brightness == Brightness.dark
+                    ? MechaThemeTokens.cyanHud
+                    : MechaThemeTokens.cyanLight)
+              : roomThemeSpec.subtitleColor,
           onAvatarTap: onAvatarTap,
           actions: [
             if (showCalls) ...[
