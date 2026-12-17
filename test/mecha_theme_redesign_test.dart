@@ -692,4 +692,53 @@ void main() {
       );
     });
   });
+
+  group('Mecha Theme Redesign — Panel Dalam Bubble Keluar', () {
+    testWidgets('mecha_bubble_keluar_panel_dalam_terlihat', (tester) async {
+      expect(MechaThemeTokens.bubbleInnerPanelInset, 2.5);
+      expect(
+        MekaarColors.contrastRatio(
+          Colors.white,
+          MechaThemeTokens.outgoingInnerFill,
+        ),
+        greaterThanOrEqualTo(4.5),
+      );
+
+      for (final brightness in const [Brightness.dark, Brightness.light]) {
+        late ChatBubbleSpec outSpec;
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('inner_panel_$brightness'),
+            theme: ThemeData(brightness: brightness),
+            home: Scaffold(
+              body: Builder(
+                builder: (context) {
+                  outSpec = ChatPresetResolver.getBubbleSpec(
+                    ChatThemePreference.mecha,
+                    context,
+                    isMe: true,
+                  );
+                  return ThemedBubbleContainer(
+                    spec: outSpec,
+                    isMe: true,
+                    isSelected: true,
+                    child: const Text('Pesan keluar'),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+
+        final path = ThemedBubblePainter(
+          spec: outSpec,
+          isMe: true,
+          isDark: brightness == Brightness.dark,
+        ).buildUnifiedPath(const Size(120, 60));
+        expect(path.contains(const Offset(119, 59)), isTrue);
+        expect(path.contains(const Offset(1, 1)), isFalse);
+        expect(find.byType(ClipPath), findsOneWidget);
+      }
+    });
+  });
 }

@@ -19,6 +19,7 @@ class MechaThemeTokens {
   static const Color incomingLightBorder = Color(0x2E0F172A);
 
   static const Color outgoingBorder = Color(0x8CFF7A1A);
+  static const Color outgoingInnerFill = Color(0xFF9E3B00);
 
   static const Color roomGlassDarkBg = Color(0xEE0B1622);
   static const Color roomGlassLightBg = Color(0xEEF1F5F9);
@@ -28,6 +29,7 @@ class MechaThemeTokens {
   static const double cardInnerChamfer = 8.0;
   static const double chipChamfer = 6.0;
   static const double composerGlassInset = 2.5;
+  static const double bubbleInnerPanelInset = composerGlassInset;
 
   /// Membangun path poligon panel chamfer tertutup tunggal.
   ///

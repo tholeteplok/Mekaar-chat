@@ -10,12 +10,14 @@ class ThemedBubblePainter extends CustomPainter {
   final bool isMe;
   final bool isSelected;
   final Color? selectionColor;
+  final bool isDark;
 
   const ThemedBubblePainter({
     required this.spec,
     required this.isMe,
     this.isSelected = false,
     this.selectionColor,
+    this.isDark = true,
   });
 
   @override
@@ -582,7 +584,7 @@ class ThemedBubblePainter extends CustomPainter {
       return;
     }
 
-    // 2. Mecha Style: Garis tepi panel + aksen cyan HUD tepi bawah + aksen oranye chamfer
+    // 2. Mecha Style: Panel dalam keluar + garis tepi panel + aksen cyan HUD tepi bawah + aksen oranye chamfer
     if (spec.shapeType == BubbleShapeType.mechaChamfered) {
       final w = size.width;
       final h = size.height;
@@ -591,7 +593,29 @@ class ThemedBubblePainter extends CustomPainter {
           isTailless ? MechaThemeTokens.taillessChamfer : MechaThemeTokens.chamfer;
       final c = math.max(0.0, math.min(chamferTarget, math.min(w / 4, h / 4)));
 
-      if (spec.border != null && spec.border!.isUniform) {
+      if (isMe) {
+        const inset = MechaThemeTokens.bubbleInnerPanelInset;
+        if (w > inset * 2 && h > inset * 2) {
+          final innerPath = MechaThemeTokens.buildChamferPath(
+            Size(w - inset * 2, h - inset * 2),
+            chamfer: math.max(0.0, chamferTarget - inset),
+            sharpBottomRight: !isTailless,
+          ).shift(const Offset(inset, inset));
+          canvas.drawPath(
+            innerPath,
+            Paint()
+              ..color = MechaThemeTokens.outgoingInnerFill
+              ..style = PaintingStyle.fill,
+          );
+        }
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = MechaThemeTokens.orangeAccent
+            ..strokeWidth = 1.0
+            ..style = PaintingStyle.stroke,
+        );
+      } else if (spec.border != null && spec.border!.isUniform) {
         final side = spec.border!.top;
         final borderPaint = Paint()
           ..color = side.color
@@ -603,7 +627,7 @@ class ThemedBubblePainter extends CustomPainter {
       // Garis aksen cyan HUD tepi bawah (segmen tengah 25%-75% lebar, tebal 2 dp)
       if (w > 4 && h > 2) {
         final cyanPaint = Paint()
-          ..color = MechaThemeTokens.cyanHud
+          ..color = isDark ? MechaThemeTokens.cyanHud : MechaThemeTokens.cyanLight
           ..strokeWidth = 2.0
           ..style = PaintingStyle.stroke
           ..strokeCap = StrokeCap.square;

@@ -58,12 +58,14 @@ class ThemedBubbleContainer extends StatelessWidget {
       bottom: basePadding.bottom,
     );
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final paintedBubble = CustomPaint(
       painter: ThemedBubblePainter(
         spec: spec,
         isMe: isMe,
         isSelected: isSelected,
         selectionColor: selectionColor,
+        isDark: isDark,
       ),
       child: Container(
         constraints: constraints,
