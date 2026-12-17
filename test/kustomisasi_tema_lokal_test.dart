@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
@@ -337,6 +338,134 @@ void main() {
 
         final sysText = tester.widget<Text>(find.text('Enkripsi aktif'));
         expect(sysText.style?.fontSize, 11.0);
+      },
+    );
+  });
+
+  group('kustomisasi_tidak_menimpa_preset', () {
+    testWidgets(
+      'menggeser_ukuran_font_tidak_merubah_komponen_ruang',
+      (tester) async {
+        SharedPreferences.setMockInitialValues({});
+        final notifier = ChatThemeNotifier();
+        addTearDown(notifier.dispose);
+        await tester.pumpAndSettle();
+
+        await notifier.applyPreset(ChatThemePreset.mecha);
+        final beforePref = notifier.state.value!;
+        expect(beforePref.preset, ChatThemePreset.mecha);
+
+        await notifier.setTextScale(1.35);
+        final afterPref = notifier.state.value!;
+        expect(afterPref.preset, ChatThemePreset.mecha);
+        expect(afterPref.textScale, 1.35);
+
+        late ChatRoomThemeSpec beforeRoom;
+        late ChatRoomThemeSpec afterRoom;
+
+        for (final brightness in [Brightness.light, Brightness.dark]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: ThemeData(brightness: brightness),
+              home: Builder(
+                builder: (context) {
+                  beforeRoom = ChatPresetResolver.getRoomThemeSpec(
+                    beforePref,
+                    context,
+                  );
+                  afterRoom = ChatPresetResolver.getRoomThemeSpec(
+                    afterPref,
+                    context,
+                  );
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          );
+
+          expect(afterRoom.preset, beforeRoom.preset);
+          expect(afterRoom.isMecha, isTrue);
+          expect(
+            afterRoom.primaryAccentColor,
+            beforeRoom.primaryAccentColor,
+          );
+          expect(
+            afterRoom.secondaryAccentColor,
+            beforeRoom.secondaryAccentColor,
+          );
+          expect(afterRoom.iconColor, beforeRoom.iconColor);
+          expect(afterRoom.textColor, beforeRoom.textColor);
+          expect(afterRoom.subtitleColor, beforeRoom.subtitleColor);
+          expect(afterRoom.glassBorder, beforeRoom.glassBorder);
+          expect(
+            afterRoom.glassBackgroundColor,
+            beforeRoom.glassBackgroundColor,
+          );
+        }
+      },
+    );
+
+    test(
+      'matriks setter kustomisasi pada preset {mekaar, mecha, comic} dan interleaving tidak menimpa preset',
+      () async {
+        SharedPreferences.setMockInitialValues({});
+        final notifier = ChatThemeNotifier();
+        addTearDown(notifier.dispose);
+        await Future<void>.delayed(Duration.zero);
+
+        for (final preset in [
+          ChatThemePreset.mekaar,
+          ChatThemePreset.mecha,
+          ChatThemePreset.comic,
+        ]) {
+          await notifier.applyPreset(preset);
+          expect(notifier.state.value!.preset, preset);
+
+          // Geser slider beruntun
+          await notifier.setTextScale(1.1);
+          await notifier.setTextScale(1.3);
+          expect(notifier.state.value!.preset, preset);
+          expect(notifier.state.value!.textScale, 1.3);
+
+          // Font kustom
+          await notifier.setCustomFontFamily('Space Grotesk');
+          expect(notifier.state.value!.preset, preset);
+          expect(notifier.state.value!.customFontFamily, 'Space Grotesk');
+
+          // Bentuk bubble
+          await notifier.setBubbleStyle(ChatBubbleStyle.playfulOutlined);
+          expect(notifier.state.value!.preset, preset);
+          expect(
+            notifier.state.value!.bubbleStyle,
+            ChatBubbleStyle.playfulOutlined,
+          );
+
+          // Wallpaper
+          await notifier.setWallpaper(
+            WallpaperType.solidColor,
+            value: '#112233',
+          );
+          expect(notifier.state.value!.preset, preset);
+          expect(notifier.state.value!.wallpaperValue, '#112233');
+
+          // Warna masuk & keluar
+          await notifier.setCustomIncomingColors(color1: '#123456');
+          expect(notifier.state.value!.preset, preset);
+          await notifier.setCustomOutgoingColors(color1: '#654321');
+          expect(notifier.state.value!.preset, preset);
+        }
+
+        // Ganti preset eksplisit tetap mengganti, lalu kustomisasi tetap di preset baru
+        await notifier.applyPreset(ChatThemePreset.comic);
+        await notifier.setTextScale(1.25);
+        expect(notifier.state.value!.preset, ChatThemePreset.comic);
+        expect(notifier.state.value!.textScale, 1.25);
+
+        // Reset sesudah kustomisasi kembali ke default
+        await notifier.resetToDefault();
+        expect(notifier.state.value!.preset, ChatThemePreset.mekaar);
+        expect(notifier.state.value!.textScale, 1.0);
+        expect(notifier.state.value!.customFontFamily, isNull);
       },
     );
   });
