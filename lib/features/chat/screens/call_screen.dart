@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:ui';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -105,6 +106,7 @@ String localizedCallStatusLabel(String state) {
     case 'connected':
       return 'Terhubung';
     case 'disconnected':
+    case 'reconnecting':
       return 'Menyambung kembali...';
     case 'failed':
     case 'closed':
@@ -124,7 +126,8 @@ bool isCallStatusErrorState(String state) {
 
 /// `true` saat koneksi mengalami gangguan sementara dan mencoba menyambung ulang.
 bool isCallStatusReconnectingState(String state) {
-  return state.toLowerCase() == 'disconnected';
+  final normalized = state.toLowerCase();
+  return normalized == 'disconnected' || normalized == 'reconnecting';
 }
 
 /// Pengelola penempelan stream remote untuk [CallScreen] (Temuan #16).
@@ -254,6 +257,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
   bool _isReconnecting = false;
   bool _remoteMicMuted = false;
   bool _isWeakConnection = false;
+  StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _statsPollTimer;
   int _statsPollGeneration = 0;
   final CallConnectionQualityEvaluator _qualityEvaluator =
@@ -1014,6 +1018,18 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _finishCall('Panggilan berakhir');
     };
 
+    signaling.onIceRestartFailed = (reason) {
+      if (!mounted || _isDisposed || _isEnding) return;
+      _finishCall(reason);
+    };
+
+    _connectivitySub?.cancel();
+    _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
+      if (!mounted || _isDisposed || _isEnding) return;
+      final sig = results.map((r) => r.name).toList()..sort();
+      _signaling?.notifyNetworkChanged(sig.isEmpty ? 'none' : sig.join('+'));
+    });
+
     signaling.onError = (error) {
       if (!mounted || _isDisposed || _isEnding) {
         return;
@@ -1494,6 +1510,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
       callId: _currentCallId ?? widget.callId,
     );
     final signaling = _signaling;
+    _connectivitySub?.cancel();
+    _connectivitySub = null;
     _stopStatsPolling();
     if (signaling != null) {
       signaling.onLocalStream = null;
@@ -1501,6 +1519,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       signaling.onDtlsFingerprintReady = null;
       signaling.onRemoteMediaStateChanged = null;
       signaling.onCallStateChange = null;
+      signaling.onIceRestartFailed = null;
       signaling.onHangup = null;
       await signaling.cleanUp();
     }
@@ -1550,6 +1569,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _statsPollTimer?.cancel();
     _statsPollTimer = null;
     _statsPollGeneration++;
+    _connectivitySub?.cancel();
+    _connectivitySub = null;
     _cleanUp();
     if (_localRendererInitialized) {
       _localRenderer.dispose();
