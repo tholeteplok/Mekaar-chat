@@ -1250,8 +1250,7 @@ class ChatPresetResolver {
 
     // 2. Neuro / Neumorphism Soft UI
     if (pref.preset == ChatThemePreset.neuro ||
-        pref.preset == ChatThemePreset.neumorphism ||
-        pref.bubbleStyle == ChatBubbleStyle.neumorphicSoft) {
+        pref.preset == ChatThemePreset.neumorphism) {
       final accent = isDark ? const Color(0xFF67E8F9) : const Color(0xFF0369A1);
       return ChatRoomThemeSpec(
         preset: pref.preset,
@@ -1309,8 +1308,7 @@ class ChatPresetResolver {
     if (pref.preset == ChatThemePreset.pixel ||
         pref.preset == ChatThemePreset.pixelGarden ||
         pref.preset == ChatThemePreset.retroWave ||
-        pref.preset == ChatThemePreset.retroY2K ||
-        pref.bubbleStyle == ChatBubbleStyle.pixelGardenStyle) {
+        pref.preset == ChatThemePreset.retroY2K) {
       if (isDark) {
         const accent = Color(0xFF5B8731);
         return ChatRoomThemeSpec(
@@ -1341,9 +1339,7 @@ class ChatPresetResolver {
     // 5. Candy Pop (Playful)
     if (pref.preset == ChatThemePreset.candy ||
         pref.preset == ChatThemePreset.candyPop ||
-        pref.preset == ChatThemePreset.isometric3d ||
-        pref.bubbleStyle == ChatBubbleStyle.classicRounded ||
-        pref.bubbleStyle == ChatBubbleStyle.isometric3D) {
+        pref.preset == ChatThemePreset.isometric3d) {
       final accent = isDark ? const Color(0xFFDB2777) : const Color(0xFFF472B6);
       final secondary = isDark ? const Color(0xFFE11D48) : const Color(0xFFFB7185);
       return ChatRoomThemeSpec(
@@ -1360,8 +1356,7 @@ class ChatPresetResolver {
 
     // 6. Eco / Solarpunk (Calm Nature Kit)
     if (pref.preset == ChatThemePreset.eco ||
-        pref.preset == ChatThemePreset.solarpunk ||
-        pref.bubbleStyle == ChatBubbleStyle.solarpunkLeaf) {
+        pref.preset == ChatThemePreset.solarpunk) {
       final accent = isDark ? const Color(0xFFA7B8A7) : const Color(0xFF6B7F6E);
       final secondary = isDark ? const Color(0xFF344837) : const Color(0xFF5A6D5D);
       return ChatRoomThemeSpec(

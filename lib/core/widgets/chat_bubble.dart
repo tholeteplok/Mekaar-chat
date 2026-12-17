@@ -206,10 +206,11 @@ class ChatBubble extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final chatPref =
         ref.watch(chatThemeProvider).valueOrNull ?? const ChatThemePreference();
-    final isComic = ChatPresetResolver.isComicPreference(chatPref);
+    final isComicRoom = ChatPresetResolver.isComicPreference(chatPref);
+    final isComic = ChatPresetResolver.isComicBubbleStyle(chatPref);
 
     if (message.type == MessageType.system) {
-      if (isComic) {
+      if (isComicRoom) {
         return Semantics(
           label: 'Pemberitahuan sistem: ${message.content}',
           child: Center(
@@ -326,7 +327,7 @@ class ChatBubble extends ConsumerWidget {
     final bubbleMaxWidth = MediaQuery.sizeOf(context).width *
         ((showSenderAvatar && !isMe) ? 0.68 : 0.76);
 
-    final isMecha = ChatPresetResolver.isMechaPreference(chatPref);
+    final isMecha = ChatPresetResolver.isMechaBubbleStyle(chatPref);
     final framelessContainer = isFrameless
         ? Container(
             padding: isPureFramelessImage
@@ -617,7 +618,7 @@ class ChatBubble extends ConsumerWidget {
                           ? MekaarColors.compositeOver(activeScrim, baseBg2)
                           : baseBg2)
                     : null;
-                final isMecha = ChatPresetResolver.isMechaPreference(chatPref);
+                final isMecha = ChatPresetResolver.isMechaBubbleStyle(chatPref);
                 final isDarkBubble =
                     Theme.of(context).brightness == Brightness.dark;
                 final metaColor = isOnlyEmoji
@@ -906,13 +907,13 @@ class ChatBubble extends ConsumerWidget {
                                     }
                                   : null,
                               borderRadius: BorderRadius.circular(
-                                isComic
+                                isComicRoom
                                     ? MekaarComicMetrics.panelRadius
                                     : MekaarRadius.pill,
                               ),
                               child: Padding(
                                 padding: const EdgeInsets.all(4),
-                                child: isComic
+                                child: isComicRoom
                                     ? ComicPortraitFrame(
                                         size: MekaarComicMetrics.portraitSize,
                                         imageUrl: senderAvatarUrl,
@@ -957,7 +958,7 @@ class ChatBubble extends ConsumerWidget {
               ReactionsStrip(
                 reactions: message.reactions,
                 isMe: isMe,
-                isComic: isComic,
+                isComic: isComicRoom,
                 isMecha: ChatPresetResolver.isMechaPreference(chatPref),
                 leftIndent: (showSenderAvatar && !isMe) ? 50.0 : 0.0,
                 onReact: onReact != null

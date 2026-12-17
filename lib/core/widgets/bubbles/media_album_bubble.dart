@@ -133,7 +133,7 @@ class MediaAlbumBubble extends ConsumerWidget {
     final chatPref =
         ref.watch(chatThemeProvider).valueOrNull ??
         const ChatThemePreference();
-    final isComic = ChatPresetResolver.isComicPreference(chatPref);
+    final isComic = ChatPresetResolver.isComicBubbleStyle(chatPref);
     final comicPalette = MekaarComicPalette.of(context);
     final activeFontFamily = chatPref.effectiveFontFamily;
     final spec = ChatPresetResolver.getBubbleSpec(

@@ -181,5 +181,99 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'bentuk bubble kustom (Mecha/Comic/Neuro/Pixel/Eco) hanya mengubah bubble, tidak mengubah room spec atau preferensi ruang',
+      (tester) async {
+        const bubbleStyles = [
+          ChatBubbleStyle.modernPill,
+          ChatBubbleStyle.classicRounded,
+          ChatBubbleStyle.mechaChamfer,
+          ChatBubbleStyle.playfulOutlined,
+          ChatBubbleStyle.neumorphicSoft,
+          ChatBubbleStyle.pixelGardenStyle,
+          ChatBubbleStyle.solarpunkLeaf,
+          ChatBubbleStyle.glassmorphism,
+        ];
+
+        for (final brightness in [Brightness.light, Brightness.dark]) {
+          const basePref = ChatThemePreference(preset: ChatThemePreset.mekaar);
+          late ChatRoomThemeSpec baseRoom;
+
+          await tester.pumpWidget(
+            _wrapWithTheme(
+              pref: basePref,
+              brightness: brightness,
+              child: Builder(
+                builder: (context) {
+                  baseRoom = ChatPresetResolver.getRoomThemeSpec(
+                    basePref,
+                    context,
+                  );
+                  for (final style in bubbleStyles) {
+                    final styledPref = basePref.copyWith(bubbleStyle: style);
+                    final styledRoom = ChatPresetResolver.getRoomThemeSpec(
+                      styledPref,
+                      context,
+                    );
+                    final outBubble = ChatPresetResolver.getBubbleSpec(
+                      styledPref,
+                      context,
+                      isMe: true,
+                    );
+
+                    // Room spec & preferensi ruang tetap mengikuti preset mekaar
+                    expect(styledRoom.preset, baseRoom.preset);
+                    expect(
+                      styledRoom.primaryAccentColor,
+                      baseRoom.primaryAccentColor,
+                    );
+                    expect(
+                      styledRoom.secondaryAccentColor,
+                      baseRoom.secondaryAccentColor,
+                    );
+                    expect(styledRoom.iconColor, baseRoom.iconColor);
+                    expect(styledRoom.textColor, baseRoom.textColor);
+                    expect(styledRoom.subtitleColor, baseRoom.subtitleColor);
+                    expect(styledRoom.glassBorder, baseRoom.glassBorder);
+                    expect(
+                      styledRoom.glassBackgroundColor,
+                      baseRoom.glassBackgroundColor,
+                    );
+                    expect(
+                      ChatPresetResolver.isMechaPreference(styledPref),
+                      isFalse,
+                    );
+                    expect(
+                      ChatPresetResolver.isComicPreference(styledPref),
+                      isFalse,
+                    );
+
+                    // Bubble spec tetap mengikuti bentuk yang dipilih
+                    if (style == ChatBubbleStyle.mechaChamfer) {
+                      expect(
+                        outBubble.shapeType,
+                        BubbleShapeType.mechaChamfered,
+                      );
+                      expect(
+                        ChatPresetResolver.isMechaBubbleStyle(styledPref),
+                        isTrue,
+                      );
+                    } else if (style == ChatBubbleStyle.playfulOutlined) {
+                      expect(outBubble.shapeType, BubbleShapeType.comicBox);
+                      expect(
+                        ChatPresetResolver.isComicBubbleStyle(styledPref),
+                        isTrue,
+                      );
+                    }
+                  }
+                  return const SizedBox.shrink();
+                },
+              ),
+            ),
+          );
+        }
+      },
+    );
   });
 }
