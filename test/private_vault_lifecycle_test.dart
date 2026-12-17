@@ -134,7 +134,7 @@ void main() {
     vaultSlot: 1,
   );
 
-  group('PrivateVault Lifecycle Tests', () {
+  group('PrivateVault Dialogs Lifecycle Tests', () {
     testWidgets(
       'Skenario 1 (Kontak Tunggal): Unhide kontak terakhir langsung menutup vault',
       (tester) async {
