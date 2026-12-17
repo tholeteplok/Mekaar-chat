@@ -21,6 +21,7 @@ import '../providers/guardian_provider.dart';
 import '../../../data/models/guardian_model.dart';
 import '../widgets/active_trip_card.dart';
 import '../widgets/quick_trip_sheet.dart';
+import '../widgets/start_hangout_sheet.dart';
 
 class GuardianListScreen extends ConsumerStatefulWidget {
   const GuardianListScreen({super.key});
@@ -122,6 +123,14 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
                             onPressed: () =>
                                 Navigator.pushNamed(context, AppRoutes.sosDrill),
                           ),
+                        IconButton(
+                          icon: Icon(
+                            SolarIconsOutline.usersGroupRounded,
+                            color: MekaarColors.textPrimaryOf(context),
+                          ),
+                          tooltip: 'Mulai Sesi Hangout',
+                          onPressed: () => StartHangoutSheet.show(context),
+                        ),
                         IconButton(
                           icon: Icon(
                             SolarIconsOutline.routing,
@@ -353,6 +362,20 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
                     ),
                     label: Text(
                       'Coba Latihan SOS (Simulasi)',
+                      style: MekaarTypography.labelMD.copyWith(
+                        color: MekaarColors.textSecondaryOf(context),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  TextButton.icon(
+                    onPressed: () => StartHangoutSheet.show(context),
+                    icon: const Icon(
+                      SolarIconsOutline.usersGroupRounded,
+                      size: 18,
+                    ),
+                    label: Text(
+                      'Mulai Sesi Hangout',
                       style: MekaarTypography.labelMD.copyWith(
                         color: MekaarColors.textSecondaryOf(context),
                       ),
