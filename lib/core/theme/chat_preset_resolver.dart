@@ -7,6 +7,7 @@ import '../../data/models/chat_theme_model.dart';
 import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/pixel_theme_tokens.dart';
 
 /// Tipe animasi masuk signature per preset tema.
 enum EntranceType {
@@ -299,6 +300,24 @@ class ChatPresetResolver {
       isMechaPreset(pref.preset) ||
       pref.bubbleStyle == ChatBubbleStyle.mechaChamfer ||
       pref.bubbleStyle == ChatBubbleStyle.glassmorphism;
+
+  /// Mengembalikan `true` bila [preset] menggunakan sistem visual Pixel Cozy.
+  static bool isPixelPreset(ChatThemePreset preset) =>
+      preset == ChatThemePreset.pixel ||
+      preset == ChatThemePreset.pixelGarden ||
+      preset == ChatThemePreset.retroWave ||
+      preset == ChatThemePreset.retroY2K;
+
+  /// Mengembalikan `true` bila preferensi aktif memakai tema Pixel Cozy.
+  /// Hanya membaca preset: dipakai komponen ruang (header, komposer, chip, kartu).
+  static bool isPixelPreference(ChatThemePreference pref) =>
+      isPixelPreset(pref.preset);
+
+  /// Bahasa Pixel pada bentuk bubble: preset ATAU pilihan bentuk bubble.
+  /// Hanya untuk bubble teks/media/album/video.
+  static bool isPixelBubbleStyle(ChatThemePreference pref) =>
+      isPixelPreset(pref.preset) ||
+      pref.bubbleStyle == ChatBubbleStyle.pixelGardenStyle;
 
   /// Preferensi kanonik sebuah preset tanpa kustomisasi pengguna (warna bubble,
   /// bentuk bubble, ukuran/jenis font). Dipakai komponen non-bubble (mis. kartu
@@ -771,22 +790,22 @@ class ChatPresetResolver {
       }
     }
 
-    // 4. Pixel Craft (Minecraft 3D Voxel Bevel & Stepped Cut)
-    if (pref.preset == ChatThemePreset.pixel ||
-        pref.preset == ChatThemePreset.pixelGarden ||
-        pref.preset == ChatThemePreset.retroWave ||
-        pref.preset == ChatThemePreset.retroY2K ||
-        pref.bubbleStyle == ChatBubbleStyle.pixelGardenStyle) {
+    // 4. Pixel Cozy Retro Voxel (Plum, Peach, Terracotta, Cream, Sage)
+    if (isPixelBubbleStyle(pref)) {
       if (isDark) {
         if (isMe) {
-          const txt = Colors.white;
+          const txt = PixelThemeTokens.plum;
           return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF3F621E), // Deep Grass Block Green
+            backgroundColor: PixelThemeTokens.sage,
+            border: Border.all(
+              color: PixelThemeTokens.plum,
+              width: PixelThemeTokens.borderWidth,
+            ),
             borderRadius: BorderRadius.zero,
             boxShadow: const [
               BoxShadow(
-                color: Colors.black,
-                offset: Offset(3, 3),
+                color: PixelThemeTokens.shadowDark,
+                offset: Offset(0, 3),
                 blurRadius: 0,
               ),
             ],
@@ -796,21 +815,25 @@ class ChatPresetResolver {
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
-              highlightColor: Color(0xFF82B947),
-              shadowColor: Color(0xFF2D4514),
-              width: 3.0,
+              highlightColor: PixelThemeTokens.sageHi,
+              shadowColor: PixelThemeTokens.sageLo,
+              width: PixelThemeTokens.bevelBandWidth,
             ),
             bubbleMargin: const EdgeInsets.only(right: 8),
           );
         } else {
-          const txt = Colors.white;
+          const txt = PixelThemeTokens.cream;
           return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF484848), // Deepslate Cobblestone
+            backgroundColor: PixelThemeTokens.plumMid,
+            border: Border.all(
+              color: PixelThemeTokens.peach,
+              width: PixelThemeTokens.borderWidth,
+            ),
             borderRadius: BorderRadius.zero,
             boxShadow: const [
               BoxShadow(
-                color: Colors.black,
-                offset: Offset(3, 3),
+                color: PixelThemeTokens.shadowDark,
+                offset: Offset(0, 3),
                 blurRadius: 0,
               ),
             ],
@@ -820,23 +843,27 @@ class ChatPresetResolver {
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
-              highlightColor: Color(0xFF686868),
-              shadowColor: Color(0xFF1E1E1E),
-              width: 3.0,
+              highlightColor: PixelThemeTokens.plumHi,
+              shadowColor: PixelThemeTokens.plumDark,
+              width: PixelThemeTokens.bevelBandWidth,
             ),
             bubbleMargin: const EdgeInsets.only(left: 8),
           );
         }
       } else {
         if (isMe) {
-          const txt = Colors.white;
+          const txt = PixelThemeTokens.plum;
           return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF3F621E), // Deep Grass Block Green
+            backgroundColor: PixelThemeTokens.sage,
+            border: Border.all(
+              color: PixelThemeTokens.plum,
+              width: PixelThemeTokens.borderWidth,
+            ),
             borderRadius: BorderRadius.zero,
             boxShadow: const [
               BoxShadow(
-                color: Color(0xFF1B2D0B),
-                offset: Offset(3, 3),
+                color: PixelThemeTokens.shadowLight,
+                offset: Offset(0, 3),
                 blurRadius: 0,
               ),
             ],
@@ -846,21 +873,25 @@ class ChatPresetResolver {
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
-              highlightColor: Color(0xFF82B947),
-              shadowColor: Color(0xFF2D4514),
-              width: 3.0,
+              highlightColor: PixelThemeTokens.sageHi,
+              shadowColor: PixelThemeTokens.sageLo,
+              width: PixelThemeTokens.bevelBandWidth,
             ),
             bubbleMargin: const EdgeInsets.only(right: 8),
           );
         } else {
-          const txt = Color(0xFF2E1E0A);
+          const txt = PixelThemeTokens.plum;
           return ChatBubbleSpec(
-            backgroundColor: const Color(0xFFC6B287), // Oak Wood Planks
+            backgroundColor: PixelThemeTokens.cream,
+            border: Border.all(
+              color: PixelThemeTokens.plum,
+              width: PixelThemeTokens.borderWidth,
+            ),
             borderRadius: BorderRadius.zero,
             boxShadow: const [
               BoxShadow(
-                color: Color(0xFF4A2E12),
-                offset: Offset(3, 3),
+                color: PixelThemeTokens.shadowLight,
+                offset: Offset(0, 3),
                 blurRadius: 0,
               ),
             ],
@@ -870,9 +901,9 @@ class ChatPresetResolver {
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
-              highlightColor: Color(0xFFE5D7B5),
-              shadowColor: Color(0xFF8C734B),
-              width: 3.0,
+              highlightColor: Colors.white,
+              shadowColor: PixelThemeTokens.peach,
+              width: PixelThemeTokens.bevelBandWidth,
             ),
             bubbleMargin: const EdgeInsets.only(left: 8),
           );
@@ -1304,34 +1335,35 @@ class ChatPresetResolver {
       }
     }
 
-    // 4. Pixel Garden / Craft 8-Bit (Minecraft Voxel)
-    if (pref.preset == ChatThemePreset.pixel ||
-        pref.preset == ChatThemePreset.pixelGarden ||
-        pref.preset == ChatThemePreset.retroWave ||
-        pref.preset == ChatThemePreset.retroY2K) {
+    // 4. Pixel Cozy Retro Voxel (Plum, Peach, Terracotta, Cream, Sage)
+    if (isPixelPreference(pref)) {
       if (isDark) {
-        const accent = Color(0xFF5B8731);
         return ChatRoomThemeSpec(
           preset: pref.preset,
-          primaryAccentColor: accent,
-          secondaryAccentColor: const Color(0xFF82B947),
-          iconColor: accent,
-          textColor: const Color(0xFFE2E8F0),
-          subtitleColor: const Color(0xFF93C5FD),
-          glassBorder: Border.all(color: accent, width: 1.5),
-          glassBackgroundColor: const Color(0xEE1F1A17),
+          primaryAccentColor: PixelThemeTokens.sage,
+          secondaryAccentColor: PixelThemeTokens.terracotta,
+          iconColor: PixelThemeTokens.cream,
+          textColor: PixelThemeTokens.cream,
+          subtitleColor: PixelThemeTokens.peach,
+          glassBorder: Border.all(
+            color: PixelThemeTokens.peach,
+            width: PixelThemeTokens.borderWidth,
+          ),
+          glassBackgroundColor: PixelThemeTokens.plumMid,
         );
       } else {
-        const accent = Color(0xFF5B8731);
         return ChatRoomThemeSpec(
           preset: pref.preset,
-          primaryAccentColor: accent,
-          secondaryAccentColor: const Color(0xFF82B947),
-          iconColor: const Color(0xFF2D4514),
-          textColor: const Color(0xFF1B2D0B),
-          subtitleColor: const Color(0xFF4A2E12),
-          glassBorder: Border.all(color: const Color(0xFF2D4514), width: 1.5),
-          glassBackgroundColor: const Color(0xDDFFFFFF),
+          primaryAccentColor: PixelThemeTokens.sage,
+          secondaryAccentColor: PixelThemeTokens.terracotta,
+          iconColor: PixelThemeTokens.plum,
+          textColor: PixelThemeTokens.plum,
+          subtitleColor: PixelThemeTokens.subtitleLight,
+          glassBorder: Border.all(
+            color: PixelThemeTokens.plum,
+            width: PixelThemeTokens.borderWidth,
+          ),
+          glassBackgroundColor: PixelThemeTokens.creamTint,
         );
       }
     }
