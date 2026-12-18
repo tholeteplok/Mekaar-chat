@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Laporkan Kerentanan Keamanan (Privat)
+    url: https://github.com/tholeteplok/Mekaar-chat/security/advisories/new
+    about: Gunakan saluran privat GitHub Security Advisories untuk celah E2EE, kebocoran PIN/Vault, atau bypass RLS.
