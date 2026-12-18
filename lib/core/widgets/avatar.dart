@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../constants/colors.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/pixel_theme_tokens.dart';
 import '../constants/typography.dart';
 import '../utils/mekaar_text_encoding.dart';
 
@@ -15,6 +16,7 @@ class Avatar extends StatelessWidget {
   final bool useCrayonStyle;
   final Object? heroTag;
   final bool showReticle;
+  final bool showPixelFrame;
 
   const Avatar({
     super.key,
@@ -27,6 +29,7 @@ class Avatar extends StatelessWidget {
     this.useCrayonStyle = true,
     this.heroTag,
     this.showReticle = false,
+    this.showPixelFrame = false,
   });
 
   @override
@@ -130,6 +133,29 @@ class Avatar extends StatelessWidget {
                 isDark: isDark,
               ),
               child: Center(child: result),
+            ),
+          )
+        : showPixelFrame
+        ? SizedBox(
+            key: const Key('pixel_avatar_frame'),
+            width: size + 4,
+            height: size + 4,
+            child: ClipPath(
+              clipper: const _PixelSteppedAvatarClipper(),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? PixelThemeTokens.peach
+                      : PixelThemeTokens.plum,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: ClipPath(
+                    clipper: const _PixelSteppedAvatarClipper(inner: true),
+                    child: result,
+                  ),
+                ),
+              ),
             ),
           )
         : result;
@@ -279,4 +305,18 @@ class _MechaReticlePainter extends CustomPainter {
   bool shouldRepaint(covariant _MechaReticlePainter oldDelegate) {
     return oldDelegate.avatarSize != avatarSize || oldDelegate.isDark != isDark;
   }
+}
+
+class _PixelSteppedAvatarClipper extends CustomClipper<Path> {
+  final bool inner;
+  const _PixelSteppedAvatarClipper({this.inner = false});
+
+  @override
+  Path getClip(Size size) {
+    return PixelThemeTokens.buildSteppedPath(size);
+  }
+
+  @override
+  bool shouldReclip(covariant _PixelSteppedAvatarClipper oldClipper) =>
+      oldClipper.inner != inner;
 }

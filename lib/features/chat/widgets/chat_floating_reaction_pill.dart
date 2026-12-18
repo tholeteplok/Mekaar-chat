@@ -3,6 +3,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/services/haptic_service.dart';
 
 /// Pill popup floating reaction emoji yang muncul saat pesan dipilih.
@@ -13,12 +14,14 @@ import '../../../core/services/haptic_service.dart';
 class ChatFloatingReactionPill extends StatefulWidget {
   final bool isMe;
   final bool isMecha;
+  final bool isPixel;
   final ValueChanged<String> onReact;
 
   const ChatFloatingReactionPill({
     super.key,
     required this.isMe,
     this.isMecha = false,
+    this.isPixel = false,
     required this.onReact,
   });
 
@@ -127,7 +130,9 @@ class _ChatFloatingReactionPillState extends State<ChatFloatingReactionPill>
               child: Material(
                 color: Colors.transparent,
                 child: InkWell(
-                  borderRadius: widget.isMecha
+                  borderRadius: widget.isPixel
+                      ? BorderRadius.zero
+                      : widget.isMecha
                       ? BorderRadius.circular(MechaThemeTokens.cardInnerChamfer)
                       : BorderRadius.circular(MekaarRadius.pill),
                   onTap: () {
@@ -153,7 +158,42 @@ class _ChatFloatingReactionPillState extends State<ChatFloatingReactionPill>
       }),
     );
 
-    final Widget pillShell = widget.isMecha
+    final Widget pillShell = widget.isPixel
+        ? Padding(
+            padding: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
+            child: ClipPath(
+              key: const Key('pixel_reaction_picker'),
+              clipper: const _PixelPickerClipper(),
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: isDark
+                      ? PixelThemeTokens.peach
+                      : PixelThemeTokens.plum,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(2),
+                  child: ClipPath(
+                    clipper: const _PixelPickerClipper(),
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: isDark
+                            ? PixelThemeTokens.plumDark
+                            : PixelThemeTokens.cream,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        child: rowContent,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : widget.isMecha
         ? Padding(
             padding: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
             child: ClipPath(
@@ -214,4 +254,14 @@ class _ChatFloatingReactionPillState extends State<ChatFloatingReactionPill>
       ),
     );
   }
+}
+
+class _PixelPickerClipper extends CustomClipper<Path> {
+  const _PixelPickerClipper();
+
+  @override
+  Path getClip(Size size) => PixelThemeTokens.buildSteppedPath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

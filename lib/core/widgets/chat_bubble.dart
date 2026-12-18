@@ -931,9 +931,11 @@ class ChatBubble extends ConsumerWidget {
                                         showReticle:
                                             ChatPresetResolver.isMechaPreference(
                                               chatPref,
-                                            )
-                                            ? true
-                                            : false,
+                                            ),
+                                        showPixelFrame:
+                                            ChatPresetResolver.isPixelPreference(
+                                              chatPref,
+                                            ),
                                         initial:
                                             (senderName != null &&
                                                 senderName!.trim().isNotEmpty)
@@ -960,6 +962,7 @@ class ChatBubble extends ConsumerWidget {
                 isMe: isMe,
                 isComic: isComicRoom,
                 isMecha: ChatPresetResolver.isMechaPreference(chatPref),
+                isPixel: ChatPresetResolver.isPixelPreference(chatPref),
                 leftIndent: (showSenderAvatar && !isMe) ? 50.0 : 0.0,
                 onReact: onReact != null
                     ? (emoji) => onReact!(message, emoji)

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../constants/colors.dart';
 import '../../constants/mecha_theme_tokens.dart';
 import '../../constants/motion.dart';
+import '../../constants/pixel_theme_tokens.dart';
 import '../animations.dart';
 import '../comic_theme_widgets.dart';
 
@@ -11,6 +12,7 @@ class PopReaction extends StatefulWidget {
   final int count;
   final bool isComic;
   final bool isMecha;
+  final bool isPixel;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
@@ -20,6 +22,7 @@ class PopReaction extends StatefulWidget {
     required this.count,
     this.isComic = false,
     this.isMecha = false,
+    this.isPixel = false,
     this.onTap,
     this.onLongPress,
   });
@@ -76,7 +79,48 @@ class _PopReactionState extends State<PopReaction>
 
     final curved = CurvedAnimation(parent: _ctrl, curve: MekaarMotion.bounce);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final Widget badge = widget.isMecha
+    final Widget badge = widget.isPixel
+        ? ClipPath(
+            key: const Key('pixel_reaction_badge'),
+            clipper: const _PixelReactionClipper(),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: isDark
+                    ? PixelThemeTokens.peach
+                    : PixelThemeTokens.plum,
+              ),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: ClipPath(
+                  clipper: const _PixelReactionClipper(),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: isDark
+                          ? PixelThemeTokens.plumMid
+                          : PixelThemeTokens.cream,
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        '${widget.emoji} ${widget.count}',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                          color: isDark
+                              ? PixelThemeTokens.cream
+                              : PixelThemeTokens.plum,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : widget.isMecha
         ? ClipPath(
             clipper: const MechaChamferClipper(
               chamfer: MechaThemeTokens.cardInnerChamfer,
@@ -162,6 +206,7 @@ class ReactionsStrip extends StatelessWidget {
   final bool isMe;
   final bool isComic;
   final bool isMecha;
+  final bool isPixel;
   final Function(String emoji)? onReact;
   final void Function(String emoji)? onLongPressReaction;
   final double leftIndent;
@@ -172,6 +217,7 @@ class ReactionsStrip extends StatelessWidget {
     required this.isMe,
     this.isComic = false,
     this.isMecha = false,
+    this.isPixel = false,
     this.onReact,
     this.onLongPressReaction,
     this.leftIndent = 0.0,
@@ -196,6 +242,7 @@ class ReactionsStrip extends StatelessWidget {
             count: count,
             isComic: isComic,
             isMecha: isMecha,
+            isPixel: isPixel,
             onTap: () => onReact?.call(emoji),
             onLongPress: onLongPressReaction != null
                 ? () => onLongPressReaction!(emoji)
@@ -205,4 +252,14 @@ class ReactionsStrip extends StatelessWidget {
       ),
     );
   }
+}
+
+class _PixelReactionClipper extends CustomClipper<Path> {
+  const _PixelReactionClipper();
+
+  @override
+  Path getClip(Size size) => PixelThemeTokens.buildSteppedPath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

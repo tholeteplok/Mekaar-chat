@@ -248,6 +248,7 @@ class ChatRoomThemeSpec {
 
   bool get isComic => ChatPresetResolver.isComicPreset(preset);
   bool get isMecha => ChatPresetResolver.isMechaPreset(preset);
+  bool get isPixel => ChatPresetResolver.isPixelPreset(preset);
 
   const ChatRoomThemeSpec({
     this.preset = ChatThemePreset.mekaar,
@@ -1446,9 +1447,14 @@ class ChatPresetResolver {
         );
       case WallpaperType.pixelGardenCanvas:
         return Positioned.fill(
-          child: Container(
-            color: isDark ? const Color(0xFF1F1A17) : const Color(0xFF99C272),
-            child: CustomPaint(painter: _PixelVoxelPainter(isDark: isDark)),
+          child: RepaintBoundary(
+            child: ColoredBox(
+              color: isDark ? PixelThemeTokens.plum : PixelThemeTokens.cream,
+              child: CustomPaint(
+                key: const Key('pixel_voxel_wallpaper'),
+                painter: _PixelVoxelPainter(isDark: isDark),
+              ),
+            ),
           ),
         );
       case WallpaperType.pattern:
@@ -1702,25 +1708,62 @@ class _PixelVoxelPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     if (size.width <= 0 || size.height <= 0) return;
-    final voxelPaint = Paint()
-      ..color = isDark ? const Color(0xFF181412) : const Color(0xFF8CB865);
 
-    const step = 16.0;
-    const half = step / 2;
-    for (double y = 0; y < size.height; y += step) {
-      final rowOdd = ((y / step).floor() % 2 == 1);
-      for (double x = 0; x < size.width; x += step) {
-        final colOdd = ((x / step).floor() % 2 == 1);
-        if (rowOdd ^ colOdd) {
-          canvas.drawRect(Rect.fromLTWH(x, y, half, half), voxelPaint);
-          canvas.drawRect(Rect.fromLTWH(x + half, y + half, half, half), voxelPaint);
-        }
+    final gridPaint = Paint()
+      ..color = isDark
+          ? PixelThemeTokens.peach.withValues(alpha: 0.07)
+          : PixelThemeTokens.terracotta.withValues(alpha: 0.10)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    // Grid isometrik halus (tile 48 x 28)
+    const tileW = 48.0;
+    const tileH = 28.0;
+    for (double y = 0; y < size.height; y += tileH) {
+      for (double x = 0; x < size.width; x += tileW) {
+        final diamond = Path()
+          ..moveTo(x + tileW / 2, y)
+          ..lineTo(x + tileW, y + tileH / 2)
+          ..lineTo(x + tileW / 2, y + tileH)
+          ..lineTo(x, y + tileH / 2)
+          ..close();
+        canvas.drawPath(diamond, gridPaint);
       }
     }
+
+    // Kubus voxel jarang (3 posisi relatif terhadap kanvas)
+    final cubePaint = Paint()
+      ..color = isDark
+          ? PixelThemeTokens.peach.withValues(alpha: 0.12)
+          : PixelThemeTokens.terracotta.withValues(alpha: 0.14)
+      ..strokeWidth = 1.2
+      ..style = PaintingStyle.stroke;
+
+    void drawVoxelCube(double cx, double cy) {
+      final path = Path()
+        ..moveTo(cx, cy - 8)
+        ..lineTo(cx + 8, cy - 4)
+        ..lineTo(cx, cy)
+        ..lineTo(cx - 8, cy - 4)
+        ..close()
+        ..moveTo(cx - 8, cy - 4)
+        ..lineTo(cx - 8, cy + 4)
+        ..lineTo(cx, cy + 8)
+        ..lineTo(cx + 8, cy + 4)
+        ..lineTo(cx + 8, cy - 4)
+        ..moveTo(cx, cy)
+        ..lineTo(cx, cy + 8);
+      canvas.drawPath(path, cubePaint);
+    }
+
+    drawVoxelCube(size.width * 0.10, size.height * 0.20);
+    drawVoxelCube(size.width * 0.84, size.height * 0.42);
+    drawVoxelCube(size.width * 0.72, size.height * 0.72);
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _PixelVoxelPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
 }
 
 class _SolarPunkGrainPainter extends CustomPainter {

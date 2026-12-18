@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/pixel_theme_tokens.dart';
 import '../constants/typography.dart';
 import 'comic_theme_widgets.dart';
 
@@ -13,6 +14,7 @@ class ChatDateSeparator extends StatelessWidget {
   final Color? textColor;
   final bool isComic;
   final bool isMecha;
+  final bool isPixel;
 
   const ChatDateSeparator({
     super.key,
@@ -21,6 +23,7 @@ class ChatDateSeparator extends StatelessWidget {
     this.textColor,
     this.isComic = false,
     this.isMecha = false,
+    this.isPixel = false,
   });
 
   String _formatLabel(BuildContext context) {
@@ -59,6 +62,56 @@ class ChatDateSeparator extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
         child: Center(
           child: ComicNarrationBox(text: _formatLabel(context)),
+        ),
+      );
+    }
+
+    if (isPixel) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final border = isDark ? PixelThemeTokens.peach : PixelThemeTokens.plum;
+      final bg = isDark ? PixelThemeTokens.plumMid : PixelThemeTokens.peach;
+      final hi = isDark ? PixelThemeTokens.plumHi : PixelThemeTokens.cream;
+      final lo = isDark ? PixelThemeTokens.plumDark : PixelThemeTokens.peachDeep;
+      final txt = isDark ? PixelThemeTokens.cream : PixelThemeTokens.plum;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
+        child: Center(
+          child: ClipPath(
+            key: const Key('pixel_date_chip'),
+            clipper: const _PixelSteppedChipClipper(),
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: border),
+              child: Padding(
+                padding: const EdgeInsets.all(2),
+                child: ClipPath(
+                  clipper: const _PixelSteppedChipClipper(),
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(color: bg),
+                    child: IntrinsicWidth(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Container(height: 2, color: hi),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: MekaarSpacing.lg,
+                              vertical: MekaarSpacing.xs,
+                            ),
+                            child: Text(
+                              _formatLabel(context),
+                              style: MekaarTypography.labelSM.copyWith(color: txt),
+                            ),
+                          ),
+                          Container(height: 2, color: lo),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       );
     }
@@ -129,4 +182,14 @@ class ChatDateSeparator extends StatelessWidget {
       ),
     );
   }
+}
+
+class _PixelSteppedChipClipper extends CustomClipper<Path> {
+  const _PixelSteppedChipClipper();
+
+  @override
+  Path getClip(Size size) => PixelThemeTokens.buildSteppedPath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

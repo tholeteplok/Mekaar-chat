@@ -3,6 +3,7 @@ import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
 import '../constants/icons.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/pixel_theme_tokens.dart';
 import '../constants/typography.dart';
 import 'animations.dart';
 import 'avatar.dart';
@@ -32,6 +33,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool isMaterialHeader;
   final bool isComic;
   final bool isMecha;
+  final bool isPixel;
   final BoxBorder? glassBorder;
   final Color? glassBackgroundColor;
   final Color? iconColor;
@@ -57,6 +59,7 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.isMaterialHeader = false,
     this.isComic = false,
     this.isMecha = false,
+    this.isPixel = false,
     this.glassBorder,
     this.glassBackgroundColor,
     this.iconColor,
@@ -91,13 +94,18 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
               (isDark
                   ? MechaThemeTokens.headerDarkBg
                   : MechaThemeTokens.headerLightBg))
+        : isPixel
+        ? (glassBackgroundColor ??
+              (isDark
+                  ? PixelThemeTokens.plumMid
+                  : PixelThemeTokens.creamTint))
         : (glassBackgroundColor ?? MekaarColors.surfaceOf(context));
 
     final headerContainer = Container(
       padding: EdgeInsets.only(top: topPadding),
       decoration: BoxDecoration(
         color: surfaceColor,
-        border: isMecha
+        border: (isMecha || isPixel)
             ? null
             : Border(
                 bottom: BorderSide(
@@ -186,7 +194,8 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                             size: 38,
                             isGuardian: isGuardian,
                             heroTag: avatarHeroTag,
-                            showReticle: isMecha ? true : false,
+                            showReticle: isMecha,
+                            showPixelFrame: isPixel,
                           ),
                         ),
                       ),
@@ -282,6 +291,27 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
         ),
       ),
     );
+
+    if (isPixel) {
+      return Stack(
+        clipBehavior: Clip.none,
+        children: [
+          headerContainer,
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: -14,
+            height: 14,
+            child: IgnorePointer(
+              child: CustomPaint(
+                key: const Key('pixel_header_edge'),
+                painter: _PixelOneSideHeaderPainter(isDark: isDark),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
 
     if (!isMecha) return headerContainer;
 
@@ -676,4 +706,78 @@ class _MechaHeaderDividerPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _MechaHeaderDividerPainter oldDelegate) =>
       oldDelegate.color != color;
+}
+
+/// Tepi bawah header Pixel: rata di sisi kiri & tengah dengan SATU penurunan
+/// bertingkat hanya di sisi kanan layar.
+class _PixelOneSideHeaderPainter extends CustomPainter {
+  final bool isDark;
+
+  const _PixelOneSideHeaderPainter({required this.isDark});
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) return;
+    final w = size.width;
+    final fillCol = isDark ? PixelThemeTokens.plumMid : PixelThemeTokens.creamTint;
+    final shadeCol = isDark ? PixelThemeTokens.plumDark : PixelThemeTokens.peachDeep;
+    final borderCol = isDark ? PixelThemeTokens.peach : PixelThemeTokens.plum;
+
+    // Penurunan bertingkat satu sisi kanan: 72dp dari kanan turun 4dp, lalu 36dp dari kanan turun 8dp
+    final rightStart1 = (w - 72).clamp(0.0, w);
+    final rightStart2 = (w - 36).clamp(0.0, w);
+
+    final fillPath = Path()
+      ..moveTo(0, 0)
+      ..lineTo(w, 0)
+      ..lineTo(w, 8)
+      ..lineTo(rightStart1, 8)
+      ..lineTo(rightStart1, 4)
+      ..lineTo(rightStart2, 4)
+      ..lineTo(rightStart2, 0)
+      ..close();
+    // Perbaikan urutan langkah kanan: turun 4dp di rightStart1, lalu turun 8dp di rightStart2
+    final stepFill = Path()
+      ..moveTo(rightStart1, 0)
+      ..lineTo(w, 0)
+      ..lineTo(w, 8)
+      ..lineTo(rightStart2, 8)
+      ..lineTo(rightStart2, 4)
+      ..lineTo(rightStart1, 4)
+      ..close();
+    fillPath.reset();
+    fillPath.addPath(stepFill, Offset.zero);
+    canvas.drawPath(fillPath, Paint()..color = fillCol);
+
+    // Garis shading dalam 2 dp di tepi penurunan kanan
+    canvas.drawRect(
+      Rect.fromLTWH(rightStart1, 2, rightStart2 - rightStart1, 2),
+      Paint()..color = shadeCol,
+    );
+    canvas.drawRect(
+      Rect.fromLTWH(rightStart2, 6, w - rightStart2, 2),
+      Paint()..color = shadeCol,
+    );
+
+    // Garis tepi bawah rata kiri-tengah, lalu satu penurunan bertingkat di sisi kanan
+    final borderPath = Path()
+      ..moveTo(0, 0)
+      ..lineTo(rightStart1, 0)
+      ..lineTo(rightStart1, 4)
+      ..lineTo(rightStart2, 4)
+      ..lineTo(rightStart2, 8)
+      ..lineTo(w, 8);
+    canvas.drawPath(
+      borderPath,
+      Paint()
+        ..color = borderCol
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.square,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _PixelOneSideHeaderPainter oldDelegate) =>
+      oldDelegate.isDark != isDark;
 }
