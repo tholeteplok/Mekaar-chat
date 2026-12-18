@@ -269,8 +269,12 @@ void main() {
           final container = tester.widget<ThemedBubbleContainer>(
             find.byType(ThemedBubbleContainer),
           );
-          expect(container.spec.tailType, expectedSpec.tailType);
-          expect(container.spec.tailType, isNot(BubbleTailType.none));
+          if (preset == ChatThemePreset.pixel) {
+            expect(container.spec.tailType, BubbleTailType.none);
+          } else {
+            expect(container.spec.tailType, expectedSpec.tailType);
+            expect(container.spec.tailType, isNot(BubbleTailType.none));
+          }
 
           final painter = ThemedBubblePainter(
             spec: container.spec,
