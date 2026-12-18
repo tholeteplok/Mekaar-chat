@@ -110,6 +110,7 @@ class ChatBubbleSpec {
   final EdgeInsets bubbleMargin;
   final EdgeInsets contentPadding;
   final Color? contentScrimColor;
+  final bool isDeleted;
 
   const ChatBubbleSpec({
     required this.backgroundColor,
@@ -132,6 +133,7 @@ class ChatBubbleSpec {
     this.bubbleMargin = EdgeInsets.zero,
     this.contentPadding = const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
     this.contentScrimColor,
+    this.isDeleted = false,
   });
 
   ChatBubbleSpec copyWith({
@@ -155,6 +157,7 @@ class ChatBubbleSpec {
     EdgeInsets? bubbleMargin,
     EdgeInsets? contentPadding,
     Color? contentScrimColor,
+    bool? isDeleted,
   }) {
     return ChatBubbleSpec(
       backgroundColor: backgroundColor ?? this.backgroundColor,
@@ -179,6 +182,7 @@ class ChatBubbleSpec {
       bubbleMargin: bubbleMargin ?? this.bubbleMargin,
       contentPadding: contentPadding ?? this.contentPadding,
       contentScrimColor: contentScrimColor ?? this.contentScrimColor,
+      isDeleted: isDeleted ?? this.isDeleted,
     );
   }
 

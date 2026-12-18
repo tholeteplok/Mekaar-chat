@@ -441,9 +441,21 @@ void main() {
       );
 
       for (final entry in [
-        (ChatThemePreference.pixel, BubbleShapeType.pixelSteppedVoxel),
-        (ChatThemePreference.mecha, BubbleShapeType.mechaChamfered),
-        (ChatThemePreference.comic, BubbleShapeType.comicBox),
+        (
+          ChatThemePreference.pixel,
+          BubbleShapeType.pixelSteppedVoxel,
+          BubbleTailType.pixelVoxelBottom,
+        ),
+        (
+          ChatThemePreference.mecha,
+          BubbleShapeType.mechaChamfered,
+          BubbleTailType.mechaChamfer,
+        ),
+        (
+          ChatThemePreference.comic,
+          BubbleShapeType.comicBox,
+          BubbleTailType.comicBeakBottom,
+        ),
       ]) {
         await tester.pumpWidget(
           _wrap(
@@ -458,7 +470,7 @@ void main() {
           find.byType(ThemedBubbleContainer),
         );
         expect(container.spec.shapeType, entry.$2);
-        expect(container.spec.tailType, BubbleTailType.none);
+        expect(container.spec.tailType, entry.$3);
       }
     });
   });
