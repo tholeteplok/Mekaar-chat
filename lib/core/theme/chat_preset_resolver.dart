@@ -811,7 +811,6 @@ class ChatPresetResolver {
             ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            headerWidget: _buildPixelHeader(isMe: true, isDark: true),
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
@@ -839,7 +838,6 @@ class ChatPresetResolver {
             ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            headerWidget: _buildPixelHeader(isMe: false, isDark: true),
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
@@ -869,7 +867,6 @@ class ChatPresetResolver {
             ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            headerWidget: _buildPixelHeader(isMe: true, isDark: false),
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
@@ -897,7 +894,6 @@ class ChatPresetResolver {
             ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            headerWidget: _buildPixelHeader(isMe: false, isDark: false),
             tailType: BubbleTailType.pixelVoxelBottom,
             shapeType: BubbleShapeType.pixelSteppedVoxel,
             voxelBevel: const VoxelBevelBorder(
@@ -1509,29 +1505,6 @@ class ChatPresetResolver {
     return Positioned.fill(
       child: Container(
         color: isDark ? const Color(0xFF0B1120) : const Color(0xFFF1F5F9),
-      ),
-    );
-  }
-
-  static Widget _buildPixelHeader({required bool isMe, required bool isDark}) {
-    final text = isMe ? '❖ [SENT.8BIT]' : '❖ [RECV.8BIT]';
-    Color color;
-    if (isDark) {
-      color = isMe ? const Color(0xFFDCFCE7) : const Color(0xFFD4D4D8);
-    } else {
-      color = isMe ? const Color(0xFFDCFCE7) : const Color(0xFF3E270F);
-    }
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 2),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 8.5,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.5,
-          color: color,
-        ),
       ),
     );
   }

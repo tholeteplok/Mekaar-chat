@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../../constants/mecha_theme_tokens.dart';
+import '../../constants/pixel_theme_tokens.dart';
 import '../../theme/chat_preset_resolver.dart';
 
 /// Painter tersentralisasi untuk merender bentuk (shape), ekor (tail),
@@ -84,8 +85,6 @@ class ThemedBubblePainter extends CustomPainter {
   /// Path badan gelembung utuh tanpa ekor/paruh pengirim (untuk kartu non-pesan,
   /// seperti riwayat panggilan), tetap mempertahankan siluet & border tema.
   Path _buildTaillessPath(Size size) {
-    final w = size.width;
-    final h = size.height;
     switch (spec.shapeType) {
       case BubbleShapeType.mechaChamfered:
         return MechaThemeTokens.buildChamferPath(
@@ -93,28 +92,7 @@ class ThemedBubblePainter extends CustomPainter {
           chamfer: MechaThemeTokens.taillessChamfer,
         );
       case BubbleShapeType.pixelSteppedVoxel:
-        return Path()
-          ..moveTo(8, 0)
-          ..lineTo(w - 8, 0)
-          ..lineTo(w - 8, 4)
-          ..lineTo(w - 4, 4)
-          ..lineTo(w - 4, 8)
-          ..lineTo(w, 8)
-          ..lineTo(w, h - 8)
-          ..lineTo(w - 4, h - 8)
-          ..lineTo(w - 4, h - 4)
-          ..lineTo(w - 8, h - 4)
-          ..lineTo(w - 8, h)
-          ..lineTo(8, h)
-          ..lineTo(8, h - 4)
-          ..lineTo(4, h - 4)
-          ..lineTo(4, h - 8)
-          ..lineTo(0, h - 8)
-          ..lineTo(0, 8)
-          ..lineTo(4, 8)
-          ..lineTo(4, 4)
-          ..lineTo(8, 4)
-          ..close();
+        return PixelThemeTokens.buildSteppedPath(size);
       case BubbleShapeType.comicBox:
         return Path()
           ..addRRect(
@@ -301,40 +279,69 @@ class ThemedBubblePainter extends CustomPainter {
   }
 
   // ──────────────────────────────────────────────────────────────────────────
-  // 5. PIXEL CRAFT: Minecraft Stepped Voxel + 5x5px Voxel Ear — 1 kontur utuh
+  // 5. PIXEL COZY: Stepped 2/4 dp + Paruh Voxel (Keluar kanan bawah, Masuk kiri atas)
   // ──────────────────────────────────────────────────────────────────────────
   Path _buildPixelVoxelPath(Size size) {
-    const tailW = 6.0;
-    final path = Path();
     final w = size.width;
     final h = size.height;
-    final earH = math.min(5.0, h);
+    final tailW = math.min(6.0, w / 4);
+    final tailH = math.min(8.0, h * 0.45);
+    final o = math.min(PixelThemeTokens.outerStep, math.min((w - tailW) / 3, h / 3));
+    final i = math.min(PixelThemeTokens.innerStep, o / 2);
 
+    final path = Path();
     if (!isMe) {
+      // Masuk: paruh kiri atas (0,0 -> tailW, tailH), sudut TR/BL/BR stepped 2/4 dp
       path
-        ..moveTo(tailW, 0)
-        ..lineTo(w - 8, 0)
-        ..lineTo(w - 8, 4)
-        ..lineTo(w - 4, 4)
-        ..lineTo(w - 4, 8)
-        ..lineTo(w, 8)
-        ..lineTo(w, h)
-        ..lineTo(0, h)
-        ..lineTo(0, h - earH)
-        ..lineTo(tailW, h - earH)
+        ..moveTo(0, 0)
+        ..lineTo(w - o, 0)
+        ..lineTo(w - o, i)
+        ..lineTo(w - i, i)
+        ..lineTo(w - i, o)
+        ..lineTo(w, o)
+        ..lineTo(w, h - o)
+        ..lineTo(w - i, h - o)
+        ..lineTo(w - i, h - i)
+        ..lineTo(w - o, h - i)
+        ..lineTo(w - o, h)
+        ..lineTo(tailW + o, h)
+        ..lineTo(tailW + o, h - i)
+        ..lineTo(tailW + i, h - i)
+        ..lineTo(tailW + i, h - o)
+        ..lineTo(tailW, h - o)
+        ..lineTo(tailW, tailH)
+        ..lineTo(tailW - 2, tailH)
+        ..lineTo(tailW - 2, math.max(0.0, tailH - 2))
+        ..lineTo(2, math.max(0.0, tailH - 2))
+        ..lineTo(2, math.max(0.0, tailH - 4))
+        ..lineTo(0, math.max(0.0, tailH - 4))
         ..close();
     } else {
+      // Keluar: paruh kanan bawah (w, h), sudut TL/TR/BL stepped 2/4 dp
+      final bodyR = w - tailW;
       path
-        ..moveTo(0, 8)
-        ..lineTo(4, 8)
-        ..lineTo(4, 4)
-        ..lineTo(8, 4)
-        ..lineTo(8, 0)
-        ..lineTo(w - tailW, 0)
-        ..lineTo(w - tailW, h - earH)
-        ..lineTo(w, h - earH)
+        ..moveTo(0, o)
+        ..lineTo(i, o)
+        ..lineTo(i, i)
+        ..lineTo(o, i)
+        ..lineTo(o, 0)
+        ..lineTo(bodyR - o, 0)
+        ..lineTo(bodyR - o, i)
+        ..lineTo(bodyR - i, i)
+        ..lineTo(bodyR - i, o)
+        ..lineTo(bodyR, o)
+        ..lineTo(bodyR, math.max(o, h - tailH))
+        ..lineTo(bodyR + 2, math.max(o, h - tailH))
+        ..lineTo(bodyR + 2, math.max(o, h - math.max(0.0, tailH - 2)))
+        ..lineTo(w - 2, math.max(o, h - math.max(0.0, tailH - 2)))
+        ..lineTo(w - 2, math.max(o, h - math.max(0.0, tailH - 4)))
+        ..lineTo(w, h - math.max(0.0, tailH - 4))
         ..lineTo(w, h)
-        ..lineTo(0, h)
+        ..lineTo(o, h)
+        ..lineTo(o, h - i)
+        ..lineTo(i, h - i)
+        ..lineTo(i, h - o)
+        ..lineTo(0, h - o)
         ..close();
     }
     return path;
@@ -490,97 +497,34 @@ class ThemedBubblePainter extends CustomPainter {
   // LUKIS BORDERS (BEVEL 3D, MECHA ACCENT, ATAU SOLID BORDER)
   // ──────────────────────────────────────────────────────────────────────────
   void _paintBorders(Canvas canvas, Path path, Size size) {
-    // 1. Pixel Craft: 3D Beveled Voxel Border (Top/Left highlight, Bottom/Right shadow)
-    if (spec.voxelBevel != null) {
-      final bevel = spec.voxelBevel!;
-      final tailW = spec.tailType == BubbleTailType.none ? 0.0 : 6.0;
+    // 1. Pixel Cozy: Band highlight/shadow 3 dp di tepi atas/bawah + border piksel 2 dp
+    if (spec.shapeType == BubbleShapeType.pixelSteppedVoxel) {
       final w = size.width;
       final h = size.height;
-
-      final highlightPaint = Paint()
-        ..color = bevel.highlightColor
-        ..strokeWidth = bevel.width
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.square;
-
-      final shadowPaint = Paint()
-        ..color = bevel.shadowColor
-        ..strokeWidth = bevel.width
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.square;
-
-      if (spec.tailType == BubbleTailType.none) {
-        final highlightPath = Path()
-          ..moveTo(0, h - 8)
-          ..lineTo(0, 8)
-          ..lineTo(4, 8)
-          ..lineTo(4, 4)
-          ..lineTo(8, 4)
-          ..lineTo(8, 0)
-          ..lineTo(w - 8, 0);
-        canvas.drawPath(highlightPath, highlightPaint);
-
-        final shadowPath = Path()
-          ..moveTo(w - 8, 0)
-          ..lineTo(w - 8, 4)
-          ..lineTo(w - 4, 4)
-          ..lineTo(w - 4, 8)
-          ..lineTo(w, 8)
-          ..lineTo(w, h - 8)
-          ..lineTo(w - 4, h - 8)
-          ..lineTo(w - 4, h - 4)
-          ..lineTo(w - 8, h - 4)
-          ..lineTo(w - 8, h)
-          ..lineTo(8, h)
-          ..lineTo(8, h - 4)
-          ..lineTo(4, h - 4)
-          ..lineTo(4, h - 8)
-          ..lineTo(0, h - 8);
-        canvas.drawPath(shadowPath, shadowPaint);
-        return;
+      final bevel = spec.voxelBevel;
+      if (bevel != null && h > bevel.width * 2) {
+        canvas.save();
+        canvas.clipPath(path);
+        canvas.drawRect(
+          Rect.fromLTWH(0, 0, w, bevel.width),
+          Paint()..color = bevel.highlightColor,
+        );
+        canvas.drawRect(
+          Rect.fromLTWH(0, h - bevel.width, w, bevel.width),
+          Paint()..color = bevel.shadowColor,
+        );
+        canvas.restore();
       }
-
-      if (!isMe) {
-        // Top & Left edges = highlight (mengikuti kontur luar tanpa garis pertemuan)
-        final highlightPath = Path()
-          ..moveTo(0, h)
-          ..lineTo(0, h - 5)
-          ..lineTo(tailW, h - 5)
-          ..lineTo(tailW, 0)
-          ..lineTo(w - 8, 0);
-        canvas.drawPath(highlightPath, highlightPaint);
-
-        // Bottom & Right edges = shadow
-        final shadowPath = Path()
-          ..moveTo(w - 8, 0)
-          ..lineTo(w - 8, 4)
-          ..lineTo(w - 4, 4)
-          ..lineTo(w - 4, 8)
-          ..lineTo(w, 8)
-          ..lineTo(w, h)
-          ..lineTo(0, h);
-        canvas.drawPath(shadowPath, shadowPaint);
-      } else {
-        // Sender: Top & Left = highlight
-        final highlightPath = Path()
-          ..moveTo(0, h)
-          ..lineTo(0, 8)
-          ..lineTo(4, 8)
-          ..lineTo(4, 4)
-          ..lineTo(8, 4)
-          ..lineTo(8, 0)
-          ..lineTo(w - tailW, 0);
-        canvas.drawPath(highlightPath, highlightPaint);
-
-        // Bottom & Right = shadow
-        final shadowPath = Path()
-          ..moveTo(w - tailW, 0)
-          ..lineTo(w - tailW, h - 5)
-          ..lineTo(w, h - 5)
-          ..lineTo(w, h)
-          ..lineTo(0, h);
-        canvas.drawPath(shadowPath, shadowPaint);
-      }
+      final outlineColor = spec.border?.top.color ?? PixelThemeTokens.plum;
+      final outlineWidth = spec.border?.top.width ?? PixelThemeTokens.borderWidth;
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = outlineColor
+          ..strokeWidth = outlineWidth
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.square,
+      );
       return;
     }
 

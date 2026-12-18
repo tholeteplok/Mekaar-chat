@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 /// Token visual tersentralisasi untuk tema obrolan Pixel Cozy Retro Voxel.
@@ -42,4 +43,66 @@ class PixelThemeTokens {
   static const double bevelBandWidth = 3.0;
   static const double headerStepHeight = 8.0;
   static const double headerEdgeTotalHeight = 18.0;
+
+  /// Membangun path kotak bertingkat (stepped 2/4 dp) tanpa sudut lengkung.
+  static Path buildSteppedPath(
+    Size size, {
+    bool steppedTopLeft = true,
+    bool steppedTopRight = true,
+    bool steppedBottomRight = true,
+    bool steppedBottomLeft = true,
+  }) {
+    final w = size.width;
+    final h = size.height;
+    final o = math.min(outerStep, math.min(w / 3, h / 3));
+    final i = math.min(innerStep, o / 2);
+
+    final path = Path();
+    if (steppedTopLeft) {
+      path
+        ..moveTo(0, o)
+        ..lineTo(i, o)
+        ..lineTo(i, i)
+        ..lineTo(o, i)
+        ..lineTo(o, 0);
+    } else {
+      path.moveTo(0, 0);
+    }
+
+    if (steppedTopRight) {
+      path
+        ..lineTo(w - o, 0)
+        ..lineTo(w - o, i)
+        ..lineTo(w - i, i)
+        ..lineTo(w - i, o)
+        ..lineTo(w, o);
+    } else {
+      path.lineTo(w, 0);
+    }
+
+    if (steppedBottomRight) {
+      path
+        ..lineTo(w, h - o)
+        ..lineTo(w - i, h - o)
+        ..lineTo(w - i, h - i)
+        ..lineTo(w - o, h - i)
+        ..lineTo(w - o, h);
+    } else {
+      path.lineTo(w, h);
+    }
+
+    if (steppedBottomLeft) {
+      path
+        ..lineTo(o, h)
+        ..lineTo(o, h - i)
+        ..lineTo(i, h - i)
+        ..lineTo(i, h - o)
+        ..lineTo(0, h - o);
+    } else {
+      path.lineTo(0, h);
+    }
+
+    path.close();
+    return path;
+  }
 }

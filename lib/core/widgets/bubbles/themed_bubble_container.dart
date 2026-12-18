@@ -74,7 +74,8 @@ class ThemedBubbleContainer extends StatelessWidget {
       ),
     );
 
-    if (spec.shapeType == BubbleShapeType.mechaChamfered) {
+    if (spec.shapeType == BubbleShapeType.mechaChamfered ||
+        spec.shapeType == BubbleShapeType.pixelSteppedVoxel) {
       return ClipPath(
         clipper: _ThemedBubblePathClipper(spec: spec, isMe: isMe),
         child: paintedBubble,
