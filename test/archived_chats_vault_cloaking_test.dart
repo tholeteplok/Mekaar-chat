@@ -4,7 +4,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
-import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
 
@@ -145,55 +144,6 @@ void main() {
 
       expect(visibleArchived.length, equals(2));
       expect(visibleArchived.any((r) => r['id'] == 'room_s2_archived'), isTrue);
-    });
-  });
-
-  group('Vault PIN Lockout & Anti-Brute Force Tests (P2-2)', () {
-    test('1. Lima kali verifikasi gagal berturut-turut mengaktifkan lockout', () async {
-      final repo = PrivateContactRepository();
-      await repo.setPasscode('123456');
-
-      expect(await repo.isVaultLockedOut(), isFalse);
-
-      // Lakukan 4 kali percobaan salah
-      for (int i = 0; i < 4; i++) {
-        final match = await repo.verifyPasscode('999999');
-        expect(match, isFalse);
-        expect(await repo.isVaultLockedOut(), isFalse);
-      }
-
-      // Percobaan ke-5 salah -> trigger lockout
-      final match5 = await repo.verifyPasscode('999999');
-      expect(match5, isFalse);
-      expect(await repo.isVaultLockedOut(), isTrue);
-
-      final remaining = await repo.getVaultLockoutRemainingSeconds();
-      expect(remaining, greaterThan(0));
-
-      // Saat lockout aktif, PIN yang BENAR pun ditolak untuk mencegah brute-force
-      final matchWhileLocked = await repo.verifyPasscode('123456');
-      expect(matchWhileLocked, isFalse);
-
-      // checkAnySlotPasscode juga menolak selama lockout
-      final anySlotMatch = await repo.checkAnySlotPasscode('123456');
-      expect(anySlotMatch, isNull);
-    });
-
-    test('2. Verifikasi sukses mereset counter percobaan gagal', () async {
-      final repo = PrivateContactRepository();
-      await repo.setPasscode('654321');
-
-      // 3 kali salah
-      for (int i = 0; i < 3; i++) {
-        await repo.verifyPasscode('000000');
-      }
-
-      // 1 kali benar
-      final match = await repo.verifyPasscode('654321');
-      expect(match, isTrue);
-
-      // Reset lockout
-      expect(await repo.isVaultLockedOut(), isFalse);
     });
   });
 }

@@ -2,36 +2,44 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('PrivateContactRepository & Vault Tests', () {
     setUp(() {
+      SharedPreferences.setMockInitialValues({});
       FlutterSecureStorage.setMockInitialValues({});
     });
 
-    test('Passcode belum diatur pada inisialisasi awal', () async {
-      final repo = PrivateContactRepository();
-      final hasCode = await repo.hasPasscode();
-      expect(hasCode, isFalse);
-    });
+    test('preloadCache membersihkan kunci passcode lama sekali jalan', () async {
+      const storage = FlutterSecureStorage();
+      await storage.write(
+        key: 'mekaar_private_vault_passcode_hash',
+        value: 'legacy_hash',
+      );
+      await storage.write(
+        key: 'mekaar_private_vault_passcode_hash_2',
+        value: 'legacy_hash_2',
+      );
+      await storage.write(
+        key: 'mekaar_private_vault_salt',
+        value: 'legacy_salt',
+      );
 
-    test('Set passcode berhasil dan terverifikasi dengan benar', () async {
-      final repo = PrivateContactRepository();
-      await repo.setPasscode('secret777');
+      final repo = PrivateContactRepository(secureStorage: storage);
+      await repo.preloadCache();
 
-      final hasCode = await repo.hasPasscode();
-      expect(hasCode, isTrue);
-
-      final isMatch = await repo.verifyPasscode('secret777');
-      expect(isMatch, isTrue);
-
-      final isWrong = await repo.verifyPasscode('wrong123');
-      expect(isWrong, isFalse);
-
-      final isEmpty = await repo.verifyPasscode('');
-      expect(isEmpty, isFalse);
+      expect(
+        await storage.read(key: 'mekaar_private_vault_passcode_hash'),
+        isNull,
+      );
+      expect(
+        await storage.read(key: 'mekaar_private_vault_passcode_hash_2'),
+        isNull,
+      );
+      expect(await storage.read(key: 'mekaar_private_vault_salt'), isNull);
     });
 
     test('Penyembunyian room (Cloaking) dan pembatalan penyembunyian', () async {
@@ -71,28 +79,6 @@ void main() {
       expect(isUnhidden, isFalse);
       expect(notifier.state.contains(roomId), isFalse);
       expect(notifier.isHidden(roomId), isFalse);
-    });
-
-    test('PreloadCache memuat hash ke memori dan verifikasi cepat', () async {
-      final repo = PrivateContactRepository();
-      await repo.setPasscode('vault1234');
-
-      final freshRepo = PrivateContactRepository();
-      await freshRepo.preloadCache();
-
-      expect(await freshRepo.verifyPasscode('vault1234'), isTrue);
-      expect(await freshRepo.verifyPasscode('vault9999'), isFalse);
-    });
-
-    test('Kode akses bebas alfanumerik dan simbol (min. 6 karakter) tersimpan dan terverifikasi', () async {
-      final repo = PrivateContactRepository();
-      const complexPasscode = '!K0d3#V@ult2026?';
-      await repo.setPasscode(complexPasscode);
-
-      expect(await repo.hasPasscode(), isTrue);
-      expect(await repo.verifyPasscode(complexPasscode), isTrue);
-      expect(await repo.checkAnySlotPasscode(complexPasscode), equals(1));
-      expect(await repo.verifyPasscode('salah123'), isFalse);
     });
   });
 }
