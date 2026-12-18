@@ -2276,18 +2276,89 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
           if (widget.replyMessage != null && !_isEditMode)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
-              child: MekaarGlassBlurContainer(
-                isFloating: true,
-                borderRadius: BorderRadius.circular(16),
-                border: glassBorder,
-                customColor: glassBg,
-                child: _ReplyPreview(
-                  message: widget.replyMessage!,
-                  senderName: widget.replySenderName,
-                  primaryAccent: primaryAccent,
-                  onCancel: widget.onCancelReply,
-                ),
-              ),
+              child: isPixel
+                  ? ClipPath(
+                      key: const ValueKey('pixel_reply_preview'),
+                      clipper: const _PixelSteppedBoxClipper(),
+                      child: DecoratedBox(
+                        decoration: const BoxDecoration(
+                          color: PixelThemeTokens.sage,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: ClipPath(
+                            clipper: const _PixelSteppedBoxClipper(),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(color: pixelInputBg),
+                              child: _ReplyPreview(
+                                message: widget.replyMessage!,
+                                senderName: widget.replySenderName,
+                                primaryAccent: primaryAccent,
+                                isSquareStripe: true,
+                                onCancel: widget.onCancelReply,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : isComic
+                  ? Container(
+                      key: const ValueKey('comic_reply_preview'),
+                      decoration: ComicPanelDecoration.panel(
+                        backgroundColor: comicPalette!.incomingBg,
+                        borderColor: comicPalette.mastheadBorder,
+                        shadowColor: comicPalette.hardShadow,
+                        borderWidth: MekaarComicMetrics.borderWidth,
+                        borderRadius: BorderRadius.circular(
+                          MekaarComicMetrics.panelRadius,
+                        ),
+                        shadowOffset: MekaarComicMetrics.smallShadowOffset,
+                      ),
+                      child: _ReplyPreview(
+                        message: widget.replyMessage!,
+                        senderName: widget.replySenderName,
+                        primaryAccent: primaryAccent,
+                        isSquareStripe: true,
+                        onCancel: widget.onCancelReply,
+                      ),
+                    )
+                  : isMecha
+                  ? ClipPath(
+                      clipper: const MechaChamferClipper(
+                        chamfer: MechaThemeTokens.taillessChamfer,
+                      ),
+                      child: CustomPaint(
+                        key: const ValueKey('mecha_reply_preview'),
+                        painter: MechaChamferBorderPainter(
+                          chamfer: MechaThemeTokens.taillessChamfer,
+                          borderColor: isDark
+                              ? MechaThemeTokens.armorWhite
+                              : MechaThemeTokens.navy,
+                          fillColor: mechaGlassBg,
+                          bottomAccentColor: MechaThemeTokens.redAccent,
+                        ),
+                        child: _ReplyPreview(
+                          message: widget.replyMessage!,
+                          senderName: widget.replySenderName,
+                          primaryAccent: primaryAccent,
+                          isSquareStripe: true,
+                          onCancel: widget.onCancelReply,
+                        ),
+                      ),
+                    )
+                  : MekaarGlassBlurContainer(
+                      isFloating: true,
+                      borderRadius: BorderRadius.circular(16),
+                      border: glassBorder,
+                      customColor: glassBg,
+                      child: _ReplyPreview(
+                        message: widget.replyMessage!,
+                        senderName: widget.replySenderName,
+                        primaryAccent: primaryAccent,
+                        onCancel: widget.onCancelReply,
+                      ),
+                    ),
             ),
           // Edit mode banner
           if (_isEditMode)
@@ -3151,12 +3222,14 @@ class _ReplyPreview extends StatelessWidget {
   final Message message;
   final String? senderName;
   final Color primaryAccent;
+  final bool isSquareStripe;
   final VoidCallback onCancel;
 
   const _ReplyPreview({
     required this.message,
     this.senderName,
     required this.primaryAccent,
+    this.isSquareStripe = false,
     required this.onCancel,
   });
 
@@ -3216,7 +3289,9 @@ class _ReplyPreview extends StatelessWidget {
               height: 36,
               decoration: BoxDecoration(
                 color: primaryAccent,
-                borderRadius: BorderRadius.circular(2),
+                borderRadius: isSquareStripe
+                    ? BorderRadius.zero
+                    : BorderRadius.circular(2),
               ),
             ),
             const SizedBox(width: MekaarSpacing.sm + 2),

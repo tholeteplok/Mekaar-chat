@@ -2,12 +2,16 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/comic_theme_tokens.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/media_attachment_limits.dart';
+import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/themes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/widgets/animations.dart';
+import '../../../core/widgets/comic_theme_widgets.dart';
 import '../../../data/models/message_model.dart';
 
 /// Hasil dari lembar pratinjau pengiriman media (mendukung 1 atau beberapa foto).
@@ -310,17 +314,11 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
 
             // Banner Quote Balasan (jika ada)
             if (_currentReplyMessage != null)
-              Container(
-                margin: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Colors.white.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border(
-                    left: BorderSide(color: primaryAccent, width: 3.5),
-                  ),
-                ),
-                child: Row(
+              () {
+                final isPixel = widget.roomThemeSpec?.isPixel ?? false;
+                final isComic = widget.roomThemeSpec?.isComic ?? false;
+                final isMecha = widget.roomThemeSpec?.isMecha ?? false;
+                final replyRow = Row(
                   children: [
                     Expanded(
                       child: Column(
@@ -338,8 +336,10 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
                           const SizedBox(height: 1),
                           Text(
                             _currentReplyMessage!.content,
-                            style: const TextStyle(
-                              color: Colors.white70,
+                            style: TextStyle(
+                              color: isComic
+                                  ? MekaarComicPalette.of(context).incomingText
+                                  : Colors.white70,
                               fontSize: 12,
                             ),
                             maxLines: 1,
@@ -350,9 +350,11 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
                     ),
                     IconButton(
                       tooltip: 'Batal balas pesan',
-                      icon: const Icon(
+                      icon: Icon(
                         SolarIconsOutline.closeCircle,
-                        color: Colors.white54,
+                        color: isComic
+                            ? MekaarComicPalette.of(context).incomingText
+                            : Colors.white54,
                         size: 18,
                       ),
                       onPressed: () {
@@ -361,8 +363,119 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
                       },
                     ),
                   ],
-                ),
-              ),
+                );
+                if (isPixel) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    child: ClipPath(
+                      key: const ValueKey('pixel_media_reply_banner'),
+                      clipper: const _PixelBannerClipper(),
+                      child: DecoratedBox(
+                        decoration: const BoxDecoration(
+                          color: PixelThemeTokens.sage,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: ClipPath(
+                            clipper: const _PixelBannerClipper(),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: PixelThemeTokens.plumMid,
+                                border: Border(
+                                  left: BorderSide(
+                                    color: primaryAccent,
+                                    width: 3.5,
+                                  ),
+                                ),
+                              ),
+                              child: replyRow,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                if (isComic) {
+                  final comic = MekaarComicPalette.of(context);
+                  return Container(
+                    key: const ValueKey('comic_media_reply_banner'),
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: ComicPanelDecoration.panel(
+                      backgroundColor: comic.incomingBg,
+                      borderColor: comic.mastheadBorder,
+                      shadowColor: comic.hardShadow,
+                      borderWidth: MekaarComicMetrics.borderWidth,
+                      borderRadius: BorderRadius.circular(
+                        MekaarComicMetrics.panelRadius,
+                      ),
+                      shadowOffset: MekaarComicMetrics.smallShadowOffset,
+                    ),
+                    child: replyRow,
+                  );
+                }
+                if (isMecha) {
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    child: ClipPath(
+                      clipper: const MechaChamferClipper(
+                        chamfer: MechaThemeTokens.chipChamfer,
+                      ),
+                      child: CustomPaint(
+                        key: const ValueKey('mecha_media_reply_banner'),
+                        painter: MechaChamferBorderPainter(
+                          chamfer: MechaThemeTokens.chipChamfer,
+                          borderColor: MechaThemeTokens.armorWhite,
+                          fillColor: MechaThemeTokens.incomingDarkBg,
+                          bottomAccentColor: MechaThemeTokens.redAccent,
+                        ),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          child: replyRow,
+                        ),
+                      ),
+                    ),
+                  );
+                }
+                return Container(
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 4,
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border(
+                      left: BorderSide(color: primaryAccent, width: 3.5),
+                    ),
+                  ),
+                  child: replyRow,
+                );
+              }(),
 
             // Bilah Input Keterangan & Kontrol Pengiriman
             Container(
@@ -507,4 +620,14 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
       ),
     );
   }
+}
+
+class _PixelBannerClipper extends CustomClipper<Path> {
+  const _PixelBannerClipper();
+
+  @override
+  Path getClip(Size size) => PixelThemeTokens.buildSteppedPath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

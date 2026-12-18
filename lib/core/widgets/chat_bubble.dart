@@ -11,6 +11,7 @@ import '../constants/comic_theme_tokens.dart';
 import '../constants/dimensions.dart';
 import '../constants/icons.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/pixel_theme_tokens.dart';
 import '../routes/app_routes.dart';
 import '../services/haptic_service.dart';
 import '../theme/chat_preset_resolver.dart';
@@ -297,15 +298,33 @@ class ChatBubble extends ConsumerWidget {
 
     final isFrameless = isOnlyEmoji || isSticker || isPureFramelessImage;
 
+    final roomThemeSpec = ChatPresetResolver.getRoomThemeSpec(
+      chatPref,
+      context,
+    );
+    final isDefaultRoom =
+        ChatPresetResolver.presetOnlyPreference(chatPref).preset ==
+        ChatThemePreset.mekaar;
+    final groupSenderAccent = isDefaultRoom
+        ? MekaarColors.accentOf(context)
+        : roomThemeSpec.primaryAccentColor;
+
     final activeSpec = isDeleted
-        ? ChatBubbleSpec(
+        ? spec.copyWith(
             backgroundColor: MekaarColors.surface3Of(context),
+            gradient: null,
             textColor: MekaarColors.textMutedOf(context),
-            borderRadius: BorderRadius.circular(14),
             textStyle: spec.textStyle.copyWith(
               color: MekaarColors.textMutedOf(context),
             ),
             tailType: BubbleTailType.none,
+            voxelBevel: spec.voxelBevel != null
+                ? VoxelBevelBorder(
+                    highlightColor: MekaarColors.surface2Of(context),
+                    shadowColor: MekaarColors.borderOf(context),
+                    width: spec.voxelBevel!.width,
+                  )
+                : null,
           )
         : spec;
 
@@ -520,7 +539,7 @@ class ChatBubble extends ConsumerWidget {
                                             fontWeight: FontWeight.bold,
                                             color: (!isComic && chatPref.useCustomBubbleColors)
                                                 ? textColor
-                                                : MekaarColors.accentOf(context),
+                                                : groupSenderAccent,
                                             fontFamily: fontFamily,
                                           ),
                                         ),
@@ -538,6 +557,8 @@ class ChatBubble extends ConsumerWidget {
                       _buildQuotedReplyBox(
                         context,
                         fontFamily,
+                        isPixel: roomThemeSpec.isPixel,
+                        isMecha: roomThemeSpec.isMecha,
                         isCustomColors: !isComic && chatPref.useCustomBubbleColors,
                         customTextColor: (!isComic && chatPref.useCustomBubbleColors)
                             ? textColor
@@ -760,7 +781,7 @@ class ChatBubble extends ConsumerWidget {
                                               fontWeight: FontWeight.bold,
                                               color: (!isComic && chatPref.useCustomBubbleColors)
                                                   ? textColor
-                                                  : MekaarColors.accentOf(context),
+                                                  : groupSenderAccent,
                                               fontFamily: fontFamily,
                                             ),
                                           ),
@@ -778,6 +799,8 @@ class ChatBubble extends ConsumerWidget {
                         context,
                         fontFamily,
                         isComic: isComic,
+                        isPixel: roomThemeSpec.isPixel,
+                        isMecha: roomThemeSpec.isMecha,
                         isCustomColors: !isComic && chatPref.useCustomBubbleColors,
                         customTextColor: (!isComic && chatPref.useCustomBubbleColors)
                             ? textColor
@@ -1332,6 +1355,8 @@ class ChatBubble extends ConsumerWidget {
     BuildContext context,
     String? fontFamily, {
     bool isComic = false,
+    bool isPixel = false,
+    bool isMecha = false,
     bool isCustomColors = false,
     Color? customTextColor,
     Color? contentScrimColor,
@@ -1417,6 +1442,10 @@ class ChatBubble extends ConsumerWidget {
     final useResolverColors = !isComic && isCustomColors && customTextColor != null;
     final accentColor = useResolverColors
         ? customTextColor
+        : isPixel
+        ? PixelThemeTokens.sage
+        : isMecha
+        ? MechaThemeTokens.redAccent
         : (isMe
               ? MekaarColors.accentOf(context)
               : (Theme.of(context).brightness == Brightness.dark
@@ -1433,10 +1462,10 @@ class ChatBubble extends ConsumerWidget {
 
     final titleColor = useResolverColors
         ? customTextColor
-        : (isMe ? Colors.white : accentColor);
+        : (isMe && !isPixel ? Colors.white : accentColor);
     final bodyColor = useResolverColors
         ? customTextColor
-        : (isMe
+        : (isMe && !isPixel
               ? Colors.white.withValues(alpha: 0.85)
               : MekaarColors.textSecondaryOf(context));
 
@@ -1447,7 +1476,9 @@ class ChatBubble extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
       decoration: BoxDecoration(
         color: quoteBg,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: (isPixel || isMecha)
+            ? BorderRadius.zero
+            : BorderRadius.circular(6),
         border: Border(left: BorderSide(color: accentColor, width: 3)),
       ),
       child: Column(
