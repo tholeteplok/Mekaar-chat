@@ -3,12 +3,16 @@ import 'package:flutter/material.dart';
 import 'package:mime/mime.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/comic_theme_tokens.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/media_attachment_limits.dart';
+import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/themes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/widgets/animations.dart';
+import '../../../core/widgets/comic_theme_widgets.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../data/models/message_model.dart';
 
@@ -548,20 +552,11 @@ class _DocumentSendPreviewSheetState extends State<DocumentSendPreviewSheet> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (_currentReplyMessage != null) ...[
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: MekaarColors.surface2Of(context),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border(
-                          left: BorderSide(color: primaryAccent, width: 4),
-                        ),
-                      ),
-                      child: Row(
+                    () {
+                      final isPixel = widget.roomThemeSpec?.isPixel ?? false;
+                      final isComic = widget.roomThemeSpec?.isComic ?? false;
+                      final isMecha = widget.roomThemeSpec?.isMecha ?? false;
+                      final replyRow = Row(
                         children: [
                           Expanded(
                             child: Column(
@@ -601,8 +596,111 @@ class _DocumentSendPreviewSheetState extends State<DocumentSendPreviewSheet> {
                             },
                           ),
                         ],
-                      ),
-                    ),
+                      );
+                      if (isPixel) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: ClipPath(
+                            key: const ValueKey('pixel_doc_reply_banner'),
+                            clipper: const _PixelDocBannerClipper(),
+                            child: DecoratedBox(
+                              decoration: const BoxDecoration(
+                                color: PixelThemeTokens.sage,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.all(2),
+                                child: ClipPath(
+                                  clipper: const _PixelDocBannerClipper(),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 8,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: MekaarColors.surface2Of(context),
+                                      border: Border(
+                                        left: BorderSide(
+                                          color: primaryAccent,
+                                          width: 4,
+                                        ),
+                                      ),
+                                    ),
+                                    child: replyRow,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                      if (isComic) {
+                        final comic = MekaarComicPalette.of(context);
+                        return Container(
+                          key: const ValueKey('comic_doc_reply_banner'),
+                          margin: const EdgeInsets.only(bottom: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
+                          ),
+                          decoration: ComicPanelDecoration.panel(
+                            backgroundColor: comic.incomingBg,
+                            borderColor: comic.mastheadBorder,
+                            shadowColor: comic.hardShadow,
+                            borderWidth: MekaarComicMetrics.borderWidth,
+                            borderRadius: BorderRadius.circular(
+                              MekaarComicMetrics.panelRadius,
+                            ),
+                            shadowOffset: MekaarComicMetrics.smallShadowOffset,
+                          ),
+                          child: replyRow,
+                        );
+                      }
+                      if (isMecha) {
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: ClipPath(
+                            clipper: const MechaChamferClipper(
+                              chamfer: MechaThemeTokens.chipChamfer,
+                            ),
+                            child: CustomPaint(
+                              key: const ValueKey('mecha_doc_reply_banner'),
+                              painter: MechaChamferBorderPainter(
+                                chamfer: MechaThemeTokens.chipChamfer,
+                                borderColor: isDark
+                                    ? MechaThemeTokens.armorWhite
+                                    : MechaThemeTokens.navy,
+                                fillColor: isDark
+                                    ? MechaThemeTokens.incomingDarkBg
+                                    : MechaThemeTokens.armorWhite,
+                                bottomAccentColor: MechaThemeTokens.redAccent,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                child: replyRow,
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: MekaarColors.surface2Of(context),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border(
+                            left: BorderSide(color: primaryAccent, width: 4),
+                          ),
+                        ),
+                        child: replyRow,
+                      );
+                    }(),
                   ],
                   Row(
                     children: [
@@ -789,4 +887,14 @@ class _DocumentSendPreviewSheetState extends State<DocumentSendPreviewSheet> {
       ),
     );
   }
+}
+
+class _PixelDocBannerClipper extends CustomClipper<Path> {
+  const _PixelDocBannerClipper();
+
+  @override
+  Path getClip(Size size) => PixelThemeTokens.buildSteppedPath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

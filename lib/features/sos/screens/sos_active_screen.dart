@@ -23,6 +23,122 @@ import '../providers/sos_provider.dart';
 class SOSActiveScreen extends ConsumerStatefulWidget {
   const SOSActiveScreen({super.key});
 
+  /// Menampilkan bottom sheet pemilihan template pesan darurat senyap
+  /// dengan batas tinggi maks 90% layar dan konten yang dapat digulir.
+  static Future<void> showSilentEmergencyDispatchSheet(
+    BuildContext context, {
+    required void Function(String text) onSelectTemplate,
+  }) {
+    const templates = [
+      'Jangan telepon saya! Saya sedang sembunyi',
+      'Pelaku membawa senjata',
+      'Tolong segera hubungi polisi / bantuan ke lokasi saya',
+      'Saya dalam bahaya akut, ikuti pergerakan GPS saya',
+    ];
+
+    return MekaarBottomSheet.show(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(ctx).height * 0.90,
+        ),
+        child: Container(
+          color: const Color(0xFF0F172A), // Stealth dark slate
+          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Icon(
+                      SolarIconsBold.chatRoundDots,
+                      color: Colors.white,
+                      size: 20,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Kirim Pesan Senyap ke Guardian',
+                        style: MekaarTypography.labelLG.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Pilih pesan darurat terverifikasi untuk dikirim instan tanpa suara ke seluruh Guardian aktif:',
+                  style: MekaarTypography.bodySM.copyWith(
+                    color: MekaarColors.stealthTextMuted,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                ...templates.map(
+                  (text) => Padding(
+                    padding: const EdgeInsets.only(bottom: 10),
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: MekaarColors.stealthCard,
+                          foregroundColor: Colors.white,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 14,
+                          ),
+                          alignment: Alignment.centerLeft,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(MekaarRadius.md),
+                            side: const BorderSide(
+                              color: MekaarColors.stealthCardBorder,
+                            ),
+                          ),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          onSelectTemplate(text);
+                        },
+                        child: Row(
+                          children: [
+                            const Icon(
+                              SolarIconsOutline.shieldWarning,
+                              color: MekaarColors.warnAmber,
+                              size: 18,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Text(
+                                text,
+                                style: const TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: Colors.white,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   ConsumerState<SOSActiveScreen> createState() => _SOSActiveScreenState();
 }
@@ -190,104 +306,9 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
 
   void _showSilentEmergencyDispatchSheet() {
     HapticService.trigger(MekaarHapticIntent.selection);
-    const templates = [
-      'Jangan telepon saya! Saya sedang sembunyi',
-      'Pelaku membawa senjata',
-      'Tolong segera hubungi polisi / bantuan ke lokasi saya',
-      'Saya dalam bahaya akut, ikuti pergerakan GPS saya',
-    ];
-
-    MekaarBottomSheet.show(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => Container(
-        color: const Color(0xFF0F172A), // Stealth dark slate
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                const Icon(
-                  SolarIconsBold.chatRoundDots,
-                  color: Colors.white,
-                  size: 20,
-                ),
-                const SizedBox(width: 8),
-                Text(
-                  'Kirim Pesan Senyap ke Guardian',
-                  style: MekaarTypography.labelLG.copyWith(
-                    color: Colors.white,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              'Pilih pesan darurat terverifikasi untuk dikirim instan tanpa suara ke seluruh Guardian aktif:',
-              style: MekaarTypography.bodySM.copyWith(
-                color: MekaarColors.stealthTextMuted,
-                fontSize: 12,
-              ),
-            ),
-            const SizedBox(height: 16),
-            ...templates.map(
-              (text) => Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton(
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: MekaarColors.stealthCard,
-                      foregroundColor: Colors.white,
-                      elevation: 0,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
-                      ),
-                      alignment: Alignment.centerLeft,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(MekaarRadius.md),
-                        side: const BorderSide(
-                          color: MekaarColors.stealthCardBorder,
-                        ),
-                      ),
-                    ),
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      _sendSilentEmergencyMessage(text);
-                    },
-                    child: Row(
-                      children: [
-                        const Icon(
-                          SolarIconsOutline.shieldWarning,
-                          color: MekaarColors.warnAmber,
-                          size: 18,
-                        ),
-                        const SizedBox(width: 12),
-                        Expanded(
-                          child: Text(
-                            text,
-                            style: const TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                              height: 1.3,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+    SOSActiveScreen.showSilentEmergencyDispatchSheet(
+      context,
+      onSelectTemplate: _sendSilentEmergencyMessage,
     );
   }
 

@@ -1549,14 +1549,26 @@ class LocalMessageDatabase {
       final targetIsoUtc = targetTime.toUtc().toIso8601String();
       final targetIsoLocal = targetTime.toLocal().toIso8601String();
 
+      // Logika komparasi timezone-safe (paritas dengan purgeExpiredMessages):
+      // 1. Timestamp berakhiran 'Z' atau berisi offset '+' dibandingkan dengan targetIsoUtc murni.
+      // 2. Timestamp lokal lawas (tanpa penanda zona) dibandingkan dengan targetIsoLocal.
+      const wipeWhere = '''
+        room_id = ? AND (
+          ((created_at LIKE '%Z' OR created_at LIKE '%+%') AND created_at <= ?)
+          OR
+          (created_at NOT LIKE '%Z' AND created_at NOT LIKE '%+%' AND created_at <= ?)
+        )
+      ''';
+      final wipeArgs = [roomId, targetIsoUtc, targetIsoLocal];
+
       return await db.transaction((txn) async {
         if (_ftsAvailable) {
           try {
             final wipeRows = await txn.query(
               _tableName,
               columns: ['id'],
-              where: 'room_id = ? AND (created_at <= ? OR created_at <= ?)',
-              whereArgs: [roomId, targetIsoUtc, targetIsoLocal],
+              where: wipeWhere,
+              whereArgs: wipeArgs,
             );
             final wipeIds = wipeRows
                 .map((r) => r['id'] as String?)
@@ -1569,14 +1581,14 @@ class LocalMessageDatabase {
         }
         final deleted = await txn.delete(
           _tableName,
-          where: 'room_id = ? AND (created_at <= ? OR created_at <= ?)',
-          whereArgs: [roomId, targetIsoUtc, targetIsoLocal],
+          where: wipeWhere,
+          whereArgs: wipeArgs,
         );
         try {
           await txn.delete(
             _callsTableName,
-            where: 'room_id = ? AND (created_at <= ? OR created_at <= ?)',
-            whereArgs: [roomId, targetIsoUtc, targetIsoLocal],
+            where: wipeWhere,
+            whereArgs: wipeArgs,
           );
         } catch (_) {}
         return deleted;

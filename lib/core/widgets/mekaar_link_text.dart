@@ -361,6 +361,7 @@ class MekaarLinkText extends StatefulWidget {
   final bool isMe;
   final String? highlightQuery;
   final bool enableRichFormatting;
+  final TextAlign textAlign;
 
   const MekaarLinkText({
     super.key,
@@ -370,6 +371,7 @@ class MekaarLinkText extends StatefulWidget {
     this.isMe = false,
     this.highlightQuery,
     this.enableRichFormatting = true,
+    this.textAlign = TextAlign.start,
   });
 
   @override
@@ -534,6 +536,7 @@ class _MekaarLinkTextState extends State<MekaarLinkText> {
           widget.text,
           style: widget.baseStyle,
           textDirection: textDirection,
+          textAlign: widget.textAlign,
         );
       }
 
@@ -547,6 +550,7 @@ class _MekaarLinkTextState extends State<MekaarLinkText> {
         TextSpan(children: spans),
         style: widget.baseStyle,
         textDirection: textDirection,
+        textAlign: widget.textAlign,
       );
     }
 
@@ -611,6 +615,7 @@ class _MekaarLinkTextState extends State<MekaarLinkText> {
       TextSpan(children: spans),
       style: widget.baseStyle,
       textDirection: textDirection,
+      textAlign: widget.textAlign,
     );
   }
 }

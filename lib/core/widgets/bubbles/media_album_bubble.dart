@@ -133,7 +133,7 @@ class MediaAlbumBubble extends ConsumerWidget {
     final chatPref =
         ref.watch(chatThemeProvider).valueOrNull ??
         const ChatThemePreference();
-    final isComic = ChatPresetResolver.isComicPreference(chatPref);
+    final isComic = ChatPresetResolver.isComicBubbleStyle(chatPref);
     final comicPalette = MekaarComicPalette.of(context);
     final activeFontFamily = chatPref.effectiveFontFamily;
     final spec = ChatPresetResolver.getBubbleSpec(
@@ -195,7 +195,9 @@ class MediaAlbumBubble extends ConsumerWidget {
               albumWidth + 12 + ThemedBubbleContainer.tailInsetFor(spec.tailType),
         ),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: isMe
+              ? CrossAxisAlignment.end
+              : CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
             if (!isMe && senderName != null && senderName!.isNotEmpty)
@@ -271,6 +273,7 @@ class MediaAlbumBubble extends ConsumerWidget {
                     if (sharedCaption.isNotEmpty) ...[
                       Text(
                         sharedCaption,
+                        textAlign: isMe ? TextAlign.right : TextAlign.left,
                         style: resolveBubbleTextStyle(
                           color: spec.textColor,
                           fontSize: 14.5,
@@ -282,7 +285,9 @@ class MediaAlbumBubble extends ConsumerWidget {
                     ],
                     Row(
                       mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.end,
+                      mainAxisAlignment: isMe
+                          ? MainAxisAlignment.end
+                          : MainAxisAlignment.start,
                       children: [
                         Text(
                           _timeFormat.format(latest.createdAt.toLocal()),

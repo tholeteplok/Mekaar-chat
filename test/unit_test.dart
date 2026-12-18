@@ -3,7 +3,6 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:mekaar_chat/core/widgets/mekaar_notification_dot.dart';
 import 'package:mekaar_chat/data/models/user_model.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
@@ -376,39 +375,6 @@ void main() {
       );
       expect(missedCall.getDisplayStatus(true), 'Keluar • Tidak dijawab');
       expect(missedCall.getDisplayStatus(false), 'Tak terjawab');
-    });
-
-    testWidgets('MekaarNotificationDot renders active guardian count badge and dot correctly', (tester) async {
-      // 1. Kondisi: 2 guardian aktif tanpa pending
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: MekaarNotificationDot(
-              badgeCount: 2,
-              showDot: false,
-              child: Icon(Icons.shield),
-            ),
-          ),
-        ),
-      );
-      expect(find.text('2'), findsOneWidget);
-      expect(find.byIcon(Icons.shield), findsOneWidget);
-
-      // 2. Kondisi: 0 aktif, tapi ada 1 pending (tampil dot saja)
-      await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
-            body: MekaarNotificationDot(
-              badgeCount: null,
-              show: true,
-              showDot: true,
-              child: Icon(Icons.shield),
-            ),
-          ),
-        ),
-      );
-      expect(find.text('2'), findsNothing);
-      expect(find.byIcon(Icons.shield), findsOneWidget);
     });
 
     test('Unified Chat Deduplication logic merges duplicate rooms for same contact', () {

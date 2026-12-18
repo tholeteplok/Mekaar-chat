@@ -60,7 +60,9 @@ void main() {
                   BubbleShapeType.comicBox => (size.height - 10.0, size.height),
                   BubbleShapeType.neuroClay => (size.height - 10.0, size.height),
                   BubbleShapeType.solarLeafBox => (size.height - 9.0, size.height),
-                  BubbleShapeType.pixelSteppedVoxel => (size.height - 5.0, size.height),
+                  BubbleShapeType.pixelSteppedVoxel => isMe
+                      ? (size.height - 5.0, size.height)
+                      : (0.0, 5.0),
                   BubbleShapeType.mechaChamfered => (0.0, 0.0),
                 };
                 final midJoinY = (joinMinY + joinMaxY) / 2.0;

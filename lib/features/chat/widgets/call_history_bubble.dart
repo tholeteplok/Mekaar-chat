@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
+import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/utils/call_history_presenter.dart';
@@ -63,15 +64,16 @@ class CallHistoryBubble extends ConsumerWidget {
     final baseSpec =
         bubbleSpec ??
         ChatPresetResolver.getBubbleSpec(
-          chatPref,
+          ChatPresetResolver.presetOnlyPreference(chatPref),
           context,
           isMe: isOutgoing,
         );
 
     final isMecha = baseSpec.shapeType == BubbleShapeType.mechaChamfered;
+    final isPixel = baseSpec.shapeType == BubbleShapeType.pixelSteppedVoxel;
     final effectiveSpec = baseSpec.copyWith(
       contentPadding: const EdgeInsets.all(6),
-      tailType: isMecha ? BubbleTailType.none : null,
+      tailType: (isMecha || isPixel) ? BubbleTailType.none : null,
     );
 
     final cardBg = isMecha
@@ -111,6 +113,13 @@ class CallHistoryBubble extends ConsumerWidget {
                 ? MechaThemeTokens.callIconDarkBg
                 : MechaThemeTokens.armorWhiteInner,
             iconColor: MechaThemeTokens.redAccent,
+          )
+        : isPixel && !isOutgoing
+        ? (
+            badgeBg: isDark
+                ? PixelThemeTokens.plumDark
+                : PixelThemeTokens.creamTint,
+            iconColor: PixelThemeTokens.callRed,
           )
         : presentation.resolveBadgeColors(
             cardSurfaceBg: compositedCardBg,
@@ -278,7 +287,9 @@ class CallHistoryBubble extends ConsumerWidget {
 
     final innerColumn = Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: isOutgoing
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
       children: [
         if (senderName != null && senderName!.isNotEmpty && !isOutgoing) ...[
           Align(

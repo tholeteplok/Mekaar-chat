@@ -3,13 +3,23 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/services/session_visibility_gate.dart';
 import 'package:mekaar_chat/data/models/contact_model.dart';
+import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
 import 'package:mekaar_chat/features/chat/widgets/private_vault_dialogs.dart';
 import 'package:mekaar_chat/main.dart' as app_main;
+
+class _FakePinSetAuthRepository extends Fake implements AuthRepository {}
+
+class _FakePinSetAuthNotifier extends AuthNotifier {
+  _FakePinSetAuthNotifier() : super(_FakePinSetAuthRepository()) {
+    state = AuthState(isLoading: false, isPinSet: true);
+  }
+}
 
 class _FakeContactsNotifier
     extends StateNotifier<AsyncValue<List<ContactItem>>>
@@ -248,21 +258,19 @@ void main() {
     });
   });
 
-  group('Wave 2 — N-11: Judul & Salinan Dialog Unlock Vault', () {
-    testWidgets('Dialog unlock menampilkan Buka Kontak Tersembunyi (bukan Verifikasi PIN Master)', (tester) async {
+  group('Wave 2 — N-11: Judul & Salinan Sheet Unlock Vault', () {
+    testWidgets('Sheet unlock menampilkan Buka Kontak Tersembunyi dengan PIN sesi aktif', (tester) async {
       await tester.pumpWidget(
         ProviderScope(
+          overrides: [
+            authProvider.overrideWith((_) => _FakePinSetAuthNotifier()),
+          ],
           child: MaterialApp(
             home: Scaffold(
               body: Builder(
                 builder: (context) => ElevatedButton(
                   onPressed: () {
-                    PrivateVaultDialogs.showUnlockPasscodeDialog(
-                      context,
-                      null,
-                      2,
-                      'Kontak Rahasia',
-                    );
+                    PrivateVaultDialogs.verifyVaultAccessWithPin(context);
                   },
                   child: const Text('Buka'),
                 ),
@@ -277,7 +285,7 @@ void main() {
 
       expect(find.text('Buka Kontak Tersembunyi'), findsOneWidget);
       expect(
-        find.text('Masukkan kode akses rahasia untuk membuka Kontak Rahasia.'),
+        find.text('Masukkan 6 digit PIN sesi aktif untuk melanjutkan'),
         findsOneWidget,
       );
       expect(find.text('Verifikasi PIN Master'), findsNothing);

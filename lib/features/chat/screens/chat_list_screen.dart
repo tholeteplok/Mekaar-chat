@@ -41,7 +41,6 @@ import '../../../data/services/database_key_service.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
 import '../../../data/models/contact_model.dart';
 import '../../../data/repositories/contact_repository.dart';
-import '../../../data/repositories/private_contact_repository.dart';
 import '../../settings/providers/block_provider.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../widgets/chat_list_tile.dart';
@@ -122,7 +121,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   static bool _whatsNewCheckedThisSession = false;
   bool _isCheckingAppUpdate = false;
   bool _isUpdateSheetOpen = false;
-  Timer? _vaultDebounceTimer;
 
   @override
   bool get wantKeepAlive => true;
@@ -233,39 +231,10 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _vaultDebounceTimer?.cancel();
     _searchDebounceTimer?.cancel();
     _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
-  }
-
-  Future<void> _checkVaultPasscode(String query) async {
-    if (query.trim().isEmpty) return;
-    if (ref.read(authProvider).isDecoyActive) return;
-    final repo = ref.read(privateContactRepositoryProvider);
-    final matchedSlot = await repo.checkAnySlotPasscode(query.trim());
-    if (matchedSlot != null && mounted) {
-      // 1. Unfocus dan tutup keyboard seketika via platform channel
-      _searchFocusNode.unfocus();
-      FocusManager.instance.primaryFocus?.unfocus();
-      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
-
-      // 2. Bersihkan query dan kembalikan header ke mode normal
-      _searchController.clear();
-      setState(() {
-        _searchQuery = '';
-        _isSearchActive = false;
-      });
-
-      HapticService.trigger(MekaarHapticIntent.success);
-      ref.read(unlockedVaultSlotsProvider.notifier).state = {matchedSlot};
-      ref.read(privateVaultUnlockedProvider.notifier).state = true;
-      final slotName = await repo.getSlotName(matchedSlot);
-      if (mounted) {
-        MekaarSnackbar.success(context, '$slotName Terbuka');
-      }
-    }
   }
 
   Future<void> _checkAndRequestPermissions() async {
@@ -1102,19 +1071,9 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                           }
                         },
                       );
-                      _vaultDebounceTimer?.cancel();
-                      if (value.trim().length >= 4) {
-                        _vaultDebounceTimer = Timer(
-                          const Duration(milliseconds: 400),
-                          () {
-                            _checkVaultPasscode(value);
-                          },
-                        );
-                      }
                     },
                     onSearchClosed: () {
                       _searchDebounceTimer?.cancel();
-                      _vaultDebounceTimer?.cancel();
                       setState(() {
                         _isSearchActive = false;
                         _searchQuery = '';

@@ -208,10 +208,9 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
 
       bool unlocked = false;
       try {
-        unlocked = await PrivateVaultDialogs.showUnlockPasscodeDialog(
+        unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
           context,
           ref,
-          widget.callerSlot,
         );
       } finally {
         _isUnlockingVault = false;

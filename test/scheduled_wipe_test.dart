@@ -164,5 +164,113 @@ void main() {
         isTrue,
       );
     });
+
+    test('pembersihan_terjadwal_tidak_menghapus_pesan_sesudah_tenggat_wib', () async {
+      final messages = <Map<String, String>>[
+        {
+          'id': 'msg_before',
+          'room_id': 'room_wib',
+          'created_at': '2026-12-17T23:00:00.000Z',
+        },
+        {
+          'id': 'msg_after',
+          'room_id': 'room_wib',
+          'created_at': '2026-12-18T03:00:00.000Z',
+        },
+      ];
+      final calls = <Map<String, String>>[
+        {
+          'id': 'call_before',
+          'room_id': 'room_wib',
+          'created_at': '2026-12-17T23:00:00.000Z',
+        },
+        {
+          'id': 'call_after',
+          'room_id': 'room_wib',
+          'created_at': '2026-12-18T03:00:00.000Z',
+        },
+      ];
+
+      bool matchesSqlPredicate(
+        Map<String, String> row,
+        String sql,
+        List<dynamic> args,
+      ) {
+        if (args.length < 3 || row['room_id'] != args[0]) return false;
+        final createdAt = row['created_at']!;
+        final targetUtc = args[1] as String;
+        final targetLocal = args[2] as String;
+        final hasTimezoneAwareBranch = sql.contains("LIKE '%Z'") &&
+            sql.contains("LIKE '%+%'") &&
+            sql.contains("NOT LIKE '%Z'") &&
+            sql.contains("NOT LIKE '%+%'");
+        if (hasTimezoneAwareBranch) {
+          final isTzAware =
+              createdAt.endsWith('Z') || createdAt.contains('+');
+          return isTzAware
+              ? createdAt.compareTo(targetUtc) <= 0
+              : createdAt.compareTo(targetLocal) <= 0;
+        }
+        return createdAt.compareTo(targetUtc) <= 0 ||
+            createdAt.compareTo(targetLocal) <= 0;
+      }
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        capturedCalls.add((call.method, call.arguments));
+        switch (call.method) {
+          case 'getDatabasesPath':
+            return '.';
+          case 'openDatabase':
+            return 1;
+          case 'delete':
+          case 'update':
+            final map = call.arguments as Map;
+            final sql = map['sql']?.toString() ?? '';
+            final args = (map['arguments'] as List?) ?? const [];
+            if (sql.contains('DELETE FROM local_messages')) {
+              final beforeCount = messages.length;
+              messages.removeWhere((r) => matchesSqlPredicate(r, sql, args));
+              return beforeCount - messages.length;
+            }
+            if (sql.contains('DELETE FROM local_calls')) {
+              final beforeCount = calls.length;
+              calls.removeWhere((r) => matchesSqlPredicate(r, sql, args));
+              return beforeCount - calls.length;
+            }
+            return 1;
+          case 'query':
+          case 'rawQuery':
+            return {'columns': <String>[], 'rows': <List<dynamic>>[]};
+          case 'batch':
+            final ops = (call.arguments as Map?)?['operations'] as List?;
+            return List.filled(ops?.length ?? 0, 1);
+          case 'execute':
+          case 'insert':
+          case 'closeDatabase':
+            return 1;
+          default:
+            return null;
+        }
+      });
+
+      final targetUtc = DateTime.utc(2026, 12, 18, 0, 0);
+      final deletedCount = await LocalMessageDatabase.instance
+          .executeRoomScheduledWipeLocal('room_wib', targetUtc);
+
+      expect(deletedCount, 1);
+      expect(messages.map((m) => m['id']).toList(), ['msg_after']);
+      expect(calls.map((c) => c['id']).toList(), ['call_after']);
+
+      final deleteCalls = capturedCalls
+          .where((c) => c.$1 == 'delete' || c.$1 == 'update')
+          .map((c) => (c.$2 as Map)['sql'].toString())
+          .where((s) => s.contains('DELETE FROM'))
+          .toList();
+      expect(
+        deleteCalls.where((s) => s.contains("LIKE '%Z'")).length,
+        2,
+      );
+    });
   });
 }

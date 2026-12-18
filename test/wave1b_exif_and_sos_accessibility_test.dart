@@ -6,7 +6,6 @@ import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/colors.dart';
-import 'package:mekaar_chat/core/widgets/hold_to_confirm_button.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_banner.dart';
 import 'package:mekaar_chat/core/widgets/sos_button.dart';
 import 'package:mekaar_chat/data/services/media_compressor.dart';
@@ -314,45 +313,6 @@ void main() {
         await tester.pump(const Duration(milliseconds: 100));
 
         expect(openedStatus, equals(1));
-      } finally {
-        semanticsHandle.dispose();
-      }
-    });
-
-    testWidgets('AK-02: HoldToConfirmButton mendukung SemanticsAction.tap dengan dialog konfirmasi 2 langkah', (tester) async {
-      final semanticsHandle = tester.ensureSemantics();
-      var triggeredCount = 0;
-
-      try {
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: Center(
-                child: HoldToConfirmButton(
-                  label: 'Akhiri SOS',
-                  onTrigger: () => triggeredCount++,
-                ),
-              ),
-            ),
-          ),
-        );
-
-        final semNode = tester.getSemantics(find.byType(HoldToConfirmButton));
-        expect(semNode.getSemanticsData().hasAction(SemanticsAction.tap), isTrue);
-
-        semNode.owner!.performAction(
-          semNode.id,
-          SemanticsAction.tap,
-        );
-        await tester.pumpAndSettle();
-
-        expect(triggeredCount, equals(0));
-        expect(find.text('Konfirmasi Akhiri SOS'), findsOneWidget);
-
-        await tester.tap(find.text('Akhiri SOS'));
-        await tester.pumpAndSettle();
-
-        expect(triggeredCount, equals(1));
       } finally {
         semanticsHandle.dispose();
       }

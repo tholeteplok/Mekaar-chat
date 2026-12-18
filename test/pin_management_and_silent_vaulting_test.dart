@@ -7,7 +7,6 @@ import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/settings/screens/pin_management_screen.dart';
-import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
 
 class _FakeAuthRepo extends Fake implements AuthRepository {
@@ -130,36 +129,6 @@ void main() {
       expect(find.text('PIN Tamu'), findsNothing);
       expect(find.text('PIN Darurat (Silent SOS)'), findsNothing);
       expect(find.text('Kode Reset Cepat'), findsNothing);
-    });
-  });
-
-  group('PrivateContactRepository Multi-Slot Activation without Passcode Tests', () {
-    test('Slot 1 selalu aktif secara default', () async {
-      final repo = PrivateContactRepository();
-      final active = await repo.getActiveSlots();
-      expect(active, contains(1));
-    });
-
-    test('Mengaktifkan slot 2 menambahkannya ke daftar slot aktif tanpa passcode',
-        () async {
-      final repo = PrivateContactRepository();
-      await repo.activateSlot(2, name: 'Bisnis Rahasia');
-
-      final active = await repo.getActiveSlots();
-      expect(active, containsAll([1, 2]));
-
-      final name = await repo.getSlotName(2);
-      expect(name, 'Bisnis Rahasia');
-    });
-
-    test('Menghapus slot 2 mencabutnya dari daftar slot aktif', () async {
-      final repo = PrivateContactRepository();
-      await repo.activateSlot(2, name: 'Bisnis Rahasia');
-      expect(await repo.getActiveSlots(), contains(2));
-
-      await repo.deleteSlotPasscode(2);
-      final activeAfterDelete = await repo.getActiveSlots();
-      expect(activeAfterDelete, isNot(contains(2)));
     });
   });
 

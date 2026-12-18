@@ -1,4 +1,5 @@
-- Tampilan: Tema obrolan Mecha baru — Panel armor putih, navy, dan aksen merah dengan latar garis tipis, robot mengetik, dan cincin reticle avatar, terang dan gelap.
-- Perbaikan: Panggilan pulih saat pindah jaringan — Panggilan kini pulih sendiri saat berpindah Wi-Fi ke seluler atau sebaliknya, tanpa menutup dan menelepon ulang.
-- Perbaikan: Kualitas adaptif sinyal lemah — Suara diprioritaskan, gambar menurun bertahap dan pulih saat jaringan membaik.
-- Perbaikan: Senyapkan membungkam pesan dan panggilan — Senyapkan kini benar-benar membungkam notifikasi pesan dan panggilan ruang itu, termasuk saat aplikasi terkunci. Peringatan SOS tetap berbunyi.
+- Fitur baru: Sesi Hangout ke Guardian — Bagikan lokasi berkala tiap 5 menit ke Guardian dengan pilihan durasi dan hentikan kapan saja.
+- Tampilan: Tema Pixel cozy retro voxel — Palet hangat baru berparuh voxel tanpa label 8BIT, serta pratinjau balasan, kutipan, dan pesan terhapus yang mengikuti tema.
+- Tampilan: Perataan isi gelembung obrolan — Pesan masuk rata kiri dan pesan keluar rata kanan secara konsisten termasuk waktu, tanda centang, dan keterangan media.
+- Perbaikan: Pembersihan terjadwal akurat — Pesan dan riwayat panggilan yang dibuat sesudah tenggat waktu tidak lagi terhapus lebih awal.
+- Perbaikan: Akses brankas lebih rapi — Verifikasi PIN kini memakai keypad sesi aktif, dan kolom pencarian kontak tidak lagi memakai kode rahasia.

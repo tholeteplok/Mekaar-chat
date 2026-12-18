@@ -742,7 +742,7 @@ void main() {
                   .join('\n');
               final searchSpace = '$rawScope\n$helperCalls';
               hasNonTapAlternative = RegExp(
-                    r'\b(IconButton|TextButton|ElevatedButton|FilledButton|OutlinedButton|MekaarFocusable|MekaarFrostedActionButton|FloatingActionButton|CustomSemanticsAction)\b',
+                    r'\b(IconButton|TextButton|ElevatedButton|FilledButton|OutlinedButton|MekaarFocusable|FloatingActionButton|CustomSemanticsAction)\b',
                   ).hasMatch(searchSpace) ||
                   RegExp(
                     r'\bInkWell\s*\([^)]*onTap\s*:',

@@ -276,13 +276,6 @@ abstract final class MekaarCopy {
   static const String aboutTitle = 'Tentang Mekaar';
   static const String aboutSubtitle =
       'Versi aplikasi, lisensi & info privasi';
-  static const String logoutTitle = 'Keluar';
-  static const String logoutSubtitle = 'Sesi login dan PIN lokal akan dihapus.';
-  static const String logoutConfirmTitle = 'Keluar dari Akun?';
-  static const String logoutConfirmMessage =
-      'Sesi masuk dan PIN keamanan lokal di perangkat ini akan dihapus. '
-      'Anda harus masuk kembali dengan kata sandi.';
-  static const String logoutConfirmAction = 'Keluar';
   static const String myQrTooltip = 'Kode QR Saya';
 
   // Hapus Akun Permanen (L6-5, HA-03, HA-05, Gelombang 5 E1)

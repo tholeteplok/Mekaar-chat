@@ -60,7 +60,6 @@ import '../../../core/routes/app_routes.dart';
 import '../../../data/models/call_model.dart';
 import '../../../data/repositories/call_repository.dart';
 
-export '../widgets/chat_reconnecting_badge.dart';
 export '../widgets/chat_swipe_action_wrapper.dart';
 export '../widgets/chat_message_list_view.dart';
 
@@ -233,6 +232,43 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   PeerKeyEvaluation? _peerKeyTrust;
   List<({String userId, String displayName, PeerKeyEvaluation evaluation})>
   _changedGroupMemberKeys = const [];
+  final GlobalKey _liveBannerKey = GlobalKey();
+  final GlobalKey _keyChangedBannerKey = GlobalKey();
+  double _measuredLiveBannerHeight = 0.0;
+  double _measuredKeyBannerHeight = 0.0;
+  bool _bannerMeasureScheduled = false;
+
+  void _scheduleBannerHeightMeasurement({
+    required bool hasLiveBanner,
+    required bool hasKeyBanner,
+  }) {
+    if (_bannerMeasureScheduled) return;
+    _bannerMeasureScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _bannerMeasureScheduled = false;
+      if (!mounted) return;
+      final nextLive = hasLiveBanner
+          ? ((_liveBannerKey.currentContext?.findRenderObject() as RenderBox?)
+                  ?.size
+                  .height ??
+              0.0)
+          : 0.0;
+      final nextKey = hasKeyBanner
+          ? ((_keyChangedBannerKey.currentContext?.findRenderObject()
+                      as RenderBox?)
+                  ?.size
+                  .height ??
+              0.0)
+          : 0.0;
+      if ((nextLive - _measuredLiveBannerHeight).abs() > 0.5 ||
+          (nextKey - _measuredKeyBannerHeight).abs() > 0.5) {
+        setState(() {
+          _measuredLiveBannerHeight = nextLive;
+          _measuredKeyBannerHeight = nextKey;
+        });
+      }
+    });
+  }
 
   int get _autoDeleteHours => _controller.autoDeleteHours;
   int get _autoDeleteMinutes => _controller.autoDeleteMinutes;
@@ -2143,18 +2179,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     });
 
-    final activeLiveSession = ref.watch(activeLiveLocationProvider);
     final baseTopAreaHeight =
         MediaQuery.paddingOf(context).top + kToolbarHeight + 6.0;
-    final hasOwnedLiveBanner =
-        activeLiveSession != null && activeLiveSession.roomId == widget.chatId;
-    final showKeyChangedBanner =
-        (_peerKeyTrust?.shouldShowBanner == true) ||
-        (_effectiveIsGroup && _changedGroupMemberKeys.isNotEmpty);
     final topAreaHeight =
         baseTopAreaHeight +
-        (hasOwnedLiveBanner ? 52.0 : 0.0) +
-        (showKeyChangedBanner ? 64.0 : 0.0);
+        _measuredLiveBannerHeight +
+        _measuredKeyBannerHeight;
 
     final backAction = resolveChatBackAction(
       isEmojiPickerOpen: _isEmojiPickerOpen,
@@ -2904,12 +2934,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     );
                   }
 
+                  _scheduleBannerHeightMeasurement(
+                    hasLiveBanner: liveBanner != null,
+                    hasKeyBanner: keyChangedBanner != null,
+                  );
+
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       appBar,
-                      ?liveBanner,
-                      ?keyChangedBanner,
+                      if (liveBanner != null)
+                        KeyedSubtree(
+                          key: _liveBannerKey,
+                          child: liveBanner,
+                        ),
+                      if (keyChangedBanner != null)
+                        KeyedSubtree(
+                          key: _keyChangedBannerKey,
+                          child: keyChangedBanner,
+                        ),
                     ],
                   );
                 },

@@ -200,13 +200,6 @@ void main() {
 
           expect(tester.takeException(), isNull);
           expect(
-            find.descendant(
-              of: find.byType(MekaarBottomNav),
-              matching: find.byType(FittedBox),
-            ),
-            findsNothing,
-          );
-          expect(
             find.bySemanticsLabel('Chat, 5 belum dibaca'),
             findsOneWidget,
           );

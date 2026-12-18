@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
 import 'package:mekaar_chat/data/models/saved_place_model.dart';
 import 'package:mekaar_chat/data/models/trip_model.dart';
@@ -12,6 +15,7 @@ import 'package:mekaar_chat/data/repositories/trip_repository.dart';
 import 'package:mekaar_chat/features/guardian/providers/guardian_provider.dart';
 import 'package:mekaar_chat/features/guardian/widgets/active_trip_card.dart';
 import 'package:mekaar_chat/features/guardian/widgets/quick_trip_sheet.dart';
+import 'package:mekaar_chat/features/guardian/widgets/start_hangout_sheet.dart';
 import 'package:mekaar_chat/features/settings/providers/trip_provider.dart';
 
 class FakeTripRepository extends Fake implements TripRepository {
@@ -430,5 +434,66 @@ void main() {
         expect(fakeRepo.confirmedTripId, 'trip-current');
       },
     );
+  });
+
+  group('StartHangoutSheet Warna & Judul', () {
+    testWidgets('sheet_hangout_biru_bukan_warna_sos', (tester) async {
+      // 1. Struktural: tidak ada softCoral / sosCoral di start_hangout_sheet.dart
+      final src = File(
+        'lib/features/guardian/widgets/start_hangout_sheet.dart',
+      ).readAsStringSync();
+      expect(src.contains('softCoral'), isFalse);
+      expect(src.contains('sosCoral'), isFalse);
+
+      for (final brightness in [Brightness.light, Brightness.dark]) {
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              guardianProvider.overrideWith((_) => FakeGuardiansNotifier([])),
+            ],
+            child: MaterialApp(
+              theme: ThemeData(brightness: brightness),
+              home: const Scaffold(
+                body: SingleChildScrollView(child: StartHangoutSheet()),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // 2. Judul persis 'Sesi Hangout' (bukan 'Mekaar Beacon: Sesi Hangout')
+        expect(find.text('Sesi Hangout'), findsOneWidget);
+        expect(find.text('Mekaar Beacon: Sesi Hangout'), findsNothing);
+
+        // 3. Ikon header memakai AppColors.blue
+        final headerIcon = tester.widget<Icon>(
+          find.byType(Icon).first,
+        );
+        expect(headerIcon.color, AppColors.blue);
+
+        // 4. Chip terpilih ('2 Jam') memakai aksen biru muda + tepi/teks biru
+        final selectedChip = tester.widget<ChoiceChip>(
+          find.widgetWithText(ChoiceChip, '2 Jam'),
+        );
+        expect(selectedChip.selected, isTrue);
+        expect(selectedChip.selectedColor, AppColors.blue.withValues(alpha: 0.18));
+        expect(selectedChip.side?.color, AppColors.blue);
+        expect(selectedChip.labelStyle?.color, AppColors.blue);
+
+        // 5. Saklar pengingat memakai activeTrackColor AppColors.blue
+        final switchTile = tester.widget<SwitchListTile>(
+          find.byType(SwitchListTile),
+        );
+        expect(switchTile.activeTrackColor, AppColors.blue);
+
+        // 6. Peringatan belum ada guardian tetap merah (MekaarColors.sosRed)
+        final warningText = tester.widget<Text>(
+          find.text(
+            'Belum ada Guardian terhubung. Tambahkan Guardian terlebih dahulu.',
+          ),
+        );
+        expect(warningText.style?.color, MekaarColors.sosRed);
+      }
+    });
   });
 }

@@ -170,6 +170,15 @@ void main() {
               bubbleStyle: ChatBubbleStyle.mechaChamfer,
             ),
           ),
+          isFalse,
+        );
+        expect(
+          ChatPresetResolver.isMechaBubbleStyle(
+            const ChatThemePreference(
+              preset: ChatThemePreset.mekaar,
+              bubbleStyle: ChatBubbleStyle.mechaChamfer,
+            ),
+          ),
           isTrue,
         );
         expect(

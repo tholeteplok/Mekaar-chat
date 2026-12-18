@@ -326,12 +326,10 @@ class _ArchivedChatsScreenState extends ConsumerState<ArchivedChatsScreen> {
                           HapticService.trigger(MekaarHapticIntent.selection);
                           if (otherUserId != null) {
                             final isCloaked = VaultIsolationHelper.isContactCloaked(ref, otherUserId);
-                            final targetSlot = VaultIsolationHelper.getContactVaultSlot(ref, otherUserId);
                             if (isCloaked) {
-                              final unlocked = await PrivateVaultDialogs.showUnlockPasscodeDialog(
+                              final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
                                 context,
                                 ref,
-                                targetSlot,
                               );
                               if (!unlocked || !context.mounted) return;
                             }

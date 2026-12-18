@@ -1,0 +1,16 @@
+{
+  "version": "2.14.2",
+  "title_id": "Sesi Hangout, Tema Pixel & Perbaikan",
+  "title_en": "Hangout Session, Pixel Theme & Fixes",
+  "github_url": "https://github.com/tholeteplok/Mekaar-chat/releases/tag/v2.14.2",
+  "cards": [
+    {
+      "sort_order": 1,
+      "audience": "all",
+      "media_type": "image",
+      "file": "docs/whats_new/v2.14.2/kartu_poster1_sesi_hangout.webp",
+      "caption_id": "Sesi Hangout & Pembaruan v2.14.2\nBagikan sinyal lokasi berkala tiap 5 menit ke Guardian dengan pilihan durasi dan hentikan kapan saja. Pembaruan ini juga menghadirkan desain ulang tema Pixel cozy retro voxel berparuh tanpa label 8BIT, pratinjau balasan dan kutipan yang mengikuti tema, perataan isi gelembung masuk rata kiri dan keluar rata kanan, pembersihan terjadwal yang akurat sesuai tenggat, serta verifikasi PIN brankas lewat keypad sesi aktif.",
+      "caption_en": "Hangout Session & v2.14.2 Update\nShare periodic location updates every 5 minutes with your Guardian for your chosen duration and stop anytime. This update also brings the redesigned cozy retro voxel Pixel theme without 8BIT labels, preset-matched reply previews and quotes, consistent left/right bubble content alignment, accurate scheduled wipe timing, and active-session keypad PIN verification."
+    }
+  ]
+}

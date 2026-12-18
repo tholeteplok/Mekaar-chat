@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../constants/colors.dart';
@@ -36,9 +37,10 @@ class MekaarBottomNav extends StatelessWidget {
   final Color? activeColor;
   final Color? inactiveColor;
 
-  // Dimensi pill bar Mekaar.
+  // Dimensi pill bar Mekaar (rasio 1:1 pada jangkar 72 dp).
   static const double _barHeight = 72.0;
-  static const double _tabWidth = 74.0;
+  static const double _tabWidth = 72.0;
+  static const double _minTabSize = 48.0;
 
   // Tipografi sentral navigasi (labelMD/caption 11.5px proporsional).
   static const double _iconSize = 24.0;
@@ -66,11 +68,12 @@ class MekaarBottomNav extends StatelessWidget {
         inactiveColor ?? MekaarColors.navInactiveInkOf(context);
     final animationsDisabled = MediaQuery.disableAnimationsOf(context);
 
-    final totalWidth = items.length * _tabWidth;
-    final maxAllowedWidth = (MediaQuery.sizeOf(context).width - 24).clamp(
-      totalWidth,
-      double.infinity,
-    );
+    final availableWidth = math.max(0.0, MediaQuery.sizeOf(context).width - 24);
+    final tabCount = items.isEmpty ? 1 : items.length;
+    final rawTabSize = math.min(_tabWidth, availableWidth / tabCount);
+    final effectiveTabSize = math.max(_minTabSize, rawTabSize);
+    final effectiveBarWidth = items.isEmpty ? _barHeight : items.length * effectiveTabSize;
+    final effectiveBarHeight = effectiveTabSize.clamp(_minTabSize, _barHeight);
 
     // Clamp currentIndex untuk safety.
     final safeIndex =
@@ -82,11 +85,8 @@ class MekaarBottomNav extends StatelessWidget {
         alignment: Alignment.bottomCenter,
         child: Container(
           margin: const EdgeInsets.only(bottom: 16),
-          constraints: BoxConstraints(
-            minWidth: totalWidth,
-            maxWidth: maxAllowedWidth,
-            minHeight: _barHeight,
-          ),
+          width: effectiveBarWidth,
+          height: effectiveBarHeight,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(_barCornerRadius),
             boxShadow: [
@@ -100,6 +100,7 @@ class MekaarBottomNav extends StatelessWidget {
             ],
           ),
           child: ClipRRect(
+            key: const ValueKey('mekaar_bottom_nav_bar'),
             borderRadius: BorderRadius.circular(_barCornerRadius),
             child: BackdropFilter(
               filter: ImageFilter.blur(
@@ -143,17 +144,17 @@ class MekaarBottomNav extends StatelessWidget {
                             child: PressableScale(
                               scale: 0.94,
                               onTap: handleNavTap,
-                              child: ConstrainedBox(
-                                constraints: const BoxConstraints(
-                                  minHeight: _barHeight,
-                                ),
+                              child: SizedBox(
+                                height: effectiveBarHeight,
                                 child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    vertical: 8,
+                                  padding: EdgeInsets.symmetric(
+                                    vertical: effectiveBarHeight < 64 ? 4 : 8,
                                     horizontal: 2,
                                   ),
                                   child: ExcludeSemantics(
-                                    child: Column(
+                                    child: FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Column(
                                       mainAxisSize: MainAxisSize.min,
                                       mainAxisAlignment:
                                           MainAxisAlignment.center,
@@ -250,8 +251,9 @@ class MekaarBottomNav extends StatelessWidget {
                               ),
                             ),
                           ),
-                        );
-                      }),
+                        ),
+                      );
+                    }),
                     ),
                   ],
                 ),

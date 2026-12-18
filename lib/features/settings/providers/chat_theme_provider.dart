@@ -81,7 +81,6 @@ class ChatThemeNotifier extends StateNotifier<AsyncValue<ChatThemePreference>> {
   Future<void> setWallpaper(WallpaperType type, {String? value}) async {
     final current = state.valueOrNull ?? const ChatThemePreference();
     await _save(current.copyWith(
-      preset: ChatThemePreset.custom,
       wallpaperType: type,
       wallpaperValue: value,
     ));
@@ -90,7 +89,6 @@ class ChatThemeNotifier extends StateNotifier<AsyncValue<ChatThemePreference>> {
   Future<void> setBubbleStyle(ChatBubbleStyle style) async {
     final current = state.valueOrNull ?? const ChatThemePreference();
     await _save(current.copyWith(
-      preset: ChatThemePreset.custom,
       bubbleStyle: style,
     ));
   }
@@ -98,7 +96,6 @@ class ChatThemeNotifier extends StateNotifier<AsyncValue<ChatThemePreference>> {
   Future<void> setCustomFontFamily(String? fontFamily) async {
     final current = state.valueOrNull ?? const ChatThemePreference();
     await _save(current.copyWith(
-      preset: ChatThemePreset.custom,
       customFontFamily: fontFamily,
     ));
   }
@@ -109,7 +106,6 @@ class ChatThemeNotifier extends StateNotifier<AsyncValue<ChatThemePreference>> {
   }) async {
     final current = state.valueOrNull ?? const ChatThemePreference();
     await _save(current.copyWith(
-      preset: ChatThemePreset.custom,
       useCustomBubbleColors: true,
       outgoingColor1: color1,
       outgoingColor2: color2,
@@ -122,7 +118,6 @@ class ChatThemeNotifier extends StateNotifier<AsyncValue<ChatThemePreference>> {
   }) async {
     final current = state.valueOrNull ?? const ChatThemePreference();
     await _save(current.copyWith(
-      preset: ChatThemePreset.custom,
       useCustomBubbleColors: true,
       incomingColor1: color1,
       incomingColor2: color2,
@@ -139,7 +134,6 @@ class ChatThemeNotifier extends StateNotifier<AsyncValue<ChatThemePreference>> {
   Future<void> setTextScale(double scale) async {
     final current = state.valueOrNull ?? const ChatThemePreference();
     await _save(current.copyWith(
-      preset: ChatThemePreset.custom,
       textScale: scale,
     ));
   }

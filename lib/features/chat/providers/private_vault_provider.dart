@@ -14,12 +14,6 @@ final unlockedVaultSlotsProvider = StateProvider<Set<int>>((ref) => <int>{});
 /// Nilai ini SELALU reset ke false saat aplikasi di-minimize / background.
 final privateVaultUnlockedProvider = StateProvider<bool>((ref) => false);
 
-/// Memeriksa apakah pengguna telah menyetel kode rahasia vault
-final privateVaultPasscodeSetProvider = FutureProvider<bool>((ref) async {
-  final repo = ref.watch(privateContactRepositoryProvider);
-  return repo.hasPasscode();
-});
-
 /// Notifier reaktif untuk daftar ID room obrolan yang disembunyikan
 final hiddenRoomIdsProvider =
     StateNotifierProvider<HiddenRoomIdsNotifier, Set<String>>((ref) {

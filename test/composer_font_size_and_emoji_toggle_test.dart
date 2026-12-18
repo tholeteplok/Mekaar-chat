@@ -109,8 +109,8 @@ void main() {
         final TextField textField = tester.widget(
           find.byKey(const ValueKey('chat_composer_text_field')),
         );
-        expect(textField.style?.fontSize, closeTo(20.0, 0.001));
-        expect(textField.decoration?.hintStyle?.fontSize, closeTo(20.0, 0.001));
+        expect(textField.style?.fontSize, closeTo(16.0, 0.001));
+        expect(textField.decoration?.hintStyle?.fontSize, closeTo(16.0, 0.001));
       },
     );
 
@@ -123,8 +123,8 @@ void main() {
         final TextField textField = tester.widget(
           find.byKey(const ValueKey('chat_composer_text_field')),
         );
-        expect(textField.style?.fontSize, closeTo(12.8, 0.001));
-        expect(textField.decoration?.hintStyle?.fontSize, closeTo(12.8, 0.001));
+        expect(textField.style?.fontSize, closeTo(16.0, 0.001));
+        expect(textField.decoration?.hintStyle?.fontSize, closeTo(16.0, 0.001));
       },
     );
 

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/typography.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/models/guardian_model.dart';
@@ -49,10 +50,14 @@ class _StartHangoutSheetState extends ConsumerState<StartHangoutSheet> {
         children: [
           Row(
             children: [
-              const Icon(SolarIconsOutline.mapPoint, color: MekaarColors.softCoral, size: 24),
+              const Icon(
+                SolarIconsOutline.mapPoint,
+                color: AppColors.blue,
+                size: 24,
+              ),
               const SizedBox(width: 10),
               Text(
-                'Mekaar Beacon: Sesi Hangout',
+                'Sesi Hangout',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.bold,
@@ -63,7 +68,7 @@ class _StartHangoutSheetState extends ConsumerState<StartHangoutSheet> {
           ),
           const SizedBox(height: 8),
           Text(
-            'Sinyal suar (Beacon) akan menyiarkan lokasi Anda secara berkala (tiap 5 menit) ke Guardian penerima. Anda dapat menghentikan sesi kapan saja.',
+            'Suar (Beacon) menyiarkan lokasi berkala tiap 5 menit ke Guardian penerima dan dapat dihentikan kapan saja.',
             style: TextStyle(
               fontSize: 12,
               color: MekaarColors.textSecondaryOf(context),
@@ -101,7 +106,19 @@ class _StartHangoutSheetState extends ConsumerState<StartHangoutSheet> {
                 child: ChoiceChip(
                   label: Text('$hours Jam'),
                   selected: isSelected,
-                  selectedColor: MekaarColors.softCoral,
+                  selectedColor: AppColors.blue.withValues(alpha: 0.18),
+                  backgroundColor: MekaarColors.surface2Of(context),
+                  side: BorderSide(
+                    color: isSelected
+                        ? AppColors.blue
+                        : MekaarColors.cardBorderOf(context),
+                  ),
+                  labelStyle: MekaarTypography.labelMD.copyWith(
+                    color: isSelected
+                        ? AppColors.blue
+                        : MekaarColors.textPrimaryOf(context),
+                    fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                  ),
                   onSelected: (selected) {
                     if (selected) setState(() => _selectedHours = hours);
                   },
@@ -130,7 +147,8 @@ class _StartHangoutSheetState extends ConsumerState<StartHangoutSheet> {
             title: const Text('Pengingat 15 Menit Sebelum Selesai'),
             subtitle: const Text('Kirim notifikasi ke anak & Guardian sebelum sesi berakhir'),
             value: _reminder15mEnabled,
-            activeTrackColor: MekaarColors.softCoral,
+            activeTrackColor: AppColors.blue,
+            activeThumbColor: Colors.white,
             onChanged: (val) => setState(() => _reminder15mEnabled = val),
             contentPadding: EdgeInsets.zero,
           ),
@@ -169,8 +187,10 @@ class _StartHangoutSheetState extends ConsumerState<StartHangoutSheet> {
               icon: const Icon(SolarIconsOutline.playCircle, size: 20),
               label: Text(_isSubmitting ? 'Memproses...' : 'Mulai Bagikan Lokasi'),
               style: ElevatedButton.styleFrom(
-                backgroundColor: MekaarColors.softCoral,
+                backgroundColor: AppColors.blue,
                 foregroundColor: Colors.white,
+                disabledBackgroundColor: MekaarColors.borderOf(context),
+                disabledForegroundColor: MekaarColors.textMutedOf(context),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                 ),

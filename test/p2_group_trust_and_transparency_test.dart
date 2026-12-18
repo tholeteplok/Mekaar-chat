@@ -6,7 +6,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/providers/e2ee_room_status_provider.dart';
-import 'package:mekaar_chat/features/chat/widgets/e2ee_preparation_banner.dart';
 import 'package:mekaar_chat/features/chat/widgets/e2ee_security_chip.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -40,16 +39,13 @@ void main() {
 
   group('KG-04: label jujur grup versi 0 (tanpa klaim Enkripsi Server Aktif)', () {
     testWidgets(
-      'E2eePreparationBanner & E2eeSecurityChip menampilkan label Belum E2EE',
+      'E2eeSecurityChip menampilkan label Belum E2EE',
       (tester) async {
         await tester.pumpWidget(
           const MaterialApp(
             home: Scaffold(
               body: Column(
                 children: [
-                  E2eePreparationBanner(
-                    status: E2eeRoomStatus.groupServerEncrypted,
-                  ),
                   E2eeSecurityChip(
                     status: E2eeRoomStatus.groupServerEncrypted,
                   ),
@@ -60,10 +56,6 @@ void main() {
         );
 
         expect(find.textContaining('Enkripsi Server Aktif'), findsNothing);
-        expect(
-          find.text('Grup Belum E2EE — Pesan & media dapat terbaca server'),
-          findsOneWidget,
-        );
         expect(find.text('Belum E2EE (Standar)'), findsOneWidget);
       },
     );
