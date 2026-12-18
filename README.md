@@ -20,8 +20,6 @@ Template aplikasi perpesanan berbasis Flutter, Rust, dan Supabase yang dapat And
 
 </div>
 
----
-
 ## Bahasa Indonesia
 
 [Tampilan & Desain](#tampilan--desain) • [Fitur](#fitur) • [Keamanan & Batasan](#keamanan-kriptografi--batasan) • [Tech Stack](#arsitektur--tech-stack) • [Struktur Folder](#struktur-folder) • [Cara Pasang](#cara-pasang-sendiri) • [Kontak & Lisensi](#kontak-dukungan--lisensi)
@@ -38,14 +36,14 @@ Template aplikasi perpesanan berbasis Flutter, Rust, dan Supabase yang dapat And
 
 * **Mode Tampilan:** Mendukung mode **Otomatis** (mengikuti jam perangkat), **Terang (*Light*)**, dan **Gelap (*Dark*)**.
 * **Tema Ruang Chat Kustom:** Pilihan warna gelembung, gradien, dan bentuk sudut yang dapat disesuaikan per ruang obrolan.
-* **Tata Letak Bersih:** Menggunakan tipografi **Plus Jakarta Sans** dan **Space Grotesk** tanpa iklan maupun pelacak analitik pihak ketiga.
+* **Tata Letak Bersih:** Menggunakan tipografi **Plus Jakarta Sans** dan **Baloo 2** tanpa iklan maupun pelacak analitik pihak ketiga.
 
 ### Fitur
 
 #### Istilah Kunci
 * **Guardian:** Kontak tepercaya pilihan pengguna yang menerima kabar perjalanan (*Quick Trip*) atau sinyal darurat (*SOS*).
 * **Vault:** Ruang penyimpanan lokal terenkripsi (`SQLCipher`) di perangkat untuk menyimpan berkas dan catatan pribadi secara terpisah.
-* **Duress (PIN Darurat):** PIN alternatif untuk membuka tampilan sekunder/tersamar dan menyembunyikan akses ke ruang utama saat berada di bawah tekanan.
+* **Dua PIN (Master/Guest):** PIN utama membuka semua kontak termasuk *Vault*, sedangkan PIN kedua membuka permukaan dan menu yang sama tanpa kontak *Vault*.
 
 #### Obrolan & Media
 * **Pesan Harian Lengkap:** Mendukung teks, foto, video, dokumen, lokasi, dan pesan suara (*voice note*) dengan pengatur kecepatan putar (`1x`, `1.5x`, `2x`).
@@ -58,7 +56,7 @@ Template aplikasi perpesanan berbasis Flutter, Rust, dan Supabase yang dapat And
 * **Kode Verifikasi Panggilan (SAS):** Menampilkan 4 emoji yang diturunkan dari fingerprint sertifikat DTLS kedua pihak untuk dicocokkan secara lisan guna membantu mendeteksi penyadapan *Man-in-the-Middle* (MITM).
 
 #### Privasi, Guardian & Darurat (SOS)
-* **Kunci PIN, Decoy & Duress:** Penguncian aplikasi dengan PIN 6 digit, opsi PIN *Decoy*/*Duress*, serta ruang *Vault* lokal terenkripsi.
+* **Kunci Dua PIN:** Penguncian aplikasi dengan PIN 6 digit (Master/Guest, dibuat saat registrasi, kunci otomatis wajib maks. 15 menit), kontak *Vault* hanya tampil di sesi Master, serta ruang *Vault* lokal terenkripsi.
 * **Batasi Tangkapan Layar:** Memanfaatkan `FLAG_SECURE` di Android untuk memblokir tangkapan layar sistem dan menyamarkan pratinjau di *App Switcher*.
 * **Berbagi Rute (*Quick Trip*) & Teman di Sekitar (*Nearby Friends*):** Berbagi rute perjalanan dan perkiraan waktu tiba (*ETA*) secara sadar kepada *Guardian*, serta fitur opsional berbasis izin untuk melihat kontak di sekitar.
 * **Sinyal Darurat (*SOS*) & Pencari HP:** Tombol darurat dengan hitung mundur pembatalan untuk mengirim lokasi (*OpenStreetMap*) serta siaran audio/video WebRTC ke *Guardian*, ditambah nada dering keras (*device_lost*) untuk membantu mencari ponsel yang terselip.
@@ -115,6 +113,7 @@ sequenceDiagram
 
 ```text
 Mekaar_chat/
+├── .github/               # Workflow CI & template Issue (laporan bug & usulan fitur)
 ├── android/               # Konfigurasi Android, FLAG_SECURE, notifikasi & layanan panggilan
 ├── assets/                # Font, ikon, audio dering, dan ilustrasi
 ├── docs/                  # Dokumentasi publik, screenshot, & katalog sistem desain
@@ -126,7 +125,9 @@ Mekaar_chat/
 ├── supabase/
 │   ├── functions/         # Supabase Edge Functions
 │   └── migrations/        # Skrip migrasi skema & RLS PostgreSQL (01 s.d. 156)
-└── test/                  # Pengujian otomatis (unit, widget, & guardrail arsitektur)
+├── test/                  # Pengujian otomatis (unit, widget, & guardrail arsitektur)
+├── CONTRIBUTING.md        # Panduan kontribusi & standar desain sistem
+└── SECURITY.md            # Kebijakan pelaporan kerentanan keamanan privat
 ```
 
 ### Cara Pasang Sendiri
@@ -156,6 +157,7 @@ Mekaar_chat/
 
 ### Kontak, Dukungan & Lisensi
 
+* **Kontribusi & Keamanan:** Lihat **[CONTRIBUTING.md](CONTRIBUTING.md)** untuk panduan kontribusi dan **[SECURITY.md](SECURITY.md)** untuk pelaporan kerentanan secara privat.
 * **Kontak Pengembangan:** [mekaar.chat@gmail.com](mailto:mekaar.chat@gmail.com)
 * **Lisensi:** Didistribusikan di bawah **[MIT License](LICENSE)** (`Copyright (c) 2026 thole teplok`).
 * **Dukungan Sukarela (Opsional):**
@@ -163,8 +165,6 @@ Mekaar_chat/
   * **EVM (ETH, Base, Arbitrum, Polygon, BNB):** `0x49a2013dcbb322079e18136e25e39ab940a74c5e`
   * **TRON (TRX & USDT-TRC20):** `TBQf6zEfjhsBbcAAyam626JED3ordfX6Y1`
   * **Bitcoin (BTC):** `bc1pywldcavnzq7ztmsqvm8unq3rkrlzafvenzhgmsvz7t32ysq0lcvqmcwfvw`
-
----
 
 ## English
 
@@ -182,14 +182,14 @@ Mekaar_chat/
 
 * **Appearance Modes:** Supports **Auto** (time-of-day based), **Light**, and **Dark** themes.
 * **Custom Room Themes:** Per-conversation bubble colors, gradients, and corner styles.
-* **Clean Layout:** Built with **Plus Jakarta Sans** and **Space Grotesk** typography, free of ads and third-party analytics trackers.
+* **Clean Layout:** Built with **Plus Jakarta Sans** and **Baloo 2** typography, free of ads and third-party analytics trackers.
 
 ### Features
 
 #### Key Terms
 * **Guardian:** A user-selected trusted contact who can receive trip updates (*Quick Trip*) or emergency broadcasts (*SOS*).
 * **Vault:** An encrypted local storage space (`SQLCipher`) on the device for keeping private files and notes separate.
-* **Duress (Duress PIN):** An alternate PIN designed to open a decoy/masked view and hide access to primary local history when under coercion.
+* **Dual PIN (Master/Guest):** The primary PIN unlocks all contacts including *Vault* contacts, while the secondary PIN opens the same surface and menus without *Vault* contacts.
 
 #### Messaging & Media
 * **Daily Messaging:** Supports text, photos, videos, documents, locations, and voice notes with playback speed control (`1x`, `1.5x`, `2x`).
@@ -202,7 +202,7 @@ Mekaar_chat/
 * **Call Verification Code (SAS):** Displays 4 emojis derived from both peers' DTLS certificate fingerprints so participants can verbally compare them to help detect Man-in-the-Middle (MITM) interception.
 
 #### Privacy, Guardian & Emergency (SOS)
-* **PIN Lock, Decoy & Duress:** 6-digit PIN app lock, optional *Decoy*/*Duress* PINs, and encrypted local *Vault* spaces.
+* **Dual PIN Lock:** 6-digit PIN app lock (Master/Guest, configured during registration, mandatory auto-lock max 15 minutes), *Vault* contacts visible only in Master sessions, and encrypted local *Vault* spaces.
 * **Screen Capture Restriction:** Uses Android `FLAG_SECURE` to block system screenshots and mask previews in the App Switcher.
 * **Quick Trip & Nearby Friends:** Consent-based trip route and ETA sharing with *Guardians*, plus an optional permission-based nearby contacts view.
 * **SOS Signal & Lost Device Alert:** Emergency trigger with a cancellation countdown that shares location (`OpenStreetMap`) and starts WebRTC audio/video broadcast to *Guardians*, plus a loud in-app alert tone (`device_lost`) to help locate a misplaced phone.
@@ -259,6 +259,7 @@ sequenceDiagram
 
 ```text
 Mekaar_chat/
+├── .github/               # CI workflows & issue templates (bug report & feature request)
 ├── android/               # Android config, FLAG_SECURE, notifications & call services
 ├── assets/                # Fonts, icons, ringtones, and illustrations
 ├── docs/                  # Public docs, screenshots, & design system catalog
@@ -270,7 +271,9 @@ Mekaar_chat/
 ├── supabase/
 │   ├── functions/         # Supabase Edge Functions
 │   └── migrations/        # PostgreSQL schema & RLS migrations (01 through 156)
-└── test/                  # Automated tests (unit, widget, & architecture guardrails)
+├── test/                  # Automated tests (unit, widget, & architecture guardrails)
+├── CONTRIBUTING.md        # Contribution guidelines & design system rules
+└── SECURITY.md            # Private vulnerability reporting policy
 ```
 
 ### Self-Hosting Quick Start
@@ -300,6 +303,7 @@ Mekaar_chat/
 
 ### Contact, Support & License
 
+* **Contributing & Security:** See **[CONTRIBUTING.md](CONTRIBUTING.md)** for contribution guidelines and **[SECURITY.md](SECURITY.md)** for private vulnerability reporting.
 * **Development Contact:** [mekaar.chat@gmail.com](mailto:mekaar.chat@gmail.com)
 * **License:** Distributed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 thole teplok`).
 * **Voluntary Support (Optional):**
