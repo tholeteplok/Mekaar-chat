@@ -287,7 +287,9 @@ class CallHistoryBubble extends ConsumerWidget {
 
     final innerColumn = Column(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.end,
+      crossAxisAlignment: isOutgoing
+          ? CrossAxisAlignment.end
+          : CrossAxisAlignment.start,
       children: [
         if (senderName != null && senderName!.isNotEmpty && !isOutgoing) ...[
           Align(

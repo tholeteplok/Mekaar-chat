@@ -514,6 +514,9 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
                       children: [
                         Text(
                           widget.caption,
+                          textAlign: widget.isMe
+                              ? TextAlign.right
+                              : TextAlign.left,
                           style: resolveBubbleTextStyle(
                             color: widget.textColor,
                             fontSize: 15,

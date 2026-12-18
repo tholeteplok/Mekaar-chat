@@ -430,7 +430,9 @@ class ChatBubble extends ConsumerWidget {
 
                   return Row(
                     mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.end,
+                    mainAxisAlignment: isMe
+                        ? MainAxisAlignment.end
+                        : MainAxisAlignment.start,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
                       if (message.autoDeleteAt != null && !isDeleted) ...[
@@ -657,6 +659,9 @@ class ChatBubble extends ConsumerWidget {
                 Widget buildTimestampWidget() {
                   return Row(
                     mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: isMe
+                        ? MainAxisAlignment.end
+                        : MainAxisAlignment.start,
                     children: [
                       if (message.autoDeleteAt != null && !isDeleted) ...[
                         Icon(
@@ -712,7 +717,9 @@ class ChatBubble extends ConsumerWidget {
                 final metaWidget = buildTimestampWidget();
 
                 return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+                  crossAxisAlignment: isMe
+                      ? CrossAxisAlignment.end
+                      : CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (hasHeader) spec.headerWidget!,
@@ -836,7 +843,9 @@ class ChatBubble extends ConsumerWidget {
                         return BubbleContentScrim(
                           scrimColor: activeSpec.contentScrimColor,
                           child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                            crossAxisAlignment: isMe
+                                ? CrossAxisAlignment.end
+                                : CrossAxisAlignment.start,
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               contentBody,
@@ -1227,15 +1236,18 @@ class ChatBubble extends ConsumerWidget {
             size: 128,
           );
         }
+        final contentAlign = isMe ? TextAlign.right : TextAlign.left;
         if (count > 0) {
           return Text(
             message.content,
+            textAlign: contentAlign,
             style: TextStyle(fontSize: _getEmojiFontSize(count), height: 1.15),
           );
         }
         if (_customEmojiTokenRegex.hasMatch(message.content)) {
           return RichEmojiContent(
             content: message.content,
+            textAlign: contentAlign,
             baseStyle:
                 customTextStyle ??
                 resolveBubbleTextStyle(
@@ -1249,6 +1261,7 @@ class ChatBubble extends ConsumerWidget {
         return MekaarLinkText(
           text: message.content,
           isMe: isMe,
+          textAlign: contentAlign,
           highlightQuery: highlightQuery,
           baseStyle:
               customTextStyle ??

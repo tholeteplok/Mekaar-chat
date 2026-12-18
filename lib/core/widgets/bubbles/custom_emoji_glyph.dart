@@ -110,8 +110,13 @@ class CustomEmojiGlyph extends ConsumerWidget {
 class RichEmojiContent extends StatelessWidget {
   final String content;
   final TextStyle baseStyle;
-  const RichEmojiContent(
-      {super.key, required this.content, required this.baseStyle});
+  final TextAlign textAlign;
+  const RichEmojiContent({
+    super.key,
+    required this.content,
+    required this.baseStyle,
+    this.textAlign = TextAlign.start,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -139,6 +144,7 @@ class RichEmojiContent extends StatelessWidget {
       }
     }
     return RichText(
+      textAlign: textAlign,
       text: TextSpan(style: baseStyle, children: spans),
     );
   }

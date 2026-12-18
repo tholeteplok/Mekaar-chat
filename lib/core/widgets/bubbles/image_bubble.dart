@@ -578,7 +578,9 @@ class ImageBubble extends ConsumerWidget {
         child: GestureDetector(
           onTap: () => _openViewer(context, file, heroTag: heroTag),
           child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: isMe
+            ? CrossAxisAlignment.end
+            : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           clippedPreview,
@@ -595,6 +597,7 @@ class ImageBubble extends ConsumerWidget {
                   children: [
                     Text(
                       caption,
+                      textAlign: isMe ? TextAlign.right : TextAlign.left,
                       style: TextStyle(
                         color: textColor,
                         fontSize: 15,
