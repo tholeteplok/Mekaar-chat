@@ -1,1 +1,1 @@
-- Perbaikan: Fix bug tampilan tema — Memperbaiki chip pengalih kamera dan mikrofon pada tema Pixel agar tetap kecil dengan satu tombol aksi utama, serta membuat pesan terhapus tampil abu-abu netral di semua tema sambil mempertahankan bentuk preset.
+- Perbaikan: Fix bug tampilan tema — Memperbaiki chip pengalih kamera dan mikrofon pada tema Pixel agar tetap kecil dengan satu tombol aksi utama, serta membuat pesan terhapus tampil abu-abu netral pada seluruh preset obrolan sambil mempertahankan bentuk tema.
