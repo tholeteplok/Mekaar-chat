@@ -13,15 +13,12 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
-import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/skeletons.dart';
 import '../../../data/models/message_model.dart';
-import '../../../data/repositories/private_contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/message_search_provider.dart';
-import '../providers/private_vault_provider.dart';
 import '../utils/message_search_helper.dart';
 
 /// Layar pencarian pesan lintas-chat (Cross-Chat Message Search).
@@ -41,7 +38,6 @@ class _MessageSearchScreenState extends ConsumerState<MessageSearchScreen> {
   late final TextEditingController _searchController;
   late final FocusNode _searchFocusNode;
   Timer? _debounceTimer;
-  Timer? _vaultDebounceTimer;
 
   @override
   void initState() {
@@ -60,7 +56,6 @@ class _MessageSearchScreenState extends ConsumerState<MessageSearchScreen> {
   @override
   void dispose() {
     _debounceTimer?.cancel();
-    _vaultDebounceTimer?.cancel();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
@@ -73,43 +68,6 @@ class _MessageSearchScreenState extends ConsumerState<MessageSearchScreen> {
         ref.read(messageSearchQueryProvider.notifier).state = value;
       }
     });
-
-    _vaultDebounceTimer?.cancel();
-    if (value.trim().length >= 4) {
-      _vaultDebounceTimer = Timer(const Duration(milliseconds: 400), () {
-        _checkVaultPasscode(value);
-      });
-    }
-  }
-
-  Future<void> _checkVaultPasscode(String query) async {
-    if (query.trim().isEmpty) return;
-    if (ref.read(authProvider).isDecoyActive) return;
-    try {
-      final repo = ref.read(privateContactRepositoryProvider);
-      final matchedSlot = await repo.checkAnySlotPasscode(query.trim());
-      if (matchedSlot != null && mounted) {
-        // 1. Unfocus dan tutup keyboard seketika via platform channel
-        _searchFocusNode.unfocus();
-        FocusManager.instance.primaryFocus?.unfocus();
-        SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
-
-        // 2. Bersihkan query
-        _searchController.clear();
-        ref.read(messageSearchQueryProvider.notifier).state = '';
-
-        HapticService.trigger(MekaarHapticIntent.success);
-        ref.read(unlockedVaultSlotsProvider.notifier).state = {matchedSlot};
-        ref.read(privateVaultUnlockedProvider.notifier).state = true;
-        final slotName = await repo.getSlotName(matchedSlot);
-        if (mounted) {
-          MekaarSnackbar.success(context, '$slotName Terbuka');
-          if (Navigator.of(context).canPop()) {
-            Navigator.of(context).pop();
-          }
-        }
-      }
-    } catch (_) {}
   }
 
   void _clearSearch() {

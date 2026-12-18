@@ -25,8 +25,6 @@ import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../data/models/contact_model.dart';
 import '../../../data/repositories/contact_repository.dart';
-import '../../../data/repositories/private_contact_repository.dart';
-import '../../auth/providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 import '../providers/nearby_friends_provider.dart';
 import '../providers/private_vault_provider.dart';
@@ -46,7 +44,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
   late final TextEditingController _searchController;
   late final FocusNode _searchFocusNode;
   late final ScrollController _contactsScrollController;
-  Timer? _vaultDebounceTimer;
   Timer? _searchDebounceTimer;
   String _searchQuery = '';
   bool _isSearchActive = false;
@@ -114,7 +111,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _vaultDebounceTimer?.cancel();
     _searchDebounceTimer?.cancel();
     _contactsScrollController.removeListener(_onContactsScroll);
     _contactsScrollController.dispose();
@@ -149,37 +145,6 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
         MekaarSnackbar.success(
           context,
           'Izin lokasi aktif. Teman Sekitar berhasil diaktifkan!',
-        );
-      }
-    }
-  }
-
-  Future<void> _checkVaultPasscode(String query) async {
-    if (query.trim().isEmpty) return;
-    if (ref.read(authProvider).isDecoyActive) return;
-    final repo = ref.read(privateContactRepositoryProvider);
-    final matchedSlot = await repo.checkAnySlotPasscode(query.trim());
-    if (matchedSlot != null && mounted) {
-      // 1. Unfocus dan tutup keyboard seketika via platform channel
-      _searchFocusNode.unfocus();
-      FocusManager.instance.primaryFocus?.unfocus();
-      SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
-
-      // 2. Bersihkan query dan kembalikan header ke mode normal
-      _searchController.clear();
-      setState(() {
-        _searchQuery = '';
-        _isSearchActive = false;
-      });
-
-      HapticService.trigger(MekaarHapticIntent.success);
-      ref.read(unlockedVaultSlotsProvider.notifier).state = {matchedSlot};
-      ref.read(privateVaultUnlockedProvider.notifier).state = true;
-      final slotName = await repo.getSlotName(matchedSlot);
-      if (mounted) {
-        MekaarSnackbar.success(
-          context,
-          '$slotName Terbuka',
         );
       }
     }
@@ -550,19 +515,9 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
                     });
                   }
                 });
-                _vaultDebounceTimer?.cancel();
-                if (val.trim().length >= 4) {
-                  _vaultDebounceTimer = Timer(
-                    const Duration(milliseconds: 400),
-                    () {
-                      _checkVaultPasscode(val);
-                    },
-                  );
-                }
               },
               onSearchClosed: () {
                 _searchDebounceTimer?.cancel();
-                _vaultDebounceTimer?.cancel();
                 setState(() {
                   _isSearchActive = false;
                   _searchQuery = '';
