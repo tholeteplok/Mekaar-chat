@@ -19,6 +19,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/media_attachment_limits.dart';
+import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/constants/motion.dart';
 import '../../../data/services/media_compressor.dart';
@@ -2074,7 +2075,21 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
     final isMecha =
         widget.roomThemeSpec?.isMecha ??
         ChatPresetResolver.isMechaPreference(chatPref);
+    final isPixel =
+        widget.roomThemeSpec?.isPixel ??
+        ChatPresetResolver.isPixelPreference(chatPref);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final pixelBorderColor =
+        isDark ? PixelThemeTokens.peach : PixelThemeTokens.plum;
+    final pixelInputBg =
+        isDark ? PixelThemeTokens.plumMid : PixelThemeTokens.cream;
+    final pixelIconColor =
+        isDark ? PixelThemeTokens.peach : PixelThemeTokens.plum;
+    final pixelTextColor =
+        isDark ? PixelThemeTokens.cream : PixelThemeTokens.plum;
+    final pixelHintColor = isDark
+        ? PixelThemeTokens.peach.withValues(alpha: 0.65)
+        : PixelThemeTokens.subtitleLight;
     final mechaGlassBg = isDark
         ? MechaThemeTokens.composerGlassDark
         : MechaThemeTokens.composerGlassLight;
@@ -2112,7 +2127,11 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                 key: ValueKey<bool>(_showEmojiPicker),
                 color: _showEmojiPicker
                     ? primaryAccent
-                    : (isMecha ? mechaMutedIconColor : secondaryAccent),
+                    : (isMecha
+                          ? mechaMutedIconColor
+                          : isPixel
+                          ? pixelIconColor
+                          : secondaryAccent),
                 size: 22,
               ),
             ),
@@ -2152,6 +2171,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                     ? comicPalette!.incomingText.withValues(alpha: 0.55)
                     : isMecha
                     ? mechaMutedIconColor
+                    : isPixel
+                    ? pixelHintColor
                     : (widget.roomThemeSpec?.subtitleColor ??
                           MekaarColors.textMutedOf(context)),
               ),
@@ -2173,6 +2194,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                   ? comicPalette!.incomingText
                   : isMecha
                   ? mechaInputTextColor
+                  : isPixel
+                  ? pixelTextColor
                   : (widget.roomThemeSpec?.textColor ??
                         MekaarColors.textPrimaryOf(context)),
             ),
@@ -2190,7 +2213,11 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
             ),
             icon: Icon(
               SolarIconsOutline.paperclip,
-              color: isMecha ? mechaMutedIconColor : secondaryAccent,
+              color: isMecha
+                  ? mechaMutedIconColor
+                  : isPixel
+                  ? pixelIconColor
+                  : secondaryAccent,
               size: 22,
             ),
             onPressed: widget.enabled ? _showAttachmentSheet : null,
@@ -2237,6 +2264,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                         dotColor: primaryAccent,
                         isComic: isComic,
                         isMecha: isMecha,
+                        isPixel: isPixel,
                       ),
                     ),
                   )
@@ -2441,6 +2469,38 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                   child: inputRow,
                                 ),
                               )
+                            : isPixel
+                            ? ConstrainedBox(
+                                constraints: inputBoxConstraints,
+                                child: ClipPath(
+                                  key: const ValueKey('pixel_composer_frame'),
+                                  clipper: const _PixelSteppedBoxClipper(),
+                                  child: DecoratedBox(
+                                    decoration: BoxDecoration(
+                                      color: pixelBorderColor,
+                                    ),
+                                    child: Padding(
+                                      padding: const EdgeInsets.all(2),
+                                      child: ClipPath(
+                                        clipper:
+                                            const _PixelSteppedBoxClipper(),
+                                        child: DecoratedBox(
+                                          decoration: BoxDecoration(
+                                            color: pixelInputBg,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 4,
+                                              vertical: 0,
+                                            ),
+                                            child: inputRow,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              )
                             : MekaarGlassBlurContainer(
                                 isFloating: true,
                                 constraints: inputBoxConstraints,
@@ -2534,7 +2594,102 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                               ),
                                             ),
                                           )
-                                        : Container(
+                                        : isPixel
+                                  ? ClipPath(
+                                      clipper: const _PixelSteppedBoxClipper(),
+                                      child: DecoratedBox(
+                                        key: const ValueKey(
+                                          'pixel_composer_action_btn',
+                                        ),
+                                        decoration: const BoxDecoration(
+                                          color: PixelThemeTokens.plum,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(2),
+                                          child: ClipPath(
+                                            clipper:
+                                                const _PixelSteppedBoxClipper(),
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                color: widget.enabled
+                                                    ? (widget.canSend
+                                                          ? PixelThemeTokens
+                                                                .terracotta
+                                                          : PixelThemeTokens
+                                                                .terracotta
+                                                                .withValues(
+                                                                  alpha: 0.55,
+                                                                ))
+                                                    : PixelThemeTokens
+                                                          .terracotta
+                                                          .withValues(
+                                                            alpha: 0.35,
+                                                          ),
+                                              ),
+                                              child: SizedBox(
+                                                width: 44,
+                                                height: 44,
+                                                child: Column(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment
+                                                          .spaceBetween,
+                                                  children: [
+                                                    Container(
+                                                      height: 3,
+                                                      color: PixelThemeTokens
+                                                          .terracottaHi,
+                                                    ),
+                                                    AnimatedSwitcher(
+                                                      duration: context.motion(
+                                                        MekaarMotion.fast,
+                                                      ),
+                                                      transitionBuilder:
+                                                          (child, anim) =>
+                                                              ScaleTransition(
+                                                                scale: anim,
+                                                                child: child,
+                                                              ),
+                                                      child: Icon(
+                                                        _isEditMode
+                                                            ? SolarIconsOutline
+                                                                  .checkCircle
+                                                            : (_hasText
+                                                                  ? SolarIconsOutline
+                                                                        .plain
+                                                                  : (_quickActionMode ==
+                                                                            QuickActionMode
+                                                                                .mic
+                                                                        ? SolarIconsOutline
+                                                                              .microphone
+                                                                        : SolarIconsOutline
+                                                                              .camera)),
+                                                        key: ValueKey(
+                                                          _isEditMode
+                                                              ? 'check'
+                                                              : (_hasText
+                                                                    ? 'send'
+                                                                    : _quickActionMode
+                                                                          .name),
+                                                        ),
+                                                        color: PixelThemeTokens
+                                                            .plum,
+                                                        size: 22,
+                                                      ),
+                                                    ),
+                                                    Container(
+                                                      height: 3,
+                                                      color: PixelThemeTokens
+                                                          .terracottaLo,
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : Container(
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 6,
                                               vertical: 3,
@@ -2723,6 +2878,101 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                                 ),
                                                 color: Colors.white,
                                                 size: 22,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    )
+                                  : isPixel
+                                  ? ClipPath(
+                                      clipper: const _PixelSteppedBoxClipper(),
+                                      child: DecoratedBox(
+                                        key: const ValueKey(
+                                          'pixel_composer_action_btn',
+                                        ),
+                                        decoration: const BoxDecoration(
+                                          color: PixelThemeTokens.plum,
+                                        ),
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(2),
+                                          child: ClipPath(
+                                            clipper:
+                                                const _PixelSteppedBoxClipper(),
+                                            child: DecoratedBox(
+                                              decoration: BoxDecoration(
+                                                color: widget.enabled
+                                                    ? (widget.canSend
+                                                          ? PixelThemeTokens
+                                                                .terracotta
+                                                          : PixelThemeTokens
+                                                                .terracotta
+                                                                .withValues(
+                                                                  alpha: 0.55,
+                                                                ))
+                                                    : PixelThemeTokens
+                                                          .terracotta
+                                                          .withValues(
+                                                            alpha: 0.35,
+                                                          ),
+                                              ),
+                                              child: SizedBox(
+                                                width: 44,
+                                                height: 44,
+                                                child: Column(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment
+                                                          .spaceBetween,
+                                                  children: [
+                                                    Container(
+                                                      height: 3,
+                                                      color: PixelThemeTokens
+                                                          .terracottaHi,
+                                                    ),
+                                                    AnimatedSwitcher(
+                                                      duration: context.motion(
+                                                        MekaarMotion.fast,
+                                                      ),
+                                                      transitionBuilder:
+                                                          (child, anim) =>
+                                                              ScaleTransition(
+                                                                scale: anim,
+                                                                child: child,
+                                                              ),
+                                                      child: Icon(
+                                                        _isEditMode
+                                                            ? SolarIconsOutline
+                                                                  .checkCircle
+                                                            : (_hasText
+                                                                  ? SolarIconsOutline
+                                                                        .plain
+                                                                  : (_quickActionMode ==
+                                                                            QuickActionMode
+                                                                                .mic
+                                                                        ? SolarIconsOutline
+                                                                              .microphone
+                                                                        : SolarIconsOutline
+                                                                              .camera)),
+                                                        key: ValueKey(
+                                                          _isEditMode
+                                                              ? 'check'
+                                                              : (_hasText
+                                                                    ? 'send'
+                                                                    : _quickActionMode
+                                                                          .name),
+                                                        ),
+                                                        color: PixelThemeTokens
+                                                            .plum,
+                                                        size: 22,
+                                                      ),
+                                                    ),
+                                                    Container(
+                                                      height: 3,
+                                                      color: PixelThemeTokens
+                                                          .terracottaLo,
+                                                    ),
+                                                  ],
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -3042,4 +3292,14 @@ class _ReplyPreview extends StatelessWidget {
       ),
     );
   }
+}
+
+class _PixelSteppedBoxClipper extends CustomClipper<Path> {
+  const _PixelSteppedBoxClipper();
+
+  @override
+  Path getClip(Size size) => PixelThemeTokens.buildSteppedPath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

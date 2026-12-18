@@ -3,6 +3,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/comic_theme_tokens.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/shadows.dart';
 import '../../../core/widgets/comic_theme_widgets.dart';
@@ -13,11 +14,13 @@ class TypingIndicator extends StatefulWidget {
   final Color? dotColor;
   final bool isComic;
   final bool isMecha;
+  final bool isPixel;
   const TypingIndicator({
     super.key,
     this.dotColor,
     this.isComic = false,
     this.isMecha = false,
+    this.isPixel = false,
   });
 
   @override
@@ -54,6 +57,58 @@ class _TypingIndicatorState extends State<TypingIndicator>
 
   @override
   Widget build(BuildContext context) {
+    if (widget.isPixel) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final border = isDark ? PixelThemeTokens.peach : PixelThemeTokens.plum;
+      final bg = isDark ? PixelThemeTokens.plumMid : PixelThemeTokens.cream;
+      return Semantics(
+        label: 'Sedang mengetik',
+        child: ExcludeSemantics(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                vertical: MekaarSpacing.xs,
+                horizontal: MekaarSpacing.lg,
+              ),
+              child: ClipPath(
+                clipper: const _PixelTypingClipper(),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(color: border),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: ClipPath(
+                      clipper: const _PixelTypingClipper(),
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(color: bg),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          child: AnimatedBuilder(
+                            animation: _controller,
+                            builder: (context, _) => CustomPaint(
+                              key: const ValueKey('pixel_typing_blocks'),
+                              size: const Size(46, 16),
+                              painter: _PixelTypingBlocksPainter(
+                                progress: _controller.value,
+                                borderColor: border,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (widget.isMecha) {
       final isDark = Theme.of(context).brightness == Brightness.dark;
       return Semantics(
@@ -275,4 +330,99 @@ class _MechaTypingRobotPainter extends CustomPainter {
   bool shouldRepaint(covariant _MechaTypingRobotPainter oldDelegate) {
     return oldDelegate.progress != progress || oldDelegate.isDark != isDark;
   }
+}
+
+class _PixelTypingClipper extends CustomClipper<Path> {
+  const _PixelTypingClipper();
+
+  @override
+  Path getClip(Size size) {
+    return PixelThemeTokens.buildSteppedPath(size, steppedTopLeft: false);
+  }
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
+}
+
+/// Indikator mengetik "blok yang disusun": 3 blok voxel (Sage, Terracotta, Peach)
+/// jatuh berurutan dengan langkah diskret. Aman saat reduce-motion (progress == 0).
+class _PixelTypingBlocksPainter extends CustomPainter {
+  final double progress;
+  final Color borderColor;
+
+  const _PixelTypingBlocksPainter({
+    required this.progress,
+    required this.borderColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // Garis landasan tipis
+    canvas.drawRect(
+      Rect.fromLTWH(3, 14, 40, 1.5),
+      Paint()..color = borderColor.withValues(alpha: 0.28),
+    );
+
+    void drawBlock({
+      required double x,
+      required double phaseOffset,
+      required Color fill,
+      required Color hi,
+      required Color lo,
+    }) {
+      // Hitung offset vertikal diskret saat animasi aktif
+      double dy = 0.0;
+      if (progress > 0) {
+        final local = (progress - phaseOffset) % 1.0;
+        if (local < 0.25) {
+          dy = -3.0 + (local / 0.25) * 3.0;
+        } else if (local < 0.35) {
+          dy = 1.0;
+        }
+      }
+      final top = 6.0 + dy;
+      canvas.drawRect(
+        Rect.fromLTWH(x, top, 10, 8),
+        Paint()..color = PixelThemeTokens.plum,
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(x + 1, top + 1, 8, 6),
+        Paint()..color = fill,
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(x + 1, top + 1, 8, 1.5),
+        Paint()..color = hi,
+      );
+      canvas.drawRect(
+        Rect.fromLTWH(x + 1, top + 5.5, 8, 1.5),
+        Paint()..color = lo,
+      );
+    }
+
+    drawBlock(
+      x: 5,
+      phaseOffset: 0.0,
+      fill: PixelThemeTokens.sage,
+      hi: PixelThemeTokens.sageHi,
+      lo: PixelThemeTokens.sageLo,
+    );
+    drawBlock(
+      x: 18,
+      phaseOffset: 0.20,
+      fill: PixelThemeTokens.terracotta,
+      hi: PixelThemeTokens.terracottaHi,
+      lo: PixelThemeTokens.terracottaLo,
+    );
+    drawBlock(
+      x: 31,
+      phaseOffset: 0.40,
+      fill: PixelThemeTokens.peach,
+      hi: PixelThemeTokens.cream,
+      lo: PixelThemeTokens.peachDeep,
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _PixelTypingBlocksPainter oldDelegate) =>
+      oldDelegate.progress != progress || oldDelegate.borderColor != borderColor;
 }
