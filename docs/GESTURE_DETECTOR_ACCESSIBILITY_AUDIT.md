@@ -29,10 +29,10 @@ Dokumen ini mencatat seluruh **70** kemunculan `GestureDetector(` di direktori `
 | `lib/core/widgets/bubbles/reactions_strip.dart` | 182 | Ketuk/tahan chip reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/bubbles/video_bubble.dart` | 493 | Putar pesan video | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/voice_bubble_player.dart` | 367 | `onTapUp` seek waveform pesan suara | Gestur Khusus Non-Tap + Alternatif | `Semantics(slider: true, increasedValue, decreasedValue, onIncrease, onDecrease)`. |
-| `lib/core/widgets/chat_bubble.dart` | 519 | Ketuk nama pengirim (gelembung standar) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/chat_bubble.dart` | 766 | Ketuk nama pengirim (gelembung komik/preset) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/chat_bubble.dart` | 899 | Menu konteks/seleksi gelembung pesan | Fokusabel Interaktif | `MekaarFocusable` mengaktifkan menu konteks atau seleksi via `Enter`/`Space`. |
-| `lib/core/widgets/chat_bubble.dart` | 1547 | Lompat ke pesan yang dibalas (*quoted reply*) | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
+| `lib/core/widgets/chat_bubble.dart` | 540 | Ketuk nama pengirim (gelembung standar) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/chat_bubble.dart` | 787 | Ketuk nama pengirim (gelembung komik/preset) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/chat_bubble.dart` | 920 | Menu konteks/seleksi gelembung pesan | Fokusabel Interaktif | `MekaarFocusable` mengaktifkan menu konteks atau seleksi via `Enter`/`Space`. |
+| `lib/core/widgets/chat_bubble.dart` | 1568 | Lompat ke pesan yang dibalas (*quoted reply*) | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 109 | `ComicPortraitFrame` ketuk profil | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 301 | `ComicFlashbackBox` lompat ke balasan | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 413 | `ComicStarburstBadge` reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
@@ -74,8 +74,8 @@ Dokumen ini mencatat seluruh **70** kemunculan `GestureDetector(` di direktori `
 | `lib/features/chat/widgets/chat_composer.dart` | 1510 | Sisipkan stiker/custom emoji | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
 | `lib/features/chat/widgets/chat_composer.dart` | 1933 | Geser horizontal untuk membatalkan rekaman suara | Gestur Khusus Non-Tap + Alternatif | Tersedia tombol `IconButton(key: 'voice_discard_btn', tooltip: 'Batal Rekam')` tepat di sebelah kiri baris rekaman. |
 | `lib/features/chat/widgets/chat_composer.dart` | 2607 | Sakelar mode cepat Mikrofon / Kamera | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
-| `lib/features/chat/widgets/chat_composer.dart` | 2850 | Geser vertikal pada tombol aksi utama untuk ubah mode | Gestur Khusus Non-Tap + Alternatif | Aksi klik utama memakai `PressableScale` (`MekaarFocusable`) dan sakelar mode punya tombol fokusabel khusus di atasnya. |
-| `lib/features/chat/widgets/chat_composer.dart` | 3270 | Geser ke bawah untuk batalkan pratinjau balasan | Gestur Khusus Non-Tap + Alternatif | Didampingi tombol tutup `IconButton` ber-tooltip di ujung kanan banner balasan. |
+| `lib/features/chat/widgets/chat_composer.dart` | 2816 | Geser vertikal pada tombol aksi utama untuk ubah mode | Gestur Khusus Non-Tap + Alternatif | Aksi klik utama memakai `PressableScale` (`MekaarFocusable`) dan sakelar mode punya tombol fokusabel khusus di atasnya. |
+| `lib/features/chat/widgets/chat_composer.dart` | 3236 | Geser ke bawah untuk batalkan pratinjau balasan | Gestur Khusus Non-Tap + Alternatif | Didampingi tombol tutup `IconButton` ber-tooltip di ujung kanan banner balasan. |
 | `lib/features/chat/widgets/chat_swipe_action_wrapper.dart` | 105 | Geser ke kanan untuk membalas pesan | Gestur Khusus Non-Tap + Alternatif | Tersedia `CustomSemanticsAction(label: 'Balas')` serta opsi Balas pada menu konteks fokusabel gelembung. |
 | `lib/features/chat/widgets/document_send_preview_sheet.dart` | 741 | Tombol kirim dokumen dari lembar pratinjau | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
 | `lib/features/chat/widgets/image_send_preview_sheet.dart` | 246 | Pilih thumbnail foto pratinjau | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |

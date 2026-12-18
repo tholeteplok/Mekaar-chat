@@ -310,14 +310,26 @@ class ChatBubble extends ConsumerWidget {
         : roomThemeSpec.primaryAccentColor;
 
     final activeSpec = isDeleted
-        ? spec.copyWith(
+        ? ChatBubbleSpec(
             backgroundColor: MekaarColors.surface3Of(context),
             gradient: null,
+            border: (spec.border != null ||
+                    spec.shapeType == BubbleShapeType.mechaChamfered)
+                ? Border.all(
+                    color: MekaarColors.borderOf(context),
+                    width: spec.border?.top.width ?? 1.0,
+                  )
+                : null,
+            borderRadius: spec.borderRadius,
+            boxShadow: null,
             textColor: MekaarColors.textMutedOf(context),
+            fontFamily: spec.fontFamily,
             textStyle: spec.textStyle.copyWith(
               color: MekaarColors.textMutedOf(context),
             ),
-            tailType: BubbleTailType.none,
+            headerWidget: null,
+            tailType: spec.tailType,
+            shapeType: spec.shapeType,
             voxelBevel: spec.voxelBevel != null
                 ? VoxelBevelBorder(
                     highlightColor: MekaarColors.surface2Of(context),
@@ -325,6 +337,15 @@ class ChatBubble extends ConsumerWidget {
                     width: spec.voxelBevel!.width,
                   )
                 : null,
+            accentVerticalBorderColor: null,
+            accentVerticalBorderWidth: null,
+            hasInsetDeboss: false,
+            debossDarkColor: null,
+            debossLightColor: null,
+            bubbleMargin: spec.bubbleMargin,
+            contentPadding: spec.contentPadding,
+            contentScrimColor: null,
+            isDeleted: true,
           )
         : spec;
 
@@ -644,7 +665,7 @@ class ChatBubble extends ConsumerWidget {
                 final isMecha = ChatPresetResolver.isMechaBubbleStyle(chatPref);
                 final isDarkBubble =
                     Theme.of(context).brightness == Brightness.dark;
-                final metaColor = isOnlyEmoji
+                final metaColor = (isOnlyEmoji || isDeleted)
                     ? MekaarColors.textMutedOf(context)
                     : isMecha
                     ? (isMe

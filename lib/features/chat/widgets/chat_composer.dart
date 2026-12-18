@@ -2666,100 +2666,66 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                             ),
                                           )
                                         : isPixel
-                                  ? ClipPath(
-                                      clipper: const _PixelSteppedBoxClipper(),
-                                      child: DecoratedBox(
-                                        key: const ValueKey(
-                                          'pixel_composer_action_btn',
-                                        ),
-                                        decoration: const BoxDecoration(
-                                          color: PixelThemeTokens.plum,
-                                        ),
-                                        child: Padding(
-                                          padding: const EdgeInsets.all(2),
-                                          child: ClipPath(
+                                        ? ClipPath(
+                                            key: const ValueKey(
+                                              'pixel_composer_switcher_chip',
+                                            ),
                                             clipper:
                                                 const _PixelSteppedBoxClipper(),
                                             child: DecoratedBox(
                                               decoration: BoxDecoration(
-                                                color: widget.enabled
-                                                    ? (widget.canSend
-                                                          ? PixelThemeTokens
-                                                                .terracotta
-                                                          : PixelThemeTokens
-                                                                .terracotta
-                                                                .withValues(
-                                                                  alpha: 0.55,
-                                                                ))
-                                                    : PixelThemeTokens
-                                                          .terracotta
-                                                          .withValues(
-                                                            alpha: 0.35,
-                                                          ),
+                                                color: pixelBorderColor,
                                               ),
-                                              child: SizedBox(
-                                                width: 44,
-                                                height: 44,
-                                                child: Column(
-                                                  mainAxisAlignment:
-                                                      MainAxisAlignment
-                                                          .spaceBetween,
-                                                  children: [
-                                                    Container(
-                                                      height: 3,
-                                                      color: PixelThemeTokens
-                                                          .terracottaHi,
+                                              child: Padding(
+                                                padding:
+                                                    const EdgeInsets.all(1.5),
+                                                child: ClipPath(
+                                                  clipper:
+                                                      const _PixelSteppedBoxClipper(),
+                                                  child: DecoratedBox(
+                                                    decoration: BoxDecoration(
+                                                      color: pixelInputBg,
                                                     ),
-                                                    AnimatedSwitcher(
-                                                      duration: context.motion(
-                                                        MekaarMotion.fast,
+                                                    child: Padding(
+                                                      padding: const EdgeInsets
+                                                          .symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 3,
                                                       ),
-                                                      transitionBuilder:
-                                                          (child, anim) =>
-                                                              ScaleTransition(
-                                                                scale: anim,
-                                                                child: child,
-                                                              ),
-                                                      child: Icon(
-                                                        _isEditMode
-                                                            ? SolarIconsOutline
-                                                                  .checkCircle
-                                                            : (_hasText
-                                                                  ? SolarIconsOutline
-                                                                        .plain
-                                                                  : (_quickActionMode ==
-                                                                            QuickActionMode
-                                                                                .mic
-                                                                        ? SolarIconsOutline
-                                                                              .microphone
-                                                                        : SolarIconsOutline
-                                                                              .camera)),
-                                                        key: ValueKey(
-                                                          _isEditMode
-                                                              ? 'check'
-                                                              : (_hasText
-                                                                    ? 'send'
-                                                                    : _quickActionMode
-                                                                          .name),
-                                                        ),
-                                                        color: PixelThemeTokens
-                                                            .plum,
-                                                        size: 22,
+                                                      child: Row(
+                                                        mainAxisSize:
+                                                            MainAxisSize.min,
+                                                        children: [
+                                                          Icon(
+                                                            _quickActionMode ==
+                                                                    QuickActionMode
+                                                                        .mic
+                                                                ? SolarIconsOutline
+                                                                      .camera
+                                                                : SolarIconsOutline
+                                                                      .microphone,
+                                                            size: 12,
+                                                            color:
+                                                                pixelIconColor,
+                                                          ),
+                                                          const SizedBox(
+                                                            width: 2,
+                                                          ),
+                                                          Icon(
+                                                            SolarIconsOutline
+                                                                .altArrowUp,
+                                                            size: 10,
+                                                            color:
+                                                                pixelIconColor,
+                                                          ),
+                                                        ],
                                                       ),
                                                     ),
-                                                    Container(
-                                                      height: 3,
-                                                      color: PixelThemeTokens
-                                                          .terracottaLo,
-                                                    ),
-                                                  ],
+                                                  ),
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                        ),
-                                      ),
-                                    )
+                                          )
                                   : Container(
                                             padding: const EdgeInsets.symmetric(
                                               horizontal: 6,

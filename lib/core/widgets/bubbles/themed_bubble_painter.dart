@@ -530,6 +530,18 @@ class ThemedBubblePainter extends CustomPainter {
 
     // 2. Mecha Style: Panel dalam keluar + garis tepi panel + segmen aksen merah tepi bawah
     if (spec.shapeType == BubbleShapeType.mechaChamfered) {
+      if (spec.isDeleted) {
+        final side = spec.border?.top;
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = side?.color ??
+                (isDark ? const Color(0xFF475569) : const Color(0xFFCBD5E1))
+            ..strokeWidth = side?.width ?? 1.0
+            ..style = PaintingStyle.stroke,
+        );
+        return;
+      }
       final w = size.width;
       final h = size.height;
       final isTailless = spec.tailType == BubbleTailType.none;

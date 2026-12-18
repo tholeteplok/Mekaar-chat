@@ -1,5 +1,1 @@
-- Fitur baru: Sesi Hangout ke Guardian — Bagikan lokasi berkala tiap 5 menit ke Guardian dengan pilihan durasi dan hentikan kapan saja.
-- Tampilan: Tema Pixel cozy retro voxel — Palet hangat baru berparuh voxel tanpa label 8BIT, serta pratinjau balasan, kutipan, dan pesan terhapus yang mengikuti tema.
-- Tampilan: Perataan isi gelembung obrolan — Pesan masuk rata kiri dan pesan keluar rata kanan secara konsisten termasuk waktu, tanda centang, dan keterangan media.
-- Perbaikan: Pembersihan terjadwal akurat — Pesan dan riwayat panggilan yang dibuat sesudah tenggat waktu tidak lagi terhapus lebih awal.
-- Perbaikan: Akses brankas lebih rapi — Verifikasi PIN kini memakai keypad sesi aktif, dan kolom pencarian kontak tidak lagi memakai kode rahasia.
+- Perbaikan: Fix bug tampilan tema — Memperbaiki chip pengalih kamera dan mikrofon pada tema Pixel agar tetap kecil dengan satu tombol aksi utama, serta membuat pesan terhapus tampil abu-abu netral di semua tema sambil mempertahankan bentuk preset.
