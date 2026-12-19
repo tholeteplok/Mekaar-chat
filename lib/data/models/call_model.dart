@@ -88,11 +88,11 @@ class CallModel {
       'receiver_id': receiverId,
       'call_type': callType,
       'status': status,
-      'started_at': startedAt?.toIso8601String(),
-      'ended_at': endedAt?.toIso8601String(),
+      'started_at': startedAt?.toUtc().toIso8601String(),
+      'ended_at': endedAt?.toUtc().toIso8601String(),
       'duration_seconds': durationSeconds,
-      'created_at': createdAt.toIso8601String(),
-      'updated_at': updatedAt.toIso8601String(),
+      'created_at': createdAt.toUtc().toIso8601String(),
+      'updated_at': updatedAt.toUtc().toIso8601String(),
     };
   }
 }
