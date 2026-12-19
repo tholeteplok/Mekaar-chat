@@ -1,6 +1,9 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import '../../constants/candy_theme_tokens.dart';
+import '../../constants/eco_theme_tokens.dart';
 import '../../constants/mecha_theme_tokens.dart';
+import '../../constants/neuro_theme_tokens.dart';
 import '../../constants/pixel_theme_tokens.dart';
 import '../../theme/chat_preset_resolver.dart';
 
@@ -34,6 +37,13 @@ class ThemedBubblePainter extends CustomPainter {
     // 3. Lukis Background (Solid atau Gradient)
     _paintBackground(canvas, path, size);
 
+    // 3b. Lukis kilau glossy Candy Pop di belakang teks (tanpa blur latar)
+    if (!spec.isDeleted &&
+        spec.shapeType == BubbleShapeType.candyRounded &&
+        isMe) {
+      _paintCandyGloss(canvas, path, size);
+    }
+
     // 4. Lukis Inset Deboss (Jika aktif untuk Neumorphism)
     if (spec.hasInsetDeboss) {
       _paintInsetDeboss(canvas, path, size);
@@ -61,6 +71,9 @@ class ThemedBubblePainter extends CustomPainter {
 
   /// Membangun Path terpadu antara badan gelembung dan ekornya
   Path _buildUnifiedPath(Size size) {
+    if (spec.shapeType == BubbleShapeType.solarLeafBox) {
+      return _buildSolarPath(size);
+    }
     if (spec.tailType == BubbleTailType.none) {
       return _buildTaillessPath(size);
     }
@@ -102,14 +115,15 @@ class ThemedBubblePainter extends CustomPainter {
             ),
           );
       case BubbleShapeType.neuroClay:
-      case BubbleShapeType.solarLeafBox:
         return Path()
           ..addRRect(
             RRect.fromRectAndRadius(
               Offset.zero & size,
-              const Radius.circular(16.0),
+              const Radius.circular(NeuroThemeTokens.taillessRadius),
             ),
           );
+      case BubbleShapeType.solarLeafBox:
+        return EcoThemeTokens.buildLeafPath(size, isMe: false);
       case BubbleShapeType.candyRounded:
         return Path()
           ..addRRect(
@@ -261,10 +275,28 @@ class ThemedBubblePainter extends CustomPainter {
       _buildBottomBeakPath(size, tailW: 10.0, tailH: 10.0, radius: 12.0);
 
   // ──────────────────────────────────────────────────────────────────────────
-  // 3. NEURO UI: Corner Notch (Bottom-Left / Bottom-Right)
+  // 3. NEURO UI: Sudut bubble 24 dp, sudut paruh bawah 6 dp
   // ──────────────────────────────────────────────────────────────────────────
-  Path _buildNeuroPath(Size size) =>
-      _buildBottomBeakPath(size, tailW: 10.0, tailH: 10.0, radius: 16.0);
+  Path _buildNeuroPath(Size size) {
+    final maxR = math.min(size.width / 2, size.height / 2);
+    final r = Radius.circular(math.min(NeuroThemeTokens.bubbleRadius, maxR));
+    final tailR =
+        Radius.circular(math.min(NeuroThemeTokens.tailCornerRadius, maxR));
+    final borderRadius = isMe
+        ? BorderRadius.only(
+            topLeft: r,
+            topRight: r,
+            bottomLeft: r,
+            bottomRight: tailR,
+          )
+        : BorderRadius.only(
+            topLeft: r,
+            topRight: r,
+            bottomLeft: tailR,
+            bottomRight: r,
+          );
+    return Path()..addRRect(borderRadius.toRRect(Offset.zero & size));
+  }
 
   // ──────────────────────────────────────────────────────────────────────────
   // 4. MECHA STYLE: Panel Armor Chamfer Asimetris (Keluar kanan bawah runcing, Masuk kiri atas runcing)
@@ -416,10 +448,10 @@ class ThemedBubblePainter extends CustomPainter {
   }
 
   // ──────────────────────────────────────────────────────────────────────────
-  // 7. SOLAR PUNK: Calm Leaf Stem (Diagonal Triangle Stem with 1px border)
+  // 7. SOLAR PUNK: Daun diagonal (4 dp lancip, 20 dp melengkung, tanpa paruh)
   // ──────────────────────────────────────────────────────────────────────────
   Path _buildSolarPath(Size size) =>
-      _buildBottomBeakPath(size, tailW: 8.0, tailH: 9.0, radius: 16.0);
+      EcoThemeTokens.buildLeafPath(size, isMe: isMe);
 
   // ──────────────────────────────────────────────────────────────────────────
   // LUKIS SHADOWS & GLOW
@@ -454,6 +486,20 @@ class ThemedBubblePainter extends CustomPainter {
     }
 
     canvas.drawPath(path, bgPaint);
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // LUKIS KILAU GLOSSY CANDY POP (TANPA BLUR LATAR)
+  // ──────────────────────────────────────────────────────────────────────────
+  void _paintCandyGloss(Canvas canvas, Path path, Size size) {
+    final glossRect = Rect.fromLTWH(0, 0, size.width, size.height * 0.48);
+    final glossPaint = Paint()
+      ..style = PaintingStyle.fill
+      ..shader = CandyThemeTokens.glossSheenGradient.createShader(glossRect);
+    canvas.save();
+    canvas.clipPath(path);
+    canvas.drawRect(glossRect, glossPaint);
+    canvas.restore();
   }
 
   // ──────────────────────────────────────────────────────────────────────────
@@ -627,7 +673,23 @@ class ThemedBubblePainter extends CustomPainter {
       return;
     }
 
-    // 3. Border Standar (Comic Art 2px hitam, Solar Punk 1px mist)
+    // 2b. Neuro UI: Tepi kaca-es 4 dp gradien (tanpa BackdropFilter).
+    //     Jalur pesan terhapus tetap memakai warna abu-abu netral dari spec.
+    if (spec.shapeType == BubbleShapeType.neuroClay && !spec.isDeleted) {
+      final rimStroke = NeuroThemeTokens.rimWidth;
+      final rimPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = rimStroke
+        ..shader = NeuroThemeTokens.rimGradient(isDark: isDark)
+            .createShader(Offset.zero & size);
+      canvas.save();
+      canvas.clipPath(path);
+      canvas.drawPath(path, rimPaint);
+      canvas.restore();
+      return;
+    }
+
+    // 3. Border Standar (Comic Art 2px hitam, Candy 2dp stiker, Solar 1.5dp)
     if (spec.border != null && spec.border!.isUniform) {
       final side = spec.border!.top;
       final borderPaint = Paint()

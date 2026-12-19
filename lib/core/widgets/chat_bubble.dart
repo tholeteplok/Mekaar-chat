@@ -6,11 +6,14 @@ import '../../data/models/chat_theme_model.dart';
 import '../../data/models/location_payload.dart';
 import '../../data/models/message_model.dart';
 import '../../features/settings/providers/chat_theme_provider.dart';
+import '../constants/candy_theme_tokens.dart';
 import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
 import '../constants/dimensions.dart';
+import '../constants/eco_theme_tokens.dart';
 import '../constants/icons.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/neuro_theme_tokens.dart';
 import '../constants/pixel_theme_tokens.dart';
 import '../routes/app_routes.dart';
 import '../services/haptic_service.dart';
@@ -305,7 +308,14 @@ class ChatBubble extends ConsumerWidget {
     final isDefaultRoom =
         ChatPresetResolver.presetOnlyPreference(chatPref).preset ==
         ChatThemePreset.mekaar;
-    final groupSenderAccent = isDefaultRoom
+    final isDarkCtx = Theme.of(context).brightness == Brightness.dark;
+    final groupSenderAccent = roomThemeSpec.isNeuro
+        ? NeuroThemeTokens.senderName(isDark: isDarkCtx)
+        : roomThemeSpec.isCandy
+        ? CandyThemeTokens.accentText(isDark: isDarkCtx)
+        : roomThemeSpec.isEco
+        ? EcoThemeTokens.senderName(isDark: isDarkCtx)
+        : isDefaultRoom
         ? MekaarColors.accentOf(context)
         : roomThemeSpec.primaryAccentColor;
 
@@ -582,6 +592,9 @@ class ChatBubble extends ConsumerWidget {
                         fontFamily,
                         isPixel: roomThemeSpec.isPixel,
                         isMecha: roomThemeSpec.isMecha,
+                        isNeuro: roomThemeSpec.isNeuro,
+                        isCandy: roomThemeSpec.isCandy,
+                        isEco: roomThemeSpec.isEco,
                         isCustomColors: !isComic && chatPref.useCustomBubbleColors,
                         customTextColor: (!isComic && chatPref.useCustomBubbleColors)
                             ? textColor
@@ -663,6 +676,15 @@ class ChatBubble extends ConsumerWidget {
                           : baseBg2)
                     : null;
                 final isMecha = ChatPresetResolver.isMechaBubbleStyle(chatPref);
+                final isNeuro =
+                    ChatPresetResolver.isNeuroPreference(chatPref) &&
+                    !chatPref.useCustomBubbleColors;
+                final isCandy =
+                    ChatPresetResolver.isCandyPreference(chatPref) &&
+                    !chatPref.useCustomBubbleColors;
+                final isEco =
+                    ChatPresetResolver.isEcoPreference(chatPref) &&
+                    !chatPref.useCustomBubbleColors;
                 final isDarkBubble =
                     Theme.of(context).brightness == Brightness.dark;
                 final metaColor = (isOnlyEmoji || isDeleted)
@@ -675,6 +697,21 @@ class ChatBubble extends ConsumerWidget {
                           : (isDarkBubble
                                 ? MechaThemeTokens.timestampDarkIncoming
                                 : MechaThemeTokens.slateMuted))
+                    : isNeuro
+                    ? NeuroThemeTokens.timestamp(
+                        isDark: isDarkBubble,
+                        isMe: isMe,
+                      )
+                    : isCandy
+                    ? CandyThemeTokens.timestamp(
+                        isDark: isDarkBubble,
+                        isMe: isMe,
+                      )
+                    : isEco
+                    ? EcoThemeTokens.timestamp(
+                        isDark: isDarkBubble,
+                        isMe: isMe,
+                      )
                     : MekaarColors.metaInkFor(bg1, bg2);
 
                 Widget buildTimestampWidget() {
@@ -829,6 +866,9 @@ class ChatBubble extends ConsumerWidget {
                         isComic: isComic,
                         isPixel: roomThemeSpec.isPixel,
                         isMecha: roomThemeSpec.isMecha,
+                        isNeuro: roomThemeSpec.isNeuro,
+                        isCandy: roomThemeSpec.isCandy,
+                        isEco: roomThemeSpec.isEco,
                         isCustomColors: !isComic && chatPref.useCustomBubbleColors,
                         customTextColor: (!isComic && chatPref.useCustomBubbleColors)
                             ? textColor
@@ -1391,6 +1431,9 @@ class ChatBubble extends ConsumerWidget {
     bool isComic = false,
     bool isPixel = false,
     bool isMecha = false,
+    bool isNeuro = false,
+    bool isCandy = false,
+    bool isEco = false,
     bool isCustomColors = false,
     Color? customTextColor,
     Color? contentScrimColor,
@@ -1473,6 +1516,7 @@ class ChatBubble extends ConsumerWidget {
       );
     }
 
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final useResolverColors = !isComic && isCustomColors && customTextColor != null;
     final accentColor = useResolverColors
         ? customTextColor
@@ -1480,25 +1524,49 @@ class ChatBubble extends ConsumerWidget {
         ? PixelThemeTokens.sage
         : isMecha
         ? MechaThemeTokens.redAccent
+        : isNeuro
+        ? NeuroThemeTokens.coral
+        : isCandy
+        ? CandyThemeTokens.accentGraphic(isDark: isDark)
+        : isEco
+        ? EcoThemeTokens.quoteBar(isDark: isDark, isMe: isMe)
         : (isMe
               ? MekaarColors.accentOf(context)
-              : (Theme.of(context).brightness == Brightness.dark
+              : (isDark
                     ? MekaarColors.cyan
                     : MekaarColors.guardianTeal));
 
     final quoteBg = useResolverColors
         ? Colors.transparent
+        : isNeuro
+        ? NeuroThemeTokens.quoteBg(isDark: isDark, isMe: isMe)
+        : isCandy
+        ? CandyThemeTokens.quoteBg(isDark: isDark)
+        : isEco
+        ? EcoThemeTokens.quoteBg(isDark: isDark, isMe: isMe)
         : (isMe
               ? Colors.black.withValues(alpha: 0.15)
-              : (Theme.of(context).brightness == Brightness.dark
+              : (isDark
                     ? Colors.black.withValues(alpha: 0.25)
                     : Colors.black.withValues(alpha: 0.05)));
 
     final titleColor = useResolverColors
         ? customTextColor
+        : isNeuro
+        ? NeuroThemeTokens.quoteInk(isDark: isDark, isMe: isMe)
+        : isCandy
+        ? CandyThemeTokens.textPrimary(isDark: isDark)
+        : isEco
+        ? EcoThemeTokens.quoteInk(isDark: isDark, isMe: isMe)
         : (isMe && !isPixel ? Colors.white : accentColor);
     final bodyColor = useResolverColors
         ? customTextColor
+        : isNeuro
+        ? NeuroThemeTokens.quoteInk(isDark: isDark, isMe: isMe)
+        : isCandy
+        ? CandyThemeTokens.textPrimary(isDark: isDark)
+        : isEco
+        ? EcoThemeTokens.quoteInk(isDark: isDark, isMe: isMe)
         : (isMe && !isPixel
               ? Colors.white.withValues(alpha: 0.85)
               : MekaarColors.textSecondaryOf(context));

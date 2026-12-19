@@ -1,14 +1,15 @@
 import 'package:flutter/material.dart';
+import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/comic_theme_tokens.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/eco_theme_tokens.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/typography.dart';
-import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/widgets/comic_theme_widgets.dart';
-import '../../../data/models/chat_theme_model.dart';
 
 /// Widget pembatas visual "N pesan belum dibaca" yang disisipkan di atas pesan
 /// belum dibaca tertua saat pengguna membuka percakapan.
@@ -196,11 +197,8 @@ class ChatUnreadDivider extends StatelessWidget {
     }
 
     if (isNeuro) {
-      final bubbleSpec = ChatPresetResolver.getBubbleSpec(
-        const ChatThemePreference(preset: ChatThemePreset.neuro),
-        context,
-        isMe: false,
-      );
+      final textColor = NeuroThemeTokens.textPrimary(isDark: isDark);
+      final rim = NeuroThemeTokens.borderRimFlat(isDark: isDark);
       return (
         Container(
           key: const Key('neuro_unread_chip'),
@@ -209,29 +207,26 @@ class ChatUnreadDivider extends StatelessWidget {
             vertical: MekaarSpacing.xs + 1,
           ),
           decoration: BoxDecoration(
-            color: bubbleSpec.backgroundColor,
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: bubbleSpec.boxShadow,
+            gradient: NeuroThemeTokens.clayGradient(isDark: isDark),
+            borderRadius: BorderRadius.circular(NeuroThemeTokens.bubbleRadius),
+            border: Border.all(color: rim, width: 1.5),
+            boxShadow: NeuroThemeTokens.smallRaisedShadows(isDark: isDark),
           ),
           child: Text(
             _label,
             style: MekaarTypography.labelSM.copyWith(
-              color: effectiveAccent,
+              color: textColor,
               fontWeight: FontWeight.w600,
             ),
           ),
         ),
-        effectiveAccent.withValues(alpha: isDark ? 0.35 : 0.25),
+        NeuroThemeTokens.blueSupport.withValues(alpha: isDark ? 0.35 : 0.45),
         1.0,
       );
     }
 
     if (isCandy) {
-      final bubbleSpec = ChatPresetResolver.getBubbleSpec(
-        const ChatThemePreference(preset: ChatThemePreset.candy),
-        context,
-        isMe: false,
-      );
+      final border = CandyThemeTokens.stickerBorder(isDark: isDark);
       return (
         Container(
           key: const Key('candy_unread_chip'),
@@ -240,31 +235,28 @@ class ChatUnreadDivider extends StatelessWidget {
             vertical: MekaarSpacing.xs + 1,
           ),
           decoration: BoxDecoration(
-            color: bubbleSpec.backgroundColor,
-            borderRadius: BorderRadius.circular(18),
-            boxShadow: bubbleSpec.boxShadow,
+            color: CandyThemeTokens.chipBg(isDark: isDark),
+            borderRadius: BorderRadius.circular(CandyThemeTokens.bubbleRadius),
+            border: Border.all(
+              color: border,
+              width: CandyThemeTokens.stickerBorderWidth,
+            ),
           ),
           child: Text(
             _label,
             style: MekaarTypography.labelSM.copyWith(
-              color: bubbleSpec.textColor,
+              color: CandyThemeTokens.textPrimary(isDark: isDark),
               fontWeight: FontWeight.w600,
             ),
           ),
         ),
-        effectiveAccent.withValues(alpha: isDark ? 0.45 : 0.35),
+        border,
         1.5,
       );
     }
 
     if (isEco) {
-      final bubbleSpec = ChatPresetResolver.getBubbleSpec(
-        const ChatThemePreference(preset: ChatThemePreset.eco),
-        context,
-        isMe: false,
-      );
-      final ecoBorderColor = bubbleSpec.border?.top.color ??
-          effectiveAccent.withValues(alpha: 0.4);
+      final ecoBorderColor = EcoThemeTokens.headerBorder(isDark: isDark);
       return (
         Container(
           key: const Key('eco_unread_chip'),
@@ -273,15 +265,17 @@ class ChatUnreadDivider extends StatelessWidget {
             vertical: MekaarSpacing.xs + 1,
           ),
           decoration: BoxDecoration(
-            color: bubbleSpec.backgroundColor,
-            borderRadius: BorderRadius.circular(16),
-            border: bubbleSpec.border,
-            boxShadow: bubbleSpec.boxShadow,
+            color: EcoThemeTokens.chipBg(isDark: isDark),
+            borderRadius: EcoThemeTokens.leafBorderRadius(isMe: false),
+            border: Border.all(
+              color: ecoBorderColor,
+              width: EcoThemeTokens.borderWidth,
+            ),
           ),
           child: Text(
             _label,
             style: MekaarTypography.labelSM.copyWith(
-              color: bubbleSpec.textColor,
+              color: EcoThemeTokens.chipText(isDark: isDark),
               fontWeight: FontWeight.w600,
             ),
           ),

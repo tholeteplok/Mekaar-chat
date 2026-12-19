@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/dimensions.dart';
+import 'package:mekaar_chat/core/constants/eco_theme_tokens.dart';
 import 'package:mekaar_chat/core/constants/mecha_theme_tokens.dart';
 import 'package:mekaar_chat/core/widgets/comic_theme_widgets.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
@@ -446,7 +447,7 @@ void main() {
         final painter = mechaPaint.painter! as MechaChamferBorderPainter;
         expect(painter.bottomAccentColor, MechaThemeTokens.redAccent);
 
-        // 5. Neuro -> radius 16 clay
+        // 5. Neuro -> radius 24 clay
         await tester.pumpWidget(
           wrap(brightness, const ChatUnreadDivider(count: 2, isNeuro: true)),
         );
@@ -456,7 +457,7 @@ void main() {
         );
         expect(
           (neuroContainer.decoration! as BoxDecoration).borderRadius,
-          BorderRadius.circular(16),
+          BorderRadius.circular(24),
         );
 
         // 6. Candy -> radius 18 rounded
@@ -472,7 +473,7 @@ void main() {
           BorderRadius.circular(18),
         );
 
-        // 7. Eco/Solar -> radius 16 + border 1dp
+        // 7. Eco/Solar -> siluet daun diagonal 4/20 + border 1.5 dp
         await tester.pumpWidget(
           wrap(brightness, const ChatUnreadDivider(count: 2, isEco: true)),
         );
@@ -481,7 +482,7 @@ void main() {
           find.byKey(const Key('eco_unread_chip')),
         );
         final ecoDec = ecoContainer.decoration! as BoxDecoration;
-        expect(ecoDec.borderRadius, BorderRadius.circular(16));
+        expect(ecoDec.borderRadius, EcoThemeTokens.leafBorderRadius(isMe: false));
         expect(ecoDec.border, isNotNull);
       });
     }

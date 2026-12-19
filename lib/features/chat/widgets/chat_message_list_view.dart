@@ -934,6 +934,9 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         isComic: roomThemeSpec?.isComic ?? false,
         isMecha: roomThemeSpec?.isMecha ?? false,
         isPixel: roomThemeSpec?.isPixel ?? false,
+        isNeuro: roomThemeSpec?.isNeuro ?? false,
+        isCandy: roomThemeSpec?.isCandy ?? false,
+        isEco: roomThemeSpec?.isEco ?? false,
       );
     }
 

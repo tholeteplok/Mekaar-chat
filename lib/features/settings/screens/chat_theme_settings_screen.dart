@@ -4,7 +4,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:solar_icons/solar_icons.dart';
 
+import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/eco_theme_tokens.dart';
+import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
@@ -31,11 +34,11 @@ import '../widgets/settings_tiles.dart';
 /// tiap preset), BUKAN token UI adaptif. Jangan dipakai untuk chrome UI.
 const Color _kSwatchMekaar = AppColors.blue;
 const Color _kSwatchComic = Color(0xFFFFD84D);
-const Color _kSwatchNeuro = Color(0xFF94A3B8);
+const Color _kSwatchNeuro = NeuroThemeTokens.blueSupport;
 const Color _kSwatchMecha = Color(0xFF1D4E6B);
 const Color _kSwatchPixel = Color(0xFF7FB069);
-const Color _kSwatchCandy = Color(0xFFFF6B9D);
-const Color _kSwatchEco = Color(0xFF10B981);
+const Color _kSwatchCandy = CandyThemeTokens.accentGraphicLight;
+const Color _kSwatchEco = EcoThemeTokens.outgoingBgLight;
 const Color _kSwatchCustom = Color(0xFF8B5CF6);
 
 /// Daftar warna swatch palet inline cepat (24 pilihan warna).

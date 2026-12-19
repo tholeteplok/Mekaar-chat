@@ -4,9 +4,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../../data/models/chat_theme_model.dart';
+import '../constants/candy_theme_tokens.dart';
 import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
+import '../constants/eco_theme_tokens.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/neuro_theme_tokens.dart';
 import '../constants/pixel_theme_tokens.dart';
 
 /// Tipe animasi masuk signature per preset tema.
@@ -40,27 +43,27 @@ class BubbleEntranceSpec {
   });
 }
 
-/// Tipe ekor gelembung chat sesuai spesifikasi visual 7 tema MEKAAR.
+  /// Tipe sudut paruh / ekor gelembung chat sesuai spesifikasi visual tema MEKAAR.
 enum BubbleTailType {
   none,
   swoopTop, // Mekaar Core: Ekor segitiga di sudut atas
   comicBeakBottom, // Comic Art: Paruh komik di sudut bawah ber-outline ganda
-  neuroNotchBottom, // Neuro UI: Notch sudut lancip di sudut bawah
+  neuroNotchBottom, // Neuro UI: Sudut paruh bawah 6 dp pada radius 24 dp
   mechaChamfer, // Mecha Style: Sayap chamfered tanpa ekor konvensional
   pixelVoxelBottom, // Pixel Craft: Kubus voxel 5x5px menonjol di sudut bawah
-  candyTeardropTop, // Candy Pop: Setengah lingkaran teardrop 10x10px di sudut atas
-  solarLeafBottom, // Solar Punk: Tangkai daun segitiga 9x9px miring ber-border 1px
+  candyTeardropTop, // Candy Pop: Setengah lingkaran teardrop 8x10 dp di sudut atas
+  solarLeafBottom, // Solar Punk legacy (tidak dipakai lagi di preset eco baru)
 }
 
 /// Tipe bentuk / clipping gelembung pesan.
 enum BubbleShapeType {
   roundedPill, // Mekaar Core
   comicBox, // Comic Art (12px rounded outline tebal)
-  neuroClay, // Neuro UI (16px rounded surface)
+  neuroClay, // Neuro UI (24 dp rounded, sudut paruh bawah 6 dp)
   mechaChamfered, // Mecha Style (Potongan miring chamfer apex 12px)
   pixelSteppedVoxel, // Pixel Craft (Potongan bertingkat 2-step voxel 4px/8px)
-  candyRounded, // Candy Pop (18px rounded)
-  solarLeafBox, // Solar Punk (16px rounded mist/sage)
+  candyRounded, // Candy Pop (18 dp rounded glossy + garis stiker)
+  solarLeafBox, // Solar Punk (daun diagonal 4 dp / 20 dp tanpa paruh)
 }
 
 /// Border bevel 3D untuk blok Voxel Minecraft.
@@ -136,52 +139,72 @@ class ChatBubbleSpec {
     this.isDeleted = false,
   });
 
+  static const Object _unset = Object();
+
   ChatBubbleSpec copyWith({
     Color? backgroundColor,
-    Gradient? gradient,
-    Border? border,
+    Object? gradient = _unset,
+    Object? border = _unset,
     BorderRadius? borderRadius,
-    List<BoxShadow>? boxShadow,
+    Object? boxShadow = _unset,
     Color? textColor,
-    String? fontFamily,
+    Object? fontFamily = _unset,
     TextStyle? textStyle,
-    Widget? headerWidget,
+    Object? headerWidget = _unset,
     BubbleTailType? tailType,
     BubbleShapeType? shapeType,
-    VoxelBevelBorder? voxelBevel,
-    Color? accentVerticalBorderColor,
-    double? accentVerticalBorderWidth,
+    Object? voxelBevel = _unset,
+    Object? accentVerticalBorderColor = _unset,
+    Object? accentVerticalBorderWidth = _unset,
     bool? hasInsetDeboss,
-    Color? debossDarkColor,
-    Color? debossLightColor,
+    Object? debossDarkColor = _unset,
+    Object? debossLightColor = _unset,
     EdgeInsets? bubbleMargin,
     EdgeInsets? contentPadding,
-    Color? contentScrimColor,
+    Object? contentScrimColor = _unset,
     bool? isDeleted,
   }) {
     return ChatBubbleSpec(
       backgroundColor: backgroundColor ?? this.backgroundColor,
-      gradient: gradient ?? this.gradient,
-      border: border ?? this.border,
+      gradient: identical(gradient, _unset)
+          ? this.gradient
+          : gradient as Gradient?,
+      border: identical(border, _unset) ? this.border : border as Border?,
       borderRadius: borderRadius ?? this.borderRadius,
-      boxShadow: boxShadow ?? this.boxShadow,
+      boxShadow: identical(boxShadow, _unset)
+          ? this.boxShadow
+          : boxShadow as List<BoxShadow>?,
       textColor: textColor ?? this.textColor,
-      fontFamily: fontFamily ?? this.fontFamily,
+      fontFamily: identical(fontFamily, _unset)
+          ? this.fontFamily
+          : fontFamily as String?,
       textStyle: textStyle ?? this.textStyle,
-      headerWidget: headerWidget ?? this.headerWidget,
+      headerWidget: identical(headerWidget, _unset)
+          ? this.headerWidget
+          : headerWidget as Widget?,
       tailType: tailType ?? this.tailType,
       shapeType: shapeType ?? this.shapeType,
-      voxelBevel: voxelBevel ?? this.voxelBevel,
-      accentVerticalBorderColor:
-          accentVerticalBorderColor ?? this.accentVerticalBorderColor,
-      accentVerticalBorderWidth:
-          accentVerticalBorderWidth ?? this.accentVerticalBorderWidth,
+      voxelBevel: identical(voxelBevel, _unset)
+          ? this.voxelBevel
+          : voxelBevel as VoxelBevelBorder?,
+      accentVerticalBorderColor: identical(accentVerticalBorderColor, _unset)
+          ? this.accentVerticalBorderColor
+          : accentVerticalBorderColor as Color?,
+      accentVerticalBorderWidth: identical(accentVerticalBorderWidth, _unset)
+          ? this.accentVerticalBorderWidth
+          : accentVerticalBorderWidth as double?,
       hasInsetDeboss: hasInsetDeboss ?? this.hasInsetDeboss,
-      debossDarkColor: debossDarkColor ?? this.debossDarkColor,
-      debossLightColor: debossLightColor ?? this.debossLightColor,
+      debossDarkColor: identical(debossDarkColor, _unset)
+          ? this.debossDarkColor
+          : debossDarkColor as Color?,
+      debossLightColor: identical(debossLightColor, _unset)
+          ? this.debossLightColor
+          : debossLightColor as Color?,
       bubbleMargin: bubbleMargin ?? this.bubbleMargin,
       contentPadding: contentPadding ?? this.contentPadding,
-      contentScrimColor: contentScrimColor ?? this.contentScrimColor,
+      contentScrimColor: identical(contentScrimColor, _unset)
+          ? this.contentScrimColor
+          : contentScrimColor as Color?,
       isDeleted: isDeleted ?? this.isDeleted,
     );
   }
@@ -332,16 +355,44 @@ class ChatPresetResolver {
       preset == ChatThemePreset.neuro ||
       preset == ChatThemePreset.neumorphism;
 
+  /// Mengembalikan `true` bila preferensi aktif memakai tema Neuro (preset-only).
+  static bool isNeuroPreference(ChatThemePreference pref) =>
+      isNeuroPreset(pref.preset);
+
+  /// Bahasa Neuro pada bentuk bubble: preset ATAU pilihan bentuk bubble lokal.
+  static bool isNeuroBubbleStyle(ChatThemePreference pref) =>
+      isNeuroPreset(pref.preset) ||
+      pref.bubbleStyle == ChatBubbleStyle.neumorphicSoft;
+
   /// Mengembalikan `true` bila [preset] menggunakan sistem visual Candy.
   static bool isCandyPreset(ChatThemePreset preset) =>
       preset == ChatThemePreset.candy ||
       preset == ChatThemePreset.candyPop ||
       preset == ChatThemePreset.isometric3d;
 
+  /// Mengembalikan `true` bila preferensi aktif memakai tema Candy (preset-only).
+  static bool isCandyPreference(ChatThemePreference pref) =>
+      isCandyPreset(pref.preset);
+
+  /// Bahasa Candy pada bentuk bubble: preset ATAU pilihan bentuk bubble lokal.
+  static bool isCandyBubbleStyle(ChatThemePreference pref) =>
+      isCandyPreset(pref.preset) ||
+      pref.bubbleStyle == ChatBubbleStyle.classicRounded ||
+      pref.bubbleStyle == ChatBubbleStyle.isometric3D;
+
   /// Mengembalikan `true` bila [preset] menggunakan sistem visual Eco/Solarpunk.
   static bool isEcoPreset(ChatThemePreset preset) =>
       preset == ChatThemePreset.eco ||
       preset == ChatThemePreset.solarpunk;
+
+  /// Mengembalikan `true` bila preferensi aktif memakai tema Solar Punk (preset-only).
+  static bool isEcoPreference(ChatThemePreference pref) =>
+      isEcoPreset(pref.preset);
+
+  /// Bahasa Solar Punk pada bentuk bubble: preset ATAU pilihan bentuk bubble lokal.
+  static bool isEcoBubbleStyle(ChatThemePreference pref) =>
+      isEcoPreset(pref.preset) ||
+      pref.bubbleStyle == ChatBubbleStyle.solarpunkLeaf;
 
   /// Preferensi kanonik sebuah preset tanpa kustomisasi pengguna (warna bubble,
   /// bentuk bubble, ukuran/jenis font). Dipakai komponen non-bubble (mis. kartu
@@ -353,21 +404,13 @@ class ChatPresetResolver {
       base = ChatThemePreference.comic;
     } else if (isMechaPreset(p)) {
       base = ChatThemePreference.mecha;
-    } else if (p == ChatThemePreset.neuro ||
-        p == ChatThemePreset.neumorphism ||
-        p == ChatThemePreset.neonDreams ||
-        p == ChatThemePreset.neonCyberpunk) {
+    } else if (isNeuroPreset(p)) {
       base = ChatThemePreference.neuro;
-    } else if (p == ChatThemePreset.pixel ||
-        p == ChatThemePreset.pixelGarden ||
-        p == ChatThemePreset.retroWave ||
-        p == ChatThemePreset.retroY2K) {
+    } else if (isPixelPreset(p)) {
       base = ChatThemePreference.pixel;
-    } else if (p == ChatThemePreset.candy ||
-        p == ChatThemePreset.candyPop ||
-        p == ChatThemePreset.isometric3d) {
+    } else if (isCandyPreset(p)) {
       base = ChatThemePreference.candy;
-    } else if (p == ChatThemePreset.eco || p == ChatThemePreset.solarpunk) {
+    } else if (isEcoPreset(p)) {
       base = ChatThemePreference.eco;
     } else {
       base = ChatThemePreference.mekaar;
@@ -425,13 +468,6 @@ class ChatPresetResolver {
           duration: Duration(milliseconds: 320),
           curve: Curves.elasticOut,
           type: EntranceType.solarpunkGrowth,
-        );
-      case ChatThemePreset.neonDreams:
-      case ChatThemePreset.neonCyberpunk:
-        return const BubbleEntranceSpec(
-          duration: Duration(milliseconds: 200),
-          curve: Curves.linear,
-          type: EntranceType.neonFlickerGlow,
         );
       case ChatThemePreset.monoVibe:
       case ChatThemePreset.swissMinimalist:
@@ -507,13 +543,15 @@ class ChatPresetResolver {
             : null;
 
         final isComicPanel = baseSpec.shapeType == BubbleShapeType.comicBox;
+        final keepThemeShadows =
+            isComicPanel || baseSpec.shapeType == BubbleShapeType.neuroClay;
         return baseSpec.copyWith(
           backgroundColor: resolvedColor1,
           gradient: gradient,
           textColor: txtColor,
           textStyle: baseSpec.textStyle.copyWith(color: txtColor),
           contentScrimColor: resolved.contentScrim,
-          boxShadow: isComicPanel
+          boxShadow: keepThemeShadows
               ? baseSpec.boxShadow
               : [
                   BoxShadow(
@@ -610,116 +648,52 @@ class ChatPresetResolver {
       );
     }
 
-    // 2. Neuro / Neumorphism Soft UI (Corner Notch & Dual Clay Shadows)
-    if (pref.preset == ChatThemePreset.neuro ||
-        pref.preset == ChatThemePreset.neumorphism ||
-        pref.bubbleStyle == ChatBubbleStyle.neumorphicSoft) {
-      final borderRad = isMe
-          ? const BorderRadius.only(
-              topLeft: Radius.circular(16),
-              topRight: Radius.circular(16),
-              bottomLeft: Radius.circular(16),
-              bottomRight: Radius.zero,
-            )
-          : const BorderRadius.only(
-              topLeft: Radius.circular(16),
-              topRight: Radius.circular(16),
-              bottomLeft: Radius.zero,
-              bottomRight: Radius.circular(16),
-            );
+    // 2. Neuro / Neumorphism Soft UI (24 dp radius, 6 dp bottom beak corner, 145° clay & 4 dp frosted-ice rim)
+    if (isNeuroBubbleStyle(pref)) {
+      final borderRad = NeuroThemeTokens.bubbleBorderRadius(isMe: isMe);
+      final shadows = NeuroThemeTokens.bubbleShadows(isDark: isDark);
+      final rimBorder = Border.all(
+        color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
+        width: NeuroThemeTokens.rimWidth,
+      );
 
-      if (isDark) {
-        if (isMe) {
-          const txt = Color(0xFF67E8F9);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF2B3342),
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0xFF191D24),
-                offset: Offset(2, 2),
-                blurRadius: 6,
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.neuroNotchBottom,
-            shapeType: BubbleShapeType.neuroClay,
-            hasInsetDeboss: true,
-            debossDarkColor: const Color(0xFF1B202A),
-            debossLightColor: const Color(0xFF3B465A),
-            bubbleMargin: const EdgeInsets.only(right: 10),
-          );
-        } else {
-          const txt = Color(0xFFE2E8F0);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF242933),
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0xFF191D24),
-                offset: Offset(4, 4),
-                blurRadius: 8,
-              ),
-              BoxShadow(
-                color: Color(0xFF2F3542),
-                offset: Offset(-3, -3),
-                blurRadius: 8,
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.neuroNotchBottom,
-            shapeType: BubbleShapeType.neuroClay,
-            bubbleMargin: const EdgeInsets.only(left: 10),
-          );
-        }
+      if (isMe) {
+        final txt = isDark
+            ? NeuroThemeTokens.outDarkText
+            : NeuroThemeTokens.outLightText;
+        final bg = isDark
+            ? NeuroThemeTokens.outDark
+            : NeuroThemeTokens.outLightStart;
+        return ChatBubbleSpec(
+          backgroundColor: bg,
+          gradient: isDark
+              ? null
+              : NeuroThemeTokens.outgoingGradient(isDark: false),
+          border: rimBorder,
+          borderRadius: borderRad,
+          boxShadow: shadows,
+          textColor: txt,
+          textStyle: resolveTextStyle(txt),
+          tailType: BubbleTailType.neuroNotchBottom,
+          shapeType: BubbleShapeType.neuroClay,
+          bubbleMargin: isMe
+              ? const EdgeInsets.only(right: 10)
+              : const EdgeInsets.only(left: 10),
+        );
       } else {
-        if (isMe) {
-          const txt = Color(0xFF0369A1);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFFD8E2EC),
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0xFFCBD5E1),
-                offset: Offset(2, 2),
-                blurRadius: 6,
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.neuroNotchBottom,
-            shapeType: BubbleShapeType.neuroClay,
-            hasInsetDeboss: true,
-            debossDarkColor: const Color(0xFFB8C4D2),
-            debossLightColor: const Color(0xFFF8FFFF),
-            bubbleMargin: const EdgeInsets.only(right: 10),
-          );
-        } else {
-          const txt = Color(0xFF1E293B);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFFE2E8F0),
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0xFFC8D0DA),
-                offset: Offset(4, 4),
-                blurRadius: 8,
-              ),
-              BoxShadow(
-                color: Color(0xFFFCFFFF),
-                offset: Offset(-4, -4),
-                blurRadius: 8,
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.neuroNotchBottom,
-            shapeType: BubbleShapeType.neuroClay,
-            bubbleMargin: const EdgeInsets.only(left: 10),
-          );
-        }
+        final txt = NeuroThemeTokens.textPrimary(isDark: isDark);
+        return ChatBubbleSpec(
+          backgroundColor: NeuroThemeTokens.clayStart(isDark: isDark),
+          gradient: NeuroThemeTokens.clayGradient(isDark: isDark),
+          border: rimBorder,
+          borderRadius: borderRad,
+          boxShadow: shadows,
+          textColor: txt,
+          textStyle: resolveTextStyle(txt),
+          tailType: BubbleTailType.neuroNotchBottom,
+          shapeType: BubbleShapeType.neuroClay,
+          bubbleMargin: const EdgeInsets.only(left: 10),
+        );
       }
     }
 
@@ -931,214 +905,120 @@ class ChatPresetResolver {
       }
     }
 
-    // 5. Candy Pop (Playful & Top Teardrop Half-Circle Ear)
-    if (pref.preset == ChatThemePreset.candy ||
-        pref.preset == ChatThemePreset.candyPop ||
-        pref.preset == ChatThemePreset.isometric3d ||
-        pref.bubbleStyle == ChatBubbleStyle.classicRounded ||
-        pref.bubbleStyle == ChatBubbleStyle.isometric3D) {
-      final borderRad = isMe
-          ? const BorderRadius.only(
-              topLeft: Radius.circular(18),
-              topRight: Radius.zero,
-              bottomLeft: Radius.circular(18),
-              bottomRight: Radius.circular(18),
-            )
-          : const BorderRadius.only(
-              topLeft: Radius.zero,
-              topRight: Radius.circular(18),
-              bottomLeft: Radius.circular(18),
-              bottomRight: Radius.circular(18),
-            );
+    // 5. Candy Pop (Pastel Lollipop: 18 dp radius, glossy, sticker border, top teardrop 8x10)
+    if (isCandyBubbleStyle(pref)) {
+      final borderRad = CandyThemeTokens.bubbleBorderRadius(isMe: isMe);
 
-      if (isDark) {
-        if (isMe) {
-          const txt = Colors.white;
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFFDB2777),
-            gradient: const LinearGradient(
-              colors: [Color(0xFFDB2777), Color(0xFFE11D48)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+      if (isMe) {
+        const txt = CandyThemeTokens.outText;
+        return ChatBubbleSpec(
+          backgroundColor: CandyThemeTokens.outStart,
+          gradient: CandyThemeTokens.outgoingGradient,
+          border: Border.all(
+            color: CandyThemeTokens.stickerBorder(isDark: isDark),
+            width: CandyThemeTokens.stickerBorderWidth,
+          ),
+          borderRadius: borderRad,
+          boxShadow: [
+            BoxShadow(
+              color: isDark
+                  ? const Color(0x730E0412)
+                  : const Color(0x24F472B6),
+              blurRadius: isDark ? 18 : 14,
+              offset: Offset(0, isDark ? 8 : 6),
             ),
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x40DB2777),
-                blurRadius: 10,
-                offset: Offset(0, 3),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.candyTeardropTop,
-            shapeType: BubbleShapeType.candyRounded,
-            bubbleMargin: const EdgeInsets.only(right: 8),
-          );
-        } else {
-          const txt = Color(0xFFFCE7F3);
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF381E35), // Sweet Berry Blackcurrant
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x35000000),
-                blurRadius: 10,
-                offset: Offset(0, 3),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.candyTeardropTop,
-            shapeType: BubbleShapeType.candyRounded,
-            bubbleMargin: const EdgeInsets.only(left: 8),
-          );
-        }
+          ],
+          textColor: txt,
+          textStyle: resolveTextStyle(txt),
+          tailType: BubbleTailType.candyTeardropTop,
+          shapeType: BubbleShapeType.candyRounded,
+          bubbleMargin: const EdgeInsets.only(right: 8),
+        );
       } else {
-        if (isMe) {
-          final txt = MekaarColors.pickContrastingInk(
-            const Color(0xFFF472B6),
-            const Color(0xFFFB7185),
-          );
-          return ChatBubbleSpec(
-            backgroundColor: const Color(0xFFF472B6),
-            gradient: const LinearGradient(
-              colors: [Color(0xFFF472B6), Color(0xFFFB7185)],
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
+        final txt = CandyThemeTokens.textPrimary(isDark: isDark);
+        return ChatBubbleSpec(
+          backgroundColor: CandyThemeTokens.incomingBg(isDark: isDark),
+          border: Border.all(
+            color: CandyThemeTokens.stickerBorder(isDark: isDark),
+            width: CandyThemeTokens.stickerBorderWidth,
+          ),
+          borderRadius: borderRad,
+          boxShadow: [
+            BoxShadow(
+              color: isDark
+                  ? const Color(0x730E0412)
+                  : const Color(0x24F472B6),
+              blurRadius: isDark ? 18 : 14,
+              offset: Offset(0, isDark ? 8 : 6),
             ),
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x35FB7185),
-                blurRadius: 10,
-                offset: Offset(0, 3),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.candyTeardropTop,
-            shapeType: BubbleShapeType.candyRounded,
-            bubbleMargin: const EdgeInsets.only(right: 8),
-          );
-        } else {
-          const txt = Color(0xFF831843);
-          return ChatBubbleSpec(
-            backgroundColor: Colors.white,
-            borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x25F472B6),
-                blurRadius: 10,
-                offset: Offset(0, 3),
-              ),
-            ],
-            textColor: txt,
-            textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.candyTeardropTop,
-            shapeType: BubbleShapeType.candyRounded,
-            bubbleMargin: const EdgeInsets.only(left: 8),
-          );
-        }
+          ],
+          textColor: txt,
+          textStyle: resolveTextStyle(txt),
+          tailType: BubbleTailType.candyTeardropTop,
+          shapeType: BubbleShapeType.candyRounded,
+          bubbleMargin: const EdgeInsets.only(left: 8),
+        );
       }
     }
 
-    // 6. Eco / Solarpunk (Calm Nature Kit & Leaf Stem Triangle)
-    if (pref.preset == ChatThemePreset.eco ||
-        pref.preset == ChatThemePreset.solarpunk ||
-        pref.bubbleStyle == ChatBubbleStyle.solarpunkLeaf) {
-      final borderRad = isMe
-          ? const BorderRadius.only(
-              topLeft: Radius.circular(16),
-              topRight: Radius.circular(16),
-              bottomLeft: Radius.circular(16),
-              bottomRight: Radius.zero,
-            )
-          : const BorderRadius.only(
-              topLeft: Radius.circular(16),
-              topRight: Radius.circular(16),
-              bottomLeft: Radius.zero,
-              bottomRight: Radius.circular(16),
-            );
+    // 6. Eco / Solarpunk (Daun Diagonal 4 dp / 20 dp Tanpa Paruh/Tangkai)
+    if (isEcoBubbleStyle(pref)) {
+      final borderRad = EcoThemeTokens.leafBorderRadius(isMe: isMe);
 
       if (isDark) {
         if (isMe) {
-          const txt = Color(0xFFF4EFE8);
+          const txt = EcoThemeTokens.outgoingTextDark;
           return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF344837), // Muted Moss
-            border: Border.all(color: const Color(0xFF4A634E), width: 1.0),
+            backgroundColor: EcoThemeTokens.outgoingBgDark,
+            border: Border.all(
+              color: EcoThemeTokens.outgoingBorderDark,
+              width: EcoThemeTokens.borderWidth,
+            ),
             borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x40000000),
-                blurRadius: 12,
-                offset: Offset(0, 3),
-              ),
-            ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.solarLeafBottom,
+            tailType: BubbleTailType.none,
             shapeType: BubbleShapeType.solarLeafBox,
-            bubbleMargin: const EdgeInsets.only(right: 8),
           );
         } else {
-          const txt = Color(0xFFE8EFE8);
+          const txt = EcoThemeTokens.incomingTextDark;
           return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF202D23), // Forest Earth
-            border: Border.all(color: const Color(0xFF2F4233), width: 1.0),
+            backgroundColor: EcoThemeTokens.incomingBgDark,
+            border: Border.all(
+              color: EcoThemeTokens.incomingBorderDark,
+              width: EcoThemeTokens.borderWidth,
+            ),
             borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x35000000),
-                blurRadius: 8,
-                offset: Offset(0, 2),
-              ),
-            ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.solarLeafBottom,
+            tailType: BubbleTailType.none,
             shapeType: BubbleShapeType.solarLeafBox,
-            bubbleMargin: const EdgeInsets.only(left: 8),
           );
         }
       } else {
         if (isMe) {
-          const txt = Color(0xFFF4EFE8);
+          const txt = EcoThemeTokens.outgoingTextLight;
           return ChatBubbleSpec(
-            backgroundColor: const Color(0xFF4A5E4D), // Deep Sage Green
-            border: Border.all(color: const Color(0xFF5A6D5D), width: 1.0),
+            backgroundColor: EcoThemeTokens.outgoingBgLight,
             borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x286B7F6E),
-                blurRadius: 10,
-                offset: Offset(0, 3),
-              ),
-            ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.solarLeafBottom,
+            tailType: BubbleTailType.none,
             shapeType: BubbleShapeType.solarLeafBox,
-            bubbleMargin: const EdgeInsets.only(right: 8),
           );
         } else {
-          const txt = Color(0xFF2D3A2F);
+          const txt = EcoThemeTokens.incomingTextLight;
           return ChatBubbleSpec(
-            backgroundColor: Colors.white,
-            border: Border.all(color: const Color(0xFFD9E1D9), width: 1.0), // Mist border
+            backgroundColor: EcoThemeTokens.incomingBgLight,
+            border: Border.all(
+              color: EcoThemeTokens.incomingBorderLight,
+              width: EcoThemeTokens.borderWidth,
+            ),
             borderRadius: borderRad,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x146B7F6E),
-                blurRadius: 8,
-                offset: Offset(0, 2),
-              ),
-            ],
             textColor: txt,
             textStyle: resolveTextStyle(txt),
-            tailType: BubbleTailType.solarLeafBottom,
+            tailType: BubbleTailType.none,
             shapeType: BubbleShapeType.solarLeafBox,
-            bubbleMargin: const EdgeInsets.only(left: 8),
           );
         }
       }
@@ -1300,21 +1180,19 @@ class ChatPresetResolver {
     }
 
     // 2. Neuro / Neumorphism Soft UI
-    if (pref.preset == ChatThemePreset.neuro ||
-        pref.preset == ChatThemePreset.neumorphism) {
-      final accent = isDark ? const Color(0xFF67E8F9) : const Color(0xFF0369A1);
+    if (isNeuroPreference(pref)) {
       return ChatRoomThemeSpec(
-        preset: pref.preset,
-        primaryAccentColor: accent,
-        secondaryAccentColor: const Color(0xFF64748B),
-        iconColor: isDark ? Colors.white70 : const Color(0xFF334155),
-        textColor: defaultText,
-        subtitleColor: defaultSubtitle,
+        preset: ChatThemePreset.neuro,
+        primaryAccentColor: NeuroThemeTokens.coral,
+        secondaryAccentColor: NeuroThemeTokens.blueSupport,
+        iconColor: NeuroThemeTokens.textPrimary(isDark: isDark),
+        textColor: NeuroThemeTokens.textPrimary(isDark: isDark),
+        subtitleColor: NeuroThemeTokens.subtitle(isDark: isDark),
         glassBorder: Border.all(
-          color: isDark ? Colors.white.withValues(alpha: 0.15) : const Color(0xFFCBD5E1),
-          width: 1.2,
+          color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
+          width: NeuroThemeTokens.rimWidth,
         ),
-        glassBackgroundColor: isDark ? const Color(0x33242933) : const Color(0x33E2E8F0),
+        glassBackgroundColor: NeuroThemeTokens.clayStart(isDark: isDark),
       );
     }
 
@@ -1388,38 +1266,39 @@ class ChatPresetResolver {
       }
     }
 
-    // 5. Candy Pop (Playful)
-    if (pref.preset == ChatThemePreset.candy ||
-        pref.preset == ChatThemePreset.candyPop ||
-        pref.preset == ChatThemePreset.isometric3d) {
-      final accent = isDark ? const Color(0xFFDB2777) : const Color(0xFFF472B6);
-      final secondary = isDark ? const Color(0xFFE11D48) : const Color(0xFFFB7185);
+    // 5. Candy Pop (Pastel Lollipop)
+    if (isCandyPreference(pref)) {
       return ChatRoomThemeSpec(
-        preset: pref.preset,
-        primaryAccentColor: accent,
-        secondaryAccentColor: secondary,
-        iconColor: accent,
-        textColor: defaultText,
-        subtitleColor: defaultSubtitle,
-        glassBorder: Border.all(color: accent.withValues(alpha: 0.4), width: 1.2),
-        glassBackgroundColor: accent.withValues(alpha: isDark ? 0.15 : 0.08),
+        preset: ChatThemePreset.candy,
+        primaryAccentColor: CandyThemeTokens.accentGraphic(isDark: isDark),
+        secondaryAccentColor: CandyThemeTokens.skyBlue,
+        iconColor: CandyThemeTokens.accentText(isDark: isDark),
+        textColor: CandyThemeTokens.textPrimary(isDark: isDark),
+        subtitleColor: isDark
+            ? CandyThemeTokens.timestampInDark
+            : CandyThemeTokens.timestampInLight,
+        glassBorder: Border.all(
+          color: CandyThemeTokens.stickerBorder(isDark: isDark),
+          width: CandyThemeTokens.stickerBorderWidth,
+        ),
+        glassBackgroundColor: CandyThemeTokens.headerBg(isDark: isDark),
       );
     }
 
     // 6. Eco / Solarpunk (Calm Nature Kit)
-    if (pref.preset == ChatThemePreset.eco ||
-        pref.preset == ChatThemePreset.solarpunk) {
-      final accent = isDark ? const Color(0xFFA7B8A7) : const Color(0xFF6B7F6E);
-      final secondary = isDark ? const Color(0xFF344837) : const Color(0xFF5A6D5D);
+    if (isEcoPreference(pref)) {
       return ChatRoomThemeSpec(
-        preset: pref.preset,
-        primaryAccentColor: accent,
-        secondaryAccentColor: secondary,
-        iconColor: accent,
-        textColor: defaultText,
-        subtitleColor: defaultSubtitle,
-        glassBorder: Border.all(color: secondary.withValues(alpha: 0.4), width: 1.2),
-        glassBackgroundColor: secondary.withValues(alpha: isDark ? 0.15 : 0.08),
+        preset: ChatThemePreset.eco,
+        primaryAccentColor: EcoThemeTokens.accentGraphic(isDark: isDark),
+        secondaryAccentColor: EcoThemeTokens.sunAccent,
+        iconColor: EcoThemeTokens.accentGraphic(isDark: isDark),
+        textColor: EcoThemeTokens.textPrimary(isDark: isDark),
+        subtitleColor: EcoThemeTokens.subtitle(isDark: isDark),
+        glassBorder: Border.all(
+          color: EcoThemeTokens.headerBorder(isDark: isDark),
+          width: EcoThemeTokens.borderWidth,
+        ),
+        glassBackgroundColor: EcoThemeTokens.headerBg(isDark: isDark),
       );
     }
 
@@ -1451,9 +1330,7 @@ class ChatPresetResolver {
         );
       case WallpaperType.neumorphicCanvas:
         return Positioned.fill(
-          child: Container(
-            color: isDark ? const Color(0xFF242933) : const Color(0xFFE2E8F0),
-          ),
+          child: ColoredBox(color: NeuroThemeTokens.roomBg(isDark: isDark)),
         );
       case WallpaperType.mechaBlueprintGrid:
       case WallpaperType.gradient: // Fallback legacy glass
@@ -1482,22 +1359,12 @@ class ChatPresetResolver {
         );
       case WallpaperType.pattern:
         return Positioned.fill(
-          child: Container(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: isDark
-                    ? const [Color(0xFF281326), Color(0xFF190B18)]
-                    : const [Color(0xFFFFF1F6), Color(0xFFFCE7F3)],
-              ),
-            ),
-          ),
+          child: ColoredBox(color: CandyThemeTokens.roomBg(isDark: isDark)),
         );
       case WallpaperType.solarpunkCanvas:
         return Positioned.fill(
-          child: Container(
-            color: isDark ? const Color(0xFF172119) : const Color(0xFFF4EFE8),
+          child: ColoredBox(
+            color: EcoThemeTokens.roomBg(isDark: isDark),
             child: CustomPaint(painter: _SolarPunkGrainPainter(isDark: isDark)),
           ),
         );

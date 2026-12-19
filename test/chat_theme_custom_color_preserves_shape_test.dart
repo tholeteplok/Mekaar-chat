@@ -148,7 +148,7 @@ void main() {
       );
     });
 
-    testWidgets('Custom color preserves Neuro UI neumorphic soft shape and deboss',
+    testWidgets('Custom color preserves Neuro UI 24/6 raised clay shape and 4dp rim',
         (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -170,7 +170,11 @@ void main() {
 
               expect(spec.shapeType, equals(BubbleShapeType.neuroClay));
               expect(spec.tailType, equals(BubbleTailType.neuroNotchBottom));
-              expect(spec.hasInsetDeboss, isTrue);
+              expect(spec.borderRadius.topLeft, const Radius.circular(24));
+              expect(spec.borderRadius.bottomRight, const Radius.circular(6));
+              expect(spec.border?.top.width, 4.0);
+              expect(spec.boxShadow, isNotNull);
+              expect(spec.boxShadow!.length, greaterThanOrEqualTo(2));
               expect(spec.backgroundColor, equals(const Color(0xFF334455)));
 
               return const SizedBox();

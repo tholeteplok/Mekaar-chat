@@ -81,13 +81,11 @@ enum ChatThemePreset {
   pixelGarden,
   candyPop,
   solarpunk,
-  neonDreams,
   retroWave,
   monoVibe,
   fireflyNight,
   diary,
   dynamicTime,
-  neonCyberpunk,
   isometric3d,
   retroY2K,
   swissMinimalist,
@@ -136,8 +134,6 @@ class ChatThemePreference {
         return 'Comic Neue';
       case ChatThemePreset.neuro:
       case ChatThemePreset.neumorphism:
-      case ChatThemePreset.neonDreams:
-      case ChatThemePreset.neonCyberpunk:
         return 'Nunito';
       case ChatThemePreset.mecha:
       case ChatThemePreset.glass:
@@ -349,8 +345,6 @@ class ChatThemePreference {
   static const solarpunk = eco;
 
   // Legacy Presets Aliases
-  static const neonDreams = neuro;
-  static const neonCyberpunk = neuro;
   static const retroWave = pixel;
   static const retroY2K = pixel;
   static const monoVibe = mekaar;

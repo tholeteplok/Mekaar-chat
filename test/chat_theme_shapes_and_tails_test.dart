@@ -15,7 +15,7 @@ void main() {
       (ChatThemePreference.mecha, BubbleTailType.mechaChamfer, BubbleShapeType.mechaChamfered),
       (ChatThemePreference.pixel, BubbleTailType.pixelVoxelBottom, BubbleShapeType.pixelSteppedVoxel),
       (ChatThemePreference.candy, BubbleTailType.candyTeardropTop, BubbleShapeType.candyRounded),
-      (ChatThemePreference.eco, BubbleTailType.solarLeafBottom, BubbleShapeType.solarLeafBox),
+      (ChatThemePreference.eco, BubbleTailType.none, BubbleShapeType.solarLeafBox),
     ];
 
     testWidgets('Every preset resolves exact signature Shape and Tail types',
@@ -70,7 +70,7 @@ void main() {
       );
     });
 
-    testWidgets('Neuro UI sender has inset deboss configuration',
+    testWidgets('Neuro UI uses 24/6 raised clay geometry with dual shadows and 4dp rim',
         (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -82,15 +82,19 @@ void main() {
                 context,
                 isMe: true,
               );
-              expect(sender.hasInsetDeboss, isTrue);
-              expect(sender.debossDarkColor, isNotNull);
-              expect(sender.debossLightColor, isNotNull);
+              expect(sender.borderRadius.topLeft, const Radius.circular(24));
+              expect(sender.borderRadius.bottomRight, const Radius.circular(6));
+              expect(sender.border?.top.width, 4.0);
+              expect(sender.boxShadow, isNotNull);
+              expect(sender.boxShadow!.length, greaterThanOrEqualTo(2));
 
               final receiver = ChatPresetResolver.getBubbleSpec(
                 ChatThemePreference.neuro,
                 context,
                 isMe: false,
               );
+              expect(receiver.borderRadius.topRight, const Radius.circular(24));
+              expect(receiver.borderRadius.bottomLeft, const Radius.circular(6));
               expect(receiver.hasInsetDeboss, isFalse);
               expect(receiver.boxShadow, isNotNull);
               expect(receiver.boxShadow!.length, greaterThanOrEqualTo(2));
