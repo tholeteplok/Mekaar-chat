@@ -61,7 +61,12 @@ void main() {
                 ),
               );
 
-              expect(expectedTail, greaterThan(0));
+              if (pref.preset == ChatThemePreset.neuro ||
+                  pref.preset == ChatThemePreset.eco) {
+                expect(expectedTail, equals(0.0));
+              } else {
+                expect(expectedTail, greaterThan(0));
+              }
               final bubbleRect = tester.getRect(find.byKey(bubbleKey));
               final mediaRect = tester.getRect(find.byKey(mediaKey));
 

@@ -1,0 +1,24 @@
+{
+  "version": "2.15.0",
+  "title_id": "Tiga Tema Diperbarui, Balasan Ringkas & Akurasi Waktu",
+  "title_en": "Three Updated Themes, Compact Replies & Time Accuracy",
+  "github_url": "https://github.com/tholeteplok/Mekaar-chat/releases/tag/v2.15.0",
+  "cards": [
+    {
+      "sort_order": 1,
+      "audience": "all",
+      "media_type": "image",
+      "file": "docs/whats_new/v2.15.0/kartu_poster1_tiga_tema.jpg",
+      "caption_id": "Tiga Tema Diperbarui\nTema Neuro, Candy Pop, dan Solar Punk hadir dengan desain ulang penuh di mode terang dan gelap: gelembung clay lembut (gelap tenggelam, terang timbul), pastel glossy, serta bentuk daun alami. Label pemisah pesan belum dibaca dan penanda pengalih cepat mikrofon/kamera juga kini tampil lebih rapi dan ramah pembaca layar.",
+      "caption_en": "Three Updated Themes\nNeuro, Candy Pop, and Solar Punk receive a full light and dark redesign: soft clay bubbles (sunken dark, raised light), glossy pastels, and natural leaf shapes. Unread message dividers and the mic/camera quick-switch badge are now cleaner and screen-reader friendly."
+    },
+    {
+      "sort_order": 2,
+      "audience": "all",
+      "media_type": "image",
+      "file": "docs/whats_new/v2.15.0/kartu_poster2_balasan_panggilan.jpg",
+      "caption_id": "Balasan Ringkas, Riwayat Panggilan & Akurasi Waktu\nPratinjau balasan kini menyatu rapi sepanjang kotak ketik pesan. Gelembung riwayat panggilan mengikuti bentuk tema aktif dengan durasi ringkas serta ikon panah arah panggilan suara dan video yang jelas, ditambah peningkatan akurasi jadwal hapus otomatis dan urutan pesan lintas zona waktu.",
+      "caption_en": "Compact Replies, Call History & Time Accuracy\nReply previews now sit neatly inside the message composer width. Call history bubbles follow the active theme shape with compact durations and clear directional arrows for voice and video calls, alongside improved cross-timezone accuracy for auto-wipe schedules and message ordering."
+    }
+  ]
+}

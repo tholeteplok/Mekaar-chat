@@ -120,7 +120,12 @@ void main() {
             );
             await tester.pump();
 
-            expect(expectedTail, greaterThan(0));
+            if (pref.preset == ChatThemePreset.neuro ||
+                pref.preset == ChatThemePreset.eco) {
+              expect(expectedTail, equals(0.0));
+            } else {
+              expect(expectedTail, greaterThan(0));
+            }
             final imgOuterRect = tester.getRect(find.byKey(imgBubbleKey));
             final imgInnerRect = tester.getRect(find.byType(ImageBubble));
             expect(

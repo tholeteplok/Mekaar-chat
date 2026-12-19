@@ -2451,7 +2451,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                         final inputBoxConstraints = BoxConstraints(
                           minHeight: 48,
                           maxHeight:
-                              130.0 * textScale + (hasReply ? 68.0 : 0.0),
+                              130.0 * textScale +
+                              (hasReply ? 96.0 * textScale : 0.0),
                         );
 
                         Widget? inlineReply;
@@ -2541,7 +2542,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                       MechaThemeTokens.composerGlassInset * 2,
                                   maxHeight:
                                       130.0 * textScale +
-                                      (hasReply ? 68.0 : 0.0) +
+                                      (hasReply ? 96.0 * textScale : 0.0) +
                                       MechaThemeTokens.composerGlassInset * 2,
                                 ),
                                 child: MekaarGlassBlurContainer(
@@ -2678,10 +2679,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                             !_isEditMode &&
                             !_isVoiceSessionActive) ...[
                             ExcludeSemantics(
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: _toggleQuickActionMode,
-                                child: isMecha
+                              child: isMecha
                                           ? ClipPath(
                                               clipper: const MechaChamferClipper(
                                                 chamfer: MechaThemeTokens
@@ -3080,7 +3078,6 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                                 ],
                                               ),
                                             ),
-                              ),
                             ),
                           const SizedBox(height: 8),
                         ],

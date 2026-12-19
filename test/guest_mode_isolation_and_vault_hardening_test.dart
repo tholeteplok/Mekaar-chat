@@ -246,8 +246,8 @@ void main() {
   });
 
   group('T19 — Filter Guardian Non-Vault di Mode Tamu & Duress', () {
-    final nowUtc = DateTime.utc(2026, 11, 19);
-    final futureUtc = DateTime.utc(2026, 12, 19);
+    final nowUtc = DateTime.now().toUtc();
+    final futureUtc = nowUtc.add(const Duration(days: 30));
 
     final publicGuardian = Guardian(
       id: 'rel-public',

@@ -113,7 +113,7 @@ void main() {
       expect(hasCustomAction(tester, 'Rekam suara', 'Beralih ke kamera'), isTrue);
     });
 
-    testWidgets('Micro-badge Tap: Mengetuk micro-badge langsung menukar mode dan tidak mencuri tap tengah tombol utama', (tester) async {
+    testWidgets('Micro-badge visual: berada >= 8 dp di atas tombol utama, non-interaktif, dan usap ke atas menukar mode', (tester) async {
       final composerKey = GlobalKey<ChatComposerState>();
       await tester.pumpWidget(createHarness(key: composerKey));
       await tester.pumpAndSettle();
@@ -130,12 +130,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
 
-      // Tap pada micro-badge menukar mode; posisi berada >= 8 dp di atas tombol utama
+      // Micro-badge berada >= 8 dp di atas tombol utama dan bersifat penanda visual non-interaktif
       final badge = find.byKey(const ValueKey('default_composer_switcher_badge'));
       expect(badge, findsOneWidget);
       final badgeRect = tester.getRect(badge);
       expect(badgeRect.bottom, lessThanOrEqualTo(mainRect.top - 8));
       await tester.tap(badge);
+      await tester.pumpAndSettle();
+      expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
+
+      // Usap ke atas pada tombol utama menukar mode ke kamera
+      await tester.drag(find.bySemanticsLabel('Rekam suara'), const Offset(0, -60));
       await tester.pumpAndSettle();
 
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.camera);
@@ -193,8 +198,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Buka Kamera'), findsNothing);
 
-      // Alihkan mode ke Camera via tap micro-badge
-      await tester.tap(find.byKey(const ValueKey('default_composer_switcher_badge')));
+      // Alihkan mode ke Camera via usap ke atas pada tombol utama
+      await tester.drag(find.bySemanticsLabel('Rekam suara'), const Offset(0, -60));
       await tester.pumpAndSettle();
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.camera);
 
