@@ -35,6 +35,8 @@ class NeuroThemeTokens {
   static const Color shadowLightHi = Color(0xB8FFFFFF); // alpha ~0.72
   static const Color debossLightDark = Color(0x8082A8C0);
   static const Color debossLightHi = Color(0xC7FFFFFF);
+  static const Color outLightDebossDark = Color(0x99102A43);
+  static const Color outLightDebossHi = Color(0x5583CAE2);
 
   // ── Palet Gelap ────────────────────────────────────────────────────────────
   static const Color roomBgDark = Color(0xFF102A43);

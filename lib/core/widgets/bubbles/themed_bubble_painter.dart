@@ -512,15 +512,15 @@ class ThemedBubblePainter extends CustomPainter {
     canvas.save();
     canvas.clipPath(path);
 
-    // Inset Dark Shadow di top-left
+    // Inset Dark Shadow di top-left (arah cahaya dari kiri atas)
     final darkPaint = Paint()
       ..color = darkColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.0
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.0);
+      ..strokeWidth = 7.0
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.5);
 
     canvas.save();
-    canvas.translate(1.5, 1.5);
+    canvas.translate(4.0, 4.0);
     canvas.drawPath(path, darkPaint);
     canvas.restore();
 
@@ -528,11 +528,11 @@ class ThemedBubblePainter extends CustomPainter {
     final lightPaint = Paint()
       ..color = lightColor
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 3.0
-      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.0);
+      ..strokeWidth = 7.0
+      ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5.5);
 
     canvas.save();
-    canvas.translate(-1.5, -1.5);
+    canvas.translate(-4.0, -4.0);
     canvas.drawPath(path, lightPaint);
     canvas.restore();
 

@@ -649,6 +649,7 @@ class ChatPresetResolver {
     }
 
     // 2. Neuro / Neumorphism Soft UI (24 dp radius, 6 dp bottom beak corner, 145° clay & 4 dp frosted-ice rim)
+    //    Tafsir A: bubble berwarna gelap tenggelam (inset deboss), bubble berwarna terang timbul.
     if (isNeuroBubbleStyle(pref)) {
       final borderRad = NeuroThemeTokens.bubbleBorderRadius(isMe: isMe);
       final shadows = NeuroThemeTokens.bubbleShadows(isDark: isDark);
@@ -671,11 +672,14 @@ class ChatPresetResolver {
               : NeuroThemeTokens.outgoingGradient(isDark: false),
           border: rimBorder,
           borderRadius: borderRad,
-          boxShadow: shadows,
+          boxShadow: isDark ? shadows : null,
           textColor: txt,
           textStyle: resolveTextStyle(txt),
           tailType: BubbleTailType.neuroNotchBottom,
           shapeType: BubbleShapeType.neuroClay,
+          hasInsetDeboss: !isDark,
+          debossDarkColor: isDark ? null : NeuroThemeTokens.outLightDebossDark,
+          debossLightColor: isDark ? null : NeuroThemeTokens.outLightDebossHi,
         );
       } else {
         final txt = NeuroThemeTokens.textPrimary(isDark: isDark);
@@ -684,11 +688,14 @@ class ChatPresetResolver {
           gradient: NeuroThemeTokens.clayGradient(isDark: isDark),
           border: rimBorder,
           borderRadius: borderRad,
-          boxShadow: shadows,
+          boxShadow: isDark ? null : shadows,
           textColor: txt,
           textStyle: resolveTextStyle(txt),
           tailType: BubbleTailType.neuroNotchBottom,
           shapeType: BubbleShapeType.neuroClay,
+          hasInsetDeboss: isDark,
+          debossDarkColor: isDark ? NeuroThemeTokens.debossDarkDeep : null,
+          debossLightColor: isDark ? NeuroThemeTokens.debossDarkHi : null,
         );
       }
     }

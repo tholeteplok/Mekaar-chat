@@ -2754,13 +2754,423 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                     const SizedBox(width: 8),
 
                     // ──── Container 3 (Kanan): Mikrofon / Kamera / Kirim 🎤 / 📷 / ✈️ ────
-                    SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: Stack(
-                        clipBehavior: Clip.none,
-                        alignment: Alignment.center,
-                        children: [
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (!_hasText &&
+                            !_isEditMode &&
+                            !_isVoiceSessionActive) ...[
+                            ExcludeSemantics(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: _toggleQuickActionMode,
+                                child: isMecha
+                                          ? ClipPath(
+                                              clipper: const MechaChamferClipper(
+                                                chamfer: MechaThemeTokens
+                                                    .chipChamfer,
+                                              ),
+                                              child: CustomPaint(
+                                                painter: MechaChamferBorderPainter(
+                                                  chamfer: MechaThemeTokens
+                                                      .chipChamfer,
+                                                  borderColor: isDark
+                                                      ? MechaThemeTokens
+                                                            .armorWhite
+                                                      : MechaThemeTokens.navy,
+                                                  fillColor: isDark
+                                                      ? MechaThemeTokens
+                                                            .incomingDarkBg
+                                                      : MechaThemeTokens
+                                                            .armorWhite,
+                                                ),
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.symmetric(
+                                                        horizontal: 6,
+                                                        vertical: 3,
+                                                      ),
+                                                  child: Row(
+                                                    mainAxisSize:
+                                                        MainAxisSize.min,
+                                                    children: [
+                                                      Icon(
+                                                        _quickActionMode ==
+                                                                QuickActionMode
+                                                                    .mic
+                                                            ? SolarIconsOutline
+                                                                  .camera
+                                                            : SolarIconsOutline
+                                                                  .microphone,
+                                                        size: 12,
+                                                        color:
+                                                            mechaMutedIconColor,
+                                                      ),
+                                                      const SizedBox(width: 2),
+                                                      Icon(
+                                                        SolarIconsOutline
+                                                            .altArrowUp,
+                                                        size: 10,
+                                                        color:
+                                                            mechaMutedIconColor,
+                                                      ),
+                                                    ],
+                                                  ),
+                                                ),
+                                              ),
+                                            )
+                                          : isPixel
+                                          ? ClipPath(
+                                              key: const ValueKey(
+                                                'pixel_composer_switcher_chip',
+                                              ),
+                                              clipper:
+                                                  const _PixelSteppedBoxClipper(),
+                                              child: DecoratedBox(
+                                                decoration: BoxDecoration(
+                                                  color: pixelBorderColor,
+                                                ),
+                                                child: Padding(
+                                                  padding:
+                                                      const EdgeInsets.all(1.5),
+                                                  child: ClipPath(
+                                                    clipper:
+                                                        const _PixelSteppedBoxClipper(),
+                                                    child: DecoratedBox(
+                                                      decoration: BoxDecoration(
+                                                        color: pixelInputBg,
+                                                      ),
+                                                      child: Padding(
+                                                        padding:
+                                                            const EdgeInsets.symmetric(
+                                                              horizontal: 6,
+                                                              vertical: 3,
+                                                            ),
+                                                        child: Row(
+                                                          mainAxisSize:
+                                                              MainAxisSize.min,
+                                                          children: [
+                                                            Icon(
+                                                              _quickActionMode ==
+                                                                      QuickActionMode
+                                                                          .mic
+                                                                  ? SolarIconsOutline
+                                                                        .camera
+                                                                  : SolarIconsOutline
+                                                                        .microphone,
+                                                              size: 12,
+                                                              color:
+                                                                  pixelIconColor,
+                                                            ),
+                                                            const SizedBox(
+                                                              width: 2,
+                                                            ),
+                                                            Icon(
+                                                              SolarIconsOutline
+                                                                  .altArrowUp,
+                                                              size: 10,
+                                                              color:
+                                                                  pixelIconColor,
+                                                            ),
+                                                          ],
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            )
+                                          : isNeuro
+                                          ? Container(
+                                              key: const ValueKey(
+                                                'neuro_composer_switcher_badge',
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 3,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                gradient:
+                                                    NeuroThemeTokens.clayGradient(
+                                                      isDark: isDark,
+                                                    ),
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color:
+                                                      NeuroThemeTokens.borderRimFlat(
+                                                        isDark: isDark,
+                                                      ),
+                                                  width: 1.5,
+                                                ),
+                                                boxShadow:
+                                                    NeuroThemeTokens.smallRaisedShadows(
+                                                      isDark: isDark,
+                                                    ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    _quickActionMode ==
+                                                            QuickActionMode.mic
+                                                        ? SolarIconsOutline
+                                                              .camera
+                                                        : SolarIconsOutline
+                                                              .microphone,
+                                                    size: 12,
+                                                    color:
+                                                        NeuroThemeTokens.textPrimary(
+                                                          isDark: isDark,
+                                                        ),
+                                                  ),
+                                                  const SizedBox(width: 2),
+                                                  Icon(
+                                                    SolarIconsOutline
+                                                        .altArrowUp,
+                                                    size: 10,
+                                                    color:
+                                                        NeuroThemeTokens.textPrimary(
+                                                          isDark: isDark,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                            )
+                                          : isCandy
+                                          ? Container(
+                                              key: const ValueKey(
+                                                'candy_composer_switcher_badge',
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 3,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color:
+                                                    CandyThemeTokens.headerBg(
+                                                      isDark: isDark,
+                                                    ),
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color:
+                                                      CandyThemeTokens.stickerBorder(
+                                                        isDark: isDark,
+                                                      ),
+                                                  width: CandyThemeTokens
+                                                      .stickerBorderWidth,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    _quickActionMode ==
+                                                            QuickActionMode.mic
+                                                        ? SolarIconsOutline
+                                                              .camera
+                                                        : SolarIconsOutline
+                                                              .microphone,
+                                                    size: 12,
+                                                    color:
+                                                        CandyThemeTokens.accentText(
+                                                          isDark: isDark,
+                                                        ),
+                                                  ),
+                                                  const SizedBox(width: 2),
+                                                  Icon(
+                                                    SolarIconsOutline
+                                                        .altArrowUp,
+                                                    size: 10,
+                                                    color:
+                                                        CandyThemeTokens.accentText(
+                                                          isDark: isDark,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                            )
+                                          : isEco
+                                          ? Container(
+                                              key: const ValueKey(
+                                                'eco_composer_switcher_badge',
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 3,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: EcoThemeTokens.headerBg(
+                                                  isDark: isDark,
+                                                ),
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color:
+                                                      EcoThemeTokens.headerBorder(
+                                                        isDark: isDark,
+                                                      ),
+                                                  width: EcoThemeTokens
+                                                      .borderWidth,
+                                                ),
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    _quickActionMode ==
+                                                            QuickActionMode.mic
+                                                        ? SolarIconsOutline
+                                                              .camera
+                                                        : SolarIconsOutline
+                                                              .microphone,
+                                                    size: 12,
+                                                    color:
+                                                        EcoThemeTokens.accentGraphic(
+                                                          isDark: isDark,
+                                                        ),
+                                                  ),
+                                                  const SizedBox(width: 2),
+                                                  Icon(
+                                                    SolarIconsOutline
+                                                        .altArrowUp,
+                                                    size: 10,
+                                                    color:
+                                                        EcoThemeTokens.accentGraphic(
+                                                          isDark: isDark,
+                                                        ),
+                                                  ),
+                                                ],
+                                              ),
+                                            )
+                                          : isComic
+                                          ? Container(
+                                              key: const ValueKey(
+                                                'comic_composer_switcher_badge',
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 3,
+                                                  ),
+                                              decoration:
+                                                  ComicPanelDecoration.panel(
+                                                    backgroundColor:
+                                                        comicPalette!
+                                                            .incomingBg,
+                                                    borderColor: comicPalette
+                                                        .incomingBorder,
+                                                    shadowColor:
+                                                        comicPalette.hardShadow,
+                                                    borderWidth:
+                                                        MekaarComicMetrics
+                                                            .borderWidth,
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                          MekaarComicMetrics
+                                                              .panelRadius,
+                                                        ),
+                                                    shadowOffset:
+                                                        MekaarComicMetrics
+                                                            .smallShadowOffset,
+                                                  ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    _quickActionMode ==
+                                                            QuickActionMode.mic
+                                                        ? SolarIconsOutline
+                                                              .camera
+                                                        : SolarIconsOutline
+                                                              .microphone,
+                                                    size: 12,
+                                                    color: comicPalette
+                                                        .incomingText,
+                                                  ),
+                                                  const SizedBox(width: 2),
+                                                  Icon(
+                                                    SolarIconsOutline
+                                                        .altArrowUp,
+                                                    size: 10,
+                                                    color: comicPalette
+                                                        .incomingText,
+                                                  ),
+                                                ],
+                                              ),
+                                            )
+                                          : Container(
+                                              key: const ValueKey(
+                                                'default_composer_switcher_badge',
+                                              ),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                    horizontal: 6,
+                                                    vertical: 3,
+                                                  ),
+                                              decoration: BoxDecoration(
+                                                color: isDark
+                                                    ? Colors.black.withValues(
+                                                        alpha: 0.5,
+                                                      )
+                                                    : Colors.white.withValues(
+                                                        alpha: 0.85,
+                                                      ),
+                                                borderRadius:
+                                                    BorderRadius.circular(10),
+                                                border: Border.all(
+                                                  color: primaryAccent
+                                                      .withValues(alpha: 0.35),
+                                                  width: 0.8,
+                                                ),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: Colors.black
+                                                        .withValues(
+                                                          alpha: isDark
+                                                              ? 0.3
+                                                              : 0.08,
+                                                        ),
+                                                    blurRadius: 4,
+                                                    offset: const Offset(0, 1),
+                                                  ),
+                                                ],
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    _quickActionMode ==
+                                                            QuickActionMode.mic
+                                                        ? SolarIconsOutline
+                                                              .camera
+                                                        : SolarIconsOutline
+                                                              .microphone,
+                                                    size: 12,
+                                                    color: primaryAccent,
+                                                  ),
+                                                  const SizedBox(width: 2),
+                                                  Icon(
+                                                    SolarIconsOutline
+                                                        .altArrowUp,
+                                                    size: 10,
+                                                    color: primaryAccent,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                              ),
+                            ),
+                          const SizedBox(height: 8),
+                        ],
+                        SizedBox(
+                          width: 48,
+                          height: 48,
+                          child:
                           Semantics(
                           button: true,
                           excludeSemantics: true,
@@ -3203,420 +3613,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                             ),
                           ),
                         ),
-                        if (!_hasText &&
-                            !_isEditMode &&
-                            !_isVoiceSessionActive)
-                          Positioned(
-                            top: -6,
-                            right: -2,
-                            child: ExcludeSemantics(
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: _toggleQuickActionMode,
-                                child: isMecha
-                                          ? ClipPath(
-                                              clipper: const MechaChamferClipper(
-                                                chamfer: MechaThemeTokens
-                                                    .chipChamfer,
-                                              ),
-                                              child: CustomPaint(
-                                                painter: MechaChamferBorderPainter(
-                                                  chamfer: MechaThemeTokens
-                                                      .chipChamfer,
-                                                  borderColor: isDark
-                                                      ? MechaThemeTokens
-                                                            .armorWhite
-                                                      : MechaThemeTokens.navy,
-                                                  fillColor: isDark
-                                                      ? MechaThemeTokens
-                                                            .incomingDarkBg
-                                                      : MechaThemeTokens
-                                                            .armorWhite,
-                                                ),
-                                                child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.symmetric(
-                                                        horizontal: 6,
-                                                        vertical: 3,
-                                                      ),
-                                                  child: Row(
-                                                    mainAxisSize:
-                                                        MainAxisSize.min,
-                                                    children: [
-                                                      Icon(
-                                                        _quickActionMode ==
-                                                                QuickActionMode
-                                                                    .mic
-                                                            ? SolarIconsOutline
-                                                                  .camera
-                                                            : SolarIconsOutline
-                                                                  .microphone,
-                                                        size: 12,
-                                                        color:
-                                                            mechaMutedIconColor,
-                                                      ),
-                                                      const SizedBox(width: 2),
-                                                      Icon(
-                                                        SolarIconsOutline
-                                                            .altArrowUp,
-                                                        size: 10,
-                                                        color:
-                                                            mechaMutedIconColor,
-                                                      ),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ),
-                                            )
-                                          : isPixel
-                                          ? ClipPath(
-                                              key: const ValueKey(
-                                                'pixel_composer_switcher_chip',
-                                              ),
-                                              clipper:
-                                                  const _PixelSteppedBoxClipper(),
-                                              child: DecoratedBox(
-                                                decoration: BoxDecoration(
-                                                  color: pixelBorderColor,
-                                                ),
-                                                child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.all(1.5),
-                                                  child: ClipPath(
-                                                    clipper:
-                                                        const _PixelSteppedBoxClipper(),
-                                                    child: DecoratedBox(
-                                                      decoration: BoxDecoration(
-                                                        color: pixelInputBg,
-                                                      ),
-                                                      child: Padding(
-                                                        padding:
-                                                            const EdgeInsets.symmetric(
-                                                              horizontal: 6,
-                                                              vertical: 3,
-                                                            ),
-                                                        child: Row(
-                                                          mainAxisSize:
-                                                              MainAxisSize.min,
-                                                          children: [
-                                                            Icon(
-                                                              _quickActionMode ==
-                                                                      QuickActionMode
-                                                                          .mic
-                                                                  ? SolarIconsOutline
-                                                                        .camera
-                                                                  : SolarIconsOutline
-                                                                        .microphone,
-                                                              size: 12,
-                                                              color:
-                                                                  pixelIconColor,
-                                                            ),
-                                                            const SizedBox(
-                                                              width: 2,
-                                                            ),
-                                                            Icon(
-                                                              SolarIconsOutline
-                                                                  .altArrowUp,
-                                                              size: 10,
-                                                              color:
-                                                                  pixelIconColor,
-                                                            ),
-                                                          ],
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                ),
-                                              ),
-                                            )
-                                          : isNeuro
-                                          ? Container(
-                                              key: const ValueKey(
-                                                'neuro_composer_switcher_badge',
-                                              ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 3,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                gradient:
-                                                    NeuroThemeTokens.clayGradient(
-                                                      isDark: isDark,
-                                                    ),
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color:
-                                                      NeuroThemeTokens.borderRimFlat(
-                                                        isDark: isDark,
-                                                      ),
-                                                  width: 1.5,
-                                                ),
-                                                boxShadow:
-                                                    NeuroThemeTokens.smallRaisedShadows(
-                                                      isDark: isDark,
-                                                    ),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    _quickActionMode ==
-                                                            QuickActionMode.mic
-                                                        ? SolarIconsOutline
-                                                              .camera
-                                                        : SolarIconsOutline
-                                                              .microphone,
-                                                    size: 12,
-                                                    color:
-                                                        NeuroThemeTokens.textPrimary(
-                                                          isDark: isDark,
-                                                        ),
-                                                  ),
-                                                  const SizedBox(width: 2),
-                                                  Icon(
-                                                    SolarIconsOutline
-                                                        .altArrowUp,
-                                                    size: 10,
-                                                    color:
-                                                        NeuroThemeTokens.textPrimary(
-                                                          isDark: isDark,
-                                                        ),
-                                                  ),
-                                                ],
-                                              ),
-                                            )
-                                          : isCandy
-                                          ? Container(
-                                              key: const ValueKey(
-                                                'candy_composer_switcher_badge',
-                                              ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 3,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color:
-                                                    CandyThemeTokens.headerBg(
-                                                      isDark: isDark,
-                                                    ),
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color:
-                                                      CandyThemeTokens.stickerBorder(
-                                                        isDark: isDark,
-                                                      ),
-                                                  width: CandyThemeTokens
-                                                      .stickerBorderWidth,
-                                                ),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    _quickActionMode ==
-                                                            QuickActionMode.mic
-                                                        ? SolarIconsOutline
-                                                              .camera
-                                                        : SolarIconsOutline
-                                                              .microphone,
-                                                    size: 12,
-                                                    color:
-                                                        CandyThemeTokens.accentText(
-                                                          isDark: isDark,
-                                                        ),
-                                                  ),
-                                                  const SizedBox(width: 2),
-                                                  Icon(
-                                                    SolarIconsOutline
-                                                        .altArrowUp,
-                                                    size: 10,
-                                                    color:
-                                                        CandyThemeTokens.accentText(
-                                                          isDark: isDark,
-                                                        ),
-                                                  ),
-                                                ],
-                                              ),
-                                            )
-                                          : isEco
-                                          ? Container(
-                                              key: const ValueKey(
-                                                'eco_composer_switcher_badge',
-                                              ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 3,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: EcoThemeTokens.headerBg(
-                                                  isDark: isDark,
-                                                ),
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color:
-                                                      EcoThemeTokens.headerBorder(
-                                                        isDark: isDark,
-                                                      ),
-                                                  width: EcoThemeTokens
-                                                      .borderWidth,
-                                                ),
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    _quickActionMode ==
-                                                            QuickActionMode.mic
-                                                        ? SolarIconsOutline
-                                                              .camera
-                                                        : SolarIconsOutline
-                                                              .microphone,
-                                                    size: 12,
-                                                    color:
-                                                        EcoThemeTokens.accentGraphic(
-                                                          isDark: isDark,
-                                                        ),
-                                                  ),
-                                                  const SizedBox(width: 2),
-                                                  Icon(
-                                                    SolarIconsOutline
-                                                        .altArrowUp,
-                                                    size: 10,
-                                                    color:
-                                                        EcoThemeTokens.accentGraphic(
-                                                          isDark: isDark,
-                                                        ),
-                                                  ),
-                                                ],
-                                              ),
-                                            )
-                                          : isComic
-                                          ? Container(
-                                              key: const ValueKey(
-                                                'comic_composer_switcher_badge',
-                                              ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 3,
-                                                  ),
-                                              decoration:
-                                                  ComicPanelDecoration.panel(
-                                                    backgroundColor:
-                                                        comicPalette!
-                                                            .incomingBg,
-                                                    borderColor: comicPalette
-                                                        .incomingBorder,
-                                                    shadowColor:
-                                                        comicPalette.hardShadow,
-                                                    borderWidth:
-                                                        MekaarComicMetrics
-                                                            .borderWidth,
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                          MekaarComicMetrics
-                                                              .panelRadius,
-                                                        ),
-                                                    shadowOffset:
-                                                        MekaarComicMetrics
-                                                            .smallShadowOffset,
-                                                  ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    _quickActionMode ==
-                                                            QuickActionMode.mic
-                                                        ? SolarIconsOutline
-                                                              .camera
-                                                        : SolarIconsOutline
-                                                              .microphone,
-                                                    size: 12,
-                                                    color: comicPalette
-                                                        .incomingText,
-                                                  ),
-                                                  const SizedBox(width: 2),
-                                                  Icon(
-                                                    SolarIconsOutline
-                                                        .altArrowUp,
-                                                    size: 10,
-                                                    color: comicPalette
-                                                        .incomingText,
-                                                  ),
-                                                ],
-                                              ),
-                                            )
-                                          : Container(
-                                              key: const ValueKey(
-                                                'default_composer_switcher_badge',
-                                              ),
-                                              padding:
-                                                  const EdgeInsets.symmetric(
-                                                    horizontal: 6,
-                                                    vertical: 3,
-                                                  ),
-                                              decoration: BoxDecoration(
-                                                color: isDark
-                                                    ? Colors.black.withValues(
-                                                        alpha: 0.5,
-                                                      )
-                                                    : Colors.white.withValues(
-                                                        alpha: 0.85,
-                                                      ),
-                                                borderRadius:
-                                                    BorderRadius.circular(10),
-                                                border: Border.all(
-                                                  color: primaryAccent
-                                                      .withValues(alpha: 0.35),
-                                                  width: 0.8,
-                                                ),
-                                                boxShadow: [
-                                                  BoxShadow(
-                                                    color: Colors.black
-                                                        .withValues(
-                                                          alpha: isDark
-                                                              ? 0.3
-                                                              : 0.08,
-                                                        ),
-                                                    blurRadius: 4,
-                                                    offset: const Offset(0, 1),
-                                                  ),
-                                                ],
-                                              ),
-                                              child: Row(
-                                                mainAxisSize: MainAxisSize.min,
-                                                children: [
-                                                  Icon(
-                                                    _quickActionMode ==
-                                                            QuickActionMode.mic
-                                                        ? SolarIconsOutline
-                                                              .camera
-                                                        : SolarIconsOutline
-                                                              .microphone,
-                                                    size: 12,
-                                                    color: primaryAccent,
-                                                  ),
-                                                  const SizedBox(width: 2),
-                                                  Icon(
-                                                    SolarIconsOutline
-                                                        .altArrowUp,
-                                                    size: 10,
-                                                    color: primaryAccent,
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                              ),
-                            ),
-                          ),
+                        ),
                       ],
-                    ),
                     ),
                   ],
                 ),

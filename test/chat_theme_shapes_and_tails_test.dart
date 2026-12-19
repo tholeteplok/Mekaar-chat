@@ -70,10 +70,11 @@ void main() {
       );
     });
 
-    testWidgets('Neuro UI uses 24/6 raised clay geometry with dual shadows and 4dp rim',
+    testWidgets('Neuro UI uses 24/6 geometry with Tafsir A (dark bubbles sunken, light bubbles raised)',
         (tester) async {
       await tester.pumpWidget(
         MaterialApp(
+          key: const ValueKey('neuro_dark'),
           theme: ThemeData.dark(),
           home: Builder(
             builder: (context) {
@@ -82,9 +83,11 @@ void main() {
                 context,
                 isMe: true,
               );
+              // Dark mode outgoing is light (#83CAE2) -> raised
               expect(sender.borderRadius.topLeft, const Radius.circular(24));
               expect(sender.borderRadius.bottomRight, const Radius.circular(6));
               expect(sender.border?.top.width, 4.0);
+              expect(sender.hasInsetDeboss, isFalse);
               expect(sender.boxShadow, isNotNull);
               expect(sender.boxShadow!.length, greaterThanOrEqualTo(2));
 
@@ -93,8 +96,42 @@ void main() {
                 context,
                 isMe: false,
               );
+              // Dark mode incoming is dark navy -> sunken
               expect(receiver.borderRadius.topRight, const Radius.circular(24));
               expect(receiver.borderRadius.bottomLeft, const Radius.circular(6));
+              expect(receiver.hasInsetDeboss, isTrue);
+              expect(receiver.boxShadow, isNull);
+              expect(receiver.debossDarkColor, isNotNull);
+              expect(receiver.debossLightColor, isNotNull);
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          key: const ValueKey('neuro_light'),
+          theme: ThemeData.light(),
+          home: Builder(
+            builder: (context) {
+              final sender = ChatPresetResolver.getBubbleSpec(
+                ChatThemePreference.neuro,
+                context,
+                isMe: true,
+              );
+              // Light mode outgoing is dark blue -> sunken
+              expect(sender.hasInsetDeboss, isTrue);
+              expect(sender.boxShadow, isNull);
+              expect(sender.debossDarkColor, isNotNull);
+              expect(sender.debossLightColor, isNotNull);
+
+              final receiver = ChatPresetResolver.getBubbleSpec(
+                ChatThemePreference.neuro,
+                context,
+                isMe: false,
+              );
+              // Light mode incoming is light clay -> raised
               expect(receiver.hasInsetDeboss, isFalse);
               expect(receiver.boxShadow, isNotNull);
               expect(receiver.boxShadow!.length, greaterThanOrEqualTo(2));

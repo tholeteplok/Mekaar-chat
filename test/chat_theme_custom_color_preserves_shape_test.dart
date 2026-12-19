@@ -148,7 +148,7 @@ void main() {
       );
     });
 
-    testWidgets('Custom color preserves Neuro UI 24/6 raised clay shape and 4dp rim',
+    testWidgets('Custom color preserves Neuro UI 24/6 Tafsir A raised/sunken shape and 4dp rim',
         (tester) async {
       await tester.pumpWidget(
         MaterialApp(
@@ -160,22 +160,35 @@ void main() {
                 bubbleStyle: ChatBubbleStyle.neumorphicSoft,
                 useCustomBubbleColors: true,
                 outgoingColor1: '#334455',
+                incomingColor1: '#223344',
               );
 
-              final spec = ChatPresetResolver.getBubbleSpec(
+              final outgoing = ChatPresetResolver.getBubbleSpec(
                 pref,
                 context,
                 isMe: true,
               );
+              // Dark mode outgoing is raised
+              expect(outgoing.shapeType, equals(BubbleShapeType.neuroClay));
+              expect(outgoing.tailType, equals(BubbleTailType.neuroNotchBottom));
+              expect(outgoing.borderRadius.topLeft, const Radius.circular(24));
+              expect(outgoing.borderRadius.bottomRight, const Radius.circular(6));
+              expect(outgoing.border?.top.width, 4.0);
+              expect(outgoing.hasInsetDeboss, isFalse);
+              expect(outgoing.boxShadow, isNotNull);
+              expect(outgoing.boxShadow!.length, greaterThanOrEqualTo(2));
+              expect(outgoing.backgroundColor, equals(const Color(0xFF334455)));
 
-              expect(spec.shapeType, equals(BubbleShapeType.neuroClay));
-              expect(spec.tailType, equals(BubbleTailType.neuroNotchBottom));
-              expect(spec.borderRadius.topLeft, const Radius.circular(24));
-              expect(spec.borderRadius.bottomRight, const Radius.circular(6));
-              expect(spec.border?.top.width, 4.0);
-              expect(spec.boxShadow, isNotNull);
-              expect(spec.boxShadow!.length, greaterThanOrEqualTo(2));
-              expect(spec.backgroundColor, equals(const Color(0xFF334455)));
+              final incoming = ChatPresetResolver.getBubbleSpec(
+                pref,
+                context,
+                isMe: false,
+              );
+              // Dark mode incoming preserves sunken deboss
+              expect(incoming.shapeType, equals(BubbleShapeType.neuroClay));
+              expect(incoming.hasInsetDeboss, isTrue);
+              expect(incoming.boxShadow, isNull);
+              expect(incoming.backgroundColor, equals(const Color(0xFF223344)));
 
               return const SizedBox();
             },

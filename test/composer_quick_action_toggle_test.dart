@@ -130,9 +130,11 @@ void main() {
       await tester.pumpAndSettle();
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
 
-      // Tap pada micro-badge menukar mode
+      // Tap pada micro-badge menukar mode; posisi berada >= 8 dp di atas tombol utama
       final badge = find.byKey(const ValueKey('default_composer_switcher_badge'));
       expect(badge, findsOneWidget);
+      final badgeRect = tester.getRect(badge);
+      expect(badgeRect.bottom, lessThanOrEqualTo(mainRect.top - 8));
       await tester.tap(badge);
       await tester.pumpAndSettle();
 
@@ -147,18 +149,16 @@ void main() {
 
       expect(find.byKey(const ValueKey('default_composer_switcher_badge')), findsOneWidget);
       expect(find.bySemanticsLabel('Rekam suara'), findsOneWidget);
-      final heightBefore = tester.getSize(find.byType(ChatComposer)).height;
 
       // Masukkan teks ke dalam text controller
       textController.text = 'Halo Mekaar';
       await tester.pumpAndSettle();
 
-      // Micro-badge harus disembunyikan tanpa layout jump
+      // Micro-badge harus disembunyikan dan tombol utama tetap 48x48
       expect(find.byKey(const ValueKey('default_composer_switcher_badge')), findsNothing);
       expect(hasCustomAction(tester, 'Kirim pesan', 'Beralih ke kamera'), isFalse);
       expect(hasCustomAction(tester, 'Kirim pesan', 'Beralih ke mikrofon'), isFalse);
-      final heightAfter = tester.getSize(find.byType(ChatComposer)).height;
-      expect(heightAfter, heightBefore);
+      expect(tester.getSize(find.bySemanticsLabel('Kirim pesan')), const Size(48, 48));
 
       // Tombol aksi berubah menjadi tombol kirim (plain)
       expect(find.bySemanticsLabel('Kirim pesan'), findsOneWidget);

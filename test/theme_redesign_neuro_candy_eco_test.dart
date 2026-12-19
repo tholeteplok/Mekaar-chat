@@ -553,6 +553,45 @@ void main() {
         }
       }
     });
+
+    testWidgets('Neuro Tafsir A: dark-colored bubbles are sunken and light-colored bubbles are raised', (tester) async {
+      for (final isDark in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('neuro_tafsir_a_$isDark'),
+            theme: isDark ? ThemeData.dark() : ThemeData.light(),
+            home: Builder(
+              builder: (context) {
+                final outgoing = ChatPresetResolver.getBubbleSpec(
+                  ChatThemePreference.neuro,
+                  context,
+                  isMe: true,
+                );
+                final incoming = ChatPresetResolver.getBubbleSpec(
+                  ChatThemePreference.neuro,
+                  context,
+                  isMe: false,
+                );
+                if (isDark) {
+                  // Dark mode: outgoing (#83CAE2) raised, incoming (navy) sunken
+                  expect(outgoing.hasInsetDeboss, isFalse);
+                  expect(outgoing.boxShadow, isNotNull);
+                  expect(incoming.hasInsetDeboss, isTrue);
+                  expect(incoming.boxShadow, isNull);
+                } else {
+                  // Light mode: outgoing (dark blue) sunken, incoming (clay light) raised
+                  expect(outgoing.hasInsetDeboss, isTrue);
+                  expect(outgoing.boxShadow, isNull);
+                  expect(incoming.hasInsetDeboss, isFalse);
+                  expect(incoming.boxShadow, isNotNull);
+                }
+                return const SizedBox();
+              },
+            ),
+          ),
+        );
+      }
+    });
   });
 }
 
