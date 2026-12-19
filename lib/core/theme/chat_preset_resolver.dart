@@ -676,9 +676,6 @@ class ChatPresetResolver {
           textStyle: resolveTextStyle(txt),
           tailType: BubbleTailType.neuroNotchBottom,
           shapeType: BubbleShapeType.neuroClay,
-          bubbleMargin: isMe
-              ? const EdgeInsets.only(right: 10)
-              : const EdgeInsets.only(left: 10),
         );
       } else {
         final txt = NeuroThemeTokens.textPrimary(isDark: isDark);
@@ -692,7 +689,6 @@ class ChatPresetResolver {
           textStyle: resolveTextStyle(txt),
           tailType: BubbleTailType.neuroNotchBottom,
           shapeType: BubbleShapeType.neuroClay,
-          bubbleMargin: const EdgeInsets.only(left: 10),
         );
       }
     }

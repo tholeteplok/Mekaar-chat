@@ -687,16 +687,43 @@ class _ChatThemeSettingsScreenState
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Container(
-                        width: 28,
-                        height: 28,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: item.color.withValues(alpha: 0.2),
-                        ),
-                        child: Center(
-                          child: Icon(item.icon, size: 15, color: item.color),
-                        ),
+                      Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: item.color.withValues(alpha: 0.2),
+                            ),
+                            child: Center(
+                              child: Icon(
+                                item.icon,
+                                size: 15,
+                                color: item.color,
+                              ),
+                            ),
+                          ),
+                          if (item.preset == ChatThemePreset.neuro)
+                            Positioned(
+                              right: -1,
+                              bottom: -1,
+                              child: Container(
+                                key: const ValueKey('neuro_swatch_coral_dot'),
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: NeuroThemeTokens.coral,
+                                  border: Border.all(
+                                    color: cardBg,
+                                    width: 1.5,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       if (isSelected)
                         Container(

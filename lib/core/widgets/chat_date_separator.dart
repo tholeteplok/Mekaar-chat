@@ -79,13 +79,28 @@ class ChatDateSeparator extends StatelessWidget {
               vertical: MekaarSpacing.xs + 2,
             ),
             decoration: BoxDecoration(
-              gradient: NeuroThemeTokens.clayGradient(isDark: isDark),
+              color: NeuroThemeTokens.roomBg(isDark: isDark),
               borderRadius: BorderRadius.circular(MekaarRadius.pill),
               border: Border.all(
                 color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
-                width: 1.5,
+                width: 2.0,
               ),
-              boxShadow: NeuroThemeTokens.smallRaisedShadows(isDark: isDark),
+              boxShadow: [
+                BoxShadow(
+                  color: isDark
+                      ? NeuroThemeTokens.debossDarkDeep
+                      : NeuroThemeTokens.debossLightDark,
+                  offset: const Offset(-2, -2),
+                  blurRadius: 6,
+                ),
+                BoxShadow(
+                  color: isDark
+                      ? NeuroThemeTokens.debossDarkHi
+                      : NeuroThemeTokens.debossLightHi,
+                  offset: const Offset(2, 2),
+                  blurRadius: 6,
+                ),
+              ],
             ),
             child: Text(
               _formatLabel(context),

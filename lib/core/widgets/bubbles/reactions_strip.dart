@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import '../../constants/candy_theme_tokens.dart';
 import '../../constants/colors.dart';
+import '../../constants/eco_theme_tokens.dart';
 import '../../constants/mecha_theme_tokens.dart';
 import '../../constants/motion.dart';
+import '../../constants/neuro_theme_tokens.dart';
 import '../../constants/pixel_theme_tokens.dart';
 import '../animations.dart';
 import '../comic_theme_widgets.dart';
@@ -13,6 +16,9 @@ class PopReaction extends StatefulWidget {
   final bool isComic;
   final bool isMecha;
   final bool isPixel;
+  final bool isNeuro;
+  final bool isCandy;
+  final bool isEco;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
@@ -23,6 +29,9 @@ class PopReaction extends StatefulWidget {
     this.isComic = false,
     this.isMecha = false,
     this.isPixel = false,
+    this.isNeuro = false,
+    this.isCandy = false,
+    this.isEco = false,
     this.onTap,
     this.onLongPress,
   });
@@ -149,6 +158,70 @@ class _PopReactionState extends State<PopReaction>
               ),
             ),
           )
+        : widget.isNeuro
+        ? Container(
+            key: const Key('neuro_reaction_badge'),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              gradient: NeuroThemeTokens.clayGradient(isDark: isDark),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
+                width: 1.5,
+              ),
+              boxShadow: NeuroThemeTokens.smallRaisedShadows(isDark: isDark),
+            ),
+            child: Text(
+              '${widget.emoji} ${widget.count}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: NeuroThemeTokens.textPrimary(isDark: isDark),
+              ),
+            ),
+          )
+        : widget.isCandy
+        ? Container(
+            key: const Key('candy_reaction_badge'),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: CandyThemeTokens.chipBg(isDark: isDark),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: CandyThemeTokens.stickerBorder(isDark: isDark),
+                width: CandyThemeTokens.stickerBorderWidth,
+              ),
+            ),
+            child: Text(
+              '${widget.emoji} ${widget.count}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: CandyThemeTokens.textPrimary(isDark: isDark),
+              ),
+            ),
+          )
+        : widget.isEco
+        ? Container(
+            key: const Key('eco_reaction_badge'),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: EcoThemeTokens.chipBg(isDark: isDark),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: EcoThemeTokens.headerBorder(isDark: isDark),
+                width: 1.0,
+              ),
+            ),
+            child: Text(
+              '${widget.emoji} ${widget.count}',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: EcoThemeTokens.chipText(isDark: isDark),
+              ),
+            ),
+          )
         : Container(
             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
             decoration: BoxDecoration(
@@ -207,6 +280,9 @@ class ReactionsStrip extends StatelessWidget {
   final bool isComic;
   final bool isMecha;
   final bool isPixel;
+  final bool isNeuro;
+  final bool isCandy;
+  final bool isEco;
   final Function(String emoji)? onReact;
   final void Function(String emoji)? onLongPressReaction;
   final double leftIndent;
@@ -218,6 +294,9 @@ class ReactionsStrip extends StatelessWidget {
     this.isComic = false,
     this.isMecha = false,
     this.isPixel = false,
+    this.isNeuro = false,
+    this.isCandy = false,
+    this.isEco = false,
     this.onReact,
     this.onLongPressReaction,
     this.leftIndent = 0.0,
@@ -243,6 +322,9 @@ class ReactionsStrip extends StatelessWidget {
             isComic: isComic,
             isMecha: isMecha,
             isPixel: isPixel,
+            isNeuro: isNeuro,
+            isCandy: isCandy,
+            isEco: isEco,
             onTap: () => onReact?.call(emoji),
             onLongPress: onLongPressReaction != null
                 ? () => onLongPressReaction!(emoji)

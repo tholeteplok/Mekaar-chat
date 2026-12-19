@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import '../constants/candy_theme_tokens.dart';
 import '../constants/colors.dart';
 import '../constants/comic_theme_tokens.dart';
+import '../constants/eco_theme_tokens.dart';
 import '../constants/icons.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/neuro_theme_tokens.dart';
 import '../constants/pixel_theme_tokens.dart';
 import '../constants/typography.dart';
 import 'animations.dart';
@@ -34,6 +37,9 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
   final bool isComic;
   final bool isMecha;
   final bool isPixel;
+  final bool isNeuro;
+  final bool isCandy;
+  final bool isEco;
   final BoxBorder? glassBorder;
   final Color? glassBackgroundColor;
   final Color? iconColor;
@@ -60,6 +66,9 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
     this.isComic = false,
     this.isMecha = false,
     this.isPixel = false,
+    this.isNeuro = false,
+    this.isCandy = false,
+    this.isEco = false,
     this.glassBorder,
     this.glassBackgroundColor,
     this.iconColor,
@@ -99,22 +108,45 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
               (isDark
                   ? PixelThemeTokens.plumMid
                   : PixelThemeTokens.creamTint))
+        : isNeuro
+        ? null
+        : isCandy
+        ? CandyThemeTokens.headerBg(isDark: isDark)
+        : isEco
+        ? EcoThemeTokens.headerBg(isDark: isDark)
         : (glassBackgroundColor ?? MekaarColors.surfaceOf(context));
 
     final headerContainer = Container(
       padding: EdgeInsets.only(top: topPadding),
       decoration: BoxDecoration(
         color: surfaceColor,
+        gradient: isNeuro
+            ? NeuroThemeTokens.clayGradient(isDark: isDark)
+            : null,
         border: (isMecha || isPixel)
             ? null
             : Border(
                 bottom: BorderSide(
                   color: isComic
                       ? comicPalette!.mastheadBorder
+                      : isNeuro
+                      ? NeuroThemeTokens.borderRimFlat(isDark: isDark)
+                      : isCandy
+                      ? CandyThemeTokens.stickerBorder(isDark: isDark)
+                      : isEco
+                      ? EcoThemeTokens.headerBorder(isDark: isDark)
                       : MekaarColors.borderOf(
                           context,
                         ).withValues(alpha: isDark ? 0.3 : 0.1),
-                  width: isComic ? MekaarComicMetrics.borderWidth : 1.0,
+                  width: isComic
+                      ? MekaarComicMetrics.borderWidth
+                      : isNeuro
+                      ? 2.0
+                      : isCandy
+                      ? CandyThemeTokens.stickerBorderWidth
+                      : isEco
+                      ? EcoThemeTokens.borderWidth
+                      : 1.0,
                 ),
               ),
         boxShadow: isComic
@@ -125,6 +157,8 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                   offset: const Offset(0, 3),
                 ),
               ]
+            : isNeuro
+            ? NeuroThemeTokens.headerShadows(isDark: isDark)
             : [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.05),
@@ -187,16 +221,75 @@ class CustomAppBar extends StatelessWidget implements PreferredSizeWidget {
                         child: Center(
                           widthFactor: 1.0,
                           heightFactor: 1.0,
-                          child: Avatar(
-                            initial: avatarInitial,
-                            imageUrl: avatarUrl,
-                            assetPath: avatarAssetPath,
-                            size: 38,
-                            isGuardian: isGuardian,
-                            heroTag: avatarHeroTag,
-                            showReticle: isMecha,
-                            showPixelFrame: isPixel,
-                          ),
+                          child: () {
+                            final avatarWidget = Avatar(
+                              initial: avatarInitial,
+                              imageUrl: avatarUrl,
+                              assetPath: avatarAssetPath,
+                              size: 38,
+                              isGuardian: isGuardian,
+                              heroTag: avatarHeroTag,
+                              showReticle: isMecha,
+                              showPixelFrame: isPixel,
+                            );
+                            if (isNeuro) {
+                              return Container(
+                                key: const ValueKey('neuro_avatar_ring'),
+                                padding: const EdgeInsets.all(2),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: NeuroThemeTokens.clayGradient(
+                                    isDark: isDark,
+                                  ),
+                                  border: Border.all(
+                                    color: NeuroThemeTokens.borderRimFlat(
+                                      isDark: isDark,
+                                    ),
+                                    width: 1.5,
+                                  ),
+                                  boxShadow: NeuroThemeTokens.smallRaisedShadows(
+                                    isDark: isDark,
+                                  ),
+                                ),
+                                child: avatarWidget,
+                              );
+                            }
+                            if (isCandy) {
+                              return Container(
+                                key: const ValueKey('candy_avatar_ring'),
+                                padding: const EdgeInsets.all(2.5),
+                                decoration: const BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: [
+                                      CandyThemeTokens.accentGraphicDark,
+                                      CandyThemeTokens.skyBlue,
+                                    ],
+                                  ),
+                                ),
+                                child: avatarWidget,
+                              );
+                            }
+                            if (isEco) {
+                              return Container(
+                                key: const ValueKey('eco_avatar_ring'),
+                                padding: const EdgeInsets.all(2),
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: EcoThemeTokens.accentGraphic(
+                                      isDark: isDark,
+                                    ),
+                                    width: 2.0,
+                                  ),
+                                ),
+                                child: avatarWidget,
+                              );
+                            }
+                            return avatarWidget;
+                          }(),
                         ),
                       ),
                     ),

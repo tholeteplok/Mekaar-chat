@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:solar_icons/solar_icons.dart';
@@ -2143,6 +2144,12 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                           ? mechaMutedIconColor
                           : isPixel
                           ? pixelIconColor
+                          : isNeuro
+                          ? NeuroThemeTokens.subtitle(isDark: isDark)
+                          : isCandy
+                          ? CandyThemeTokens.accentText(isDark: isDark)
+                          : isEco
+                          ? EcoThemeTokens.accentGraphic(isDark: isDark)
                           : secondaryAccent),
                 size: 22,
               ),
@@ -2185,6 +2192,14 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                     ? mechaMutedIconColor
                     : isPixel
                     ? pixelHintColor
+                    : isNeuro
+                    ? NeuroThemeTokens.subtitle(isDark: isDark)
+                    : isCandy
+                    ? (isDark
+                          ? CandyThemeTokens.timestampInDark
+                          : CandyThemeTokens.timestampInLight)
+                    : isEco
+                    ? EcoThemeTokens.subtitle(isDark: isDark)
                     : (widget.roomThemeSpec?.subtitleColor ??
                           MekaarColors.textMutedOf(context)),
               ),
@@ -2208,6 +2223,12 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                   ? mechaInputTextColor
                   : isPixel
                   ? pixelTextColor
+                  : isNeuro
+                  ? NeuroThemeTokens.textPrimary(isDark: isDark)
+                  : isCandy
+                  ? CandyThemeTokens.textPrimary(isDark: isDark)
+                  : isEco
+                  ? EcoThemeTokens.textPrimary(isDark: isDark)
                   : (widget.roomThemeSpec?.textColor ??
                         MekaarColors.textPrimaryOf(context)),
             ),
@@ -2229,6 +2250,12 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                   ? mechaMutedIconColor
                   : isPixel
                   ? pixelIconColor
+                  : isNeuro
+                  ? NeuroThemeTokens.subtitle(isDark: isDark)
+                  : isCandy
+                  ? CandyThemeTokens.accentText(isDark: isDark)
+                  : isEco
+                  ? EcoThemeTokens.accentGraphic(isDark: isDark)
                   : secondaryAccent,
               size: 22,
             ),
@@ -2360,6 +2387,64 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                           isSquareStripe: true,
                           onCancel: widget.onCancelReply,
                         ),
+                      ),
+                    )
+                  : isNeuro
+                  ? Container(
+                      key: const ValueKey('neuro_reply_preview'),
+                      decoration: BoxDecoration(
+                        color: NeuroThemeTokens.roomBg(isDark: isDark),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
+                          width: 2.0,
+                        ),
+                      ),
+                      child: _ReplyPreview(
+                        message: widget.replyMessage!,
+                        senderName: widget.replySenderName,
+                        primaryAccent: NeuroThemeTokens.coral,
+                        onCancel: widget.onCancelReply,
+                      ),
+                    )
+                  : isCandy
+                  ? Container(
+                      key: const ValueKey('candy_reply_preview'),
+                      decoration: BoxDecoration(
+                        color: CandyThemeTokens.headerBg(isDark: isDark),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(
+                          color: CandyThemeTokens.stickerBorder(isDark: isDark),
+                          width: CandyThemeTokens.stickerBorderWidth,
+                        ),
+                      ),
+                      child: _ReplyPreview(
+                        message: widget.replyMessage!,
+                        senderName: widget.replySenderName,
+                        primaryAccent: CandyThemeTokens.accentGraphic(
+                          isDark: isDark,
+                        ),
+                        onCancel: widget.onCancelReply,
+                      ),
+                    )
+                  : isEco
+                  ? Container(
+                      key: const ValueKey('eco_reply_preview'),
+                      decoration: BoxDecoration(
+                        color: EcoThemeTokens.headerBg(isDark: isDark),
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: EcoThemeTokens.headerBorder(isDark: isDark),
+                          width: EcoThemeTokens.borderWidth,
+                        ),
+                      ),
+                      child: _ReplyPreview(
+                        message: widget.replyMessage!,
+                        senderName: widget.replySenderName,
+                        primaryAccent: EcoThemeTokens.accentGraphic(
+                          isDark: isDark,
+                        ),
+                        onCancel: widget.onCancelReply,
                       ),
                     )
                   : MekaarGlassBlurContainer(
@@ -2587,6 +2672,70 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                   ),
                                 ),
                               )
+                            : isNeuro
+                            ? Container(
+                                key: const ValueKey('neuro_composer_frame'),
+                                constraints: inputBoxConstraints,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 0,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: NeuroThemeTokens.roomBg(isDark: isDark),
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: NeuroThemeTokens.borderRimFlat(
+                                      isDark: isDark,
+                                    ),
+                                    width: 2.0,
+                                  ),
+                                ),
+                                child: inputRow,
+                              )
+                            : isCandy
+                            ? Container(
+                                key: const ValueKey('candy_composer_frame'),
+                                constraints: inputBoxConstraints,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 0,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: CandyThemeTokens.headerBg(
+                                    isDark: isDark,
+                                  ),
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: CandyThemeTokens.stickerBorder(
+                                      isDark: isDark,
+                                    ),
+                                    width: CandyThemeTokens.stickerBorderWidth,
+                                  ),
+                                ),
+                                child: inputRow,
+                              )
+                            : isEco
+                            ? Container(
+                                key: const ValueKey('eco_composer_frame'),
+                                constraints: inputBoxConstraints,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 0,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: EcoThemeTokens.headerBg(
+                                    isDark: isDark,
+                                  ),
+                                  borderRadius: BorderRadius.circular(24),
+                                  border: Border.all(
+                                    color: EcoThemeTokens.headerBorder(
+                                      isDark: isDark,
+                                    ),
+                                    width: EcoThemeTokens.borderWidth,
+                                  ),
+                                ),
+                                child: inputRow,
+                              )
                             : MekaarGlassBlurContainer(
                                 isFloating: true,
                                 constraints: inputBoxConstraints,
@@ -2607,14 +2756,10 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                     // ──── Container 3 (Kanan): Mikrofon / Kamera / Kirim 🎤 / 📷 / ✈️ ────
                     SizedBox(
                       width: 48,
-                      height: (!_hasText &&
-                              !_isEditMode &&
-                              !_isVoiceSessionActive)
-                          ? 72
-                          : 48,
+                      height: 48,
                       child: Stack(
                         clipBehavior: Clip.none,
-                        alignment: Alignment.bottomCenter,
+                        alignment: Alignment.center,
                         children: [
                           Semantics(
                           button: true,
@@ -2626,6 +2771,27 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                     : (_quickActionMode == QuickActionMode.mic
                                           ? 'Rekam suara'
                                           : 'Buka kamera')),
+                          hint: (!_hasText &&
+                                  !_isEditMode &&
+                                  !_isVoiceSessionActive &&
+                                  widget.enabled)
+                              ? (_quickActionMode == QuickActionMode.mic
+                                    ? 'Usap ke atas atau buka tindakan untuk beralih ke kamera'
+                                    : 'Usap ke atas atau buka tindakan untuk beralih ke mikrofon')
+                              : null,
+                          customSemanticsActions: (!_hasText &&
+                                  !_isEditMode &&
+                                  !_isVoiceSessionActive &&
+                                  widget.enabled)
+                              ? <CustomSemanticsAction, VoidCallback>{
+                                  CustomSemanticsAction(
+                                    label:
+                                        _quickActionMode == QuickActionMode.mic
+                                        ? 'Beralih ke kamera'
+                                        : 'Beralih ke mikrofon',
+                                  ): _toggleQuickActionMode,
+                                }
+                              : null,
                           onTap: !widget.enabled
                               ? null
                               : (_isEditMode || _hasText
@@ -2962,8 +3128,33 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                                 ),
                                               ],
                                             ),
-                                      child: Center(
-                                        child: AnimatedSwitcher(
+                                      child: Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          if (isCandy)
+                                            const Positioned.fill(
+                                              child: IgnorePointer(
+                                                child: ClipOval(
+                                                  child: Align(
+                                                    alignment:
+                                                        Alignment.topCenter,
+                                                    child: FractionallySizedBox(
+                                                      heightFactor: 0.5,
+                                                      widthFactor: 1.0,
+                                                      child: DecoratedBox(
+                                                        decoration:
+                                                            BoxDecoration(
+                                                              gradient:
+                                                                  CandyThemeTokens
+                                                                      .glossSheenGradient,
+                                                            ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              ),
+                                            ),
+                                          AnimatedSwitcher(
                                           duration: context.motion(
                                             MekaarMotion.fast,
                                           ),
@@ -2992,19 +3183,21 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                                         : _quickActionMode
                                                               .name),
                                             ),
-                                            color: isComic
-                                                ? comicPalette!.outgoingText
-                                                : isNeuro
-                                                ? NeuroThemeTokens
-                                                      .coralOnDarkIcon
-                                                : isCandy
-                                                ? CandyThemeTokens.sendIconColor
-                                                : isEco
-                                                ? EcoThemeTokens.sunIconColor
-                                                : Colors.white,
-                                            size: 22,
+                                              color: isComic
+                                                  ? comicPalette!.outgoingText
+                                                  : isNeuro
+                                                  ? NeuroThemeTokens
+                                                        .coralOnDarkIcon
+                                                  : isCandy
+                                                  ? CandyThemeTokens
+                                                        .sendIconColor
+                                                  : isEco
+                                                  ? EcoThemeTokens.sunIconColor
+                                                  : Colors.white,
+                                              size: 22,
+                                            ),
                                           ),
-                                        ),
+                                        ],
                                       ),
                                     ),
                             ),
@@ -3014,27 +3207,13 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                             !_isEditMode &&
                             !_isVoiceSessionActive)
                           Positioned(
-                            top: 0,
-                            left: 0,
-                            right: 0,
-                            child: Semantics(
-                              button: true,
-                              excludeSemantics: true,
-                              label: _quickActionMode == QuickActionMode.mic
-                                  ? 'Beralih ke kamera'
-                                  : 'Beralih ke mikrofon',
-                              onTap: _toggleQuickActionMode,
-                              child: MekaarFocusable(
-                                borderRadius: BorderRadius.circular(14),
-                                onActivate: _toggleQuickActionMode,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.opaque,
-                                  onTap: _toggleQuickActionMode,
-                                  child: SizedBox(
-                                    width: 48,
-                                    height: 48,
-                                    child: Center(
-                                      child: isMecha
+                            top: -6,
+                            right: -2,
+                            child: ExcludeSemantics(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: _toggleQuickActionMode,
+                                child: isMecha
                                           ? ClipPath(
                                               clipper: const MechaChamferClipper(
                                                 chamfer: MechaThemeTokens
@@ -3374,6 +3553,9 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                               ),
                                             )
                                           : Container(
+                                              key: const ValueKey(
+                                                'default_composer_switcher_badge',
+                                              ),
                                               padding:
                                                   const EdgeInsets.symmetric(
                                                     horizontal: 6,
@@ -3430,9 +3612,6 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                                 ],
                                               ),
                                             ),
-                                    ),
-                                  ),
-                                ),
                               ),
                             ),
                           ),

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/candy_theme_tokens.dart';
 import 'package:mekaar_chat/core/constants/colors.dart';
@@ -6,8 +7,14 @@ import 'package:mekaar_chat/core/constants/eco_theme_tokens.dart';
 import 'package:mekaar_chat/core/constants/neuro_theme_tokens.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_container.dart';
+import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
+import 'package:mekaar_chat/core/widgets/chat_date_separator.dart';
+import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
+import 'package:mekaar_chat/data/models/message_model.dart';
+import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
 import 'package:mekaar_chat/features/chat/widgets/typing_indicator.dart';
+import 'package:mekaar_chat/features/settings/providers/chat_theme_provider.dart';
 
 void main() {
   group('Contrast ratios for Neuro / Candy Pop / Solar Punk tokens', () {
@@ -388,4 +395,169 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   });
+
+  group('Audit 339fa63 regression matrix', () {
+    test('Legacy aliases resolve to canonical Neuro, Candy, and Eco room specs', () {
+      expect(ChatPresetResolver.isNeuroPreset(ChatThemePreset.neumorphism), isTrue);
+      expect(ChatPresetResolver.isCandyPreset(ChatThemePreset.candyPop), isTrue);
+      expect(ChatPresetResolver.isCandyPreset(ChatThemePreset.isometric3d), isTrue);
+      expect(ChatPresetResolver.isEcoPreset(ChatThemePreset.solarpunk), isTrue);
+    });
+
+    testWidgets('Default wallpapers match spec room background colors', (tester) async {
+      for (final isDark in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('wp_$isDark'),
+            theme: isDark ? ThemeData.dark() : ThemeData.light(),
+            home: Builder(
+              builder: (context) {
+                final neuroWp = ChatPresetResolver.buildWallpaper(
+                  ChatThemePreference.neuro,
+                  context,
+                ) as Positioned;
+                expect(
+                  (neuroWp.child as ColoredBox).color,
+                  NeuroThemeTokens.roomBg(isDark: isDark),
+                );
+
+                final candyWp = ChatPresetResolver.buildWallpaper(
+                  ChatThemePreference.candy,
+                  context,
+                ) as Positioned;
+                expect(
+                  (candyWp.child as ColoredBox).color,
+                  CandyThemeTokens.roomBg(isDark: isDark),
+                );
+
+                final ecoWp = ChatPresetResolver.buildWallpaper(
+                  ChatThemePreference.eco,
+                  context,
+                ) as Positioned;
+                expect(
+                  (ecoWp.child as ColoredBox).color,
+                  EcoThemeTokens.roomBg(isDark: isDark),
+                );
+                return const SizedBox();
+              },
+            ),
+          ),
+        );
+      }
+    });
+
+    testWidgets('Neuro date separator uses sunken roomBg surface', (tester) async {
+      for (final isDark in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey('date_neuro_$isDark'),
+            theme: isDark ? ThemeData.dark() : ThemeData.light(),
+            home: Scaffold(
+              body: ChatDateSeparator(
+                date: DateTime.utc(2026, 12, 19, 10, 0),
+                isNeuro: true,
+              ),
+            ),
+          ),
+        );
+        final chip = tester.widget<Container>(find.byKey(const Key('neuro_date_chip')));
+        final dec = chip.decoration! as BoxDecoration;
+        expect(dec.color, NeuroThemeTokens.roomBg(isDark: isDark));
+        expect(dec.gradient, isNull);
+      }
+    });
+
+    testWidgets('Deleted messages stay neutral gray with theme shape on Neuro, Candy, Eco', (tester) async {
+      final now = DateTime.utc(2026, 12, 19, 10, 0);
+      final cases = <(ChatThemePreference, BubbleShapeType)>[
+        (ChatThemePreference.neuro, BubbleShapeType.neuroClay),
+        (ChatThemePreference.candy, BubbleShapeType.candyRounded),
+        (ChatThemePreference.eco, BubbleShapeType.solarLeafBox),
+      ];
+      for (final (pref, expectedShape) in cases) {
+        for (final isDark in [false, true]) {
+          final msg = Message(
+            id: 'del-${pref.preset.name}-$isDark',
+            roomId: 'r1',
+            senderId: 'u1',
+            content: '',
+            type: MessageType.text,
+            isDeleted: true,
+            createdAt: now,
+            updatedAt: now,
+          );
+          await tester.pumpWidget(
+            ProviderScope(
+              key: ValueKey('scope_del_${pref.preset.name}_$isDark'),
+              overrides: [
+                chatThemeProvider.overrideWith(
+                  (_) => _FixedChatThemeNotifier(pref),
+                ),
+              ],
+              child: MaterialApp(
+                theme: isDark ? ThemeData.dark() : ThemeData.light(),
+                home: Scaffold(body: ChatBubble(message: msg, isMe: true)),
+              ),
+            ),
+          );
+          final container = tester.widget<ThemedBubbleContainer>(
+            find.byType(ThemedBubbleContainer),
+          );
+          expect(container.spec.isDeleted, isTrue);
+          expect(container.spec.gradient, isNull);
+          expect(container.spec.shapeType, expectedShape);
+          expect(container.spec.boxShadow, isNull);
+        }
+      }
+    });
+
+    testWidgets('CallHistoryBubble is tailless on Neuro/Candy/Eco and uses incoming leaf on Eco', (tester) async {
+      final now = DateTime.utc(2026, 12, 19, 10, 0);
+      final call = CallModel(
+        id: 'call-1',
+        roomId: 'r1',
+        callerId: 'me',
+        receiverId: 'other',
+        callType: 'video',
+        status: 'ended',
+        createdAt: now,
+        updatedAt: now,
+      );
+      for (final pref in [
+        ChatThemePreference.neuro,
+        ChatThemePreference.candy,
+        ChatThemePreference.eco,
+      ]) {
+        await tester.pumpWidget(
+          ProviderScope(
+            key: ValueKey('scope_call_${pref.preset.name}'),
+            overrides: [
+              chatThemeProvider.overrideWith(
+                (_) => _FixedChatThemeNotifier(pref),
+              ),
+            ],
+            child: MaterialApp(
+              theme: ThemeData.light(),
+              home: Scaffold(
+                body: CallHistoryBubble(call: call, isMe: true),
+              ),
+            ),
+          ),
+        );
+        final container = tester.widget<ThemedBubbleContainer>(
+          find.byType(ThemedBubbleContainer),
+        );
+        expect(container.spec.tailType, BubbleTailType.none);
+        if (pref.preset == ChatThemePreset.eco) {
+          expect(container.isMe, isFalse);
+        }
+      }
+    });
+  });
+}
+
+class _FixedChatThemeNotifier extends ChatThemeNotifier {
+  _FixedChatThemeNotifier(ChatThemePreference pref) {
+    state = AsyncValue.data(pref);
+  }
 }

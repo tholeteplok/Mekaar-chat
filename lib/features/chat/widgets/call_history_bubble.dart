@@ -2,9 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 
+import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/eco_theme_tokens.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
+import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
@@ -71,9 +74,14 @@ class CallHistoryBubble extends ConsumerWidget {
 
     final isMecha = baseSpec.shapeType == BubbleShapeType.mechaChamfered;
     final isPixel = baseSpec.shapeType == BubbleShapeType.pixelSteppedVoxel;
+    final isNeuro = baseSpec.shapeType == BubbleShapeType.neuroClay;
+    final isCandy = baseSpec.shapeType == BubbleShapeType.candyRounded;
+    final isEco = baseSpec.shapeType == BubbleShapeType.solarLeafBox;
     final effectiveSpec = baseSpec.copyWith(
       contentPadding: const EdgeInsets.all(6),
-      tailType: (isMecha || isPixel) ? BubbleTailType.none : null,
+      tailType: (isMecha || isPixel || isNeuro || isCandy || isEco)
+          ? BubbleTailType.none
+          : null,
     );
 
     final cardBg = isMecha
@@ -142,6 +150,12 @@ class CallHistoryBubble extends ConsumerWidget {
                 );
     final metaColor = isMecha
         ? labelColor
+        : isNeuro
+        ? NeuroThemeTokens.timestamp(isDark: isDark, isMe: isOutgoing)
+        : isCandy
+        ? CandyThemeTokens.timestamp(isDark: isDark, isMe: isOutgoing)
+        : isEco
+        ? EcoThemeTokens.timestamp(isDark: isDark, isMe: isOutgoing)
         : effectiveSpec.contentScrimColor != null
         ? effectiveSpec.textColor
         : MekaarColors.metaInkFor(compositedBubbleBg);
@@ -360,7 +374,8 @@ class CallHistoryBubble extends ConsumerWidget {
                 excludeFromSemantics: true,
                 child: ThemedBubbleContainer(
                   spec: effectiveSpec,
-                  isMe: isOutgoing,
+                  // Kartu tanpa paruh Solar Punk selalu memakai siluet daun arah masuk
+                  isMe: isEco ? false : isOutgoing,
                   isSelected: isSelected,
                   selectionColor: MekaarColors.blue,
                   constraints: BoxConstraints(maxWidth: maxBubbleWidth),
