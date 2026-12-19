@@ -226,9 +226,12 @@ class ChatListTile extends StatelessWidget {
               children: [
                 Padding(
                   padding: const EdgeInsets.only(right: 5),
-                  child: Icon(
-                    CallHistoryPresenter.directionIconFor(effectiveDirection),
-                    size: 15,
+                  child: MekaarIcons.callDirectionWidget(
+                    key: ValueKey('chat_list_call_svg_${effectiveDirection.name}'),
+                    assetPath: CallHistoryPresenter.directionSvgAssetFor(
+                      effectiveDirection,
+                    ),
+                    size: 16,
                     color: iconColor,
                   ),
                 ),

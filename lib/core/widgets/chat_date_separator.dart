@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import '../constants/candy_theme_tokens.dart';
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
+import '../constants/eco_theme_tokens.dart';
 import '../constants/mecha_theme_tokens.dart';
+import '../constants/neuro_theme_tokens.dart';
 import '../constants/pixel_theme_tokens.dart';
 import '../constants/typography.dart';
 import 'comic_theme_widgets.dart';
@@ -15,6 +18,9 @@ class ChatDateSeparator extends StatelessWidget {
   final bool isComic;
   final bool isMecha;
   final bool isPixel;
+  final bool isNeuro;
+  final bool isCandy;
+  final bool isEco;
 
   const ChatDateSeparator({
     super.key,
@@ -24,6 +30,9 @@ class ChatDateSeparator extends StatelessWidget {
     this.isComic = false,
     this.isMecha = false,
     this.isPixel = false,
+    this.isNeuro = false,
+    this.isCandy = false,
+    this.isEco = false,
   });
 
   String _formatLabel(BuildContext context) {
@@ -57,6 +66,113 @@ class ChatDateSeparator extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (isNeuro) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final txt = NeuroThemeTokens.textPrimary(isDark: isDark);
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
+        child: Center(
+          child: Container(
+            key: const Key('neuro_date_chip'),
+            padding: const EdgeInsets.symmetric(
+              horizontal: MekaarSpacing.lg,
+              vertical: MekaarSpacing.xs + 2,
+            ),
+            decoration: BoxDecoration(
+              color: NeuroThemeTokens.roomBg(isDark: isDark),
+              borderRadius: BorderRadius.circular(MekaarRadius.pill),
+              border: Border.all(
+                color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
+                width: 2.0,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: isDark
+                      ? NeuroThemeTokens.debossDarkDeep
+                      : NeuroThemeTokens.debossLightDark,
+                  offset: const Offset(-2, -2),
+                  blurRadius: 6,
+                ),
+                BoxShadow(
+                  color: isDark
+                      ? NeuroThemeTokens.debossDarkHi
+                      : NeuroThemeTokens.debossLightHi,
+                  offset: const Offset(2, 2),
+                  blurRadius: 6,
+                ),
+              ],
+            ),
+            child: Text(
+              _formatLabel(context),
+              style: MekaarTypography.labelSM.copyWith(color: txt),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (isCandy) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
+        child: Center(
+          child: Container(
+            key: const Key('candy_date_chip'),
+            padding: const EdgeInsets.symmetric(
+              horizontal: MekaarSpacing.lg,
+              vertical: MekaarSpacing.xs + 2,
+            ),
+            decoration: BoxDecoration(
+              color: CandyThemeTokens.chipBg(isDark: isDark),
+              borderRadius: BorderRadius.circular(MekaarRadius.pill),
+              border: Border.all(
+                color: CandyThemeTokens.stickerBorder(isDark: isDark),
+                width: CandyThemeTokens.stickerBorderWidth,
+              ),
+            ),
+            child: Text(
+              _formatLabel(context),
+              style: MekaarTypography.labelSM.copyWith(
+                color: CandyThemeTokens.textPrimary(isDark: isDark),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (isEco) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),
+        child: Center(
+          child: Container(
+            key: const Key('eco_date_chip'),
+            padding: const EdgeInsets.symmetric(
+              horizontal: MekaarSpacing.lg,
+              vertical: MekaarSpacing.xs + 2,
+            ),
+            decoration: BoxDecoration(
+              color: EcoThemeTokens.chipBg(isDark: isDark),
+              borderRadius: BorderRadius.circular(MekaarRadius.pill),
+              border: Border.all(
+                color: EcoThemeTokens.headerBorder(isDark: isDark),
+                width: 1.0,
+              ),
+            ),
+            child: Text(
+              _formatLabel(context),
+              style: MekaarTypography.labelSM.copyWith(
+                color: EcoThemeTokens.chipText(isDark: isDark),
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (isComic) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.lg),

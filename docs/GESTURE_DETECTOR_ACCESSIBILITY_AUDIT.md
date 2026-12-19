@@ -1,12 +1,12 @@
 # Audit Aksesibilitas `GestureDetector` — MEKAAR 2.0
 
-Dokumen ini mencatat seluruh **70** kemunculan `GestureDetector(` di direktori `lib/` sebagai baseline permanen Gelombang 5 (Sub-paket P5B, T-P5-3 & T-E3-2). Penambahan atau perubahan baris/kategori yang memakai `GestureDetector(` wajib disertai pembaruan audit ini dan dijaga secara otomatis oleh scanner leksikal (`wave5_p5b_scale_call_keyboard_test.dart`).
+Dokumen ini mencatat seluruh **69** kemunculan `GestureDetector(` di direktori `lib/` sebagai baseline permanen Gelombang 5 (Sub-paket P5B, T-P5-3 & T-E3-2). Penambahan atau perubahan baris/kategori yang memakai `GestureDetector(` wajib disertai pembaruan audit ini dan dijaga secara otomatis oleh scanner leksikal (`wave5_p5b_scale_call_keyboard_test.dart`).
 
 ## Ringkasan Kategori
 
 | Kategori | Jumlah | Penjelasan |
 | --- | ---: | --- |
-| **Fokusabel Interaktif** | 58 | Kontrol dengan aksi utama ketuk/tahan (`onTap`/`onLongPress`) yang dibungkus `MekaarFocusable` (`FocusableActionDetector` + aktivasi `Enter`/`Space` + cincin fokus kontras tinggi) dan/atau `Semantics(button: true, onTap: ...)`. |
+| **Fokusabel Interaktif** | 57 | Kontrol dengan aksi utama ketuk/tahan (`onTap`/`onLongPress`) yang dibungkus `MekaarFocusable` (`FocusableActionDetector` + aktivasi `Enter`/`Space` + cincin fokus kontras tinggi) dan/atau `Semantics(button: true, onTap: ...)`. |
 | **Gestur Khusus Non-Tap + Alternatif** | 12 | Gestur geser/tarik/cubit/tahan/ketuk-ganda (*pan*, *drag*, *swipe*, *tap-focus* kamera, *pocket-lock*) yang secara inheren membutuhkan gerakan kontinyu, koordinat layar, atau proteksi sentuhan tak disengaja; kontrol berisiko tinggi (SOS, Terima/Tolak Panggilan, Balas Pesan, Hapus Rekam, Batal Edit/Balas, Buka Kunci Layar Darurat) tetap memiliki aksi tombol/semantik alternatif. |
 
 ---
@@ -23,22 +23,22 @@ Dokumen ini mencatat seluruh **70** kemunculan `GestureDetector(` di direktori `
 | `lib/core/widgets/bubbles/image_bubble.dart` | 499 | Buka foto penuh (tanpa caption) | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/image_bubble.dart` | 578 | Buka foto penuh (dengan caption) | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/media_album_bubble.dart` | 184 | Seleksi/menu konteks bubble album | Fokusabel Interaktif | `MekaarFocusable(enabled: canFocusBubble)` saat mode pilih atau `onSelectionLongPress`. |
-| `lib/core/widgets/bubbles/media_album_bubble.dart` | 347 | Buka profil pengirim pada album | Fokusabel Interaktif | `Semantics(button: onSenderTap != null, onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/bubbles/media_album_bubble.dart` | 561 | Buka item foto ke-n pada kolase | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
+| `lib/core/widgets/bubbles/media_album_bubble.dart` | 349 | Buka profil pengirim pada album | Fokusabel Interaktif | `Semantics(button: onSenderTap != null, onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/bubbles/media_album_bubble.dart` | 563 | Buka item foto ke-n pada kolase | Fokusabel Interaktif | `Semantics(button: true, image: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/message_context_menu.dart` | 87 | Pilih reaksi cepat emoji | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + hit target >= 48x48dp. |
-| `lib/core/widgets/bubbles/reactions_strip.dart` | 182 | Ketuk/tahan chip reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/core/widgets/bubbles/reactions_strip.dart` | 255 | Ketuk/tahan chip reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/bubbles/video_bubble.dart` | 493 | Putar pesan video | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/voice_bubble_player.dart` | 367 | `onTapUp` seek waveform pesan suara | Gestur Khusus Non-Tap + Alternatif | `Semantics(slider: true, increasedValue, decreasedValue, onIncrease, onDecrease)`. |
-| `lib/core/widgets/chat_bubble.dart` | 540 | Ketuk nama pengirim (gelembung standar) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/chat_bubble.dart` | 787 | Ketuk nama pengirim (gelembung komik/preset) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/chat_bubble.dart` | 920 | Menu konteks/seleksi gelembung pesan | Fokusabel Interaktif | `MekaarFocusable` mengaktifkan menu konteks atau seleksi via `Enter`/`Space`. |
-| `lib/core/widgets/chat_bubble.dart` | 1568 | Lompat ke pesan yang dibalas (*quoted reply*) | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
+| `lib/core/widgets/chat_bubble.dart` | 550 | Ketuk nama pengirim (gelembung standar) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/chat_bubble.dart` | 824 | Ketuk nama pengirim (gelembung komik/preset) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/chat_bubble.dart` | 960 | Menu konteks/seleksi gelembung pesan | Fokusabel Interaktif | `MekaarFocusable` mengaktifkan menu konteks atau seleksi via `Enter`/`Space`. |
+| `lib/core/widgets/chat_bubble.dart` | 1639 | Lompat ke pesan yang dibalas (*quoted reply*) | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 109 | `ComicPortraitFrame` ketuk profil | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 301 | `ComicFlashbackBox` lompat ke balasan | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 413 | `ComicStarburstBadge` reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 653 | `ComicNameplate` ketuk profil pengirim | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/custom_app_bar.dart` | 179 | Avatar header material (`_buildMaterialHeader`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
-| `lib/core/widgets/custom_app_bar.dart` | 572 | Avatar header standar (`_buildStandard`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/core/widgets/custom_app_bar.dart` | 213 | Avatar header material (`_buildMaterialHeader`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/core/widgets/custom_app_bar.dart` | 665 | Avatar header standar (`_buildStandard`) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/mekaar_in_app_notification_banner.dart` | 187 | Ketuk spanduk notifikasi dalam aplikasi | Fokusabel Interaktif | `Semantics(container: true, button: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/mekaar_map_preview.dart` | 125 | Ketuk pratinjau peta read-only | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
 | `lib/core/widgets/mekaar_sliding_segment_bar.dart` | 130 | Pilih tab segmen | Fokusabel Interaktif | `Semantics(selected: ..., button: true)` + `MekaarFocusable`. |
@@ -49,7 +49,7 @@ Dokumen ini mencatat seluruh **70** kemunculan `GestureDetector(` di direktori `
 
 ---
 
-## 2. Fitur Aplikasi (`lib/features/`) — 39 kemunculan
+## 2. Fitur Aplikasi (`lib/features/`) — 38 kemunculan
 
 | File | Baris | Aksi & Fungsi | Kategori | Dukungan Keyboard & Pembaca Layar |
 | --- | ---: | --- | --- | --- |
@@ -67,26 +67,25 @@ Dokumen ini mencatat seluruh **70** kemunculan `GestureDetector(` di direktori `
 | `lib/features/chat/screens/main_navigation_screen.dart` | 310 | Tombol `Hentikan` pada banner hangout | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + hit target >= 48dp. |
 | `lib/features/chat/screens/unified_camera_screen.dart` | 464 | `onTapUp` tentukan titik fokus pratinjau kamera | Gestur Khusus Non-Tap + Alternatif | Gestur ketuk koordinat spasial viewfinder kamera; tombol Shutter & Flash memakai kontrol fokusabel tersendiri. |
 | `lib/features/chat/screens/unified_camera_screen.dart` | 596 | Shutter kamera (tap foto / tahan video) | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` (`Enter`/`Space` foto atau henti rekam). |
-| `lib/features/chat/widgets/call_history_bubble.dart` | 348 | Ketuk riwayat panggilan untuk panggil balik / pilih | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `Tooltip`. |
-| `lib/features/chat/widgets/chat_composer.dart` | 1190 | Pilih paket tab emoji/stiker | Fokusabel Interaktif | `Semantics(button: true, selected: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/features/chat/widgets/chat_composer.dart` | 1346 | Sisipkan emoji terbaru | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
-| `lib/features/chat/widgets/chat_composer.dart` | 1411 | Sisipkan emoji standar | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
-| `lib/features/chat/widgets/chat_composer.dart` | 1510 | Sisipkan stiker/custom emoji | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
-| `lib/features/chat/widgets/chat_composer.dart` | 1933 | Geser horizontal untuk membatalkan rekaman suara | Gestur Khusus Non-Tap + Alternatif | Tersedia tombol `IconButton(key: 'voice_discard_btn', tooltip: 'Batal Rekam')` tepat di sebelah kiri baris rekaman. |
-| `lib/features/chat/widgets/chat_composer.dart` | 2607 | Sakelar mode cepat Mikrofon / Kamera | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
-| `lib/features/chat/widgets/chat_composer.dart` | 2816 | Geser vertikal pada tombol aksi utama untuk ubah mode | Gestur Khusus Non-Tap + Alternatif | Aksi klik utama memakai `PressableScale` (`MekaarFocusable`) dan sakelar mode punya tombol fokusabel khusus di atasnya. |
-| `lib/features/chat/widgets/chat_composer.dart` | 3236 | Geser ke bawah untuk batalkan pratinjau balasan | Gestur Khusus Non-Tap + Alternatif | Didampingi tombol tutup `IconButton` ber-tooltip di ujung kanan banner balasan. |
+| `lib/features/chat/widgets/call_history_bubble.dart` | 336 | Ketuk riwayat panggilan untuk panggil balik / pilih | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `Tooltip`. |
+| `lib/features/chat/widgets/chat_composer.dart` | 1194 | Pilih paket tab emoji/stiker | Fokusabel Interaktif | `Semantics(button: true, selected: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/features/chat/widgets/chat_composer.dart` | 1350 | Sisipkan emoji terbaru | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/features/chat/widgets/chat_composer.dart` | 1415 | Sisipkan emoji standar | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/features/chat/widgets/chat_composer.dart` | 1514 | Sisipkan stiker/custom emoji | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
+| `lib/features/chat/widgets/chat_composer.dart` | 1937 | Geser horizontal untuk membatalkan rekaman suara | Gestur Khusus Non-Tap + Alternatif | Tersedia tombol `IconButton(key: 'voice_discard_btn', tooltip: 'Batal Rekam')` tepat di sebelah kiri baris rekaman. |
+| `lib/features/chat/widgets/chat_composer.dart` | 3126 | Geser vertikal pada tombol aksi utama untuk ubah mode | Gestur Khusus Non-Tap + Alternatif | Aksi klik utama memakai `PressableScale` (`MekaarFocusable`) dan sakelar mode tersedia via `CustomSemanticsAction` pada tombol utama `48x48dp` (badge di atas bersifat penanda visual non-interaktif). |
+| `lib/features/chat/widgets/chat_composer.dart` | 3654 | Geser ke bawah untuk batalkan pratinjau balasan | Gestur Khusus Non-Tap + Alternatif | Didampingi tombol tutup `IconButton` ber-tooltip di ujung kanan banner balasan. |
 | `lib/features/chat/widgets/chat_swipe_action_wrapper.dart` | 105 | Geser ke kanan untuk membalas pesan | Gestur Khusus Non-Tap + Alternatif | Tersedia `CustomSemanticsAction(label: 'Balas')` serta opsi Balas pada menu konteks fokusabel gelembung. |
-| `lib/features/chat/widgets/document_send_preview_sheet.dart` | 741 | Tombol kirim dokumen dari lembar pratinjau | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
-| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 246 | Pilih thumbnail foto pratinjau | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
-| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 283 | Hapus item foto dari daftar kirim | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
-| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 504 | Toggle kirim Foto Sekali Lihat `(1)` | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
-| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 590 | Tombol kirim foto/album dari lembar pratinjau | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/features/chat/widgets/document_send_preview_sheet.dart` | 810 | Tombol kirim dokumen dari lembar pratinjau | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
+| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 249 | Pilih thumbnail foto pratinjau | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
+| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 286 | Hapus item foto dari daftar kirim | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |
+| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 584 | Toggle kirim Foto Sekali Lihat `(1)` | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
+| `lib/features/chat/widgets/image_send_preview_sheet.dart` | 670 | Tombol kirim foto/album dari lembar pratinjau | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/features/chat/widgets/nearby_orbital_canvas.dart` | 232 | Gelembung avatar peer radar nearby (pan + tap) | Fokusabel Interaktif | `Semantics(button: item.onTap != null)` + `MekaarFocusable` untuk aktivasi keyboard; pegas pan bersifat visual. |
 | `lib/features/map/screens/location_picker_screen.dart` | 467 | Tombol `Hapus riwayat` pencarian lokasi | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `errorTextOf` + hit target >= 48dp. |
 | `lib/features/settings/screens/add_trip_screen.dart` | 362 | Tombol `Hapus riwayat` pencarian tujuan perjalanan | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable` + `errorTextOf` + hit target >= 48dp. |
-| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1181 | Pilih warna utama gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
-| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1262 | Pilih warna akhir gradasi gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
+| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1211 | Pilih warna utama gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
+| `lib/features/settings/screens/chat_theme_settings_screen.dart` | 1292 | Pilih warna akhir gradasi gelembung | Fokusabel Interaktif | `Semantics(button: true, selected: ...)` + `MekaarFocusable`. |
 | `lib/features/settings/screens/profile_screen.dart` | 435 | Buka pratinjau avatar profil penuh | Fokusabel Interaktif | `Semantics(button: ...)` + `MekaarFocusable`. |
 | `lib/features/settings/widgets/sound_preference_section.dart` | 214 | Putar/henti pratinjau nada notifikasi | Fokusabel Interaktif | `Semantics(button: enabled)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/features/sos/screens/sos_active_screen.dart` | 396 | Ketuk chip aksi/status pada layar SOS aktif | Fokusabel Interaktif | `Semantics(button: true)` + `MekaarFocusable`. |

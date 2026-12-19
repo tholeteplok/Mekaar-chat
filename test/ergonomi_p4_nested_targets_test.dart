@@ -46,40 +46,39 @@ void main() {
         );
         await tester.pump();
 
-        final toggleFinder = find.bySemanticsLabel('Beralih ke kamera');
+        final badgeFinder = find.byKey(
+          const ValueKey('default_composer_switcher_badge'),
+        );
         final mainBtnFinder = find.bySemanticsLabel('Rekam suara');
-        expect(toggleFinder, findsOneWidget);
+        expect(badgeFinder, findsOneWidget);
         expect(mainBtnFinder, findsOneWidget);
 
-        final toggleRect = tester.getRect(toggleFinder);
+        final badgeRect = tester.getRect(badgeFinder);
         final mainRect = tester.getRect(mainBtnFinder);
 
-        expect(toggleRect.width, greaterThanOrEqualTo(48.0));
-        expect(toggleRect.height, greaterThanOrEqualTo(48.0));
-        expect(mainRect.top - toggleRect.bottom, greaterThanOrEqualTo(8.0));
+        expect(mainRect.width, greaterThanOrEqualTo(48.0));
+        expect(mainRect.height, greaterThanOrEqualTo(48.0));
+        expect(mainRect.top - badgeRect.bottom, greaterThanOrEqualTo(8.0));
 
-        // Ketuk tepat di pusat chip -> beralih ke mode kamera (bukan mulai rekam)
-        await tester.tapAt(toggleRect.center);
-        await tester.pump();
-        expect(find.bySemanticsLabel('Beralih ke mikrofon'), findsOneWidget);
-        expect(find.bySemanticsLabel('Buka kamera'), findsOneWidget);
-
-        // Ketuk meleset 4dp ke bawah dari pusat chip -> tetap beralih mode, bukan buka kamera
-        final toggleRect2 = tester.getRect(
-          find.bySemanticsLabel('Beralih ke mikrofon'),
+        // Pembaca layar mendapat CustomSemanticsAction pada tombol utama 48x48
+        final initialData = tester.getSemantics(mainBtnFinder).getSemanticsData();
+        expect(
+          initialData.customSemanticsActionIds?.isNotEmpty ?? false,
+          isTrue,
         );
-        await tester.tapAt(toggleRect2.center + const Offset(0, 4));
+
+        // Ketuk area lencana visual (atau 4dp di bawahnya) tidak memicu rekam/kamera
+        await tester.tapAt(badgeRect.center);
         await tester.pump();
-        expect(find.bySemanticsLabel('Beralih ke kamera'), findsOneWidget);
+        expect(find.bySemanticsLabel('Rekam suara'), findsOneWidget);
+        await tester.tapAt(badgeRect.bottomCenter + const Offset(0, 4));
+        await tester.pump();
         expect(find.bySemanticsLabel('Rekam suara'), findsOneWidget);
 
-        // Ketuk meleset 4dp di tepi bawah chip -> tidak pernah memicu rekam/kamera
-        final toggleRect3 = tester.getRect(
-          find.bySemanticsLabel('Beralih ke kamera'),
-        );
-        await tester.tapAt(Offset(toggleRect3.center.dx, toggleRect3.bottom - 2));
-        await tester.pump();
-        expect(find.bySemanticsLabel('Beralih ke mikrofon'), findsOneWidget);
+        // Usap ke atas pada tombol utama beralih ke mode kamera
+        await tester.drag(mainBtnFinder, const Offset(0, -60));
+        await tester.pumpAndSettle();
+        expect(find.bySemanticsLabel('Buka kamera'), findsOneWidget);
       },
     );
 

@@ -31,13 +31,13 @@ class ThemedBubbleContainer extends StatelessWidget {
     switch (tailType) {
       case BubbleTailType.swoopTop:
       case BubbleTailType.candyTeardropTop:
-      case BubbleTailType.solarLeafBottom:
         return 8.0;
       case BubbleTailType.comicBeakBottom:
-      case BubbleTailType.neuroNotchBottom:
         return 10.0;
       case BubbleTailType.pixelVoxelBottom:
         return 6.0;
+      case BubbleTailType.neuroNotchBottom:
+      case BubbleTailType.solarLeafBottom:
       case BubbleTailType.mechaChamfer:
       case BubbleTailType.none:
         return 0.0;
@@ -75,7 +75,8 @@ class ThemedBubbleContainer extends StatelessWidget {
     );
 
     if (spec.shapeType == BubbleShapeType.mechaChamfered ||
-        spec.shapeType == BubbleShapeType.pixelSteppedVoxel) {
+        spec.shapeType == BubbleShapeType.pixelSteppedVoxel ||
+        spec.shapeType == BubbleShapeType.solarLeafBox) {
       return ClipPath(
         clipper: _ThemedBubblePathClipper(spec: spec, isMe: isMe),
         child: paintedBubble,

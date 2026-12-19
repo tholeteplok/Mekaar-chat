@@ -46,8 +46,6 @@ class ChatThemeNotifier extends StateNotifier<AsyncValue<ChatThemePreference>> {
         break;
       case ChatThemePreset.neuro:
       case ChatThemePreset.neumorphism:
-      case ChatThemePreset.neonDreams:
-      case ChatThemePreset.neonCyberpunk:
         await _save(ChatThemePreference.neuro);
         break;
       case ChatThemePreset.mecha:

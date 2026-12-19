@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/eco_theme_tokens.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/services/haptic_service.dart';
 
@@ -15,6 +18,9 @@ class ChatFloatingReactionPill extends StatefulWidget {
   final bool isMe;
   final bool isMecha;
   final bool isPixel;
+  final bool isNeuro;
+  final bool isCandy;
+  final bool isEco;
   final ValueChanged<String> onReact;
 
   const ChatFloatingReactionPill({
@@ -22,6 +28,9 @@ class ChatFloatingReactionPill extends StatefulWidget {
     required this.isMe,
     this.isMecha = false,
     this.isPixel = false,
+    this.isNeuro = false,
+    this.isCandy = false,
+    this.isEco = false,
     required this.onReact,
   });
 
@@ -220,6 +229,52 @@ class _ChatFloatingReactionPillState extends State<ChatFloatingReactionPill>
                 ),
               ),
             ),
+          )
+        : widget.isNeuro
+        ? Container(
+            key: const Key('neuro_reaction_picker'),
+            margin: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              gradient: NeuroThemeTokens.clayGradient(isDark: isDark),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
+                width: 2.0,
+              ),
+              boxShadow: NeuroThemeTokens.smallRaisedShadows(isDark: isDark),
+            ),
+            child: rowContent,
+          )
+        : widget.isCandy
+        ? Container(
+            key: const Key('candy_reaction_picker'),
+            margin: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: CandyThemeTokens.chipBg(isDark: isDark),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: CandyThemeTokens.stickerBorder(isDark: isDark),
+                width: CandyThemeTokens.stickerBorderWidth,
+              ),
+            ),
+            child: rowContent,
+          )
+        : widget.isEco
+        ? Container(
+            key: const Key('eco_reaction_picker'),
+            margin: const EdgeInsets.only(bottom: 6, left: 16, right: 16),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: EcoThemeTokens.headerBg(isDark: isDark),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: EcoThemeTokens.headerBorder(isDark: isDark),
+                width: EcoThemeTokens.borderWidth,
+              ),
+            ),
+            child: rowContent,
           )
         : Container(
             margin: const EdgeInsets.only(bottom: 6, left: 16, right: 16),

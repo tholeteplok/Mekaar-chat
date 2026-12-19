@@ -19,6 +19,7 @@ class CallHistoryPresentation {
   final String typeLabel;
   final String directionLabel;
   final String statusLabel;
+  final String compactStatusLabel;
   final IconData typeIcon;
   final IconData directionIcon;
   final bool isConnected;
@@ -28,10 +29,15 @@ class CallHistoryPresentation {
     required this.typeLabel,
     required this.directionLabel,
     required this.statusLabel,
+    required this.compactStatusLabel,
     required this.typeIcon,
     required this.directionIcon,
     required this.isConnected,
   });
+
+  /// Path aset SVG resmi Solar Bold untuk arah panggilan ini.
+  String get directionSvgAsset =>
+      CallHistoryPresenter.directionSvgAssetFor(direction);
 
   /// Warna semantik jujur yang membedakan masuk, keluar, tak terjawab, dan ditolak.
   Color semanticColor(BuildContext context) {
@@ -141,6 +147,20 @@ class CallHistoryPresenter {
   static String typeLabelFor({required bool isVideo}) =>
       isVideo ? 'Panggilan video' : 'Panggilan suara';
 
+  /// Format durasi ringkas bergaya WhatsApp untuk bubble panggilan (Opsi A):
+  /// `27 dtk`, `48 dtk`, `1 mnt`, `1 mnt 12 dtk`, `1 jam 5 mnt`.
+  static String formatCompactDuration(int seconds) {
+    if (seconds < 60) return '$seconds dtk';
+    final minutes = seconds ~/ 60;
+    final remSec = seconds % 60;
+    if (minutes < 60) {
+      return remSec == 0 ? '$minutes mnt' : '$minutes mnt $remSec dtk';
+    }
+    final hours = minutes ~/ 60;
+    final remMin = minutes % 60;
+    return remMin == 0 ? '$hours jam' : '$hours jam $remMin mnt';
+  }
+
   static String missedCallNotificationTitle({required bool isVideo}) => isVideo
       ? 'Panggilan video tak terjawab'
       : 'Panggilan suara tak terjawab';
@@ -161,10 +181,14 @@ class CallHistoryPresenter {
 
     if (isOutgoing) {
       final String statusLabel;
+      final String compactStatusLabel;
       if (isConnected) {
         statusLabel = call.durationSeconds > 0
             ? 'Keluar • ${call.formattedDuration}'
             : 'Keluar';
+        compactStatusLabel = call.durationSeconds > 0
+            ? formatCompactDuration(call.durationSeconds)
+            : 'Terjawab';
       } else {
         switch (call.status) {
           case 'declined':
@@ -173,22 +197,28 @@ class CallHistoryPresenter {
               typeLabel: typeLabel,
               directionLabel: 'Ditolak',
               statusLabel: 'Ditolak',
+              compactStatusLabel: 'Ditolak',
               typeIcon: typeIcon,
               directionIcon: MekaarIcons.callDeclined,
               isConnected: false,
             );
           case 'busy':
             statusLabel = 'Keluar • Sibuk';
+            compactStatusLabel = 'Sibuk';
           case 'failed':
             statusLabel = 'Keluar • Gagal';
+            compactStatusLabel = 'Gagal';
           case 'calling':
             statusLabel = 'Keluar • Memanggil...';
+            compactStatusLabel = 'Memanggil...';
           case 'ringing':
             statusLabel = 'Keluar • Berdering...';
+            compactStatusLabel = 'Berdering...';
           case 'missed':
           case 'ended':
           default:
             statusLabel = 'Keluar • Tidak dijawab';
+            compactStatusLabel = 'Tidak dijawab';
         }
       }
 
@@ -197,6 +227,7 @@ class CallHistoryPresenter {
         typeLabel: typeLabel,
         directionLabel: 'Keluar',
         statusLabel: statusLabel,
+        compactStatusLabel: compactStatusLabel,
         typeIcon: typeIcon,
         directionIcon: MekaarIcons.callOutgoing,
         isConnected: isConnected,
@@ -211,6 +242,9 @@ class CallHistoryPresenter {
         statusLabel: call.durationSeconds > 0
             ? 'Masuk • ${call.formattedDuration}'
             : 'Masuk',
+        compactStatusLabel: call.durationSeconds > 0
+            ? formatCompactDuration(call.durationSeconds)
+            : 'Terjawab',
         typeIcon: typeIcon,
         directionIcon: MekaarIcons.callIncoming,
         isConnected: true,
@@ -224,6 +258,7 @@ class CallHistoryPresenter {
           typeLabel: typeLabel,
           directionLabel: 'Ditolak',
           statusLabel: 'Ditolak',
+          compactStatusLabel: 'Ditolak',
           typeIcon: typeIcon,
           directionIcon: MekaarIcons.callDeclined,
           isConnected: false,
@@ -235,6 +270,7 @@ class CallHistoryPresenter {
           typeLabel: typeLabel,
           directionLabel: 'Masuk',
           statusLabel: 'Masuk',
+          compactStatusLabel: 'Masuk',
           typeIcon: typeIcon,
           directionIcon: MekaarIcons.callIncoming,
           isConnected: false,
@@ -249,6 +285,7 @@ class CallHistoryPresenter {
           typeLabel: typeLabel,
           directionLabel: 'Tak terjawab',
           statusLabel: 'Tak terjawab',
+          compactStatusLabel: 'Tak terjawab',
           typeIcon: typeIcon,
           directionIcon: MekaarIcons.callMissed,
           isConnected: false,
@@ -267,6 +304,20 @@ class CallHistoryPresenter {
         return MekaarIcons.callMissed;
       case CallHistoryDirection.declined:
         return MekaarIcons.callDeclined;
+    }
+  }
+
+  /// Path aset SVG resmi Solar Bold untuk arah panggilan (bubble & daftar obrolan).
+  static String directionSvgAssetFor(CallHistoryDirection direction) {
+    switch (direction) {
+      case CallHistoryDirection.incoming:
+        return MekaarIcons.callIncomingSvgAsset;
+      case CallHistoryDirection.outgoing:
+        return MekaarIcons.callOutgoingSvgAsset;
+      case CallHistoryDirection.missed:
+        return MekaarIcons.callMissedSvgAsset;
+      case CallHistoryDirection.declined:
+        return MekaarIcons.callDeclinedSvgAsset;
     }
   }
 

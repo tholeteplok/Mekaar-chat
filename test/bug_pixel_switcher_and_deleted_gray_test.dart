@@ -122,8 +122,20 @@ void main() {
         findsOneWidget,
       );
 
-      // Ketuk chip -> beralih ke kamera -> chip menampilkan ikon alternatif microphone
+      // Chip pengalih bersifat penanda visual non-interaktif; usap ke atas pada tombol utama -> beralih ke kamera
       await tester.tap(chipFinder);
+      await tester.pumpAndSettle();
+      expect(
+        find.descendant(
+          of: chipFinder,
+          matching: find.byIcon(SolarIconsOutline.camera),
+        ),
+        findsOneWidget,
+      );
+      await tester.drag(
+        find.byKey(const ValueKey('pixel_composer_action_btn')),
+        const Offset(0, -60),
+      );
       await tester.pumpAndSettle();
       expect(
         find.descendant(

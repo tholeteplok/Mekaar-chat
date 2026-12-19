@@ -1,11 +1,14 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:solar_icons/solar_icons.dart';
+import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/comic_theme_tokens.dart';
+import '../../../core/constants/eco_theme_tokens.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/media_attachment_limits.dart';
+import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/themes.dart';
 import '../../../core/services/haptic_service.dart';
@@ -318,6 +321,11 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
                 final isPixel = widget.roomThemeSpec?.isPixel ?? false;
                 final isComic = widget.roomThemeSpec?.isComic ?? false;
                 final isMecha = widget.roomThemeSpec?.isMecha ?? false;
+                final isNeuro = widget.roomThemeSpec?.isNeuro ?? false;
+                final isCandy = widget.roomThemeSpec?.isCandy ?? false;
+                final isEco = widget.roomThemeSpec?.isEco ?? false;
+                final isDarkSheet =
+                    Theme.of(context).brightness == Brightness.dark;
                 final replyRow = Row(
                   children: [
                     Expanded(
@@ -424,6 +432,78 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
                         MekaarComicMetrics.panelRadius,
                       ),
                       shadowOffset: MekaarComicMetrics.smallShadowOffset,
+                    ),
+                    child: replyRow,
+                  );
+                }
+                if (isNeuro) {
+                  return Container(
+                    key: const ValueKey('neuro_media_reply_banner'),
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: NeuroThemeTokens.roomBg(isDark: isDarkSheet),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: NeuroThemeTokens.borderRimFlat(
+                          isDark: isDarkSheet,
+                        ),
+                        width: 2.0,
+                      ),
+                    ),
+                    child: replyRow,
+                  );
+                }
+                if (isCandy) {
+                  return Container(
+                    key: const ValueKey('candy_media_reply_banner'),
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: CandyThemeTokens.headerBg(isDark: isDarkSheet),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: CandyThemeTokens.stickerBorder(
+                          isDark: isDarkSheet,
+                        ),
+                        width: CandyThemeTokens.stickerBorderWidth,
+                      ),
+                    ),
+                    child: replyRow,
+                  );
+                }
+                if (isEco) {
+                  return Container(
+                    key: const ValueKey('eco_media_reply_banner'),
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: EcoThemeTokens.headerBg(isDark: isDarkSheet),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: EcoThemeTokens.headerBorder(
+                          isDark: isDarkSheet,
+                        ),
+                        width: EcoThemeTokens.borderWidth,
+                      ),
                     ),
                     child: replyRow,
                   );

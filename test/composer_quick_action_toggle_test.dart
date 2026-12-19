@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -52,6 +53,16 @@ void main() {
       );
     }
 
+    bool hasCustomAction(WidgetTester tester, String buttonLabel, String actionLabel) {
+      final node = tester.getSemantics(find.bySemanticsLabel(buttonLabel));
+      final data = node.getSemanticsData();
+      return data.customSemanticsActionIds?.any((id) {
+            final action = CustomSemanticsAction.getAction(id);
+            return action?.label == actionLabel;
+          }) ??
+          false;
+    }
+
     testWidgets('Initial State: Default mode Mic, tombol mic aktif, micro-badge kamera tampil', (tester) async {
       final composerKey = GlobalKey<ChatComposerState>();
       await tester.pumpWidget(createHarness(key: composerKey));
@@ -59,12 +70,17 @@ void main() {
 
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
 
-      // Micro-badge di atas tombol aksi harus terlihat dengan icon kamera & panah ke atas
+      // Micro-badge di sudut tombol aksi terlihat dengan panah ke atas
+      final badge = find.byKey(const ValueKey('default_composer_switcher_badge'));
+      expect(badge, findsOneWidget);
       expect(find.byIcon(SolarIconsOutline.altArrowUp), findsOneWidget);
-      expect(find.bySemanticsLabel('Beralih ke kamera'), findsOneWidget);
+      final badgeSize = tester.getSize(badge);
+      expect(badgeSize.width, lessThan(44));
+      expect(badgeSize.height, lessThan(36));
 
-      // Tombol aksi utama menampilkan icon mikrofon
+      // Pembaca layar mendapat CustomSemanticsAction pada tombol utama 48x48
       expect(find.bySemanticsLabel('Rekam suara'), findsOneWidget);
+      expect(hasCustomAction(tester, 'Rekam suara', 'Beralih ke kamera'), isTrue);
     });
 
     testWidgets('Swipe Up Gesture: Mengubah mode dari Mic ke Kamera dan sebaliknya', (tester) async {
@@ -85,7 +101,7 @@ void main() {
       // State harus berubah menjadi camera
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.camera);
       expect(find.bySemanticsLabel('Buka kamera'), findsOneWidget);
-      expect(find.bySemanticsLabel('Beralih ke mikrofon'), findsOneWidget);
+      expect(hasCustomAction(tester, 'Buka kamera', 'Beralih ke mikrofon'), isTrue);
 
       // Swipe up lagi untuk beralih kembali ke Mic
       final cameraActionButton = find.bySemanticsLabel('Buka kamera');
@@ -94,20 +110,37 @@ void main() {
 
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
       expect(find.bySemanticsLabel('Rekam suara'), findsOneWidget);
-      expect(find.bySemanticsLabel('Beralih ke kamera'), findsOneWidget);
+      expect(hasCustomAction(tester, 'Rekam suara', 'Beralih ke kamera'), isTrue);
     });
 
-    testWidgets('Micro-badge Tap: Mengetuk micro-badge langsung menukar mode', (tester) async {
+    testWidgets('Micro-badge visual: berada >= 8 dp di atas tombol utama, non-interaktif, dan usap ke atas menukar mode', (tester) async {
       final composerKey = GlobalKey<ChatComposerState>();
       await tester.pumpWidget(createHarness(key: composerKey));
       await tester.pumpAndSettle();
 
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
 
-      // Tap pada micro-badge
-      final badge = find.bySemanticsLabel('Beralih ke kamera');
+      // Tinggi tombol utama tetap 48 dp (nol layout jump)
+      final mainBtnSizeEmpty = tester.getSize(find.bySemanticsLabel('Rekam suara'));
+      expect(mainBtnSizeEmpty, const Size(48, 48));
+
+      // Tap pada tengah/atas-tengah tombol utama TIDAK boleh menukar mode
+      final mainRect = tester.getRect(find.bySemanticsLabel('Rekam suara'));
+      await tester.tapAt(Offset(mainRect.center.dx, mainRect.top + 14));
+      await tester.pumpAndSettle();
+      expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
+
+      // Micro-badge berada >= 8 dp di atas tombol utama dan bersifat penanda visual non-interaktif
+      final badge = find.byKey(const ValueKey('default_composer_switcher_badge'));
       expect(badge, findsOneWidget);
+      final badgeRect = tester.getRect(badge);
+      expect(badgeRect.bottom, lessThanOrEqualTo(mainRect.top - 8));
       await tester.tap(badge);
+      await tester.pumpAndSettle();
+      expect(composerKey.currentState?.quickActionMode, QuickActionMode.mic);
+
+      // Usap ke atas pada tombol utama menukar mode ke kamera
+      await tester.drag(find.bySemanticsLabel('Rekam suara'), const Offset(0, -60));
       await tester.pumpAndSettle();
 
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.camera);
@@ -119,16 +152,18 @@ void main() {
       await tester.pumpWidget(createHarness(key: composerKey));
       await tester.pumpAndSettle();
 
-      expect(find.bySemanticsLabel('Beralih ke kamera'), findsOneWidget);
+      expect(find.byKey(const ValueKey('default_composer_switcher_badge')), findsOneWidget);
       expect(find.bySemanticsLabel('Rekam suara'), findsOneWidget);
 
       // Masukkan teks ke dalam text controller
       textController.text = 'Halo Mekaar';
       await tester.pumpAndSettle();
 
-      // Micro-badge harus disembunyikan
-      expect(find.bySemanticsLabel('Beralih ke kamera'), findsNothing);
-      expect(find.bySemanticsLabel('Beralih ke mikrofon'), findsNothing);
+      // Micro-badge harus disembunyikan dan tombol utama tetap 48x48
+      expect(find.byKey(const ValueKey('default_composer_switcher_badge')), findsNothing);
+      expect(hasCustomAction(tester, 'Kirim pesan', 'Beralih ke kamera'), isFalse);
+      expect(hasCustomAction(tester, 'Kirim pesan', 'Beralih ke mikrofon'), isFalse);
+      expect(tester.getSize(find.bySemanticsLabel('Kirim pesan')), const Size(48, 48));
 
       // Tombol aksi berubah menjadi tombol kirim (plain)
       expect(find.bySemanticsLabel('Kirim pesan'), findsOneWidget);
@@ -139,7 +174,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Micro-badge dan tombol mic kembali terlihat
-      expect(find.bySemanticsLabel('Beralih ke kamera'), findsOneWidget);
+      expect(find.byKey(const ValueKey('default_composer_switcher_badge')), findsOneWidget);
       expect(find.bySemanticsLabel('Rekam suara'), findsOneWidget);
     });
 
@@ -163,8 +198,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Buka Kamera'), findsNothing);
 
-      // Alihkan mode ke Camera via tap micro-badge
-      await tester.tap(find.bySemanticsLabel('Beralih ke kamera'));
+      // Alihkan mode ke Camera via usap ke atas pada tombol utama
+      await tester.drag(find.bySemanticsLabel('Rekam suara'), const Offset(0, -60));
       await tester.pumpAndSettle();
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.camera);
 
@@ -193,7 +228,7 @@ void main() {
 
       expect(composerKey.currentState?.quickActionMode, QuickActionMode.camera);
       expect(find.bySemanticsLabel('Buka kamera'), findsOneWidget);
-      expect(find.bySemanticsLabel('Beralih ke mikrofon'), findsOneWidget);
+      expect(hasCustomAction(tester, 'Buka kamera', 'Beralih ke mikrofon'), isTrue);
     });
   });
 }

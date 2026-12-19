@@ -254,7 +254,9 @@ class MediaAlbumBubble extends ConsumerWidget {
               )
             else
               ClipRRect(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: spec.shapeType == BubbleShapeType.solarLeafBox
+                    ? spec.borderRadius
+                    : BorderRadius.circular(12),
                 child: SizedBox(
                   width: albumWidth,
                   child: _buildCollageGrid(context, albumWidth, allowHero),

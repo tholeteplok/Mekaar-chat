@@ -43,6 +43,14 @@ class LocalMessageDatabase {
   Completer<Database>? _dbInitCompleter;
   final Map<String, DateTime> _localLastReadMemory = <String, DateTime>{};
 
+  /// Menyuntikkan instance database (mis. in-memory `sqflite_common_ffi`) untuk pengujian DAO.
+  @visibleForTesting
+  void setDatabaseForTest(Database? db, {bool ftsAvailable = false}) {
+    _db = db;
+    _dbInitCompleter = null;
+    _ftsAvailable = ftsAvailable;
+  }
+
   /// Status mode decoy selalu false (slot duress/decoy DB telah dihapus pada Fase 3).
   bool get isDecoy => false;
 
@@ -624,9 +632,15 @@ class LocalMessageDatabase {
         final serializableMap = serializeRoomForCache(r);
         final rawJson = jsonEncode(serializableMap);
         final rawTs = r['timestamp'];
-        final timestampStr = rawTs is DateTime
-            ? rawTs.toUtc().toIso8601String()
-            : (rawTs?.toString() ?? now);
+        final String timestampStr;
+        if (rawTs is DateTime) {
+          timestampStr = rawTs.toUtc().toIso8601String();
+        } else if (rawTs is String && rawTs.isNotEmpty) {
+          timestampStr =
+              DateTime.tryParse(rawTs)?.toUtc().toIso8601String() ?? rawTs;
+        } else {
+          timestampStr = rawTs?.toString() ?? now;
+        }
         final existingWipe = existingWipes[roomId];
         final wipeMode = r.containsKey('scheduled_wipe_mode')
             ? (r['scheduled_wipe_mode'] as String? ?? 'off')
@@ -733,7 +747,7 @@ class LocalMessageDatabase {
       final db = await database;
       final rows = await db.query(
         _roomsCacheTableName,
-        orderBy: 'updated_at DESC',
+        orderBy: _instantOrderBy('updated_at', descending: true),
       );
 
       final List<Map<String, dynamic>> result = [];
@@ -866,6 +880,126 @@ class LocalMessageDatabase {
     }
   }
 
+  /// Ekspresi SQL tunggal untuk mengonversi kolom timestamp ke nilai `julianday`.
+  /// - Baris berpenanda zona (`Z` atau offset `±HH:MM`) dievaluasi langsung
+  ///   sebagai instant UTC oleh `julianday($column)`.
+  /// - Baris lokal lawas tanpa penanda zona dievaluasi via `julianday($column, 'utc')`
+  ///   agar format spasi dan baris korup tanpa penanda zona juga menghasilkan `NULL`
+  ///   dan tidak terhapus diam-diam.
+  static String _instantJulianExpr(String column) =>
+      "CASE "
+      "WHEN ($column LIKE '%Z' OR $column GLOB '*[+-][0-9][0-9]:[0-9][0-9]') "
+      "THEN julianday($column) "
+      "ELSE julianday($column, 'utc') "
+      "END";
+
+  /// Predikat SQL sadar zona/offset untuk perbandingan instant timestamp.
+  /// - Baris berpenanda zona (`Z` atau offset `±HH:MM`) dan baris lokal lawas
+  ///   tanpa penanda sama-sama dievaluasi lewat [_instantJulianExpr] sehingga
+  ///   offset berbeda (`+07:00`, `-05:00`, `Z`) dan format spasi tidak salah urutan.
+  /// - Baris dengan hasil `julianday(...)` bernilai `NULL` (format korup, baik
+  ///   berpenanda zona maupun lokal) tidak pernah cocok dengan `<=`, `<`, atau `>`,
+  ///   sehingga tidak terhapus diam-diam.
+  /// - Khusus `op == '<'` (kursor pagination), ditambahkan tie-breaker leksikografis
+  ///   untuk string UTC kanonis (`%Z`) agar dua pesan berselisih < 40 µs tidak terlewat.
+  /// - **Batas desain (BS-4):** baris lokal lawas tanpa penanda zona diinterpretasikan
+  ///   relatif terhadap zona waktu aktif perangkat saat evaluasi `'utc'`.
+  static (String, List<Object?>) _instantWhere(
+    String column,
+    String op,
+    DateTime instant,
+  ) {
+    assert(
+      op == '<=' || op == '<' || op == '>',
+      'Operator tidak didukung: $op',
+    );
+    final instantUtcIso = instant.toUtc().toIso8601String();
+    final expr = _instantJulianExpr(column);
+    if (op == '<') {
+      final sql = "(($expr) < julianday(?) "
+          "OR (($expr) = julianday(?) AND $column LIKE '%Z' AND $column < ?))";
+      return (sql, <Object?>[instantUtcIso, instantUtcIso, instantUtcIso]);
+    }
+    return ("(($expr) $op julianday(?))", <Object?>[instantUtcIso]);
+  }
+
+  /// Predikat pencarian agar baris `auto_delete_at` yang belum kedaluwarsa ATAU
+  /// korup (`julianday(...) IS NULL`) tetap tampil dan tidak disembunyikan diam-diam.
+  static (String, List<Object?>) _searchNotExpiredWhere(
+    String column,
+    DateTime nowUtc,
+  ) {
+    final expr = _instantJulianExpr(column);
+    final nowUtcIso = nowUtc.toUtc().toIso8601String();
+    return (
+      "($column IS NULL OR ($expr) IS NULL OR ($expr) > julianday(?))",
+      <Object?>[nowUtcIso],
+    );
+  }
+
+  /// Ekspresi SQL ORDER BY berbasis instant (`julianday`) untuk baris berpenanda
+  /// `Z` / `±HH:MM` dan cabang lokal `'utc'` untuk baris lokal lawas tanpa penanda.
+  static String _instantOrderBy(String column, {required bool descending}) {
+    final dir = descending ? 'DESC' : 'ASC';
+    return '${_instantJulianExpr(column)} $dir, $column $dir';
+  }
+
+  /// Mencatat jumlah baris timestamp non-NULL (berpenanda zona maupun lokal lawas)
+  /// yang hasil [_instantJulianExpr]-nya NULL (korup) agar tidak diabaikan senyap.
+  Future<void> _logCorruptInstantRows(
+    DatabaseExecutor executor,
+    String table,
+    String column, {
+    String? roomId,
+  }) async {
+    try {
+      final whereParts = <String>[
+        '$column IS NOT NULL',
+        '(${_instantJulianExpr(column)}) IS NULL',
+      ];
+      final whereArgs = <Object?>[];
+      if (roomId != null) {
+        whereParts.insert(0, 'room_id = ?');
+        whereArgs.add(roomId);
+      }
+      final rows = await executor.rawQuery(
+        'SELECT COUNT(*) AS cnt FROM $table WHERE ${whereParts.join(' AND ')}',
+        whereArgs,
+      );
+      final rawCount = rows.isNotEmpty ? rows.first['cnt'] : 0;
+      final count = rawCount is int ? rawCount : int.tryParse('$rawCount') ?? 0;
+      if (count > 0) {
+        _logger.w(
+          'Ditemukan $count baris timestamp korup (julianday NULL) pada '
+          '$table.$column${roomId != null ? ' (room: $roomId)' : ''}; '
+          'baris dipertahankan dan tidak dihapus.',
+        );
+      }
+    } catch (_) {}
+  }
+
+  @visibleForTesting
+  static (String, List<Object?>) buildInstantWhereForTest(
+    String column,
+    String op,
+    DateTime instant,
+  ) =>
+      _instantWhere(column, op, instant);
+
+  @visibleForTesting
+  static (String, List<Object?>) buildSearchNotExpiredWhereForTest(
+    String column,
+    DateTime nowUtc,
+  ) =>
+      _searchNotExpiredWhere(column, nowUtc);
+
+  @visibleForTesting
+  static String buildInstantOrderByForTest(
+    String column, {
+    required bool descending,
+  }) =>
+      _instantOrderBy(column, descending: descending);
+
   /// Membersihkan ringkasan cache room secara ketat bila tidak ada pesan lokal
   /// lebih baru daripada [cutoffUtc] (melindungi pesan baru yang tiba sesudah penanda).
   Future<void> clearRoomCacheSummaryUpTo(
@@ -873,11 +1007,12 @@ class LocalMessageDatabase {
     DateTime cutoffUtc,
   ) async {
     final db = await database;
+    final (newerWhere, newerArgs) = _instantWhere('created_at', '>', cutoffUtc);
     final newer = await db.query(
       _tableName,
       columns: ['id'],
-      where: 'room_id = ? AND created_at > ?',
-      whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
+      where: 'room_id = ? AND $newerWhere',
+      whereArgs: [roomId, ...newerArgs],
       limit: 1,
     );
     if (newer.isNotEmpty) return;
@@ -1316,14 +1451,19 @@ class LocalMessageDatabase {
         final whereParts = <String>['room_id = ?', 'is_silent_deleted = 0'];
         final whereArgs = <Object?>[roomId];
         if (beforeCreatedAt != null) {
-          whereParts.add('created_at < ?');
-          whereArgs.add(beforeCreatedAt.toUtc().toIso8601String());
+          final (cursorSql, cursorArgs) = _instantWhere(
+            'created_at',
+            '<',
+            beforeCreatedAt,
+          );
+          whereParts.add(cursorSql);
+          whereArgs.addAll(cursorArgs);
         }
         final rows = await db.query(
           _tableName,
           where: whereParts.join(' AND '),
           whereArgs: whereArgs,
-          orderBy: 'created_at DESC',
+          orderBy: _instantOrderBy('created_at', descending: true),
           limit: limit,
         );
         return rows.map(_mapToMessage).toList().reversed.toList();
@@ -1333,7 +1473,7 @@ class LocalMessageDatabase {
         _tableName,
         where: 'room_id = ? AND is_silent_deleted = 0',
         whereArgs: [roomId],
-        orderBy: 'created_at ASC',
+        orderBy: _instantOrderBy('created_at', descending: false),
       );
 
       return rows.map(_mapToMessage).toList();
@@ -1360,7 +1500,7 @@ class LocalMessageDatabase {
         where:
             'room_id = ? AND is_deleted = 0 AND is_silent_deleted = 0 AND LOWER(content) LIKE ?',
         whereArgs: [roomId, '%$trimmed%'],
-        orderBy: 'created_at ASC',
+        orderBy: _instantOrderBy('created_at', descending: false),
         limit: 1,
       );
       if (rows.isEmpty) return null;
@@ -1383,7 +1523,7 @@ class LocalMessageDatabase {
         _tableName,
         where: 'room_id = ? AND is_deleted = 0 AND is_silent_deleted = 0',
         whereArgs: [roomId],
-        orderBy: 'created_at DESC',
+        orderBy: _instantOrderBy('created_at', descending: true),
         limit: 10,
       );
 
@@ -1513,14 +1653,26 @@ class LocalMessageDatabase {
     DateTime cutoffUtc,
   ) async {
     final db = await database;
-    final cutoffIso = cutoffUtc.toUtc().toIso8601String();
+    final (cutoffWhere, cutoffArgs) = _instantWhere(
+      'created_at',
+      '<=',
+      cutoffUtc,
+    );
+    final whereSql = 'room_id = ? AND $cutoffWhere';
+    final whereArgs = <Object?>[roomId, ...cutoffArgs];
     await db.transaction((txn) async {
+      await _logCorruptInstantRows(
+        txn,
+        _tableName,
+        'created_at',
+        roomId: roomId,
+      );
       if (_ftsAvailable) {
         final rows = await txn.query(
           _tableName,
           columns: ['id'],
-          where: 'room_id = ? AND created_at <= ?',
-          whereArgs: [roomId, cutoffIso],
+          where: whereSql,
+          whereArgs: whereArgs,
         );
         final ids = rows
             .map((r) => r['id'] as String?)
@@ -1532,8 +1684,8 @@ class LocalMessageDatabase {
       }
       await txn.delete(
         _tableName,
-        where: 'room_id = ? AND created_at <= ?',
-        whereArgs: [roomId, cutoffIso],
+        where: whereSql,
+        whereArgs: whereArgs,
       );
     });
   }
@@ -1546,22 +1698,29 @@ class LocalMessageDatabase {
   ) async {
     try {
       final db = await database;
-      final targetIsoUtc = targetTime.toUtc().toIso8601String();
-      final targetIsoLocal = targetTime.toLocal().toIso8601String();
-
-      // Logika komparasi timezone-safe (paritas dengan purgeExpiredMessages):
-      // 1. Timestamp berakhiran 'Z' atau berisi offset '+' dibandingkan dengan targetIsoUtc murni.
-      // 2. Timestamp lokal lawas (tanpa penanda zona) dibandingkan dengan targetIsoLocal.
-      const wipeWhere = '''
-        room_id = ? AND (
-          ((created_at LIKE '%Z' OR created_at LIKE '%+%') AND created_at <= ?)
-          OR
-          (created_at NOT LIKE '%Z' AND created_at NOT LIKE '%+%' AND created_at <= ?)
-        )
-      ''';
-      final wipeArgs = [roomId, targetIsoUtc, targetIsoLocal];
+      // Perbandingan instant memakai julianday(...) untuk timestamp berpenanda zona
+      // (Z / ±HH:MM), dan cabang string lokal untuk baris lokal lawas tanpa penanda.
+      final (instantSql, instantArgs) = _instantWhere(
+        'created_at',
+        '<=',
+        targetTime,
+      );
+      final wipeWhere = 'room_id = ? AND $instantSql';
+      final wipeArgs = <Object?>[roomId, ...instantArgs];
 
       return await db.transaction((txn) async {
+        await _logCorruptInstantRows(
+          txn,
+          _tableName,
+          'created_at',
+          roomId: roomId,
+        );
+        await _logCorruptInstantRows(
+          txn,
+          _callsTableName,
+          'created_at',
+          roomId: roomId,
+        );
         if (_ftsAvailable) {
           try {
             final wipeRows = await txn.query(
@@ -1611,12 +1770,16 @@ class LocalMessageDatabase {
       await db.transaction((txn) async {
         if (targetIso != null) {
           // Kunci auto_delete_at ke target pembersihan terjadwal jika sebelumnya NULL atau lebih lama dari target
+          final (gtWhere, gtArgs) = _instantWhere(
+            'auto_delete_at',
+            '>',
+            targetAtUtc!,
+          );
           await txn.update(
             _tableName,
             {'auto_delete_at': targetIso},
-            where:
-                'room_id = ? AND is_deleted = 0 AND (auto_delete_at IS NULL OR auto_delete_at > ?)',
-            whereArgs: [roomId, targetIso],
+            where: 'room_id = ? AND is_deleted = 0 AND (auto_delete_at IS NULL OR $gtWhere)',
+            whereArgs: [roomId, ...gtArgs],
           );
         } else {
           // Jika jadwal dimatikan (mode 'off'), reset auto_delete_at ke NULL
@@ -1714,20 +1877,16 @@ class LocalMessageDatabase {
     try {
       final db = await database;
       final nowUtc = DateTime.now().toUtc();
-      final nowIsoUtc = nowUtc.toIso8601String();
-      final nowIsoLocal = nowUtc.toLocal().toIso8601String();
       await db.transaction((txn) async {
-        // Logika komparasi timezone-safe:
-        // 1. Timestamp berakhiran 'Z' atau berisi offset '+' dibandingkan dengan nowIsoUtc murni.
-        // 2. Timestamp lokal lawas (tanpa penanda zona) dibandingkan dengan nowIsoLocal.
-        const purgeWhere = '''
-          auto_delete_at IS NOT NULL AND (
-            ((auto_delete_at LIKE '%Z' OR auto_delete_at LIKE '%+%') AND auto_delete_at <= ?)
-            OR
-            (auto_delete_at NOT LIKE '%Z' AND auto_delete_at NOT LIKE '%+%' AND auto_delete_at <= ?)
-          )
-        ''';
-        final purgeArgs = [nowIsoUtc, nowIsoLocal];
+        // Perbandingan instant memakai julianday(...) untuk timestamp berpenanda zona
+        // (Z / ±HH:MM), dan cabang string lokal untuk baris lokal lawas tanpa penanda.
+        await _logCorruptInstantRows(txn, _tableName, 'auto_delete_at');
+        final (instantSql, purgeArgs) = _instantWhere(
+          'auto_delete_at',
+          '<=',
+          nowUtc,
+        );
+        final purgeWhere = 'auto_delete_at IS NOT NULL AND $instantSql';
 
         final expiredRows = await txn.query(
           _tableName,
@@ -1894,7 +2053,7 @@ class LocalMessageDatabase {
         _callsTableName,
         where: 'room_id = ?',
         whereArgs: [roomId],
-        orderBy: 'created_at ASC',
+        orderBy: _instantOrderBy('created_at', descending: false),
       );
 
       final List<CallModel> result = [];
@@ -1929,7 +2088,7 @@ class LocalMessageDatabase {
         _callsTableName,
         where: 'room_id IN ($placeholders)',
         whereArgs: roomIds,
-        orderBy: 'created_at DESC',
+        orderBy: _instantOrderBy('created_at', descending: true),
       );
       final Map<String, CallModel> latest = {};
       for (final r in rows) {
@@ -1979,10 +2138,21 @@ class LocalMessageDatabase {
   /// secara ketat (tanpa menelan error).
   Future<void> deleteRoomCallsUpTo(String roomId, DateTime cutoffUtc) async {
     final db = await database;
+    await _logCorruptInstantRows(
+      db,
+      _callsTableName,
+      'created_at',
+      roomId: roomId,
+    );
+    final (cutoffWhere, cutoffArgs) = _instantWhere(
+      'created_at',
+      '<=',
+      cutoffUtc,
+    );
     await db.delete(
       _callsTableName,
-      where: 'room_id = ? AND created_at <= ?',
-      whereArgs: [roomId, cutoffUtc.toUtc().toIso8601String()],
+      where: 'room_id = ? AND $cutoffWhere',
+      whereArgs: [roomId, ...cutoffArgs],
     );
   }
 
@@ -1990,10 +2160,21 @@ class LocalMessageDatabase {
   Future<void> deleteCallsBefore(String roomId, DateTime beforeUtc) async {
     try {
       final db = await database;
+      await _logCorruptInstantRows(
+        db,
+        _callsTableName,
+        'created_at',
+        roomId: roomId,
+      );
+      final (beforeWhere, beforeArgs) = _instantWhere(
+        'created_at',
+        '<=',
+        beforeUtc,
+      );
       await db.delete(
         _callsTableName,
-        where: 'room_id = ? AND created_at <= ?',
-        whereArgs: [roomId, beforeUtc.toUtc().toIso8601String()],
+        where: 'room_id = ? AND $beforeWhere',
+        whereArgs: [roomId, ...beforeArgs],
       );
     } catch (e) {
       _logger.w('Gagal menghapus calls lokal sebelum $beforeUtc ($roomId): $e');
@@ -2005,14 +2186,24 @@ class LocalMessageDatabase {
     if (disappearingHours <= 0) return;
     try {
       final db = await database;
+      await _logCorruptInstantRows(
+        db,
+        _callsTableName,
+        'created_at',
+        roomId: roomId,
+      );
       final cutoff = DateTime.now()
           .toUtc()
-          .subtract(Duration(hours: disappearingHours))
-          .toIso8601String();
+          .subtract(Duration(hours: disappearingHours));
+      final (cutoffWhere, cutoffArgs) = _instantWhere(
+        'created_at',
+        '<=',
+        cutoff,
+      );
       await db.delete(
         _callsTableName,
-        where: 'room_id = ? AND created_at <= ?',
-        whereArgs: [roomId, cutoff],
+        where: 'room_id = ? AND $cutoffWhere',
+        whereArgs: [roomId, ...cutoffArgs],
       );
     } catch (e) {
       _logger.w('Gagal menghapus expired calls lokal ($roomId): $e');
@@ -2054,20 +2245,24 @@ class LocalMessageDatabase {
 
     try {
       final db = await database;
-      final nowIso = DateTime.now().toUtc().toIso8601String();
+      final nowUtc = DateTime.now().toUtc();
 
       if (_ftsAvailable) {
         final ftsQuery = MessageSearchHelper.buildFtsQuery(trimmed);
         if (ftsQuery == null) return [];
 
+        final (notExpiredWhere, notExpiredArgs) = _searchNotExpiredWhere(
+          'lm.auto_delete_at',
+          nowUtc,
+        );
         final whereClauses = <String>[
           '$_ftsTableName MATCH ?',
           'lm.is_deleted = 0',
           'lm.is_silent_deleted = 0',
           'lm.is_view_once = 0',
-          '(lm.auto_delete_at IS NULL OR lm.auto_delete_at > ?)',
+          notExpiredWhere,
         ];
-        final whereArgs = <dynamic>[ftsQuery, nowIso];
+        final whereArgs = <dynamic>[ftsQuery, ...notExpiredArgs];
 
         if (excludedRoomIds.isNotEmpty) {
           final placeholders = List.filled(
@@ -2086,7 +2281,7 @@ class LocalMessageDatabase {
           SELECT lm.* FROM $_ftsTableName f
           JOIN $_tableName lm ON lm.id = f.msg_id
           WHERE ${whereClauses.join(' AND ')}
-          ORDER BY lm.created_at DESC
+          ORDER BY ${_instantOrderBy('lm.created_at', descending: true)}
           LIMIT ? OFFSET ?
         ''';
 
@@ -2099,14 +2294,18 @@ class LocalMessageDatabase {
             .replaceAll('%', r'\%')
             .replaceAll('_', r'\_');
 
+        final (notExpiredWhere, notExpiredArgs) = _searchNotExpiredWhere(
+          'auto_delete_at',
+          nowUtc,
+        );
         final whereClauses = <String>[
           'is_deleted = 0',
           'is_silent_deleted = 0',
           'is_view_once = 0',
-          '(auto_delete_at IS NULL OR auto_delete_at > ?)',
+          notExpiredWhere,
           "content LIKE ? ESCAPE '\\'",
         ];
-        final whereArgs = <dynamic>[nowIso, '%$escapedQuery%'];
+        final whereArgs = <dynamic>[...notExpiredArgs, '%$escapedQuery%'];
 
         if (excludedRoomIds.isNotEmpty) {
           final placeholders = List.filled(
@@ -2124,7 +2323,7 @@ class LocalMessageDatabase {
             '''
           SELECT * FROM $_tableName
           WHERE ${whereClauses.join(' AND ')}
-          ORDER BY created_at DESC
+          ORDER BY ${_instantOrderBy('created_at', descending: true)}
           LIMIT ? OFFSET ?
         ''';
 

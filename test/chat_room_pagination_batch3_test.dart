@@ -98,7 +98,9 @@ void main() {
     }
 
     DateTime? beforeUtc;
-    if (sql.contains('created_at < ?') && args.length > 1) {
+    if ((sql.contains('created_at < ?') ||
+            sql.contains('julianday(created_at) < julianday(?)')) &&
+        args.length > 1) {
       beforeUtc = DateTime.tryParse(args[1].toString())?.toUtc();
     }
 
@@ -114,7 +116,10 @@ void main() {
         )
         .toList();
 
-    final isDesc = sql.contains('ORDER BY created_at DESC');
+    final isDesc = RegExp(
+      r'ORDER\s+BY\s+.*DESC',
+      caseSensitive: false,
+    ).hasMatch(sql);
     rows.sort((a, b) {
       final ta = DateTime.parse(a['created_at'] as String).toUtc();
       final tb = DateTime.parse(b['created_at'] as String).toUtc();

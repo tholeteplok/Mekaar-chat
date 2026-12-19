@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/comic_theme_tokens.dart';
+import '../../../core/constants/eco_theme_tokens.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/shadows.dart';
@@ -15,12 +18,18 @@ class TypingIndicator extends StatefulWidget {
   final bool isComic;
   final bool isMecha;
   final bool isPixel;
+  final bool isNeuro;
+  final bool isCandy;
+  final bool isEco;
   const TypingIndicator({
     super.key,
     this.dotColor,
     this.isComic = false,
     this.isMecha = false,
     this.isPixel = false,
+    this.isNeuro = false,
+    this.isCandy = false,
+    this.isEco = false,
   });
 
   @override
@@ -138,6 +147,136 @@ class _TypingIndicatorState extends State<TypingIndicator>
       );
     }
 
+    if (widget.isNeuro) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final dots = [
+        NeuroThemeTokens.blueSupport,
+        NeuroThemeTokens.coral,
+        NeuroThemeTokens.blueSupport,
+      ];
+      return Semantics(
+        label: 'Sedang mengetik',
+        child: ExcludeSemantics(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              key: const ValueKey('neuro_typing_pill'),
+              margin: const EdgeInsets.symmetric(
+                vertical: MekaarSpacing.xs,
+                horizontal: MekaarSpacing.lg,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                gradient: NeuroThemeTokens.clayGradient(isDark: isDark),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
+                  width: 3.0,
+                ),
+                boxShadow: NeuroThemeTokens.smallRaisedShadows(isDark: isDark),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: List.generate(
+                  3,
+                  (i) => _dot(i, overrideColor: dots[i]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (widget.isCandy) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      final fills = [
+        CandyThemeTokens.typingPinkFill,
+        CandyThemeTokens.typingSkyFill,
+        CandyThemeTokens.typingLemonFill,
+      ];
+      final borders = [
+        CandyThemeTokens.typingPinkBorder,
+        CandyThemeTokens.typingSkyBorder,
+        CandyThemeTokens.typingLemonBorder,
+      ];
+      return Semantics(
+        label: 'Sedang mengetik',
+        child: ExcludeSemantics(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              key: const ValueKey('candy_typing_pill'),
+              margin: const EdgeInsets.symmetric(
+                vertical: MekaarSpacing.xs,
+                horizontal: MekaarSpacing.lg,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+              decoration: BoxDecoration(
+                color: CandyThemeTokens.incomingBg(isDark: isDark),
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(
+                  color: CandyThemeTokens.stickerBorder(isDark: isDark),
+                  width: CandyThemeTokens.stickerBorderWidth,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: List.generate(
+                  3,
+                  (i) => _candyDot(i, fill: fills[i], border: borders[i]),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (widget.isEco) {
+      final isDark = Theme.of(context).brightness == Brightness.dark;
+      return Semantics(
+        label: 'Sedang mengetik',
+        child: ExcludeSemantics(
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Container(
+              key: const ValueKey('eco_typing_leaf_bubble'),
+              margin: const EdgeInsets.symmetric(
+                vertical: MekaarSpacing.xs,
+                horizontal: MekaarSpacing.lg,
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              decoration: BoxDecoration(
+                color: isDark
+                    ? EcoThemeTokens.incomingBgDark
+                    : EcoThemeTokens.incomingBgLight,
+                borderRadius: EcoThemeTokens.leafBorderRadius(isMe: false),
+                border: Border.all(
+                  color: isDark
+                      ? EcoThemeTokens.incomingBorderDark
+                      : EcoThemeTokens.incomingBorderLight,
+                  width: EcoThemeTokens.borderWidth,
+                ),
+              ),
+              child: AnimatedBuilder(
+                animation: _controller,
+                builder: (context, _) => CustomPaint(
+                  key: const ValueKey('eco_typing_leaves'),
+                  size: const Size(28, 24),
+                  painter: _EcoTypingLeavesPainter(
+                    progress: _controller.value,
+                    bottomColor: EcoThemeTokens.typingLeafColor(isDark: isDark),
+                    topColor: EcoThemeTokens.terracotta,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     if (widget.isComic) {
       final comicPalette = MekaarComicPalette.of(context);
       return Semantics(
@@ -215,6 +354,34 @@ class _TypingIndicatorState extends State<TypingIndicator>
             color: (overrideColor ?? widget.dotColor ?? AppColors.blue)
                 .withValues(alpha: 0.5 + 0.5 * bounce),
             shape: BoxShape.circle,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _candyDot(
+    int index, {
+    required Color fill,
+    required Color border,
+  }) {
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) {
+        final t = (_controller.value - index * 0.16) % 1.0;
+        final bounce = t < 0.5 ? (t * 2) : (2 - t * 2);
+        return Container(
+          width: 9,
+          height: 9,
+          margin: const EdgeInsets.symmetric(horizontal: 3),
+          transform: Matrix4.translationValues(0, -4 * bounce, 0),
+          decoration: BoxDecoration(
+            color: fill,
+            shape: BoxShape.circle,
+            border: Border.all(
+              color: border,
+              width: CandyThemeTokens.typingDotBorderWidth,
+            ),
           ),
         );
       },
@@ -425,4 +592,63 @@ class _PixelTypingBlocksPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _PixelTypingBlocksPainter oldDelegate) =>
       oldDelegate.progress != progress || oldDelegate.borderColor != borderColor;
+}
+
+/// Indikator mengetik Solar Punk: tiga lembar daun membentuk segitiga
+/// (dua di bawah, satu di atas tengah) berdenyut searah jarum jam.
+/// Saat `progress == 0` (Reduce Motion), ketiga daun tampil statis dan jelas.
+class _EcoTypingLeavesPainter extends CustomPainter {
+  final double progress;
+  final Color bottomColor;
+  final Color topColor;
+
+  const _EcoTypingLeavesPainter({
+    required this.progress,
+    required this.bottomColor,
+    required this.topColor,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final topLeaf = Path()
+      ..moveTo(14, 1)
+      ..cubicTo(17.6, 4.2, 17.6, 9.8, 14, 12)
+      ..cubicTo(10.4, 9.8, 10.4, 4.2, 14, 1)
+      ..close();
+    final rightLeaf = Path()
+      ..moveTo(26, 13)
+      ..cubicTo(25.2, 17.8, 20.6, 21.4, 16, 21)
+      ..cubicTo(16.4, 16.4, 20.8, 12.8, 26, 13)
+      ..close();
+    final leftLeaf = Path()
+      ..moveTo(2, 13)
+      ..cubicTo(7.2, 12.8, 11.6, 16.4, 12, 21)
+      ..cubicTo(7.4, 21.4, 2.8, 17.8, 2, 13)
+      ..close();
+
+    void drawLeaf(Path path, Color color, double phaseOffset) {
+      final double opacity;
+      if (progress == 0.0) {
+        opacity = 1.0;
+      } else {
+        final t = (progress - phaseOffset) % 1.0;
+        final pulse = t < 0.35
+            ? (t / 0.35)
+            : (t < 0.7 ? (1.0 - (t - 0.35) / 0.35) : 0.0);
+        opacity = 0.45 + 0.55 * pulse;
+      }
+      canvas.drawPath(path, Paint()..color = color.withValues(alpha: opacity));
+    }
+
+    // Searah jarum jam: atas -> kanan bawah -> kiri bawah
+    drawLeaf(topLeaf, topColor, 0.0);
+    drawLeaf(rightLeaf, bottomColor, 1 / 3);
+    drawLeaf(leftLeaf, bottomColor, 2 / 3);
+  }
+
+  @override
+  bool shouldRepaint(covariant _EcoTypingLeavesPainter oldDelegate) =>
+      oldDelegate.progress != progress ||
+      oldDelegate.bottomColor != bottomColor ||
+      oldDelegate.topColor != topColor;
 }

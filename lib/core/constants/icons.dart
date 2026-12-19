@@ -143,6 +143,29 @@ class MekaarIcons {
   static const callMissed = SolarIconsBold.callDroppedRounded;
   static const callDeclined = SolarIconsBold.callCancelRounded;
 
+  /// Aset SVG resmi Solar Bold untuk arah riwayat panggilan (font `solar_icons`
+  /// 0.2.0 kehilangan path panah/silang pada glyph arah panggilan).
+  static const String callIncomingSvgAsset =
+      'assets/icon/incoming-call-rounded.svg';
+  static const String callOutgoingSvgAsset =
+      'assets/icon/outgoing-call-rounded.svg';
+  static const String callMissedSvgAsset =
+      'assets/icon/call-dropped-rounded.svg';
+  static const String callDeclinedSvgAsset =
+      'assets/icon/call-cancel-rounded.svg';
+
+  static Widget callDirectionWidget({
+    required String assetPath,
+    double size = 22,
+    Color? color,
+    Key? key,
+  }) => MekaarSvgIcon(
+    key: key,
+    assetPath: assetPath,
+    size: size,
+    color: color,
+  );
+
   /// Akhiri panggilan
   static const callEnd = SolarIconsBold.endCall;
 
@@ -405,4 +428,30 @@ class _DiagonalSlashPainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant _DiagonalSlashPainter oldDelegate) =>
       oldDelegate.color != color || oldDelegate.cutColor != cutColor;
+}
+
+/// Wrapper terpusat untuk merender ikon SVG aset resmi (mis. Solar Bold).
+class MekaarSvgIcon extends StatelessWidget {
+  final String assetPath;
+  final double size;
+  final Color? color;
+
+  const MekaarSvgIcon({
+    super.key,
+    required this.assetPath,
+    this.size = 24,
+    this.color,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SvgPicture.asset(
+      assetPath,
+      width: size,
+      height: size,
+      colorFilter: color != null
+          ? ColorFilter.mode(color!, BlendMode.srcIn)
+          : null,
+    );
+  }
 }

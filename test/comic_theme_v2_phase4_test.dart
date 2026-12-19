@@ -127,7 +127,7 @@ void main() {
               dec.boxShadow!.isNotEmpty &&
               dec.boxShadow!.first.blurRadius == 0;
         });
-        expect(comicPanelFinder, findsNWidgets(2));
+        expect(comicPanelFinder, findsNWidgets(3));
         expect(tester.takeException(), isNull);
 
         SharedPreferences.setMockInitialValues({
