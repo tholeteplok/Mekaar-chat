@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:mekaar_chat/core/constants/icons.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/utils/call_history_presenter.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/read_receipt_icon.dart';
@@ -309,7 +308,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Panggilan video tak terjawab'), findsOneWidget);
-      expect(find.byIcon(MekaarIcons.callMissed), findsOneWidget);
+      expect(find.byKey(const ValueKey('chat_list_call_svg_missed')), findsOneWidget);
       expect(find.byType(ReadReceiptIcon), findsNothing);
     });
 
@@ -335,7 +334,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('••••••••'), findsOneWidget);
-      expect(find.byIcon(MekaarIcons.callOutgoing), findsNothing);
+      expect(find.byKey(const ValueKey('chat_list_call_svg_outgoing')), findsNothing);
     });
 
     testWidgets('draf tetap mengalahkan preview panggilan', (tester) async {
@@ -363,7 +362,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byIcon(MekaarIcons.callMissed), findsNothing);
+      expect(find.byKey(const ValueKey('chat_list_call_svg_missed')), findsNothing);
       expect(find.textContaining('Nanti ku telepon balik'), findsOneWidget);
     });
   });

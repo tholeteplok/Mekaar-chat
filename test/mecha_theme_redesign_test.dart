@@ -310,7 +310,7 @@ void main() {
       );
     });
 
-    testWidgets('CallHistoryBubble Mecha tailless simetris & kartu dalam ber-ClipPath chamfer 8 dp', (
+    testWidgets('CallHistoryBubble Mecha mengikuti ekor chamfer & satu lapis ringkas', (
       tester,
     ) async {
       final call = CallModel(
@@ -370,34 +370,32 @@ void main() {
           matching: find.byType(ThemedBubbleContainer),
         ),
       );
-      expect(mechaBubbleContainer.spec.tailType, BubbleTailType.none);
+      expect(mechaBubbleContainer.spec.tailType, BubbleTailType.mechaChamfer);
       final symPath = ThemedBubblePainter(
         spec: mechaBubbleContainer.spec,
         isMe: false,
       ).buildUnifiedPath(const Size(120, 60));
-      expect(symPath.contains(const Offset(1, 1)), isFalse);
+      expect(symPath.contains(const Offset(1, 1)), isTrue);
       expect(symPath.contains(const Offset(119, 1)), isFalse);
       expect(symPath.contains(const Offset(119, 59)), isFalse);
       expect(symPath.contains(const Offset(1, 59)), isFalse);
 
-      final mechaInnerCard = tester.widget<Container>(
+      // Satu lapis tanpa kartu kotak bersarang di dalam bubble Mecha & default.
+      final mechaInnerCard = tester.widget<ConstrainedBox>(
         find.descendant(
           of: find.byKey(const Key('mecha_call')),
           matching: find.byKey(const Key('call_history_inner_card')),
         ),
       );
-      expect(mechaInnerCard.decoration, isNull);
+      expect(mechaInnerCard.constraints.minWidth, 184);
 
-      final nonMechaInnerCard = tester.widget<Container>(
+      final nonMechaInnerCard = tester.widget<ConstrainedBox>(
         find.descendant(
           of: find.byKey(const Key('mekaar_call')),
           matching: find.byKey(const Key('call_history_inner_card')),
         ),
       );
-      expect(
-        (nonMechaInnerCard.decoration! as BoxDecoration).borderRadius,
-        isNotNull,
-      );
+      expect(nonMechaInnerCard.constraints.minWidth, 184);
     });
   });
 

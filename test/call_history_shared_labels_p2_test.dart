@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:mekaar_chat/core/constants/icons.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/navigation/app_navigator.dart';
 import 'package:mekaar_chat/core/utils/call_history_presenter.dart';
@@ -117,9 +118,17 @@ void main() {
           );
 
           expect(find.text(presented.typeLabel), findsOneWidget);
-          expect(find.text(presented.statusLabel), findsOneWidget);
-          expect(find.byIcon(presented.directionIcon), findsOneWidget);
-          expect(find.byIcon(presented.typeIcon), findsOneWidget);
+          expect(find.text(presented.compactStatusLabel), findsOneWidget);
+          if (s.call.isVideo) {
+            expect(find.byIcon(MekaarIcons.videocamBold), findsOneWidget);
+          } else {
+            final svgIcon = tester.widget<MekaarSvgIcon>(
+              find.byKey(
+                ValueKey('call_direction_svg_${presented.direction.name}'),
+              ),
+            );
+            expect(svgIcon.assetPath, presented.directionSvgAsset);
+          }
         }
       },
     );

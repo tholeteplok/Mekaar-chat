@@ -220,7 +220,7 @@ void main() {
 
       // Pastikan teks judul dan status kontekstual dirender
       expect(find.text('Panggilan suara'), findsOneWidget);
-      expect(find.text('Keluar • 02:05'), findsOneWidget);
+      expect(find.text('2 mnt 5 dtk'), findsOneWidget);
     });
 
     testWidgets('CallHistoryBubble merender status panggilan tak terjawab (missed) dengan warna kontekstual', (tester) async {
@@ -257,7 +257,7 @@ void main() {
       expect(find.text('Tak terjawab'), findsOneWidget);
     });
 
-    testWidgets('CallHistoryBubble panggilan keluar tidak dijawab (isMe: true, missed) menampilkan Keluar • Tidak dijawab', (tester) async {
+    testWidgets('CallHistoryBubble panggilan keluar tidak dijawab (isMe: true, missed) menampilkan Tidak dijawab', (tester) async {
       final now = DateTime.utc(2026, 11, 4, 15, 30);
       final cancelledCall = CallModel(
         id: 'call_test_3',
@@ -288,7 +288,7 @@ void main() {
       expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
 
       expect(find.text('Panggilan suara'), findsOneWidget);
-      expect(find.text('Keluar • Tidak dijawab'), findsOneWidget);
+      expect(find.text('Tidak dijawab'), findsOneWidget);
     });
   });
 

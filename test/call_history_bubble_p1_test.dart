@@ -6,11 +6,13 @@ import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/icons.dart';
 import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
+import 'package:mekaar_chat/core/utils/call_history_presenter.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_container.dart';
 import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_painter.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
+import 'package:solar_icons/solar_icons.dart';
 
 void main() {
   setUpAll(() async {
@@ -65,8 +67,9 @@ void main() {
           bool isMe,
           String expectedType,
           String expectedStatus,
-          IconData expectedDirectionIcon,
-          IconData expectedTypeIcon,
+          IconData? expectedDirectionIcon,
+          IconData? expectedTypeIcon,
+          String? expectedSvgAsset,
         })>[
           (
             name: 'masuk terjawab',
@@ -79,9 +82,10 @@ void main() {
             ),
             isMe: false,
             expectedType: 'Panggilan suara',
-            expectedStatus: 'Masuk • 02:05',
-            expectedDirectionIcon: MekaarIcons.callIncoming,
-            expectedTypeIcon: MekaarIcons.phone,
+            expectedStatus: '2 mnt 5 dtk',
+            expectedDirectionIcon: null,
+            expectedTypeIcon: null,
+            expectedSvgAsset: MekaarIcons.callIncomingSvgAsset,
           ),
           (
             name: 'keluar terjawab',
@@ -94,9 +98,10 @@ void main() {
             ),
             isMe: true,
             expectedType: 'Panggilan video',
-            expectedStatus: 'Keluar • 01:05',
-            expectedDirectionIcon: MekaarIcons.callOutgoing,
-            expectedTypeIcon: MekaarIcons.videocam,
+            expectedStatus: '1 mnt 5 dtk',
+            expectedDirectionIcon: SolarIconsBold.arrowRightUp,
+            expectedTypeIcon: MekaarIcons.videocamBold,
+            expectedSvgAsset: null,
           ),
           (
             name: 'tak terjawab',
@@ -109,8 +114,9 @@ void main() {
             isMe: false,
             expectedType: 'Panggilan video',
             expectedStatus: 'Tak terjawab',
-            expectedDirectionIcon: MekaarIcons.callMissed,
-            expectedTypeIcon: MekaarIcons.videocam,
+            expectedDirectionIcon: SolarIconsBold.closeCircle,
+            expectedTypeIcon: MekaarIcons.videocamBold,
+            expectedSvgAsset: null,
           ),
           (
             name: 'ditolak',
@@ -123,8 +129,9 @@ void main() {
             isMe: false,
             expectedType: 'Panggilan suara',
             expectedStatus: 'Ditolak',
-            expectedDirectionIcon: MekaarIcons.callDeclined,
-            expectedTypeIcon: MekaarIcons.phone,
+            expectedDirectionIcon: null,
+            expectedTypeIcon: null,
+            expectedSvgAsset: MekaarIcons.callDeclinedSvgAsset,
           ),
         ];
 
@@ -144,16 +151,28 @@ void main() {
           expect(find.byKey(const Key('call_history_inner_card')), findsOneWidget);
           expect(find.text(c.expectedType), findsOneWidget);
           expect(find.text(c.expectedStatus), findsOneWidget);
-          expect(find.byIcon(c.expectedDirectionIcon), findsOneWidget);
-          expect(find.byIcon(c.expectedTypeIcon), findsOneWidget);
-
-          final badgeIcon = tester.widget<Icon>(
-            find.descendant(
-              of: find.byKey(const Key('call_history_direction_badge')),
-              matching: find.byType(Icon),
-            ),
-          );
-          recordedColors[c.name] = badgeIcon.color!;
+          if (c.expectedSvgAsset != null) {
+            final svgIcon = tester.widget<MekaarSvgIcon>(
+              find.descendant(
+                of: find.byKey(const Key('call_history_direction_badge')),
+                matching: find.byType(MekaarSvgIcon),
+              ),
+            );
+            expect(svgIcon.assetPath, c.expectedSvgAsset);
+            recordedColors[c.name] = svgIcon.color!;
+          } else {
+            expect(find.byIcon(c.expectedDirectionIcon!), findsOneWidget);
+            expect(find.byIcon(c.expectedTypeIcon!), findsOneWidget);
+            final badgeIcon = tester.widget<Icon>(
+              find
+                  .descendant(
+                    of: find.byKey(const Key('call_history_direction_badge')),
+                    matching: find.byType(Icon),
+                  )
+                  .first,
+            );
+            recordedColors[c.name] = badgeIcon.color!;
+          }
         }
 
         expect(
@@ -269,12 +288,8 @@ void main() {
           final container = tester.widget<ThemedBubbleContainer>(
             find.byType(ThemedBubbleContainer),
           );
-          if (preset == ChatThemePreset.pixel) {
-            expect(container.spec.tailType, BubbleTailType.none);
-          } else {
-            expect(container.spec.tailType, expectedSpec.tailType);
-            expect(container.spec.tailType, isNot(BubbleTailType.none));
-          }
+          expect(container.spec.tailType, expectedSpec.tailType);
+          expect(container.spec.tailType, isNot(BubbleTailType.none));
 
           final painter = ThemedBubblePainter(
             spec: container.spec,
@@ -329,21 +344,22 @@ void main() {
             ),
           );
 
-          final innerCard = tester.widget<Container>(
+          expect(
             find.byKey(const Key('call_history_inner_card')),
+            findsOneWidget,
           );
-          final cardOverlay = (innerCard.decoration as BoxDecoration).color!;
           final compositedBubble = Color.alphaBlend(
             spec.backgroundColor,
             canvasBg,
           );
-          final compositedCard = Color.alphaBlend(
-            cardOverlay,
-            compositedBubble,
+          final compositedCard = compositedBubble;
+          final presented = CallHistoryPresenter.resolve(
+            call,
+            isOutgoing: s.isMe,
           );
 
           final statusText = tester.widget<Text>(
-            find.text(call.getDisplayStatus(s.isMe)),
+            find.text(presented.compactStatusLabel),
           );
           final labelContrast = MekaarColors.contrastRatio(
             statusText.style!.color!,
@@ -365,14 +381,14 @@ void main() {
             badgeOverlay,
             compositedCard,
           );
-          final badgeIcon = tester.widget<Icon>(
+          final badgeSvgIcon = tester.widget<MekaarSvgIcon>(
             find.descendant(
               of: find.byKey(const Key('call_history_direction_badge')),
-              matching: find.byType(Icon),
+              matching: find.byType(MekaarSvgIcon),
             ),
           );
           final badgeContrast = MekaarColors.contrastRatio(
-            badgeIcon.color!,
+            badgeSvgIcon.color!,
             compositedBadge,
           );
           expect(
@@ -439,43 +455,46 @@ void main() {
 
         final errors = <FlutterErrorDetails>[];
         final prevOnError = FlutterError.onError;
-        FlutterError.onError = (d) => errors.add(d);
-        addTearDown(() => FlutterError.onError = prevOnError);
+        try {
+          FlutterError.onError = (d) => errors.add(d);
 
-        final groupCall = buildCall(
-          callerId: 'user-other',
-          receiverId: 'user-me',
-          callType: 'video',
-          status: 'ended',
-          durationSeconds: 3661,
-        );
+          final groupCall = buildCall(
+            callerId: 'user-other',
+            receiverId: 'user-me',
+            callType: 'video',
+            status: 'ended',
+            durationSeconds: 3661,
+          );
 
-        await tester.pumpWidget(
-          wrap(
-            Builder(
-              builder: (context) {
-                final comicSpec = ChatPresetResolver.getBubbleSpec(
-                  const ChatThemePreference(preset: ChatThemePreset.comic),
-                  context,
-                  isMe: false,
-                );
-                return CallHistoryBubble(
-                  call: groupCall,
-                  isMe: false,
-                  currentUserId: 'user-me',
-                  senderName: 'Siti Aminah (Grup Keluarga)',
-                  bubbleSpec: comicSpec,
-                );
-              },
+          await tester.pumpWidget(
+            wrap(
+              Builder(
+                builder: (context) {
+                  final comicSpec = ChatPresetResolver.getBubbleSpec(
+                    const ChatThemePreference(preset: ChatThemePreset.comic),
+                    context,
+                    isMe: false,
+                  );
+                  return CallHistoryBubble(
+                    call: groupCall,
+                    isMe: false,
+                    currentUserId: 'user-me',
+                    senderName: 'Siti Aminah (Grup Keluarga)',
+                    bubbleSpec: comicSpec,
+                  );
+                },
+              ),
+              textScale: 2.0,
             ),
-            textScale: 2.0,
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
+        } finally {
+          FlutterError.onError = prevOnError;
+        }
 
         expect(find.text('Siti Aminah (Grup Keluarga)'), findsOneWidget);
         expect(find.text('Panggilan video'), findsOneWidget);
-        expect(find.text('Masuk • 1:01:01'), findsOneWidget);
+        expect(find.text('1 jam 1 mnt'), findsOneWidget);
         expect(
           errors.where((e) => e.toString().contains('overflowed')),
           isEmpty,

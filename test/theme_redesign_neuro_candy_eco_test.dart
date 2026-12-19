@@ -6,13 +6,13 @@ import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/core/constants/eco_theme_tokens.dart';
 import 'package:mekaar_chat/core/constants/neuro_theme_tokens.dart';
 import 'package:mekaar_chat/core/theme/chat_preset_resolver.dart';
-import 'package:mekaar_chat/core/widgets/bubbles/themed_bubble_container.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/core/widgets/chat_date_separator.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_history_bubble.dart';
+import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
 import 'package:mekaar_chat/features/chat/widgets/typing_indicator.dart';
 import 'package:mekaar_chat/features/settings/providers/chat_theme_provider.dart';
 
@@ -511,7 +511,7 @@ void main() {
       }
     });
 
-    testWidgets('CallHistoryBubble is tailless on Neuro/Candy/Eco and uses incoming leaf on Eco', (tester) async {
+    testWidgets('CallHistoryBubble follows active preset shape/tail on Neuro/Candy/Eco and uses outgoing side on Eco', (tester) async {
       final now = DateTime.utc(2026, 12, 19, 10, 0);
       final call = CallModel(
         id: 'call-1',
@@ -520,14 +520,16 @@ void main() {
         receiverId: 'other',
         callType: 'video',
         status: 'ended',
+        durationSeconds: 27,
         createdAt: now,
         updatedAt: now,
       );
-      for (final pref in [
-        ChatThemePreference.neuro,
-        ChatThemePreference.candy,
-        ChatThemePreference.eco,
-      ]) {
+      final cases = <(ChatThemePreference, BubbleShapeType, BubbleTailType)>[
+        (ChatThemePreference.neuro, BubbleShapeType.neuroClay, BubbleTailType.neuroNotchBottom),
+        (ChatThemePreference.candy, BubbleShapeType.candyRounded, BubbleTailType.candyTeardropTop),
+        (ChatThemePreference.eco, BubbleShapeType.solarLeafBox, BubbleTailType.none),
+      ];
+      for (final (pref, expectedShape, expectedTail) in cases) {
         await tester.pumpWidget(
           ProviderScope(
             key: ValueKey('scope_call_${pref.preset.name}'),
@@ -547,11 +549,62 @@ void main() {
         final container = tester.widget<ThemedBubbleContainer>(
           find.byType(ThemedBubbleContainer),
         );
-        expect(container.spec.tailType, BubbleTailType.none);
-        if (pref.preset == ChatThemePreset.eco) {
-          expect(container.isMe, isFalse);
-        }
+        expect(container.spec.shapeType, expectedShape);
+        expect(container.spec.tailType, expectedTail);
+        expect(container.isMe, isTrue);
+        expect(find.text('27 dtk'), findsOneWidget);
+        expect(find.textContaining('Keluar •'), findsNothing);
       }
+    });
+
+    testWidgets('ChatComposer inline reply preview stays within composer width and left of main action button', (tester) async {
+      final controller = TextEditingController();
+      final focusNode = FocusNode();
+      addTearDown(controller.dispose);
+      addTearDown(focusNode.dispose);
+
+      final reply = Message(
+        id: 'm-reply',
+        roomId: 'r1',
+        senderId: 'other',
+        content: 'Lagi wae main iki',
+        type: MessageType.text,
+        createdAt: DateTime.utc(2026, 12, 19, 10, 0),
+        updatedAt: DateTime.utc(2026, 12, 19, 10, 0),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            theme: ThemeData.light(),
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.bottomCenter,
+                child: ChatComposer(
+                  controller: controller,
+                  focusNode: focusNode,
+                  replyMessage: reply,
+                  replySenderName: 'Kakak M3',
+                  onCancelReply: () {},
+                  enabled: true,
+                  canSend: true,
+                  onSend: () {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final replyFinder = find.byKey(const ValueKey('composer_reply_preview'));
+      final actionFinder = find.bySemanticsLabel('Rekam suara');
+      expect(replyFinder, findsOneWidget);
+      expect(actionFinder, findsOneWidget);
+
+      final replyRect = tester.getRect(replyFinder);
+      final actionRect = tester.getRect(actionFinder);
+      expect(replyRect.right, lessThan(actionRect.left));
     });
 
     testWidgets('Neuro Tafsir A: dark-colored bubbles are sunken and light-colored bubbles are raised', (tester) async {

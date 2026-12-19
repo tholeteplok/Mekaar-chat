@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/eco_theme_tokens.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/pixel_theme_tokens.dart';
@@ -77,32 +79,16 @@ class CallHistoryBubble extends ConsumerWidget {
     final isNeuro = baseSpec.shapeType == BubbleShapeType.neuroClay;
     final isCandy = baseSpec.shapeType == BubbleShapeType.candyRounded;
     final isEco = baseSpec.shapeType == BubbleShapeType.solarLeafBox;
+    // Mengikuti bentuk & paruh/ekor bubble tema aktif (ala WhatsApp).
     final effectiveSpec = baseSpec.copyWith(
-      contentPadding: const EdgeInsets.all(6),
-      tailType: (isMecha || isPixel || isNeuro || isCandy || isEco)
-          ? BubbleTailType.none
-          : null,
+      contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
     );
-
-    final cardBg = isMecha
-        ? (isOutgoing
-              ? (isDark
-                    ? MechaThemeTokens.armorWhiteInner
-                    : MechaThemeTokens.navyInner)
-              : (isDark
-                    ? MechaThemeTokens.incomingDarkBg
-                    : MechaThemeTokens.armorWhite))
-        : isOutgoing
-        ? Colors.black.withValues(alpha: 0.12)
-        : (isDark
-              ? Colors.white.withValues(alpha: 0.08)
-              : Colors.black.withValues(alpha: 0.04));
 
     final compositedBubbleBg = Color.alphaBlend(
       effectiveSpec.backgroundColor,
       MekaarColors.backgroundOf(context),
     );
-    final compositedCardBg = Color.alphaBlend(cardBg, compositedBubbleBg);
+    final compositedCardBg = compositedBubbleBg;
     final labelColor = isMecha
         ? (isOutgoing
               ? (isDark
@@ -179,164 +165,152 @@ class CallHistoryBubble extends ConsumerWidget {
         : '${presentation.typeLabel}, ${presentation.statusLabel}, $timeStr';
 
     final maxBubbleWidth = MediaQuery.of(context).size.width * 0.78;
-    final innerRow = Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            key: const Key('call_history_direction_badge'),
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: badgeColors.badgeBg,
-              shape: BoxShape.circle,
-            ),
-            child: Center(
-              child: Icon(
-                presentation.directionIcon,
-                size: 20,
-                color: badgeColors.iconColor,
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Flexible(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+    final Widget badgeIcon = call.isVideo
+        ? SizedBox(
+            width: 24,
+            height: 24,
+            child: Stack(
+              alignment: Alignment.center,
               children: [
-                Text(
-                  presentation.typeLabel,
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w600,
-                    color: titleColor,
-                    height: 1.25,
-                    fontFamily: effectiveSpec.fontFamily,
-                  ),
+                Icon(
+                  MekaarIcons.videocamBold,
+                  size: 19,
+                  color: badgeColors.iconColor,
                 ),
-                const SizedBox(height: 3),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      presentation.typeIcon,
-                      size: 13,
-                      color: labelColor,
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        presentation.statusLabel,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w600,
-                          color: labelColor,
-                          fontFamily: effectiveSpec.fontFamily,
-                        ),
+                Positioned(
+                  right: 0,
+                  bottom: 0,
+                  child: Container(
+                    padding: const EdgeInsets.all(1),
+                    decoration: BoxDecoration(
+                      color: Color.alphaBlend(
+                        badgeColors.badgeBg,
+                        compositedCardBg,
                       ),
+                      shape: BoxShape.circle,
                     ),
-                  ],
+                    child: Icon(
+                      switch (presentation.direction) {
+                        CallHistoryDirection.outgoing =>
+                          SolarIconsBold.arrowRightUp,
+                        CallHistoryDirection.incoming =>
+                          SolarIconsBold.arrowLeftDown,
+                        CallHistoryDirection.missed ||
+                        CallHistoryDirection.declined =>
+                          SolarIconsBold.closeCircle,
+                      },
+                      size: 9,
+                      color: badgeColors.iconColor,
+                    ),
+                  ),
                 ),
               ],
             ),
-          ),
-        ],
-      );
-
-    final cardContent = isMecha
-        ? ClipPath(
-            clipper: const MechaChamferClipper(
-              chamfer: MechaThemeTokens.cardInnerChamfer,
-            ),
-            child: CustomPaint(
-              painter: MechaChamferBorderPainter(
-                chamfer: MechaThemeTokens.cardInnerChamfer,
-                borderColor: isOutgoing
-                    ? (isDark
-                          ? MechaThemeTokens.armorWhite
-                          : MechaThemeTokens.navy)
-                    : (isDark
-                          ? MechaThemeTokens.slateFrame
-                          : MechaThemeTokens.navy),
-                fillColor: cardBg,
-                topAccentColor: !isOutgoing ? MechaThemeTokens.redAccent : null,
-                bottomAccentColor: MechaThemeTokens.redAccent,
-                sideAccentColor: !isOutgoing ? MechaThemeTokens.redAccent : null,
-              ),
-              child: Container(
-                key: const Key('call_history_inner_card'),
-                constraints: BoxConstraints(
-                  minWidth: 200,
-                  maxWidth: maxBubbleWidth < 280 ? maxBubbleWidth : 280,
-                ),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 8,
-                ),
-                child: innerRow,
-              ),
-            ),
           )
-        : Container(
-            key: const Key('call_history_inner_card'),
-            constraints: BoxConstraints(
-              minWidth: 200,
-              maxWidth: maxBubbleWidth < 280 ? maxBubbleWidth : 280,
-            ),
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(MekaarRadius.base),
-              border: Border.all(
-                color: effectiveSpec.textColor.withValues(alpha: 0.15),
-                width: 1,
-              ),
-            ),
-            child: innerRow,
+        : MekaarIcons.callDirectionWidget(
+            key: ValueKey('call_direction_svg_${presentation.direction.name}'),
+            assetPath: presentation.directionSvgAsset,
+            size: 22,
+            color: badgeColors.iconColor,
           );
 
-    final innerColumn = Column(
+    final innerRow = Row(
       mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: isOutgoing
-          ? CrossAxisAlignment.end
-          : CrossAxisAlignment.start,
       children: [
-        if (senderName != null && senderName!.isNotEmpty && !isOutgoing) ...[
-          Align(
-            alignment: Alignment.centerLeft,
-            child: Padding(
-              padding: const EdgeInsets.only(left: 4, bottom: 4),
-              child: Text(
-                senderName!,
+        Container(
+          key: const Key('call_history_direction_badge'),
+          width: 40,
+          height: 40,
+          decoration: BoxDecoration(
+            color: badgeColors.badgeBg,
+            shape: BoxShape.circle,
+          ),
+          child: Center(child: badgeIcon),
+        ),
+        const SizedBox(width: 10),
+        Flexible(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                presentation.typeLabel,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w700,
-                  color: effectiveSpec.textColor,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: titleColor,
+                  height: 1.2,
                   fontFamily: effectiveSpec.fontFamily,
                 ),
+              ),
+              const SizedBox(height: 2),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Flexible(
+                    child: Text(
+                      presentation.compactStatusLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: labelColor,
+                        fontFamily: effectiveSpec.fontFamily,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Text(
+                    timeStr,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: metaColor,
+                      fontFamily: effectiveSpec.fontFamily,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final cardContent = ConstrainedBox(
+      key: const Key('call_history_inner_card'),
+      constraints: BoxConstraints(
+        minWidth: 184,
+        maxWidth: maxBubbleWidth < 252 ? maxBubbleWidth : 252,
+      ),
+      child: innerRow,
+    );
+
+    final innerColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment:
+          isOutgoing ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        if (senderName != null && senderName!.isNotEmpty && !isOutgoing) ...[
+          Padding(
+            padding: const EdgeInsets.only(left: 2, bottom: 4),
+            child: Text(
+              senderName!,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w700,
+                color: effectiveSpec.textColor,
+                fontFamily: effectiveSpec.fontFamily,
               ),
             ),
           ),
         ],
         cardContent,
-        const SizedBox(height: 4),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: Text(
-            timeStr,
-            style: TextStyle(
-              fontSize: 10.5,
-              color: metaColor,
-              fontFamily: effectiveSpec.fontFamily,
-            ),
-          ),
-        ),
       ],
     );
 
@@ -374,8 +348,7 @@ class CallHistoryBubble extends ConsumerWidget {
                 excludeFromSemantics: true,
                 child: ThemedBubbleContainer(
                   spec: effectiveSpec,
-                  // Kartu tanpa paruh Solar Punk selalu memakai siluet daun arah masuk
-                  isMe: isEco ? false : isOutgoing,
+                  isMe: isOutgoing,
                   isSelected: isSelected,
                   selectionColor: MekaarColors.blue,
                   constraints: BoxConstraints(maxWidth: maxBubbleWidth),

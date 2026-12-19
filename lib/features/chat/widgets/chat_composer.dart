@@ -2314,152 +2314,6 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                     key: ValueKey('composer_typing_indicator_inactive'),
                   ),
           ),
-          // Reply preview
-          if (widget.replyMessage != null && !_isEditMode)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 6),
-              child: isPixel
-                  ? ClipPath(
-                      key: const ValueKey('pixel_reply_preview'),
-                      clipper: const _PixelSteppedBoxClipper(),
-                      child: DecoratedBox(
-                        decoration: const BoxDecoration(
-                          color: PixelThemeTokens.sage,
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: ClipPath(
-                            clipper: const _PixelSteppedBoxClipper(),
-                            child: DecoratedBox(
-                              decoration: BoxDecoration(color: pixelInputBg),
-                              child: _ReplyPreview(
-                                message: widget.replyMessage!,
-                                senderName: widget.replySenderName,
-                                primaryAccent: primaryAccent,
-                                isSquareStripe: true,
-                                onCancel: widget.onCancelReply,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    )
-                  : isComic
-                  ? Container(
-                      key: const ValueKey('comic_reply_preview'),
-                      decoration: ComicPanelDecoration.panel(
-                        backgroundColor: comicPalette!.incomingBg,
-                        borderColor: comicPalette.mastheadBorder,
-                        shadowColor: comicPalette.hardShadow,
-                        borderWidth: MekaarComicMetrics.borderWidth,
-                        borderRadius: BorderRadius.circular(
-                          MekaarComicMetrics.panelRadius,
-                        ),
-                        shadowOffset: MekaarComicMetrics.smallShadowOffset,
-                      ),
-                      child: _ReplyPreview(
-                        message: widget.replyMessage!,
-                        senderName: widget.replySenderName,
-                        primaryAccent: primaryAccent,
-                        isSquareStripe: true,
-                        onCancel: widget.onCancelReply,
-                      ),
-                    )
-                  : isMecha
-                  ? ClipPath(
-                      clipper: const MechaChamferClipper(
-                        chamfer: MechaThemeTokens.taillessChamfer,
-                      ),
-                      child: CustomPaint(
-                        key: const ValueKey('mecha_reply_preview'),
-                        painter: MechaChamferBorderPainter(
-                          chamfer: MechaThemeTokens.taillessChamfer,
-                          borderColor: isDark
-                              ? MechaThemeTokens.armorWhite
-                              : MechaThemeTokens.navy,
-                          fillColor: mechaGlassBg,
-                          bottomAccentColor: MechaThemeTokens.redAccent,
-                        ),
-                        child: _ReplyPreview(
-                          message: widget.replyMessage!,
-                          senderName: widget.replySenderName,
-                          primaryAccent: primaryAccent,
-                          isSquareStripe: true,
-                          onCancel: widget.onCancelReply,
-                        ),
-                      ),
-                    )
-                  : isNeuro
-                  ? Container(
-                      key: const ValueKey('neuro_reply_preview'),
-                      decoration: BoxDecoration(
-                        color: NeuroThemeTokens.roomBg(isDark: isDark),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: NeuroThemeTokens.borderRimFlat(isDark: isDark),
-                          width: 2.0,
-                        ),
-                      ),
-                      child: _ReplyPreview(
-                        message: widget.replyMessage!,
-                        senderName: widget.replySenderName,
-                        primaryAccent: NeuroThemeTokens.coral,
-                        onCancel: widget.onCancelReply,
-                      ),
-                    )
-                  : isCandy
-                  ? Container(
-                      key: const ValueKey('candy_reply_preview'),
-                      decoration: BoxDecoration(
-                        color: CandyThemeTokens.headerBg(isDark: isDark),
-                        borderRadius: BorderRadius.circular(18),
-                        border: Border.all(
-                          color: CandyThemeTokens.stickerBorder(isDark: isDark),
-                          width: CandyThemeTokens.stickerBorderWidth,
-                        ),
-                      ),
-                      child: _ReplyPreview(
-                        message: widget.replyMessage!,
-                        senderName: widget.replySenderName,
-                        primaryAccent: CandyThemeTokens.accentGraphic(
-                          isDark: isDark,
-                        ),
-                        onCancel: widget.onCancelReply,
-                      ),
-                    )
-                  : isEco
-                  ? Container(
-                      key: const ValueKey('eco_reply_preview'),
-                      decoration: BoxDecoration(
-                        color: EcoThemeTokens.headerBg(isDark: isDark),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: EcoThemeTokens.headerBorder(isDark: isDark),
-                          width: EcoThemeTokens.borderWidth,
-                        ),
-                      ),
-                      child: _ReplyPreview(
-                        message: widget.replyMessage!,
-                        senderName: widget.replySenderName,
-                        primaryAccent: EcoThemeTokens.accentGraphic(
-                          isDark: isDark,
-                        ),
-                        onCancel: widget.onCancelReply,
-                      ),
-                    )
-                  : MekaarGlassBlurContainer(
-                      isFloating: true,
-                      borderRadius: BorderRadius.circular(16),
-                      border: glassBorder,
-                      customColor: glassBg,
-                      child: _ReplyPreview(
-                        message: widget.replyMessage!,
-                        senderName: widget.replySenderName,
-                        primaryAccent: primaryAccent,
-                        onCancel: widget.onCancelReply,
-                      ),
-                    ),
-            ),
           // Edit mode banner
           if (_isEditMode)
             Padding(
@@ -2592,10 +2446,72 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                         final textScale = MediaQuery.textScalerOf(
                           context,
                         ).scale(1.0).clamp(1.0, 2.5);
+                        final hasReply =
+                            widget.replyMessage != null && !_isEditMode;
                         final inputBoxConstraints = BoxConstraints(
                           minHeight: 48,
-                          maxHeight: 130.0 * textScale,
+                          maxHeight:
+                              130.0 * textScale + (hasReply ? 68.0 : 0.0),
                         );
+
+                        Widget? inlineReply;
+                        if (hasReply) {
+                          final replyAccent = isNeuro
+                              ? NeuroThemeTokens.coral
+                              : isCandy
+                              ? CandyThemeTokens.accentGraphic(isDark: isDark)
+                              : isEco
+                              ? EcoThemeTokens.accentGraphic(isDark: isDark)
+                              : primaryAccent;
+                          final replyKey = isPixel
+                              ? const ValueKey('pixel_reply_preview')
+                              : isComic
+                              ? const ValueKey('comic_reply_preview')
+                              : isMecha
+                              ? const ValueKey('mecha_reply_preview')
+                              : isNeuro
+                              ? const ValueKey('neuro_reply_preview')
+                              : isCandy
+                              ? const ValueKey('candy_reply_preview')
+                              : isEco
+                              ? const ValueKey('eco_reply_preview')
+                              : const ValueKey('composer_reply_preview');
+                          final replyRadius = (isPixel || isMecha)
+                              ? BorderRadius.zero
+                              : isComic
+                              ? BorderRadius.circular(
+                                  MekaarComicMetrics.panelRadius,
+                                )
+                              : BorderRadius.circular(14);
+                          final replyTint = isDark
+                              ? Colors.white.withValues(alpha: 0.08)
+                              : Colors.black.withValues(alpha: 0.05);
+                          inlineReply = Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 6, 4, 2),
+                            child: ClipRRect(
+                              key: replyKey,
+                              borderRadius: replyRadius,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(color: replyTint),
+                                child: _ReplyPreview(
+                                  message: widget.replyMessage!,
+                                  senderName: widget.replySenderName,
+                                  primaryAccent: replyAccent,
+                                  isSquareStripe: isPixel || isComic || isMecha,
+                                  onCancel: widget.onCancelReply,
+                                ),
+                              ),
+                            ),
+                          );
+                        }
+
+                        final Widget composerColumn = inlineReply != null
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [inlineReply, inputRow],
+                              )
+                            : inputRow;
+
                         return isComic
                             ? Container(
                                 constraints: inputBoxConstraints,
@@ -2614,7 +2530,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                   shadowOffset:
                                       MekaarComicMetrics.smallShadowOffset,
                                 ),
-                                child: inputRow,
+                                child: composerColumn,
                               )
                             : isMecha
                             ? MechaComposerFrame(
@@ -2625,6 +2541,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                       MechaThemeTokens.composerGlassInset * 2,
                                   maxHeight:
                                       130.0 * textScale +
+                                      (hasReply ? 68.0 : 0.0) +
                                       MechaThemeTokens.composerGlassInset * 2,
                                 ),
                                 child: MekaarGlassBlurContainer(
@@ -2637,7 +2554,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                     vertical: 0,
                                   ),
                                   customColor: mechaGlassBg,
-                                  child: inputRow,
+                                  child: composerColumn,
                                 ),
                               )
                             : isPixel
@@ -2664,7 +2581,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                               horizontal: 4,
                                               vertical: 0,
                                             ),
-                                            child: inputRow,
+                                            child: composerColumn,
                                           ),
                                         ),
                                       ),
@@ -2690,7 +2607,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                     width: 2.0,
                                   ),
                                 ),
-                                child: inputRow,
+                                child: composerColumn,
                               )
                             : isCandy
                             ? Container(
@@ -2712,7 +2629,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                     width: CandyThemeTokens.stickerBorderWidth,
                                   ),
                                 ),
-                                child: inputRow,
+                                child: composerColumn,
                               )
                             : isEco
                             ? Container(
@@ -2734,7 +2651,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                     width: EcoThemeTokens.borderWidth,
                                   ),
                                 ),
-                                child: inputRow,
+                                child: composerColumn,
                               )
                             : MekaarGlassBlurContainer(
                                 isFloating: true,
@@ -2746,7 +2663,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                                 ),
                                 border: glassBorder,
                                 customColor: glassBg,
-                                child: inputRow,
+                                child: composerColumn,
                               );
                       }(),
                     ),
