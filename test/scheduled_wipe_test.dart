@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -200,6 +202,16 @@ void main() {
         final createdAt = row['created_at']!;
         final targetUtc = args[1] as String;
         final targetLocal = args[2] as String;
+        final hasJuliandayBranch = sql.contains('julianday(');
+        if (hasJuliandayBranch) {
+          final isTzAware = RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(createdAt);
+          if (isTzAware) {
+            final rowInstant = DateTime.parse(createdAt).toUtc();
+            final targetInstant = DateTime.parse(targetUtc).toUtc();
+            return !rowInstant.isAfter(targetInstant);
+          }
+          return createdAt.compareTo(targetLocal) <= 0;
+        }
         final hasTimezoneAwareBranch = sql.contains("LIKE '%Z'") &&
             sql.contains("LIKE '%+%'") &&
             sql.contains("NOT LIKE '%Z'") &&
@@ -271,6 +283,274 @@ void main() {
         deleteCalls.where((s) => s.contains("LIKE '%Z'")).length,
         2,
       );
+    });
+
+    test('pembersihan_terjadwal_offset_tidak_berhenti_di_jam_10', () async {
+      final targetUtc = DateTime.parse('2026-12-19T10:00:00.000Z');
+      final localBefore = targetUtc
+          .toLocal()
+          .subtract(const Duration(minutes: 1))
+          .toIso8601String();
+      final localAfter = targetUtc
+          .toLocal()
+          .add(const Duration(minutes: 1))
+          .toIso8601String();
+
+      List<Map<String, String>> buildRows(String prefix) => [
+            {
+              'id': '${prefix}_wib_before',
+              'room_id': 'room_offset',
+              'created_at': '2026-12-19T16:59:00.000+07:00',
+            },
+            {
+              'id': '${prefix}_wib_after',
+              'room_id': 'room_offset',
+              'created_at': '2026-12-19T17:01:00.000+07:00',
+            },
+            {
+              'id': '${prefix}_utc_before',
+              'room_id': 'room_offset',
+              'created_at': '2026-12-19T09:59:00.000Z',
+            },
+            {
+              'id': '${prefix}_utc_after',
+              'room_id': 'room_offset',
+              'created_at': '2026-12-19T10:01:00.000Z',
+            },
+            {
+              'id': '${prefix}_neg_before',
+              'room_id': 'room_offset',
+              'created_at': '2026-12-19T04:59:00.000-05:00',
+            },
+            {
+              'id': '${prefix}_neg_after',
+              'room_id': 'room_offset',
+              'created_at': '2026-12-19T05:01:00.000-05:00',
+            },
+            {
+              'id': '${prefix}_local_before',
+              'room_id': 'room_offset',
+              'created_at': localBefore,
+            },
+            {
+              'id': '${prefix}_local_after',
+              'room_id': 'room_offset',
+              'created_at': localAfter,
+            },
+          ];
+
+      final messages = buildRows('msg');
+      final calls = buildRows('call');
+
+      bool evalInstantPredicate(
+        Map<String, String> row,
+        String sql,
+        List<dynamic> args,
+      ) {
+        if (args.length < 3 || row['room_id'] != args[0]) return false;
+        final value = row['created_at']!;
+        final targetUtcIso = args[1] as String;
+        final targetLocalIso = args[2] as String;
+        final isTzAware = RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(value);
+        if (sql.contains('julianday(')) {
+          if (isTzAware) {
+            return !DateTime.parse(value)
+                .toUtc()
+                .isAfter(DateTime.parse(targetUtcIso).toUtc());
+          }
+          return value.compareTo(targetLocalIso) <= 0;
+        }
+        final legacyTzAware = value.endsWith('Z') || value.contains('+');
+        return legacyTzAware
+            ? value.compareTo(targetUtcIso) <= 0
+            : value.compareTo(targetLocalIso) <= 0;
+      }
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        capturedCalls.add((call.method, call.arguments));
+        switch (call.method) {
+          case 'getDatabasesPath':
+            return '.';
+          case 'openDatabase':
+            return 1;
+          case 'delete':
+          case 'update':
+            final map = call.arguments as Map;
+            final sql = map['sql']?.toString() ?? '';
+            final args = (map['arguments'] as List?) ?? const [];
+            if (sql.contains('DELETE FROM local_messages')) {
+              final before = messages.length;
+              messages.removeWhere((r) => evalInstantPredicate(r, sql, args));
+              return before - messages.length;
+            }
+            if (sql.contains('DELETE FROM local_calls')) {
+              final before = calls.length;
+              calls.removeWhere((r) => evalInstantPredicate(r, sql, args));
+              return before - calls.length;
+            }
+            return 1;
+          case 'query':
+          case 'rawQuery':
+            return {'columns': <String>[], 'rows': <List<dynamic>>[]};
+          default:
+            return 1;
+        }
+      });
+
+      final deletedCount = await LocalMessageDatabase.instance
+          .executeRoomScheduledWipeLocal('room_offset', targetUtc);
+
+      expect(deletedCount, 4);
+      expect(
+        messages.map((m) => m['id']).toList(),
+        ['msg_wib_after', 'msg_utc_after', 'msg_neg_after', 'msg_local_after'],
+      );
+      expect(
+        calls.map((c) => c['id']).toList(),
+        [
+          'call_wib_after',
+          'call_utc_after',
+          'call_neg_after',
+          'call_local_after',
+        ],
+      );
+    });
+
+    test('purge_expired_messages_offset_dan_null', () async {
+      final nowUtc = DateTime.now().toUtc();
+      String fmtOffset(DateTime dtUtc, Duration offset) {
+        final shifted = dtUtc.add(offset);
+        final sign = offset.isNegative ? '-' : '+';
+        final absH = offset.inHours.abs().toString().padLeft(2, '0');
+        final absM = (offset.inMinutes.abs() % 60).toString().padLeft(2, '0');
+        final iso = shifted.toIso8601String();
+        final noZ = iso.endsWith('Z') ? iso.substring(0, iso.length - 1) : iso;
+        return '$noZ$sign$absH:$absM';
+      }
+
+      final rows = <Map<String, String?>>[
+        {'id': 'null_row', 'auto_delete_at': null},
+        {
+          'id': 'wib_before',
+          'auto_delete_at': fmtOffset(
+            nowUtc.subtract(const Duration(minutes: 5)),
+            const Duration(hours: 7),
+          ),
+        },
+        {
+          'id': 'wib_after',
+          'auto_delete_at': fmtOffset(
+            nowUtc.add(const Duration(minutes: 5)),
+            const Duration(hours: 7),
+          ),
+        },
+        {
+          'id': 'utc_before',
+          'auto_delete_at':
+              nowUtc.subtract(const Duration(minutes: 5)).toIso8601String(),
+        },
+        {
+          'id': 'utc_after',
+          'auto_delete_at':
+              nowUtc.add(const Duration(minutes: 5)).toIso8601String(),
+        },
+        {
+          'id': 'neg_before',
+          'auto_delete_at': fmtOffset(
+            nowUtc.subtract(const Duration(minutes: 5)),
+            const Duration(hours: -5),
+          ),
+        },
+        {
+          'id': 'neg_after',
+          'auto_delete_at': fmtOffset(
+            nowUtc.add(const Duration(minutes: 5)),
+            const Duration(hours: -5),
+          ),
+        },
+        {
+          'id': 'local_before',
+          'auto_delete_at': nowUtc
+              .toLocal()
+              .subtract(const Duration(minutes: 5))
+              .toIso8601String(),
+        },
+        {
+          'id': 'local_after',
+          'auto_delete_at': nowUtc
+              .toLocal()
+              .add(const Duration(minutes: 5))
+              .toIso8601String(),
+        },
+      ];
+
+      bool evalPurge(Map<String, String?> row, String sql, List<dynamic> args) {
+        final value = row['auto_delete_at'];
+        if (value == null || args.length < 2) return false;
+        final targetUtcIso = args[0] as String;
+        final targetLocalIso = args[1] as String;
+        final isTzAware = RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(value);
+        if (sql.contains('julianday(')) {
+          if (isTzAware) {
+            return !DateTime.parse(value)
+                .toUtc()
+                .isAfter(DateTime.parse(targetUtcIso).toUtc());
+          }
+          return value.compareTo(targetLocalIso) <= 0;
+        }
+        return value.compareTo(targetUtcIso) <= 0;
+      }
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        final map = call.arguments as Map?;
+        final sql = map?['sql']?.toString() ?? '';
+        final args = (map?['arguments'] as List?) ?? const [];
+        switch (call.method) {
+          case 'getDatabasesPath':
+            return '.';
+          case 'openDatabase':
+            return 1;
+          case 'query':
+          case 'rawQuery':
+            if (sql.contains('FROM local_messages') &&
+                sql.contains('auto_delete_at IS NOT NULL')) {
+              final matched = rows
+                  .where((r) => evalPurge(r, sql, args))
+                  .map((r) => [r['id']])
+                  .toList();
+              return {'columns': ['id'], 'rows': matched};
+            }
+            return {'columns': <String>[], 'rows': <List<dynamic>>[]};
+          case 'delete':
+          case 'update':
+            if (sql.contains('DELETE FROM local_messages') &&
+                sql.contains('auto_delete_at IS NOT NULL')) {
+              final before = rows.length;
+              rows.removeWhere((r) => evalPurge(r, sql, args));
+              return before - rows.length;
+            }
+            return 1;
+          default:
+            return 1;
+        }
+      });
+
+      await LocalMessageDatabase.instance.purgeExpiredMessages();
+
+      expect(
+        rows.map((r) => r['id']).toList(),
+        ['null_row', 'wib_after', 'utc_after', 'neg_after', 'local_after'],
+      );
+    });
+
+    test('struktural_local_message_database_pakai_julianday_tanpa_like_plus', () {
+      final src = File(
+        'lib/data/services/local_message_database.dart',
+      ).readAsStringSync();
+      expect(src.contains("LIKE '%+%'"), isFalse);
+      expect(src.contains('julianday('), isTrue);
     });
   });
 }
