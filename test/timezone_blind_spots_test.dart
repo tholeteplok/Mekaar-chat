@@ -297,4 +297,264 @@ void main() {
       );
     });
   });
+
+  group('Audit P1/P2 — Guard korup lokal, format spasi, tie-breaker < 40 µs', () {
+    test('baris_korup_lokal_tanpa_penanda_tidak_terhapus_dan_tetap_tampil', () async {
+      final targetUtc = DateTime.parse('2026-12-19T10:00:00.000000Z');
+      await db.insert('test_rows', {
+        'id': 'corrupt_empty',
+        'created_at': '',
+        'auto_delete_at': '',
+      });
+      await db.insert('test_rows', {
+        'id': 'corrupt_partial',
+        'created_at': '1970-bad',
+        'auto_delete_at': '1970-bad',
+      });
+      await db.insert('test_rows', {
+        'id': 'corrupt_text',
+        'created_at': 'bukan-tanggal',
+        'auto_delete_at': 'bukan-tanggal',
+      });
+      await db.insert('test_rows', {
+        'id': 'valid_expired_utc',
+        'created_at': '2026-12-19T09:00:00.000000Z',
+        'auto_delete_at': '2026-12-19T09:00:00.000000Z',
+      });
+
+      final (searchSql, searchArgs) =
+          LocalMessageDatabase.buildSearchNotExpiredWhereForTest(
+        'auto_delete_at',
+        targetUtc,
+      );
+      final searchRows = await db.query(
+        'test_rows',
+        columns: ['id'],
+        where: searchSql,
+        whereArgs: searchArgs,
+      );
+      expect(
+        searchRows.map((r) => r['id'] as String).toSet(),
+        equals({'corrupt_empty', 'corrupt_partial', 'corrupt_text'}),
+      );
+
+      final (delSql, delArgs) = LocalMessageDatabase.buildInstantWhereForTest(
+        'auto_delete_at',
+        '<=',
+        targetUtc,
+      );
+      await db.delete(
+        'test_rows',
+        where: 'auto_delete_at IS NOT NULL AND $delSql',
+        whereArgs: delArgs,
+      );
+      final remaining = await db.query('test_rows', columns: ['id']);
+      expect(
+        remaining.map((r) => r['id'] as String).toSet(),
+        equals({'corrupt_empty', 'corrupt_partial', 'corrupt_text'}),
+      );
+    });
+
+    test('baris_lokal_format_spasi_masa_depan_tidak_salah_terhapus', () async {
+      final targetUtc = DateTime.parse('2026-12-19T10:00:00.000000Z');
+      final futureLocal = targetUtc.toLocal().add(const Duration(hours: 1));
+      final futureSpaceFormat = futureLocal
+          .toIso8601String()
+          .split('.')
+          .first
+          .replaceFirst('T', ' ');
+
+      await db.insert('test_rows', {
+        'id': 'space_future',
+        'created_at': futureSpaceFormat,
+        'auto_delete_at': futureSpaceFormat,
+      });
+
+      final (delSql, delArgs) = LocalMessageDatabase.buildInstantWhereForTest(
+        'auto_delete_at',
+        '<=',
+        targetUtc,
+      );
+      final deleted = await db.delete(
+        'test_rows',
+        where: 'auto_delete_at IS NOT NULL AND $delSql',
+        whereArgs: delArgs,
+      );
+      expect(deleted, 0);
+    });
+
+    test('pagination_tie_breaker_sub_40_mikrodetik_tidak_melewatkan_pesan', () async {
+      await db.insert('test_rows', {
+        'id': 'm_10us',
+        'created_at': '2026-12-19T10:00:00.000010Z',
+      });
+      await db.insert('test_rows', {
+        'id': 'm_20us',
+        'created_at': '2026-12-19T10:00:00.000020Z',
+      });
+
+      final cursor = DateTime.parse('2026-12-19T10:00:00.000020Z');
+      final (cursorSql, cursorArgs) =
+          LocalMessageDatabase.buildInstantWhereForTest(
+        'created_at',
+        '<',
+        cursor,
+      );
+      final rows = await db.query(
+        'test_rows',
+        columns: ['id'],
+        where: cursorSql,
+        whereArgs: cursorArgs,
+      );
+      expect(rows.map((r) => r['id']).toList(), ['m_10us']);
+    });
+  });
+
+  group('Audit P2 — Tes integrasi DAO LocalMessageDatabase (SQLite asli)', () {
+    late Database daoDb;
+
+    setUp(() async {
+      daoDb = await databaseFactoryFfi.openDatabase(
+        inMemoryDatabasePath,
+        options: OpenDatabaseOptions(
+          version: 1,
+          singleInstance: false,
+          onCreate: (database, _) async {
+            await database.execute('''
+              CREATE TABLE local_messages (
+                id TEXT PRIMARY KEY,
+                room_id TEXT NOT NULL,
+                sender_id TEXT NOT NULL,
+                content TEXT NOT NULL,
+                media_url TEXT,
+                msg_type TEXT NOT NULL,
+                is_view_once INTEGER NOT NULL DEFAULT 0,
+                is_opened INTEGER NOT NULL DEFAULT 0,
+                opened_at TEXT,
+                reply_to_id TEXT,
+                is_deleted INTEGER NOT NULL DEFAULT 0,
+                is_silent_deleted INTEGER NOT NULL DEFAULT 0,
+                auto_delete_at TEXT,
+                edited_at TEXT,
+                reactions TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                is_encrypted INTEGER NOT NULL DEFAULT 0,
+                is_forwarded INTEGER NOT NULL DEFAULT 0
+              )
+            ''');
+            await database.execute('''
+              CREATE TABLE local_rooms_cache (
+                room_id TEXT PRIMARY KEY,
+                room_type TEXT NOT NULL,
+                chat_name TEXT NOT NULL,
+                avatar_url TEXT,
+                other_user_id TEXT,
+                is_guardian INTEGER NOT NULL DEFAULT 0,
+                is_muted INTEGER NOT NULL DEFAULT 0,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                unread_count INTEGER NOT NULL DEFAULT 0,
+                is_group INTEGER NOT NULL DEFAULT 0,
+                member_count INTEGER NOT NULL DEFAULT 0,
+                scheduled_wipe_mode TEXT DEFAULT 'off',
+                scheduled_wipe_time TEXT,
+                scheduled_wipe_target_at TEXT,
+                local_last_read_at TEXT,
+                raw_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+              )
+            ''');
+          },
+        ),
+      );
+      LocalMessageDatabase.instance.setDatabaseForTest(
+        daoDb,
+        ftsAvailable: false,
+      );
+    });
+
+    tearDown(() async {
+      LocalMessageDatabase.instance.setDatabaseForTest(null);
+      await daoDb.close();
+    });
+
+    test('getLastActiveMessageForRoom memilih instant terbaru lintas offset', () async {
+      await daoDb.insert('local_messages', {
+        'id': 'older_wib',
+        'room_id': 'r1',
+        'sender_id': 'u1',
+        'content': 'pesan lama WIB',
+        'msg_type': 'text',
+        'created_at': '2026-12-19T16:30:00.000+07:00', // 09:30Z
+        'updated_at': '2026-12-19T16:30:00.000+07:00',
+      });
+      await daoDb.insert('local_messages', {
+        'id': 'newer_utc',
+        'room_id': 'r1',
+        'sender_id': 'u1',
+        'content': 'pesan baru UTC',
+        'msg_type': 'text',
+        'created_at': '2026-12-19T10:00:00.000Z',
+        'updated_at': '2026-12-19T10:00:00.000Z',
+      });
+
+      final last = await LocalMessageDatabase.instance
+          .getLastActiveMessageForRoom('r1');
+      expect(last?.id, 'newer_utc');
+    });
+
+    test('findOldestMatchingMessageCreatedAt memilih instant tertua lintas offset', () async {
+      await daoDb.insert('local_messages', {
+        'id': 'newer_neg',
+        'room_id': 'r2',
+        'sender_id': 'u1',
+        'content': 'kata kunci rahasia',
+        'msg_type': 'text',
+        'created_at': '2026-12-19T05:00:00.000-05:00', // 10:00Z
+        'updated_at': '2026-12-19T05:00:00.000-05:00',
+      });
+      await daoDb.insert('local_messages', {
+        'id': 'older_wib',
+        'room_id': 'r2',
+        'sender_id': 'u1',
+        'content': 'kata kunci rahasia',
+        'msg_type': 'text',
+        'created_at': '2026-12-19T16:00:00.000+07:00', // 09:00Z
+        'updated_at': '2026-12-19T16:00:00.000+07:00',
+      });
+
+      final oldest = await LocalMessageDatabase.instance
+          .findOldestMatchingMessageCreatedAt('r2', 'rahasia');
+      expect(oldest, DateTime.utc(2026, 12, 19, 9, 0, 0));
+    });
+
+    test('saveRoomsCache menormalkan string timestamp ke UTC dan getCachedRooms terurut instant', () async {
+      await LocalMessageDatabase.instance.saveRoomsCache([
+        {
+          'id': 'room_wib_older',
+          'name': 'Room WIB Lama',
+          'timestamp': '2026-12-19T16:30:00+07:00', // 09:30Z
+        },
+        {
+          'id': 'room_utc_newer',
+          'name': 'Room UTC Baru',
+          'timestamp': '2026-12-19T10:00:00Z',
+        },
+      ]);
+
+      final rawRows = await daoDb.query(
+        'local_rooms_cache',
+        columns: ['room_id', 'updated_at'],
+        where: 'room_id = ?',
+        whereArgs: ['room_wib_older'],
+      );
+      expect(rawRows.first['updated_at'].toString().endsWith('Z'), isTrue);
+
+      final cached = await LocalMessageDatabase.instance.getCachedRooms();
+      expect(
+        cached.map((r) => r['id']).toList(),
+        ['room_utc_newer', 'room_wib_older'],
+      );
+    });
+  });
 }

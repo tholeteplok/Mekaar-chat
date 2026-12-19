@@ -198,33 +198,17 @@ void main() {
         String sql,
         List<dynamic> args,
       ) {
-        if (args.length < 3 || row['room_id'] != args[0]) return false;
+        if (args.length < 2 || row['room_id'] != args[0]) return false;
         final createdAt = row['created_at']!;
         final targetUtc = args[1] as String;
-        final targetLocal = args[2] as String;
         final hasJuliandayBranch = sql.contains('julianday(');
         if (hasJuliandayBranch) {
-          final isTzAware = RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(createdAt);
-          if (isTzAware) {
-            final rowInstant = DateTime.parse(createdAt).toUtc();
-            final targetInstant = DateTime.parse(targetUtc).toUtc();
-            return !rowInstant.isAfter(targetInstant);
-          }
-          return createdAt.compareTo(targetLocal) <= 0;
+          final rowInstant = DateTime.tryParse(createdAt)?.toUtc();
+          final targetInstant = DateTime.tryParse(targetUtc)?.toUtc();
+          if (rowInstant == null || targetInstant == null) return false;
+          return !rowInstant.isAfter(targetInstant);
         }
-        final hasTimezoneAwareBranch = sql.contains("LIKE '%Z'") &&
-            sql.contains("LIKE '%+%'") &&
-            sql.contains("NOT LIKE '%Z'") &&
-            sql.contains("NOT LIKE '%+%'");
-        if (hasTimezoneAwareBranch) {
-          final isTzAware =
-              createdAt.endsWith('Z') || createdAt.contains('+');
-          return isTzAware
-              ? createdAt.compareTo(targetUtc) <= 0
-              : createdAt.compareTo(targetLocal) <= 0;
-        }
-        return createdAt.compareTo(targetUtc) <= 0 ||
-            createdAt.compareTo(targetLocal) <= 0;
+        return createdAt.compareTo(targetUtc) <= 0;
       }
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -347,23 +331,16 @@ void main() {
         String sql,
         List<dynamic> args,
       ) {
-        if (args.length < 3 || row['room_id'] != args[0]) return false;
+        if (args.length < 2 || row['room_id'] != args[0]) return false;
         final value = row['created_at']!;
         final targetUtcIso = args[1] as String;
-        final targetLocalIso = args[2] as String;
-        final isTzAware = RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(value);
         if (sql.contains('julianday(')) {
-          if (isTzAware) {
-            return !DateTime.parse(value)
-                .toUtc()
-                .isAfter(DateTime.parse(targetUtcIso).toUtc());
-          }
-          return value.compareTo(targetLocalIso) <= 0;
+          final rowInstant = DateTime.tryParse(value)?.toUtc();
+          final targetInstant = DateTime.tryParse(targetUtcIso)?.toUtc();
+          if (rowInstant == null || targetInstant == null) return false;
+          return !rowInstant.isAfter(targetInstant);
         }
-        final legacyTzAware = value.endsWith('Z') || value.contains('+');
-        return legacyTzAware
-            ? value.compareTo(targetUtcIso) <= 0
-            : value.compareTo(targetLocalIso) <= 0;
+        return value.compareTo(targetUtcIso) <= 0;
       }
 
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -487,17 +464,13 @@ void main() {
 
       bool evalPurge(Map<String, String?> row, String sql, List<dynamic> args) {
         final value = row['auto_delete_at'];
-        if (value == null || args.length < 2) return false;
+        if (value == null || args.isEmpty) return false;
         final targetUtcIso = args[0] as String;
-        final targetLocalIso = args[1] as String;
-        final isTzAware = RegExp(r'(Z|[+-]\d{2}:\d{2})$').hasMatch(value);
         if (sql.contains('julianday(')) {
-          if (isTzAware) {
-            return !DateTime.parse(value)
-                .toUtc()
-                .isAfter(DateTime.parse(targetUtcIso).toUtc());
-          }
-          return value.compareTo(targetLocalIso) <= 0;
+          final rowInstant = DateTime.tryParse(value)?.toUtc();
+          final targetInstant = DateTime.tryParse(targetUtcIso)?.toUtc();
+          if (rowInstant == null || targetInstant == null) return false;
+          return !rowInstant.isAfter(targetInstant);
         }
         return value.compareTo(targetUtcIso) <= 0;
       }

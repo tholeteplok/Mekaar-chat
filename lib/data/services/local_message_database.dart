@@ -43,6 +43,14 @@ class LocalMessageDatabase {
   Completer<Database>? _dbInitCompleter;
   final Map<String, DateTime> _localLastReadMemory = <String, DateTime>{};
 
+  /// Menyuntikkan instance database (mis. in-memory `sqflite_common_ffi`) untuk pengujian DAO.
+  @visibleForTesting
+  void setDatabaseForTest(Database? db, {bool ftsAvailable = false}) {
+    _db = db;
+    _dbInitCompleter = null;
+    _ftsAvailable = ftsAvailable;
+  }
+
   /// Status mode decoy selalu false (slot duress/decoy DB telah dihapus pada Fase 3).
   bool get isDecoy => false;
 
@@ -624,9 +632,15 @@ class LocalMessageDatabase {
         final serializableMap = serializeRoomForCache(r);
         final rawJson = jsonEncode(serializableMap);
         final rawTs = r['timestamp'];
-        final timestampStr = rawTs is DateTime
-            ? rawTs.toUtc().toIso8601String()
-            : (rawTs?.toString() ?? now);
+        final String timestampStr;
+        if (rawTs is DateTime) {
+          timestampStr = rawTs.toUtc().toIso8601String();
+        } else if (rawTs is String && rawTs.isNotEmpty) {
+          timestampStr =
+              DateTime.tryParse(rawTs)?.toUtc().toIso8601String() ?? rawTs;
+        } else {
+          timestampStr = rawTs?.toString() ?? now;
+        }
         final existingWipe = existingWipes[roomId];
         final wipeMode = r.containsKey('scheduled_wipe_mode')
             ? (r['scheduled_wipe_mode'] as String? ?? 'off')
@@ -733,7 +747,7 @@ class LocalMessageDatabase {
       final db = await database;
       final rows = await db.query(
         _roomsCacheTableName,
-        orderBy: 'updated_at DESC',
+        orderBy: _instantOrderBy('updated_at', descending: true),
       );
 
       final List<Map<String, dynamic>> result = [];
@@ -866,16 +880,30 @@ class LocalMessageDatabase {
     }
   }
 
+  /// Ekspresi SQL tunggal untuk mengonversi kolom timestamp ke nilai `julianday`.
+  /// - Baris berpenanda zona (`Z` atau offset `±HH:MM`) dievaluasi langsung
+  ///   sebagai instant UTC oleh `julianday($column)`.
+  /// - Baris lokal lawas tanpa penanda zona dievaluasi via `julianday($column, 'utc')`
+  ///   agar format spasi dan baris korup tanpa penanda zona juga menghasilkan `NULL`
+  ///   dan tidak terhapus diam-diam.
+  static String _instantJulianExpr(String column) =>
+      "CASE "
+      "WHEN ($column LIKE '%Z' OR $column GLOB '*[+-][0-9][0-9]:[0-9][0-9]') "
+      "THEN julianday($column) "
+      "ELSE julianday($column, 'utc') "
+      "END";
+
   /// Predikat SQL sadar zona/offset untuk perbandingan instant timestamp.
-  /// - Baris berpenanda zona (`Z` atau offset `±HH:MM`) dibandingkan sebagai instant
-  ///   UTC memakai `julianday(...)` SQLite agar offset seperti `+07:00` atau `-05:00`
-  ///   tidak salah urutan secara leksikografis.
-  /// - Baris dengan `julianday(...)` bernilai `NULL` (format korup) tidak pernah
-  ///   cocok dengan operator `<=`, `<`, maupun `>`, sehingga tidak terhapus diam-diam.
-  /// - **Batas desain (BS-4):** baris lokal lawas tanpa penanda zona dibandingkan
-  ///   sebagai string terhadap jam dinding zona waktu aktif (`instant.toLocal()`).
-  ///   Jika pengguna berpindah zona waktu sesudah baris lokal lawas ditulis, baris
-  ///   tersebut dibandingkan terhadap jam dinding zona aktif (bukan zona saat ditulis).
+  /// - Baris berpenanda zona (`Z` atau offset `±HH:MM`) dan baris lokal lawas
+  ///   tanpa penanda sama-sama dievaluasi lewat [_instantJulianExpr] sehingga
+  ///   offset berbeda (`+07:00`, `-05:00`, `Z`) dan format spasi tidak salah urutan.
+  /// - Baris dengan hasil `julianday(...)` bernilai `NULL` (format korup, baik
+  ///   berpenanda zona maupun lokal) tidak pernah cocok dengan `<=`, `<`, atau `>`,
+  ///   sehingga tidak terhapus diam-diam.
+  /// - Khusus `op == '<'` (kursor pagination), ditambahkan tie-breaker leksikografis
+  ///   untuk string UTC kanonis (`%Z`) agar dua pesan berselisih < 40 µs tidak terlewat.
+  /// - **Batas desain (BS-4):** baris lokal lawas tanpa penanda zona diinterpretasikan
+  ///   relatif terhadap zona waktu aktif perangkat saat evaluasi `'utc'`.
   static (String, List<Object?>) _instantWhere(
     String column,
     String op,
@@ -885,16 +913,14 @@ class LocalMessageDatabase {
       op == '<=' || op == '<' || op == '>',
       'Operator tidak didukung: $op',
     );
-    final instantUtc = instant.toUtc();
-    final instantUtcIso = instantUtc.toIso8601String();
-    final instantLocalIso = instantUtc.toLocal().toIso8601String();
-    final sql = "((($column LIKE '%Z' "
-        "OR $column GLOB '*[+-][0-9][0-9]:[0-9][0-9]') "
-        "AND julianday($column) $op julianday(?)) "
-        "OR (($column NOT LIKE '%Z' "
-        "AND $column NOT GLOB '*[+-][0-9][0-9]:[0-9][0-9]') "
-        "AND $column $op ?))";
-    return (sql, <Object?>[instantUtcIso, instantLocalIso]);
+    final instantUtcIso = instant.toUtc().toIso8601String();
+    final expr = _instantJulianExpr(column);
+    if (op == '<') {
+      final sql = "(($expr) < julianday(?) "
+          "OR (($expr) = julianday(?) AND $column LIKE '%Z' AND $column < ?))";
+      return (sql, <Object?>[instantUtcIso, instantUtcIso, instantUtcIso]);
+    }
+    return ("(($expr) $op julianday(?))", <Object?>[instantUtcIso]);
   }
 
   /// Predikat pencarian agar baris `auto_delete_at` yang belum kedaluwarsa ATAU
@@ -903,26 +929,23 @@ class LocalMessageDatabase {
     String column,
     DateTime nowUtc,
   ) {
-    final (gtSql, gtArgs) = _instantWhere(column, '>', nowUtc);
-    final corruptTzSql = "(($column LIKE '%Z' "
-        "OR $column GLOB '*[+-][0-9][0-9]:[0-9][0-9]') "
-        "AND julianday($column) IS NULL)";
-    return ("($column IS NULL OR $corruptTzSql OR $gtSql)", gtArgs);
+    final expr = _instantJulianExpr(column);
+    final nowUtcIso = nowUtc.toUtc().toIso8601String();
+    return (
+      "($column IS NULL OR ($expr) IS NULL OR ($expr) > julianday(?))",
+      <Object?>[nowUtcIso],
+    );
   }
 
   /// Ekspresi SQL ORDER BY berbasis instant (`julianday`) untuk baris berpenanda
   /// `Z` / `±HH:MM` dan cabang lokal `'utc'` untuk baris lokal lawas tanpa penanda.
   static String _instantOrderBy(String column, {required bool descending}) {
     final dir = descending ? 'DESC' : 'ASC';
-    return "CASE "
-        "WHEN ($column LIKE '%Z' OR $column GLOB '*[+-][0-9][0-9]:[0-9][0-9]') "
-        "THEN julianday($column) "
-        "ELSE julianday($column, 'utc') "
-        "END $dir, $column $dir";
+    return '${_instantJulianExpr(column)} $dir, $column $dir';
   }
 
-  /// Mencatat jumlah baris berpenanda zona yang `julianday(column)`-nya NULL (korup)
-  /// agar tidak dipertahankan/diabaikan secara senyap pada jalur hapus.
+  /// Mencatat jumlah baris timestamp non-NULL (berpenanda zona maupun lokal lawas)
+  /// yang hasil [_instantJulianExpr]-nya NULL (korup) agar tidak diabaikan senyap.
   Future<void> _logCorruptInstantRows(
     DatabaseExecutor executor,
     String table,
@@ -931,8 +954,8 @@ class LocalMessageDatabase {
   }) async {
     try {
       final whereParts = <String>[
-        "($column LIKE '%Z' OR $column GLOB '*[+-][0-9][0-9]:[0-9][0-9]')",
-        "julianday($column) IS NULL",
+        '$column IS NOT NULL',
+        '(${_instantJulianExpr(column)}) IS NULL',
       ];
       final whereArgs = <Object?>[];
       if (roomId != null) {
@@ -1477,7 +1500,7 @@ class LocalMessageDatabase {
         where:
             'room_id = ? AND is_deleted = 0 AND is_silent_deleted = 0 AND LOWER(content) LIKE ?',
         whereArgs: [roomId, '%$trimmed%'],
-        orderBy: 'created_at ASC',
+        orderBy: _instantOrderBy('created_at', descending: false),
         limit: 1,
       );
       if (rows.isEmpty) return null;
@@ -1500,7 +1523,7 @@ class LocalMessageDatabase {
         _tableName,
         where: 'room_id = ? AND is_deleted = 0 AND is_silent_deleted = 0',
         whereArgs: [roomId],
-        orderBy: 'created_at DESC',
+        orderBy: _instantOrderBy('created_at', descending: true),
         limit: 10,
       );
 
