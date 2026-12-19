@@ -253,6 +253,9 @@ class ChatRoomThemeSpec {
   bool get isComic => ChatPresetResolver.isComicPreset(preset);
   bool get isMecha => ChatPresetResolver.isMechaPreset(preset);
   bool get isPixel => ChatPresetResolver.isPixelPreset(preset);
+  bool get isNeuro => ChatPresetResolver.isNeuroPreset(preset);
+  bool get isCandy => ChatPresetResolver.isCandyPreset(preset);
+  bool get isEco => ChatPresetResolver.isEcoPreset(preset);
 
   const ChatRoomThemeSpec({
     this.preset = ChatThemePreset.mekaar,
@@ -323,6 +326,22 @@ class ChatPresetResolver {
   static bool isPixelBubbleStyle(ChatThemePreference pref) =>
       isPixelPreset(pref.preset) ||
       pref.bubbleStyle == ChatBubbleStyle.pixelGardenStyle;
+
+  /// Mengembalikan `true` bila [preset] menggunakan sistem visual Neuro.
+  static bool isNeuroPreset(ChatThemePreset preset) =>
+      preset == ChatThemePreset.neuro ||
+      preset == ChatThemePreset.neumorphism;
+
+  /// Mengembalikan `true` bila [preset] menggunakan sistem visual Candy.
+  static bool isCandyPreset(ChatThemePreset preset) =>
+      preset == ChatThemePreset.candy ||
+      preset == ChatThemePreset.candyPop ||
+      preset == ChatThemePreset.isometric3d;
+
+  /// Mengembalikan `true` bila [preset] menggunakan sistem visual Eco/Solarpunk.
+  static bool isEcoPreset(ChatThemePreset preset) =>
+      preset == ChatThemePreset.eco ||
+      preset == ChatThemePreset.solarpunk;
 
   /// Preferensi kanonik sebuah preset tanpa kustomisasi pengguna (warna bubble,
   /// bentuk bubble, ukuran/jenis font). Dipakai komponen non-bubble (mis. kartu

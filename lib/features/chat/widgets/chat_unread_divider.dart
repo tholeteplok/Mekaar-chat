@@ -1,16 +1,41 @@
 import 'package:flutter/material.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/comic_theme_tokens.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/typography.dart';
+import '../../../core/theme/chat_preset_resolver.dart';
+import '../../../core/widgets/comic_theme_widgets.dart';
+import '../../../data/models/chat_theme_model.dart';
 
 /// Widget pembatas visual "N pesan belum dibaca" yang disisipkan di atas pesan
 /// belum dibaca tertua saat pengguna membuka percakapan.
+///
+/// Tema default mempertahankan gaya kapsul asli; tema lain menyesuaikan bentuk
+/// label dengan bahasa visual/bubble masing-masing preset.
 class ChatUnreadDivider extends StatelessWidget {
   final int count;
   final Color? accentColor;
+  final bool isComic;
+  final bool isMecha;
+  final bool isPixel;
+  final bool isNeuro;
+  final bool isCandy;
+  final bool isEco;
 
-  const ChatUnreadDivider({super.key, required this.count, this.accentColor});
+  const ChatUnreadDivider({
+    super.key,
+    required this.count,
+    this.accentColor,
+    this.isComic = false,
+    this.isMecha = false,
+    this.isPixel = false,
+    this.isNeuro = false,
+    this.isCandy = false,
+    this.isEco = false,
+  });
 
   String get _label =>
       count <= 1 ? '1 pesan belum dibaca' : '$count pesan belum dibaca';
@@ -19,10 +44,12 @@ class ChatUnreadDivider extends StatelessWidget {
   Widget build(BuildContext context) {
     final effectiveAccent = accentColor ?? MekaarColors.accentOf(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final lineColor = effectiveAccent.withValues(alpha: isDark ? 0.35 : 0.25);
-    final pillBg = isDark
-        ? MekaarColors.surface2Of(context).withValues(alpha: 0.9)
-        : MekaarColors.surfaceOf(context);
+
+    final (Widget chip, Color lineColor, double lineHeight) = _buildThemedChip(
+      context,
+      effectiveAccent: effectiveAccent,
+      isDark: isDark,
+    );
 
     final dividerContent = Semantics(
       label: _label,
@@ -31,39 +58,12 @@ class ChatUnreadDivider extends StatelessWidget {
         padding: const EdgeInsets.symmetric(vertical: MekaarSpacing.md),
         child: Row(
           children: [
-            Expanded(child: Container(height: 1, color: lineColor)),
+            Expanded(child: Container(height: lineHeight, color: lineColor)),
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.sm),
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: MekaarSpacing.md,
-                  vertical: MekaarSpacing.xs,
-                ),
-                decoration: BoxDecoration(
-                  color: pillBg,
-                  borderRadius: BorderRadius.circular(MekaarRadius.pill),
-                  border: Border.all(
-                    color: effectiveAccent.withValues(alpha: 0.4),
-                    width: 1,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: effectiveAccent.withValues(alpha: 0.08),
-                      blurRadius: 4,
-                      offset: const Offset(0, 1),
-                    ),
-                  ],
-                ),
-                child: Text(
-                  _label,
-                  style: MekaarTypography.labelSM.copyWith(
-                    color: effectiveAccent,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
+              child: chip,
             ),
-            Expanded(child: Container(height: 1, color: lineColor)),
+            Expanded(child: Container(height: lineHeight, color: lineColor)),
           ],
         ),
       ),
@@ -83,4 +83,260 @@ class ChatUnreadDivider extends StatelessWidget {
       child: dividerContent,
     );
   }
+
+  (Widget, Color, double) _buildThemedChip(
+    BuildContext context, {
+    required Color effectiveAccent,
+    required bool isDark,
+  }) {
+    if (isComic) {
+      final palette = MekaarComicPalette.of(context);
+      return (
+        ComicNarrationBox(
+          key: const Key('comic_unread_chip'),
+          text: _label,
+        ),
+        palette.narrationBorder,
+        2.0,
+      );
+    }
+
+    if (isPixel) {
+      final border = isDark ? PixelThemeTokens.peach : PixelThemeTokens.plum;
+      final bg = isDark ? PixelThemeTokens.plumMid : PixelThemeTokens.peach;
+      final hi = isDark ? PixelThemeTokens.plumHi : PixelThemeTokens.cream;
+      final lo = isDark ? PixelThemeTokens.plumDark : PixelThemeTokens.peachDeep;
+      final txt = isDark ? PixelThemeTokens.cream : PixelThemeTokens.plum;
+      return (
+        ClipPath(
+          key: const Key('pixel_unread_chip'),
+          clipper: const _PixelUnreadChipClipper(),
+          child: DecoratedBox(
+            decoration: BoxDecoration(color: border),
+            child: Padding(
+              padding: const EdgeInsets.all(2),
+              child: ClipPath(
+                clipper: const _PixelUnreadChipClipper(),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(color: bg),
+                  child: IntrinsicWidth(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Container(height: 2, color: hi),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: MekaarSpacing.md,
+                            vertical: MekaarSpacing.xs,
+                          ),
+                          child: Text(
+                            _label,
+                            style: MekaarTypography.labelSM.copyWith(
+                              color: txt,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        Container(height: 2, color: lo),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+        border,
+        2.0,
+      );
+    }
+
+    if (isMecha) {
+      final bg = isDark
+          ? MechaThemeTokens.incomingDarkBg
+          : MechaThemeTokens.armorWhite;
+      final border = isDark
+          ? MechaThemeTokens.slateFrame
+          : MechaThemeTokens.slateSoft;
+      final txt = isDark
+          ? MechaThemeTokens.incomingDarkText
+          : MechaThemeTokens.navyText;
+      return (
+        ClipPath(
+          key: const Key('mecha_unread_chip'),
+          clipper: const MechaChamferClipper(
+            chamfer: MechaThemeTokens.cardInnerChamfer,
+          ),
+          child: CustomPaint(
+            painter: MechaChamferBorderPainter(
+              chamfer: MechaThemeTokens.cardInnerChamfer,
+              borderColor: border,
+              fillColor: bg,
+              bottomAccentColor: MechaThemeTokens.redAccent,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: MekaarSpacing.md,
+                vertical: MekaarSpacing.xs + 1,
+              ),
+              child: Text(
+                _label,
+                style: MekaarTypography.labelSM.copyWith(
+                  color: txt,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ),
+        border,
+        1.0,
+      );
+    }
+
+    if (isNeuro) {
+      final bubbleSpec = ChatPresetResolver.getBubbleSpec(
+        const ChatThemePreference(preset: ChatThemePreset.neuro),
+        context,
+        isMe: false,
+      );
+      return (
+        Container(
+          key: const Key('neuro_unread_chip'),
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.md,
+            vertical: MekaarSpacing.xs + 1,
+          ),
+          decoration: BoxDecoration(
+            color: bubbleSpec.backgroundColor,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: bubbleSpec.boxShadow,
+          ),
+          child: Text(
+            _label,
+            style: MekaarTypography.labelSM.copyWith(
+              color: effectiveAccent,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        effectiveAccent.withValues(alpha: isDark ? 0.35 : 0.25),
+        1.0,
+      );
+    }
+
+    if (isCandy) {
+      final bubbleSpec = ChatPresetResolver.getBubbleSpec(
+        const ChatThemePreference(preset: ChatThemePreset.candy),
+        context,
+        isMe: false,
+      );
+      return (
+        Container(
+          key: const Key('candy_unread_chip'),
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.md,
+            vertical: MekaarSpacing.xs + 1,
+          ),
+          decoration: BoxDecoration(
+            color: bubbleSpec.backgroundColor,
+            borderRadius: BorderRadius.circular(18),
+            boxShadow: bubbleSpec.boxShadow,
+          ),
+          child: Text(
+            _label,
+            style: MekaarTypography.labelSM.copyWith(
+              color: bubbleSpec.textColor,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        effectiveAccent.withValues(alpha: isDark ? 0.45 : 0.35),
+        1.5,
+      );
+    }
+
+    if (isEco) {
+      final bubbleSpec = ChatPresetResolver.getBubbleSpec(
+        const ChatThemePreference(preset: ChatThemePreset.eco),
+        context,
+        isMe: false,
+      );
+      final ecoBorderColor = bubbleSpec.border?.top.color ??
+          effectiveAccent.withValues(alpha: 0.4);
+      return (
+        Container(
+          key: const Key('eco_unread_chip'),
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.md,
+            vertical: MekaarSpacing.xs + 1,
+          ),
+          decoration: BoxDecoration(
+            color: bubbleSpec.backgroundColor,
+            borderRadius: BorderRadius.circular(16),
+            border: bubbleSpec.border,
+            boxShadow: bubbleSpec.boxShadow,
+          ),
+          child: Text(
+            _label,
+            style: MekaarTypography.labelSM.copyWith(
+              color: bubbleSpec.textColor,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+        ecoBorderColor,
+        1.0,
+      );
+    }
+
+    // Default (mekaar): tetap seperti semula
+    final lineColor = effectiveAccent.withValues(alpha: isDark ? 0.35 : 0.25);
+    final pillBg = isDark
+        ? MekaarColors.surface2Of(context).withValues(alpha: 0.9)
+        : MekaarColors.surfaceOf(context);
+    return (
+      Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: MekaarSpacing.md,
+          vertical: MekaarSpacing.xs,
+        ),
+        decoration: BoxDecoration(
+          color: pillBg,
+          borderRadius: BorderRadius.circular(MekaarRadius.pill),
+          border: Border.all(
+            color: effectiveAccent.withValues(alpha: 0.4),
+            width: 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: effectiveAccent.withValues(alpha: 0.08),
+              blurRadius: 4,
+              offset: const Offset(0, 1),
+            ),
+          ],
+        ),
+        child: Text(
+          _label,
+          style: MekaarTypography.labelSM.copyWith(
+            color: effectiveAccent,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+      ),
+      lineColor,
+      1.0,
+    );
+  }
+}
+
+class _PixelUnreadChipClipper extends CustomClipper<Path> {
+  const _PixelUnreadChipClipper();
+
+  @override
+  Path getClip(Size size) => PixelThemeTokens.buildSteppedPath(size);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Path> oldClipper) => false;
 }

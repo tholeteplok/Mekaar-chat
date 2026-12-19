@@ -941,6 +941,12 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       return ChatUnreadDivider(
         count: entry.unreadCount ?? 1,
         accentColor: roomThemeSpec?.primaryAccentColor,
+        isComic: roomThemeSpec?.isComic ?? false,
+        isMecha: roomThemeSpec?.isMecha ?? false,
+        isPixel: roomThemeSpec?.isPixel ?? false,
+        isNeuro: roomThemeSpec?.isNeuro ?? false,
+        isCandy: roomThemeSpec?.isCandy ?? false,
+        isEco: roomThemeSpec?.isEco ?? false,
       );
     }
 

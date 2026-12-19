@@ -1,5 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/constants/dimensions.dart';
+import 'package:mekaar_chat/core/constants/mecha_theme_tokens.dart';
+import 'package:mekaar_chat/core/widgets/comic_theme_widgets.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_message_list_view.dart';
@@ -373,5 +376,114 @@ void main() {
       // Pesan balasan terbaru berada di indeks paling bawah (index 0 pada reverse ListView)
       expect(afterReply.first.message?.id, equals('reply-1'));
     });
+  });
+
+  group('Bentuk ChatUnreadDivider Menyesuaikan Tema (Default Tetap)', () {
+    Widget wrap(Brightness brightness, Widget child) {
+      return MaterialApp(
+        theme: ThemeData(
+          brightness: brightness,
+          colorScheme: brightness == Brightness.dark
+              ? const ColorScheme.dark()
+              : const ColorScheme.light(),
+        ),
+        home: Scaffold(body: Center(child: child)),
+      );
+    }
+
+    for (final brightness in [Brightness.light, Brightness.dark]) {
+      testWidgets('mode ${brightness.name}: semua 7 preset sesuai bentuk & default tetap kapsul', (tester) async {
+        // 1. Default tetap kapsul pill
+        await tester.pumpWidget(wrap(brightness, const ChatUnreadDivider(count: 3)));
+        await tester.pumpAndSettle();
+        final defaultContainers = tester.widgetList<Container>(
+          find.descendant(
+            of: find.byType(ChatUnreadDivider),
+            matching: find.byType(Container),
+          ),
+        );
+        expect(
+          defaultContainers.any((c) {
+            final d = c.decoration;
+            return d is BoxDecoration &&
+                d.borderRadius == BorderRadius.circular(MekaarRadius.pill);
+          }),
+          isTrue,
+        );
+
+        // 2. Comic -> ComicNarrationBox
+        await tester.pumpWidget(
+          wrap(brightness, const ChatUnreadDivider(count: 2, isComic: true)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('comic_unread_chip')), findsOneWidget);
+        expect(find.byType(ComicNarrationBox), findsOneWidget);
+
+        // 3. Pixel -> ClipPath stepped
+        await tester.pumpWidget(
+          wrap(brightness, const ChatUnreadDivider(count: 2, isPixel: true)),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('pixel_unread_chip')), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('pixel_unread_chip')),
+            matching: find.byType(ClipPath),
+          ),
+          findsWidgets,
+        );
+
+        // 4. Mecha -> ClipPath chamfer + aksen merah di tepi bawah
+        await tester.pumpWidget(
+          wrap(brightness, const ChatUnreadDivider(count: 2, isMecha: true)),
+        );
+        await tester.pumpAndSettle();
+        final mechaChip = find.byKey(const Key('mecha_unread_chip'));
+        expect(mechaChip, findsOneWidget);
+        final mechaPaint = tester.widget<CustomPaint>(
+          find.descendant(of: mechaChip, matching: find.byType(CustomPaint)),
+        );
+        final painter = mechaPaint.painter! as MechaChamferBorderPainter;
+        expect(painter.bottomAccentColor, MechaThemeTokens.redAccent);
+
+        // 5. Neuro -> radius 16 clay
+        await tester.pumpWidget(
+          wrap(brightness, const ChatUnreadDivider(count: 2, isNeuro: true)),
+        );
+        await tester.pumpAndSettle();
+        final neuroContainer = tester.widget<Container>(
+          find.byKey(const Key('neuro_unread_chip')),
+        );
+        expect(
+          (neuroContainer.decoration! as BoxDecoration).borderRadius,
+          BorderRadius.circular(16),
+        );
+
+        // 6. Candy -> radius 18 rounded
+        await tester.pumpWidget(
+          wrap(brightness, const ChatUnreadDivider(count: 2, isCandy: true)),
+        );
+        await tester.pumpAndSettle();
+        final candyContainer = tester.widget<Container>(
+          find.byKey(const Key('candy_unread_chip')),
+        );
+        expect(
+          (candyContainer.decoration! as BoxDecoration).borderRadius,
+          BorderRadius.circular(18),
+        );
+
+        // 7. Eco/Solar -> radius 16 + border 1dp
+        await tester.pumpWidget(
+          wrap(brightness, const ChatUnreadDivider(count: 2, isEco: true)),
+        );
+        await tester.pumpAndSettle();
+        final ecoContainer = tester.widget<Container>(
+          find.byKey(const Key('eco_unread_chip')),
+        );
+        final ecoDec = ecoContainer.decoration! as BoxDecoration;
+        expect(ecoDec.borderRadius, BorderRadius.circular(16));
+        expect(ecoDec.border, isNotNull);
+      });
+    }
   });
 }
