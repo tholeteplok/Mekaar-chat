@@ -1,0 +1,83 @@
+import 'dart:async';
+
+import 'protocol_v2_service.dart';
+
+/// Koordinator dekripsi serial tunggal untuk Protokol v2 (*Single Decryption Coordinator*).
+///
+/// Menjamin:
+/// 1. Dekripsi 1:1 diserialkan per `peer:<peerUserId>` (D-16 B: dual room
+///    `normal` vs `guardian` berbagi satu sesi Olm+PQ tanpa race condition).
+/// 2. Dekripsi grup diserialkan per `group:<groupId>`.
+/// 3. *Two-Phase Staging*: `ackMessagePersisted` hanya dipanggil SETELAH
+///    `persistLocal` berhasil, sehingga crash di antara DB Rust dan DB Dart
+///    tidak pernah menghilangkan pesan.
+class ProtocolV2DecryptionCoordinator {
+  ProtocolV2DecryptionCoordinator({ProtocolV2Service? service})
+      : _service = service ?? ProtocolV2Service.instance;
+
+  static final ProtocolV2DecryptionCoordinator instance =
+      ProtocolV2DecryptionCoordinator();
+
+  final ProtocolV2Service _service;
+  final Map<String, Future<void>> _locks = {};
+
+  Future<T> _runSerialized<T>(String lockKey, Future<T> Function() action) async {
+    final prev = _locks[lockKey] ?? Future<void>.value();
+    final completer = Completer<void>();
+    _locks[lockKey] = completer.future;
+    try {
+      await prev;
+      return await action();
+    } finally {
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+      if (identical(_locks[lockKey], completer.future)) {
+        _locks.remove(lockKey);
+      }
+    }
+  }
+
+  /// Menjalankan siklus *Two-Phase Staging* 1:1 secara serial per `peerUserId`.
+  Future<List<int>> decryptAndPersistDirect({
+    required String messageId,
+    required String peerUserId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+    required String envelopeJson,
+    required Future<void> Function(List<int> plaintext) persistLocal,
+  }) {
+    return _runSerialized('peer:$peerUserId', () async {
+      final plaintext = await _service.decryptDirectEnvelope(
+        messageId: messageId,
+        peerUserId: peerUserId,
+        peerX25519: peerX25519,
+        peerEd25519: peerEd25519,
+        envelopeJson: envelopeJson,
+      );
+      // Bila persistLocal melempar error, ack TIDAK dipanggil agar
+      // staging Rust tetap utuh untuk retry idempoten.
+      await persistLocal(plaintext);
+      await _service.ackMessagePersisted(messageId);
+      return plaintext;
+    });
+  }
+
+  /// Menjalankan aksi grup secara serial per `groupId`.
+  Future<T> runGroupSerialized<T>({
+    required String groupId,
+    required Future<T> Function() action,
+  }) =>
+      _runSerialized('group:$groupId', action);
+
+  /// Menarik daftar pesan `v2_staging` yang belum sempat di-`ack` saat crash.
+  Future<int> drainPendingStaged({
+    required Future<void> Function(String messageId) onPendingStaged,
+  }) async {
+    final pendingIds = await _service.listPendingStaged();
+    for (final messageId in pendingIds) {
+      await onPendingStaged(messageId);
+    }
+    return pendingIds.length;
+  }
+}

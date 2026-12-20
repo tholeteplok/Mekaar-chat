@@ -1,0 +1,557 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:logger/logger.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+import '../../core/storage/mekaar_secure_storage.dart';
+import '../../src/rust/api/protocol_v2_api.dart' as rust_v2;
+import 'aegis_memory_guard_service.dart';
+import 'aegis_shredder_service.dart';
+import 'supabase_service.dart';
+
+/// Feature flag compile-time untuk Protokol v2 (default `false` sampai Fase 5).
+const bool kEnableProtocolV2 = bool.fromEnvironment(
+  'ENABLE_PROTOCOL_V2',
+  defaultValue: false,
+);
+
+/// Exception eksplisit untuk mencegah *downgrade* diam-diam (D-8 A).
+class ProtocolV2DowngradeBlockedException implements Exception {
+  final String message;
+  final String roomId;
+  final String? peerUserId;
+
+  const ProtocolV2DowngradeBlockedException({
+    required this.message,
+    required this.roomId,
+    this.peerUserId,
+  });
+
+  @override
+  String toString() =>
+      'ProtocolV2DowngradeBlockedException($roomId): $message';
+}
+
+/// Kontrak bridge native Rust agar logika orkestrasi Dart dapat diuji deterministik.
+abstract class ProtocolV2NativeBridge {
+  Future<BigInt> initEngine({
+    required String userId,
+    required String dbPath,
+    required List<int> masterKey,
+  });
+  Future<void> closeEngine({
+    required BigInt handleId,
+    required BigInt? masterKeySlotId,
+  });
+  Future<String> exportSignedBundleJson({
+    required BigInt handleId,
+    required String deviceId,
+  });
+  Future<String> refillPrekeysJson({
+    required BigInt handleId,
+    required int targetCount,
+  });
+  Future<String> computeSafetyNumber({
+    required BigInt handleId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+  });
+  Future<void> initOutboundSession({
+    required BigInt handleId,
+    required String peerBundleJson,
+  });
+  Future<String> encryptMessageJson({
+    required BigInt handleId,
+    required String peerUserId,
+    required String roomId,
+    required List<int> plaintext,
+  });
+  Future<List<int>> decryptEnvelopeJson({
+    required BigInt handleId,
+    required String messageId,
+    required String peerUserId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+    required String envelopeJson,
+  });
+  Future<bool> ackMessagePersisted({
+    required BigInt handleId,
+    required String messageId,
+  });
+  Future<List<String>> listPendingStaged({required BigInt handleId});
+  Future<List<int>> sealSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> plaintext,
+  });
+  Future<List<int>> openSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> blob,
+  });
+}
+
+class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
+  BigInt? _lastMasterKeySlotId;
+
+  BigInt? get lastMasterKeySlotId => _lastMasterKeySlotId;
+
+  @override
+  Future<BigInt> initEngine({
+    required String userId,
+    required String dbPath,
+    required List<int> masterKey,
+  }) async {
+    await AegisShredderService.ensureInitialized();
+    final slotId = await AegisMemoryGuardService.instance.storeKey(masterKey);
+    _lastMasterKeySlotId = slotId;
+    return rust_v2.v2InitEngine(
+      userId: userId,
+      dbPath: dbPath,
+      masterKeySlotId: slotId,
+    );
+  }
+
+  @override
+  Future<void> closeEngine({
+    required BigInt handleId,
+    required BigInt? masterKeySlotId,
+  }) async {
+    await rust_v2.v2CloseEngine(handleId: handleId);
+    final slot = masterKeySlotId ?? _lastMasterKeySlotId;
+    if (slot != null) {
+      await AegisMemoryGuardService.instance.zeroizeKey(slot);
+      if (slot == _lastMasterKeySlotId) _lastMasterKeySlotId = null;
+    }
+  }
+
+  @override
+  Future<String> exportSignedBundleJson({
+    required BigInt handleId,
+    required String deviceId,
+  }) =>
+      rust_v2.v2ExportSignedBundleJson(handleId: handleId, deviceId: deviceId);
+
+  @override
+  Future<String> refillPrekeysJson({
+    required BigInt handleId,
+    required int targetCount,
+  }) =>
+      rust_v2.v2RefillPrekeysJson(
+        handleId: handleId,
+        targetCount: targetCount,
+      );
+
+  @override
+  Future<String> computeSafetyNumber({
+    required BigInt handleId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+  }) =>
+      rust_v2.v2ComputeSafetyNumber(
+        handleId: handleId,
+        peerX25519: peerX25519,
+        peerEd25519: peerEd25519,
+      );
+
+  @override
+  Future<void> initOutboundSession({
+    required BigInt handleId,
+    required String peerBundleJson,
+  }) =>
+      rust_v2.v2InitOutboundSession(
+        handleId: handleId,
+        peerBundleJson: peerBundleJson,
+      );
+
+  @override
+  Future<String> encryptMessageJson({
+    required BigInt handleId,
+    required String peerUserId,
+    required String roomId,
+    required List<int> plaintext,
+  }) =>
+      rust_v2.v2EncryptMessageJson(
+        handleId: handleId,
+        peerUserId: peerUserId,
+        roomId: roomId,
+        plaintext: plaintext,
+      );
+
+  @override
+  Future<List<int>> decryptEnvelopeJson({
+    required BigInt handleId,
+    required String messageId,
+    required String peerUserId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+    required String envelopeJson,
+  }) =>
+      rust_v2.v2DecryptEnvelopeJson(
+        handleId: handleId,
+        messageId: messageId,
+        peerUserId: peerUserId,
+        peerX25519: peerX25519,
+        peerEd25519: peerEd25519,
+        envelopeJson: envelopeJson,
+      );
+
+  @override
+  Future<bool> ackMessagePersisted({
+    required BigInt handleId,
+    required String messageId,
+  }) =>
+      rust_v2.v2AckMessagePersisted(
+        handleId: handleId,
+        messageId: messageId,
+      );
+
+  @override
+  Future<List<String>> listPendingStaged({required BigInt handleId}) =>
+      rust_v2.v2ListPendingStaged(handleId: handleId);
+
+  @override
+  Future<List<int>> sealSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> plaintext,
+  }) =>
+      rust_v2.v2SealSelfMessage(
+        handleId: handleId,
+        roomId: roomId,
+        plaintext: plaintext,
+      );
+
+  @override
+  Future<List<int>> openSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> blob,
+  }) =>
+      rust_v2.v2OpenSelfMessage(
+        handleId: handleId,
+        roomId: roomId,
+        blob: blob,
+      );
+}
+
+/// Kontrak transport RPC Supabase untuk Protokol v2.
+abstract class ProtocolV2RemoteTransport {
+  Future<Map<String, dynamic>> getMyPrekeyCounts();
+  Future<void> publishPrekeyBundle({
+    required String deviceId,
+    required int deviceEpoch,
+    required int bundleSerial,
+    required String identityX25519,
+    required String identityEd25519,
+    required String pqPk,
+    required String bundleSignature,
+    required List<Map<String, String>> olmOtks,
+    required List<Map<String, String>> pqOpks,
+  });
+  Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId);
+  Future<bool> hasPeerBundle(String targetProfileId);
+  Future<bool> upgradeRoomEncryptionV2(String roomId);
+}
+
+class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
+  SupabaseClient get _client => SupabaseService().client;
+
+  @override
+  Future<Map<String, dynamic>> getMyPrekeyCounts() async {
+    final res = await _client.rpc('get_my_v2_prekey_counts');
+    if (res is Map) {
+      return Map<String, dynamic>.from(res);
+    }
+    return const {};
+  }
+
+  @override
+  Future<void> publishPrekeyBundle({
+    required String deviceId,
+    required int deviceEpoch,
+    required int bundleSerial,
+    required String identityX25519,
+    required String identityEd25519,
+    required String pqPk,
+    required String bundleSignature,
+    required List<Map<String, String>> olmOtks,
+    required List<Map<String, String>> pqOpks,
+  }) async {
+    await _client.rpc('publish_v2_prekey_bundle', params: {
+      'p_device_id': deviceId,
+      'p_device_epoch': deviceEpoch,
+      'p_bundle_serial': bundleSerial,
+      'p_identity_x25519': identityX25519,
+      'p_identity_ed25519': identityEd25519,
+      'p_pq_pk': pqPk,
+      'p_bundle_signature': bundleSignature,
+      'p_olm_otks': olmOtks,
+      'p_pq_opks': pqOpks,
+    });
+  }
+
+  @override
+  Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId) async {
+    final res = await _client.rpc('claim_v2_prekey_bundle', params: {
+      'p_target_profile_id': targetProfileId,
+    });
+    if (res is Map) {
+      return Map<String, dynamic>.from(res);
+    }
+    throw StateError('Format respons claim_v2_prekey_bundle tidak valid');
+  }
+
+  @override
+  Future<bool> hasPeerBundle(String targetProfileId) async {
+    final res = await _client
+        .from('v2_identity_bundles')
+        .select('profile_id')
+        .eq('profile_id', targetProfileId)
+        .maybeSingle();
+    return res != null;
+  }
+
+  @override
+  Future<bool> upgradeRoomEncryptionV2(String roomId) async {
+    final res = await _client.rpc('upgrade_room_encryption_v2', params: {
+      'p_room_id': roomId,
+    });
+    if (res is Map) {
+      return res['success'] == true;
+    }
+    return false;
+  }
+}
+
+/// Service tipis Dart untuk Protokol v2 (*Thick Rust, Thin Dart*).
+///
+/// Seluruh operasi kripto berat, penyimpanan `redb`, dan *Two-Phase Staging*
+/// dieksekusi di Rust (`protocol_v2_api.rs`).
+class ProtocolV2Service {
+  ProtocolV2Service({
+    ProtocolV2NativeBridge? bridge,
+    ProtocolV2RemoteTransport? transport,
+    FlutterSecureStorage? secureStorage,
+  })  : _bridge = bridge ?? FrbProtocolV2Bridge(),
+        _transport = transport ?? SupabaseProtocolV2Transport(),
+        _secureStorage = secureStorage ?? MekaarSecureStorage.instance;
+
+  static final ProtocolV2Service instance = ProtocolV2Service();
+  static final Logger _logger = Logger();
+  static const String _storeKeyPrefix = 'protocol_v2_store_key_';
+
+  final ProtocolV2NativeBridge _bridge;
+  final ProtocolV2RemoteTransport _transport;
+  final FlutterSecureStorage _secureStorage;
+
+  BigInt? _handleId;
+  String? _activeUserId;
+
+  @visibleForTesting
+  bool? protocolV2EnabledOverride;
+
+  /// Status aktif feature flag Protokol v2.
+  bool get isEnabled => protocolV2EnabledOverride ?? kEnableProtocolV2;
+
+  /// Status apakah engine Rust v2 saat ini sedang terbuka.
+  bool get isEngineReady => _handleId != null;
+
+  BigInt get _requireHandle {
+    final h = _handleId;
+    if (h == null) {
+      throw StateError('ProtocolV2Service belum diinisialisasi.');
+    }
+    return h;
+  }
+
+  String _masterKeyStorageKey(String userId) {
+    final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    return '$_storeKeyPrefix$safeUid';
+  }
+
+  Future<List<int>> _loadOrCreateMasterKey(String userId) async {
+    final storageKey = _masterKeyStorageKey(userId);
+    final existing = await _secureStorage.read(key: storageKey);
+    if (existing != null && existing.isNotEmpty) {
+      final decoded = base64Decode(existing);
+      if (decoded.length == 32) return decoded;
+    }
+    final random = Random.secure();
+    final key = List<int>.generate(32, (_) => random.nextInt(256));
+    await _secureStorage.write(key: storageKey, value: base64Encode(key));
+    return key;
+  }
+
+  Future<void> ensureInitialized({
+    required String userId,
+    required String dbPath,
+  }) async {
+    if (_handleId != null && _activeUserId == userId) return;
+    if (_handleId != null) {
+      await closeSession();
+    }
+    final masterKey = await _loadOrCreateMasterKey(userId);
+    _handleId = await _bridge.initEngine(
+      userId: userId,
+      dbPath: dbPath,
+      masterKey: masterKey,
+    );
+    _activeUserId = userId;
+  }
+
+  Future<void> closeSession() async {
+    final h = _handleId;
+    _handleId = null;
+    _activeUserId = null;
+    if (h != null) {
+      try {
+        final slotId = _bridge is FrbProtocolV2Bridge
+            ? _bridge.lastMasterKeySlotId
+            : null;
+        await _bridge.closeEngine(handleId: h, masterKeySlotId: slotId);
+      } catch (e) {
+        _logger.w('Gagal menutup handle ProtocolV2Service: $e');
+      }
+    }
+  }
+
+  /// Mengecek jumlah prekey di server; melakukan refill otomatis bila `< minThreshold`
+  /// atau bundle belum pernah dipublikasikan.
+  Future<bool> publishAndRefillPrekeys({
+    required String deviceId,
+    required int deviceEpoch,
+    int minThreshold = 20,
+    int targetCount = 50,
+  }) async {
+    final h = _requireHandle;
+    final counts = await _transport.getMyPrekeyCounts();
+    final olmCount = (counts['olm_otk_count'] as int?) ?? 0;
+    final hasBundle = counts['bundle_serial'] != null;
+
+    if (hasBundle && olmCount >= minThreshold) {
+      return false;
+    }
+
+    final batchJson = await _bridge.refillPrekeysJson(
+      handleId: h,
+      targetCount: targetCount,
+    );
+    final batch = jsonDecode(batchJson) as Map<String, dynamic>;
+    final rawOtks = (batch['olm_one_time_keys'] as List<dynamic>?) ?? const [];
+    final olmOtks = <Map<String, String>>[];
+    for (var i = 0; i < rawOtks.length; i++) {
+      final bytes = (rawOtks[i] as List<dynamic>).cast<int>();
+      olmOtks.add({
+        'key_id': 'olm_$i',
+        'public_key': base64Encode(bytes),
+      });
+    }
+
+    final bundleJson = await _bridge.exportSignedBundleJson(
+      handleId: h,
+      deviceId: deviceId,
+    );
+    final bundle = jsonDecode(bundleJson) as Map<String, dynamic>;
+    final identity = bundle['identity'] as Map<String, dynamic>;
+    final serial = (bundle['serial'] as int?) ?? 1;
+
+    await _transport.publishPrekeyBundle(
+      deviceId: deviceId,
+      deviceEpoch: deviceEpoch,
+      bundleSerial: serial,
+      identityX25519: base64Encode((identity['x25519'] as List).cast<int>()),
+      identityEd25519: base64Encode((identity['ed25519'] as List).cast<int>()),
+      pqPk: base64Encode((bundle['pq_pk'] as List).cast<int>()),
+      bundleSignature: base64Encode((bundle['signature'] as List).cast<int>()),
+      olmOtks: olmOtks,
+      pqOpks: const [],
+    );
+    return true;
+  }
+
+  Future<void> ensurePeerSession({required String peerUserId}) async {
+    final h = _requireHandle;
+    final claimed = await _transport.claimPrekeyBundle(peerUserId);
+    await _bridge.initOutboundSession(
+      handleId: h,
+      peerBundleJson: jsonEncode(claimed),
+    );
+  }
+
+  Future<String> encryptDirectMessage({
+    required String peerUserId,
+    required String roomId,
+    required List<int> plaintext,
+  }) =>
+      _bridge.encryptMessageJson(
+        handleId: _requireHandle,
+        peerUserId: peerUserId,
+        roomId: roomId,
+        plaintext: plaintext,
+      );
+
+  Future<List<int>> decryptDirectEnvelope({
+    required String messageId,
+    required String peerUserId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+    required String envelopeJson,
+  }) =>
+      _bridge.decryptEnvelopeJson(
+        handleId: _requireHandle,
+        messageId: messageId,
+        peerUserId: peerUserId,
+        peerX25519: peerX25519,
+        peerEd25519: peerEd25519,
+        envelopeJson: envelopeJson,
+      );
+
+  Future<bool> ackMessagePersisted(String messageId) =>
+      _bridge.ackMessagePersisted(
+        handleId: _requireHandle,
+        messageId: messageId,
+      );
+
+  Future<List<String>> listPendingStaged() =>
+      _bridge.listPendingStaged(handleId: _requireHandle);
+
+  Future<List<int>> sealSelfMessage({
+    required String roomId,
+    required List<int> plaintext,
+  }) =>
+      _bridge.sealSelfMessage(
+        handleId: _requireHandle,
+        roomId: roomId,
+        plaintext: plaintext,
+      );
+
+  Future<List<int>> openSelfMessage({
+    required String roomId,
+    required List<int> blob,
+  }) =>
+      _bridge.openSelfMessage(
+        handleId: _requireHandle,
+        roomId: roomId,
+        blob: blob,
+      );
+
+  Future<String> computeSafetyNumber({
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+  }) =>
+      _bridge.computeSafetyNumber(
+        handleId: _requireHandle,
+        peerX25519: peerX25519,
+        peerEd25519: peerEd25519,
+      );
+
+  Future<bool> hasPeerV2Bundle(String peerUserId) =>
+      _transport.hasPeerBundle(peerUserId);
+
+  Future<bool> upgradeRoomToV2(String roomId) =>
+      _transport.upgradeRoomEncryptionV2(roomId);
+}

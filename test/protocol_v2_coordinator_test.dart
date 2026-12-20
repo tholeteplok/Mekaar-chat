@@ -1,0 +1,273 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/data/services/protocol_v2_decryption_coordinator.dart';
+import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
+
+class _FakeBridge implements ProtocolV2NativeBridge {
+  final List<String> events = [];
+  final Set<String> staged = {};
+  int refillCalls = 0;
+
+  @override
+  Future<BigInt> initEngine({
+    required String userId,
+    required String dbPath,
+    required List<int> masterKey,
+  }) async =>
+      BigInt.one;
+
+  @override
+  Future<void> closeEngine({
+    required BigInt handleId,
+    required BigInt? masterKeySlotId,
+  }) async {}
+
+  @override
+  Future<String> exportSignedBundleJson({
+    required BigInt handleId,
+    required String deviceId,
+  }) async =>
+      jsonEncode({
+        'serial': 1,
+        'identity': {
+          'x25519': List<int>.filled(32, 1),
+          'ed25519': List<int>.filled(32, 2),
+        },
+        'pq_pk': List<int>.filled(1184, 3),
+        'signature': List<int>.filled(64, 4),
+      });
+
+  @override
+  Future<String> refillPrekeysJson({
+    required BigInt handleId,
+    required int targetCount,
+  }) async {
+    refillCalls++;
+    return jsonEncode({
+      'olm_one_time_keys': [
+        List<int>.filled(32, 9),
+      ],
+    });
+  }
+
+  @override
+  Future<String> computeSafetyNumber({
+    required BigInt handleId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+  }) async =>
+      '11111 22222 33333 44444 55555 66666 77777 88888 99999 00000 12345 67890';
+
+  @override
+  Future<void> initOutboundSession({
+    required BigInt handleId,
+    required String peerBundleJson,
+  }) async {}
+
+  @override
+  Future<String> encryptMessageJson({
+    required BigInt handleId,
+    required String peerUserId,
+    required String roomId,
+    required List<int> plaintext,
+  }) async =>
+      '{"v":2}';
+
+  @override
+  Future<List<int>> decryptEnvelopeJson({
+    required BigInt handleId,
+    required String messageId,
+    required String peerUserId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+    required String envelopeJson,
+  }) async {
+    events.add('start:$messageId');
+    staged.add(messageId);
+    await Future<void>.delayed(
+      Duration(milliseconds: messageId == 'm1' ? 35 : 5),
+    );
+    events.add('end:$messageId');
+    return utf8.encode('plain:$messageId');
+  }
+
+  @override
+  Future<bool> ackMessagePersisted({
+    required BigInt handleId,
+    required String messageId,
+  }) async {
+    events.add('ack:$messageId');
+    return staged.remove(messageId);
+  }
+
+  @override
+  Future<List<String>> listPendingStaged({required BigInt handleId}) async =>
+      staged.toList()..sort();
+
+  @override
+  Future<List<int>> sealSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> plaintext,
+  }) async =>
+      plaintext;
+
+  @override
+  Future<List<int>> openSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> blob,
+  }) async =>
+      blob;
+}
+
+class _FakeTransport implements ProtocolV2RemoteTransport {
+  int olmCount = 5;
+  bool hasBundle = false;
+  int publishCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> getMyPrekeyCounts() async => {
+        'olm_otk_count': olmCount,
+        'bundle_serial': hasBundle ? 1 : null,
+      };
+
+  @override
+  Future<void> publishPrekeyBundle({
+    required String deviceId,
+    required int deviceEpoch,
+    required int bundleSerial,
+    required String identityX25519,
+    required String identityEd25519,
+    required String pqPk,
+    required String bundleSignature,
+    required List<Map<String, String>> olmOtks,
+    required List<Map<String, String>> pqOpks,
+  }) async {
+    publishCalls++;
+    hasBundle = true;
+    olmCount = 50;
+  }
+
+  @override
+  Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId) async =>
+      {'profile_id': targetProfileId};
+
+  @override
+  Future<bool> hasPeerBundle(String targetProfileId) async => true;
+
+  @override
+  Future<bool> upgradeRoomEncryptionV2(String roomId) async => true;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  test('Dekripsi 1:1 diserialkan per peerUserId (D-16 B dual room)', () async {
+    final bridge = _FakeBridge();
+    final transport = _FakeTransport();
+    final service = ProtocolV2Service(bridge: bridge, transport: transport);
+    await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/a.redb');
+    final coordinator = ProtocolV2DecryptionCoordinator(service: service);
+
+    final f1 = coordinator.decryptAndPersistDirect(
+      messageId: 'm1',
+      peerUserId: 'peer-bob',
+      peerX25519: List<int>.filled(32, 1),
+      peerEd25519: List<int>.filled(32, 2),
+      envelopeJson: '{}',
+      persistLocal: (_) async {},
+    );
+    final f2 = coordinator.decryptAndPersistDirect(
+      messageId: 'm2',
+      peerUserId: 'peer-bob',
+      peerX25519: List<int>.filled(32, 1),
+      peerEd25519: List<int>.filled(32, 2),
+      envelopeJson: '{}',
+      persistLocal: (_) async {},
+    );
+
+    await Future.wait([f1, f2]);
+    // m1 wajib selesai & di-ack sebelum m2 mulai.
+    expect(bridge.events, [
+      'start:m1',
+      'end:m1',
+      'ack:m1',
+      'start:m2',
+      'end:m2',
+      'ack:m2',
+    ]);
+  });
+
+  test('Two-Phase Staging tidak memanggil ack saat persistLocal gagal', () async {
+    final bridge = _FakeBridge();
+    final service = ProtocolV2Service(
+      bridge: bridge,
+      transport: _FakeTransport(),
+    );
+    await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/b.redb');
+    final coordinator = ProtocolV2DecryptionCoordinator(service: service);
+
+    await expectLater(
+      coordinator.decryptAndPersistDirect(
+        messageId: 'crash-1',
+        peerUserId: 'peer-bob',
+        peerX25519: List<int>.filled(32, 1),
+        peerEd25519: List<int>.filled(32, 2),
+        envelopeJson: '{}',
+        persistLocal: (_) async => throw Exception('SQLCipher I/O failure'),
+      ),
+      throwsException,
+    );
+    expect(bridge.staged, contains('crash-1'));
+    expect(bridge.events.where((e) => e == 'ack:crash-1'), isEmpty);
+
+    // Retry setelah crash berhasil dan membersihkan staging.
+    final drained = <String>[];
+    final count = await coordinator.drainPendingStaged(
+      onPendingStaged: (id) async => drained.add(id),
+    );
+    expect(count, 1);
+    expect(drained, ['crash-1']);
+
+    await coordinator.decryptAndPersistDirect(
+      messageId: 'crash-1',
+      peerUserId: 'peer-bob',
+      peerX25519: List<int>.filled(32, 1),
+      peerEd25519: List<int>.filled(32, 2),
+      envelopeJson: '{}',
+      persistLocal: (_) async {},
+    );
+    expect(bridge.staged, isEmpty);
+  });
+
+  test('publishAndRefillPrekeys hanya refill saat < 20 atau belum publish',
+      () async {
+    final bridge = _FakeBridge();
+    final transport = _FakeTransport();
+    final service = ProtocolV2Service(bridge: bridge, transport: transport);
+    await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/c.redb');
+
+    final didRefill1 = await service.publishAndRefillPrekeys(
+      deviceId: 'dev-1',
+      deviceEpoch: 1,
+    );
+    expect(didRefill1, isTrue);
+    expect(bridge.refillCalls, 1);
+    expect(transport.publishCalls, 1);
+
+    // Sekarang olm_otk_count = 50 >= 20 -> lewati refill.
+    final didRefill2 = await service.publishAndRefillPrekeys(
+      deviceId: 'dev-1',
+      deviceEpoch: 1,
+    );
+    expect(didRefill2, isFalse);
+    expect(bridge.refillCalls, 1);
+  });
+}

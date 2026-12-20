@@ -16,6 +16,10 @@ import '../services/device_identity_service.dart';
 class DeviceRepository {
   final SupabaseClient _client;
   static final Logger _logger = Logger();
+  int _activeDeviceEpoch = 1;
+
+  /// Epoch perangkat aktif terakhir yang dikembalikan oleh server (`register_device_v2`).
+  int get activeDeviceEpoch => _activeDeviceEpoch;
 
   DeviceRepository(this._client);
 
@@ -33,17 +37,31 @@ class DeviceRepository {
         appVersion = packageInfo.version;
       } catch (_) {}
 
-      await _client.rpc('register_device', params: {
-        'p_device_id': deviceId,
-        'p_fcm_token': fcmToken,
-        'p_device_label': label,
-        'p_platform': platform,
-        'p_app_version': appVersion,
-      });
+      try {
+        final v2Res = await _client.rpc('register_device_v2', params: {
+          'p_device_id': deviceId,
+          'p_fcm_token': fcmToken,
+          'p_device_label': label,
+          'p_platform': platform,
+          'p_app_version': appVersion,
+        });
+        if (v2Res is Map && v2Res['device_epoch'] is int) {
+          _activeDeviceEpoch = v2Res['device_epoch'] as int;
+        }
+      } catch (_) {
+        // Fallback kompatibel bila Migrasi 167 belum dijalankan di server.
+        await _client.rpc('register_device', params: {
+          'p_device_id': deviceId,
+          'p_fcm_token': fcmToken,
+          'p_device_label': label,
+          'p_platform': platform,
+          'p_app_version': appVersion,
+        });
+      }
 
       _logger.i(
         'DeviceRepository: Device terdaftar '
-        '(id=$deviceId, label=$label, platform=$platform)',
+        '(id=$deviceId, label=$label, platform=$platform, epoch=$_activeDeviceEpoch)',
       );
     } catch (e, st) {
       _logger.w('DeviceRepository.registerDevice gagal: $e\n$st');
