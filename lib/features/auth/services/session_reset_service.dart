@@ -311,14 +311,8 @@ class SessionResetService {
           );
         }
       },
-      backupE2eeWithPin: (pin) async {
-        final e2ee = E2eeService.instance;
-        if (e2ee.needsRestore || !await e2ee.hasLocalIdentity(userId: userId)) {
-          return false;
-        }
-        await e2ee.backupWithPinStrict(pin);
-        return true;
-      },
+      // Identitas E2EE bersifat device-only (D-5 A1): backup PIN 6-digit di server dihentikan.
+      backupE2eeWithPin: (_) async => false,
       fetchE2eeBackupBlob: E2eeService.instance.fetchBackupBlobStrict,
       restoreE2eeBackupBlob: E2eeService.instance.restoreBackupBlobStrict,
       wipeVaultSpace: ({

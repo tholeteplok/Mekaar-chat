@@ -654,11 +654,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
       await _authRepository.setPIN(pin);
 
-      // Hanya backup kunci E2EE jika kunci sudah ada dan siap.
+      // Identitas E2EE bersifat device-only (D-5 A1): tidak lagi mengunggah
+      // backup kunci privat terbungkus PIN 6-digit ke server.
       final e2ee = E2eeService.instance;
-      if (!e2ee.needsRestore) {
-        await e2ee.backupWithPin(pin);
-      }
 
       state = state.copyWith(
         isPinSet: true,
@@ -686,10 +684,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
         guestPin: guestPin,
       );
 
+      // Identitas E2EE bersifat device-only (D-5 A1): tidak lagi mengunggah
+      // backup kunci privat terbungkus PIN 6-digit ke server.
       final e2ee = E2eeService.instance;
-      if (!e2ee.needsRestore) {
-        await e2ee.backupWithPin(masterPin);
-      }
 
       state = state.copyWith(
         isPinSet: true,
@@ -761,11 +758,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
             space: activeSpace,
             userId: state.user?.id,
           );
-      final e2ee = E2eeService.instance;
-      final bool shouldWrapBackup = !isGuest &&
-          (backupWithPinOverride != null ||
-              (!e2ee.needsRestore &&
-                  await e2ee.hasLocalIdentity(userId: state.user?.id)));
+      // Identitas E2EE bersifat device-only (D-5 A1): produksi tidak lagi
+      // mengunggah backup PIN 6-digit; hook override dipertahankan untuk uji rollback.
+      final bool shouldWrapBackup = !isGuest && backupWithPinOverride != null;
 
       if ((vaultWasOpen || vaultOnDisk || shouldWrapBackup) &&
           (currentPin == null || currentPin.isEmpty)) {
@@ -779,10 +774,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
       // Snapshot awal sebelum perubahan apa pun.
       final pinHashSnapshot =
           await _authRepository.readPinHashForSnapshot(guest: isGuest);
-      String? backupBlobSnapshot;
-      if (shouldWrapBackup && backupWithPinOverride == null) {
-        backupBlobSnapshot = await e2ee.fetchBackupBlobStrict();
-      }
 
       // 1. Rekey brankas sesi aktif lebih dulu.
       var vaultRekeyed = false;
@@ -868,12 +859,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
               hash: pinHashSnapshot,
             );
           }
-          if (backupAttempted) {
-            if (backupWithPinOverride != null) {
-              await backupWithPinOverride(currentPin!);
-            } else {
-              await e2ee.restoreBackupBlobStrict(backupBlobSnapshot);
-            }
+          if (backupAttempted && backupWithPinOverride != null) {
+            await backupWithPinOverride(currentPin!);
           }
           final vaultRolledBack = await rollbackVaultToOldPin();
           if (!vaultRolledBack) {
@@ -886,14 +873,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
 
       try {
-        // 2. Bungkus ulang backup E2EE ketat.
+        // 2. Bungkus ulang backup E2EE ketat (hanya hook override uji).
         if (shouldWrapBackup) {
           backupAttempted = true;
-          if (backupWithPinOverride != null) {
-            await backupWithPinOverride(newPin);
-          } else {
-            await e2ee.backupWithPinStrict(newPin);
-          }
+          await backupWithPinOverride(newPin);
         }
 
         // 3. Pasang verifier ketat.

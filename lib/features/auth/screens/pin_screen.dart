@@ -825,10 +825,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                       setDialogState(() => isLoading = false);
 
                       if (success) {
-                        // Backup ulang dengan PIN baru yang aktif (_pin)
-                        try {
-                          await E2eeService.instance.backupWithPin(_pin);
-                        } catch (_) {}
+                        // Identitas E2EE bersifat device-only (D-5 A1): tidak lagi mengunggah ulang backup PIN 6-digit.
                         if (ctx.mounted) Navigator.pop(ctx, 'restored');
                       } else {
                         if (ctx.mounted) {

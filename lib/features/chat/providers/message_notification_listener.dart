@@ -88,6 +88,21 @@ class MessageNotificationListener {
     if (roomId == null || senderId == null || currentUserId == null) return;
     if (isDeleted) return;
 
+    // Gerbang Guest Pra-Dekripsi (Pra-v2):
+    // Saat mode Guest aktif dan pesan berasal dari kontak/room tersembunyi (vault),
+    // hentikan seketika SEBELUM mutasi inbox, dekripsi, atau tulis ke LocalMessageDatabase
+    // (mencegah kebocoran plaintext/FTS5 & kemajuan ratchet Olm di v2; senyap total tanpa antrean buram).
+    final isGuestActive = _ref.read(authProvider).isGuestActive;
+    if (isGuestActive &&
+        VaultIsolationHelper.isRoomCloaked(
+          _ref,
+          roomId: roomId,
+          otherUserId: senderId,
+        )) {
+      lastPendingInsertForTest = Future<void>.value();
+      return;
+    }
+
     final activeRoomId = _ref.read(activeRoomIdProvider);
     final isCurrentlyInRoom = activeRoomId == roomId;
     final isFromOtherUser = senderId != currentUserId;

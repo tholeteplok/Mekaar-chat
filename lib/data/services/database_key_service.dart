@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'aegis_memory_guard_service.dart';
+import 'aegis_shredder_service.dart';
 import 'supabase_service.dart';
 
 /// Isolasi 2 jalur ruang Brankas Berkas berbasis mode PIN yang sedang aktif.
@@ -646,63 +647,28 @@ class DatabaseKeyService {
     }
   }
 
-  /// Melakukan pemusnahan forensik aman (*secure shredding*) pada sebuah file.
-  /// Menimpa isi file dengan byte acak dan nol sebelum memanggil `delete()`,
-  /// serta memusnahkan file jurnal/WAL yang bersangkutan jika ada.
+  /// Melakukan pemusnahan forensik aman (*secure shredding*) pada sebuah file
+  /// beserta companion files SQLite (`-wal`, `-shm`, `-journal`) dengan
+  /// mendelegasikan penuh ke [AegisShredderService] (`rust/src/api/shredder.rs`,
+  /// fallback Pure-Dart otomatis di lingkungan test headless).
   Future<void> shredFile(File file) async {
-    try {
-      if (await file.exists()) {
-        final length = await file.length();
-        if (length > 0) {
-          final random = Random.secure();
-          // Pass 1: overwrite dengan byte acak
-          final randomBytes = List<int>.generate(min(length, 65536), (_) => random.nextInt(256));
-          final raf = await file.open(mode: FileMode.write);
-          int written = 0;
-          while (written < length) {
-            final toWrite = min(randomBytes.length, length - written);
-            await raf.writeFrom(randomBytes, 0, toWrite);
-            written += toWrite;
-          }
-          await raf.flush();
-
-          // Pass 2: overwrite dengan zero byte (0x00)
-          await raf.setPosition(0);
-          final zeroBytes = List<int>.filled(min(length, 65536), 0);
-          written = 0;
-          while (written < length) {
-            final toWrite = min(zeroBytes.length, length - written);
-            await raf.writeFrom(zeroBytes, 0, toWrite);
-            written += toWrite;
-          }
-          await raf.flush();
-          await raf.close();
+    for (final target in <File>[
+      file,
+      File('${file.path}-wal'),
+      File('${file.path}-shm'),
+      File('${file.path}-journal'),
+    ]) {
+      try {
+        if (await target.exists()) {
+          await AegisShredderService.instance.shredFile(target.path);
         }
-        await file.delete();
-      }
-
-      // Hapus dan shred juga companion files SQLite jika ada (-wal, -shm, -journal)
-      for (final suffix in ['-wal', '-shm', '-journal']) {
-        final companion = File('${file.path}$suffix');
-        if (await companion.exists()) {
+      } catch (e) {
+        _logger.w('Gagal melakukan shredding file ${target.path}: $e');
+        if (await target.exists()) {
           try {
-            final companionLen = await companion.length();
-            if (companionLen > 0) {
-              final raf = await companion.open(mode: FileMode.write);
-              await raf.writeFrom(List<int>.filled(companionLen, 0));
-              await raf.flush();
-              await raf.close();
-            }
-            await companion.delete();
+            await target.delete();
           } catch (_) {}
         }
-      }
-    } catch (e) {
-      _logger.w('Gagal melakukan shredding file ${file.path}: $e');
-      if (await file.exists()) {
-        try {
-          await file.delete();
-        } catch (_) {}
       }
     }
   }

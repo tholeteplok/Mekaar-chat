@@ -24,7 +24,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
   void configureForRoom({required bool isGroup, int encryptionVersion = 0}) {
     if (!mounted) return;
     if (isGroup) {
-      if (encryptionVersion == 1) {
+      if (encryptionVersion >= 1) {
         state = E2eeRoomStatus.groupE2eeReady;
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
@@ -39,7 +39,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
   Future<void> initializeRoomSecurity({bool isGroup = false, int encryptionVersion = 0}) async {
     if (!mounted) return;
     if (isGroup) {
-      if (encryptionVersion == 1) {
+      if (encryptionVersion >= 1) {
         state = E2eeRoomStatus.groupE2eeReady;
         unawaited(E2eeService.instance.ensureIdentity());
       } else {
