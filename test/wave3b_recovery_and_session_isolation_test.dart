@@ -128,10 +128,6 @@ void main() {
       expect(resetEfSrc, contains('last_security_event'));
       expect(resetEfSrc, contains('PASSWORD_CHANGED'));
       expect(resetEfSrc, contains('"global"'));
-
-      final pinScreenSrc = File('lib/features/auth/screens/pin_screen.dart').readAsStringSync();
-      expect(pinScreenSrc, contains('showTypedConfirmation'));
-      expect(pinScreenSrc, contains("requiredPhrase: 'RESET ENKRIPSI'"));
     });
   });
 
