@@ -4,6 +4,7 @@
 // ignore_for_file: unused_import, unused_element, unnecessary_import, duplicate_ignore, invalid_use_of_internal_member, annotate_overrides, non_constant_identifier_names, curly_braces_in_flow_control_structures, prefer_const_literals_to_create_immutables, unused_field
 
 import 'api/memory_guard.dart';
+import 'api/protocol_v2_api.dart';
 import 'api/safety_signature.dart';
 import 'api/shredder.dart';
 import 'api/stream_cipher.dart';
@@ -28,10 +29,19 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  PlatformInt64 dco_decode_i_64(dynamic raw);
+
+  @protected
+  List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
 
   @protected
   Uint8List dco_decode_list_prim_u_8_strict(dynamic raw);
+
+  @protected
+  String? dco_decode_opt_String(dynamic raw);
 
   @protected
   SosKeyPairResult dco_decode_sos_key_pair_result(dynamic raw);
@@ -49,16 +59,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  V2GroupSyncDto dco_decode_v_2_group_sync_dto(dynamic raw);
+
+  @protected
+  V2IdentityDto dco_decode_v_2_identity_dto(dynamic raw);
+
+  @protected
+  V2MkstEncryptDto dco_decode_v_2_mkst_encrypt_dto(dynamic raw);
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
+
+  @protected
+  List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
 
   @protected
   Uint8List sse_decode_list_prim_u_8_strict(SseDeserializer deserializer);
+
+  @protected
+  String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
   SosKeyPairResult sse_decode_sos_key_pair_result(SseDeserializer deserializer);
@@ -76,6 +104,17 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  V2GroupSyncDto sse_decode_v_2_group_sync_dto(SseDeserializer deserializer);
+
+  @protected
+  V2IdentityDto sse_decode_v_2_identity_dto(SseDeserializer deserializer);
+
+  @protected
+  V2MkstEncryptDto sse_decode_v_2_mkst_encrypt_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer);
 
   @protected
@@ -85,6 +124,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
 
   @protected
@@ -92,6 +137,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
     Uint8List self,
     SseSerializer serializer,
   );
+
+  @protected
+  void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
   void sse_encode_sos_key_pair_result(
@@ -110,6 +158,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_unit(void self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_v_2_group_sync_dto(
+    V2GroupSyncDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_v_2_identity_dto(
+    V2IdentityDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_v_2_mkst_encrypt_dto(
+    V2MkstEncryptDto self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_i_32(int self, SseSerializer serializer);
