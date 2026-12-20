@@ -249,14 +249,13 @@ void main() {
       expect(authRepoSrc, contains('last_security_event'));
     });
 
-    test('Struktural: seluruh pemanggil reset destruktif melewati jalur forceResetIdentity berpenanda', () {
+    test('Struktural: kontrak forceResetIdentity berpenanda & backup PIN sudah dipensiunkan', () {
       final pinScreen = File('lib/features/auth/screens/pin_screen.dart').readAsStringSync();
-      final restoreSheet = File('lib/features/chat/widgets/chat_e2ee_restore_sheet.dart').readAsStringSync();
       final authProvider = File('lib/features/auth/providers/auth_provider.dart').readAsStringSync();
       final e2eeService = File('lib/data/services/e2ee_service.dart').readAsStringSync();
 
-      expect(pinScreen, contains('.forceResetIdentity()'));
-      expect(restoreSheet, contains('.forceResetIdentity()'));
+      expect(File('lib/features/chat/widgets/chat_e2ee_restore_sheet.dart').existsSync(), isFalse);
+      expect(pinScreen, isNot(contains('_showE2eeRestoreDialog')));
       expect(authProvider, isNot(contains('e2ee.backupWithPin(')));
       expect(e2eeService, contains(".select('id, last_security_event, e2ee_key_backup')"));
       expect(e2eeService, contains('.maybeSingle()'));

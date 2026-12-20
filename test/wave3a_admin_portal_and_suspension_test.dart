@@ -129,7 +129,6 @@ void main() {
         legalHoldActive: true,
         legalHoldCaseRef: 'CASE-SECRET-999',
         twoFaSecret: 'SECRET_TOTP',
-        e2eeKeyBackup: 'BACKUP_BLOB',
       );
 
       await repo.cacheProfile(profile);

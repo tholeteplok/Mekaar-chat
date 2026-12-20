@@ -7,7 +7,6 @@ enum E2eeRoomStatus {
   negotiating,
   ready,
   peerMissingKey,
-  needsRestore,
   groupServerEncrypted,
   groupE2eeReady;
 
@@ -57,11 +56,6 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     // 1. Pastikan identitas lokal E2EE sudah siap
     await E2eeService.instance.ensureIdentity();
     if (!mounted) return;
-
-    if (E2eeService.instance.needsRestore) {
-      state = E2eeRoomStatus.needsRestore;
-      return;
-    }
 
     state = E2eeRoomStatus.negotiating;
     await Future.delayed(const Duration(milliseconds: 350));

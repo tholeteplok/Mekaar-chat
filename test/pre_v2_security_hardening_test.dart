@@ -74,8 +74,24 @@ void main() {
         ).readAsStringSync();
 
         expect(authProviderSrc, isNot(contains('e2ee.backupWithPin(')));
+        expect(authProviderSrc, isNot(contains('backupWithPinOverride')));
         expect(pinScreenSrc, isNot(contains('backupWithPin(')));
+        expect(pinScreenSrc, isNot(contains('_showE2eeRestoreDialog')));
         expect(sessionResetSrc, isNot(contains('backupWithPinStrict(')));
+        expect(sessionResetSrc, isNot(contains('fetchE2eeBackupBlob')));
+        expect(sessionResetSrc, isNot(contains('restoreE2eeBackupBlob')));
+        final e2eeServiceSrc = File(
+          'lib/data/services/e2ee_service.dart',
+        ).readAsStringSync();
+        expect(e2eeServiceSrc, isNot(contains('backupWithPin(')));
+        expect(e2eeServiceSrc, isNot(contains('restoreWithPin(')));
+        expect(e2eeServiceSrc, isNot(contains('needsRestore')));
+        final migration165Sql = File(
+          'supabase/migrations/165_retire_e2ee_key_backup.sql',
+        ).readAsStringSync();
+        expect(migration165Sql, contains('SET e2ee_key_backup = NULL'));
+        expect(migration165Sql, contains('BEFORE INSERT OR UPDATE ON public.profiles'));
+        expect(migration165Sql, contains('SECURITY INVOKER'));
         expect(chatRepoSrc, isNot(contains('encVersion == 1')));
         expect(chatRepoSrc, isNot(contains('encVersion != 1')));
         expect(roomStatusSrc, isNot(contains('encryptionVersion == 1')));

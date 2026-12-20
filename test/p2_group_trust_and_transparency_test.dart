@@ -163,21 +163,5 @@ void main() {
         );
       },
     );
-
-    test(
-      'chat_e2ee_restore_sheet menjelaskan riwayat grup lama tidak dapat didekripsi ulang',
-      () {
-        final dart = File(
-          'lib/features/chat/widgets/chat_e2ee_restore_sheet.dart',
-        ).readAsStringSync();
-
-        expect(
-          dart,
-          contains(
-            'Riwayat pesan grup lama di server tidak dapat didekripsi ulang.',
-          ),
-        );
-      },
-    );
   });
 }

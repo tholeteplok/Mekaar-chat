@@ -54,32 +54,6 @@ void main() {
       expect(retryTriggered, isTrue);
     });
 
-    testWidgets('Renders needsRestore state with Pulihkan PIN button and callback',
-        (tester) async {
-      bool restoreTriggered = false;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          home: Scaffold(
-            body: Center(
-              child: E2eeSecurityChip(
-                status: E2eeRoomStatus.needsRestore,
-                onRestore: () => restoreTriggered = true,
-              ),
-            ),
-          ),
-        ),
-      );
-
-      expect(find.text('Kunci obrolan perlu dipulihkan via PIN'), findsOneWidget);
-      expect(find.text('Pulihkan'), findsOneWidget);
-
-      await tester.tap(find.text('Pulihkan'));
-      await tester.pump();
-
-      expect(restoreTriggered, isTrue);
-    });
-
     testWidgets('Renders ready state and auto-dismisses after delay',
         (tester) async {
       await tester.pumpWidget(

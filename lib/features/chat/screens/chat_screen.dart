@@ -48,7 +48,6 @@ import '../widgets/chat_app_bar.dart';
 import '../widgets/chat_bottom_area.dart';
 import '../widgets/chat_message_list_view.dart';
 import '../widgets/chat_forward_sheet.dart';
-import '../widgets/chat_e2ee_restore_sheet.dart';
 import '../widgets/chat_room_privacy_sheet.dart';
 import '../providers/e2ee_room_status_provider.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -1732,14 +1731,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
-  Future<void> _showE2eeRestoreBottomSheet(BuildContext context) =>
-      ChatE2eeRestoreSheet.show(
-        context,
-        ref: ref,
-        roomId: widget.chatId,
-        isGroup: _effectiveIsGroup,
-      );
-
   void _hideMessagesWithUndo(List<String> messageIds, {required String label}) {
     if (messageIds.isEmpty) return;
     final idsSet = messageIds.toSet();
@@ -2341,7 +2332,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 onSendMediaWithMeta: _handleSendMedia,
                 onSendLocation: _handleSendLocation,
                 onShareLiveLocation: _handleShareLiveLocation,
-                onRestoreE2ee: () => _showE2eeRestoreBottomSheet(context),
+                onRestoreE2ee: () {},
                 onHeightChanged: (height) {
                   if ((_bottomAreaHeight.value - height).abs() > 0.5) {
                     _bottomAreaHeight.value = height;

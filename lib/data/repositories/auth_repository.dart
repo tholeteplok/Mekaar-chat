@@ -1735,7 +1735,7 @@ class AuthRepository {
       'updated_at, last_seen_privacy, avatar_privacy, bio_privacy, '
       'read_receipts_enabled, auto_delete_default_hours, two_fa_enabled, '
       'two_fa_secret, last_login_device, last_login_at, last_seen_at, '
-      'e2ee_public_key, ed25519_identity_key, e2ee_key_backup, fcm_token, '
+      'e2ee_public_key, ed25519_identity_key, fcm_token, '
       'is_suspended, suspended_at, suspension_reason, is_admin, '
       'legal_hold_active, chat_invitation_mode, username_last_changed_at, '
       'last_security_event';

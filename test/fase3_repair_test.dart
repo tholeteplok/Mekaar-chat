@@ -342,9 +342,6 @@ void main() {
           required deleteUnmappedCache,
         }) async {},
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async => true,
-        fetchE2eeBackupBlob: () async => 'old-blob',
-        restoreE2eeBackupBlob: (blob) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -393,7 +390,6 @@ void main() {
         vaultedUserIds: {},
         vaultedRoomIds: {},
       );
-      String? backedUpPin;
 
       final ports = SessionResetPorts(
         fetchAllRoomScopes: () async => const [],
@@ -414,12 +410,6 @@ void main() {
           required deleteUnmappedCache,
         }) async {},
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {
-          backedUpPin = pin;
-          return true;
-        },
-        fetchE2eeBackupBlob: () async => 'old-blob',
-        restoreE2eeBackupBlob: (blob) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -441,7 +431,6 @@ void main() {
       );
 
       expect(result.completed, isTrue);
-      expect(backedUpPin, '852963');
       expect(await authRepo.validatePIN('135790'), isFalse);
       expect(await authRepo.validatePIN('852963'), isTrue);
     });
@@ -552,9 +541,6 @@ void main() {
           capturedDeleteUnmapped = deleteUnmappedCache;
         },
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async => true,
-        fetchE2eeBackupBlob: () async => 'old-blob',
-        restoreE2eeBackupBlob: (blob) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -646,7 +632,6 @@ void main() {
       final markerTime = DateTime.parse('2026-12-16T03:00:00Z');
       var failMode = 'fail_room1';
       final clearedLocal = <String>[];
-      var backupCalls = 0;
 
       final ports = SessionResetPorts(
         fetchAllRoomScopes: () async => const [
@@ -681,12 +666,6 @@ void main() {
           required deleteUnmappedCache,
         }) async {},
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {
-          backupCalls++;
-          return true;
-        },
-        fetchE2eeBackupBlob: () async => 'old-blob',
-        restoreE2eeBackupBlob: (blob) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -711,7 +690,6 @@ void main() {
       expect(failBeforeFirst.completed, isFalse);
       expect(failBeforeFirst.pinCommitted, isFalse);
       expect(await authRepo.validatePIN('135790'), isTrue);
-      expect(backupCalls, 1);
       expect(clearedLocal, isEmpty);
 
       // 2. Gagal pada room ke-2 sesudah room-1 berhasil -> PIN baru tetap berlaku
@@ -731,7 +709,6 @@ void main() {
       expect(failRoom2.failedAtRoomId, 'room-2');
       expect(failRoom2.errorMessage, contains('PIN baru tetap berlaku'));
       expect(await authRepo.validatePIN('852963'), isTrue);
-      expect(backupCalls, 2);
       expect(
         await SessionResetService.instance.getPendingResetSpace(
           userId: 'user-1',
@@ -754,7 +731,6 @@ void main() {
       );
       expect(resumed.completed, isTrue);
       expect(resumed.pinCommitted, isTrue);
-      expect(backupCalls, 2);
       expect(clearedLocal, ['room-1', 'room-2']);
       expect(
         await SessionResetService.instance.getPendingResetSpace(
@@ -812,9 +788,6 @@ void main() {
           capturedProtectedIds = protectedMessageIds;
         },
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async => true,
-        fetchE2eeBackupBlob: () async => 'old-blob',
-        restoreE2eeBackupBlob: (blob) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -989,9 +962,6 @@ void main() {
         clearPseudoPendingRequests: (accountId) async {
           pseudoCleared = true;
         },
-        backupE2eeWithPin: (pin) async => true,
-        fetchE2eeBackupBlob: () async => 'old-blob',
-        restoreE2eeBackupBlob: (blob) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -1082,8 +1052,6 @@ void main() {
         () async {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       final notifier = AuthNotifier(authRepo);
-      var backupCalled = false;
-
       final ok = await notifier.updateActivePin(
         '852963',
         currentPin: '135790',
@@ -1094,19 +1062,15 @@ void main() {
           required newPin,
         }) async =>
             false,
-        backupWithPinOverride: (_) async {
-          backupCalled = true;
-        },
       );
 
       expect(ok, isFalse);
-      expect(backupCalled, isFalse);
       expect(await authRepo.validatePIN('135790'), isTrue);
       expect(await authRepo.validatePIN('852963'), isFalse);
     });
 
     test(
-        'Tugas 5: Backup E2EE gagal setelah rekey me-rollback vault ke PIN lama & PIN lama tetap berlaku',
+        'Tugas 5: Gagal memasang verifier setelah rekey me-rollback vault ke PIN lama & PIN lama tetap berlaku',
         () async {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       final notifier = AuthNotifier(authRepo);
@@ -1130,10 +1094,8 @@ void main() {
           rolledBackToOldPin = oldPin;
           return true;
         },
-        backupWithPinOverride: (pin) async {
-          if (pin == '852963') {
-            throw Exception('Backup E2EE down');
-          }
+        applyPinOverride: (_) async {
+          throw Exception('Verifier PIN down');
         },
       );
 
@@ -1291,13 +1253,7 @@ void main() {
   });
 
   group('Regresi Bernama & Uji Lanjutan 2 Fase 3', () {
-    test('Tugas 1: backupWithPinStrict & getServerTimeStrict menolak saat tidak siap',
-        () async {
-      await expectLater(
-        E2eeService.instance.backupWithPinStrict('852963'),
-        throwsStateError,
-      );
-
+    test('Tugas 1: getServerTimeStrict menolak saat tidak siap', () async {
       final realAuthRepo = AuthRepository(SupabaseService());
       await expectLater(
         realAuthRepo.getServerTimeStrict(),
@@ -1313,7 +1269,6 @@ void main() {
         vaultedUserIds: {},
         vaultedRoomIds: {},
       );
-      var currentBlob = 'blob-lama';
       final localDeleted = <String>[];
 
       final ports = SessionResetPorts(
@@ -1342,14 +1297,6 @@ void main() {
           required deleteUnmappedCache,
         }) async {},
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {
-          currentBlob = 'blob-$pin';
-          return true;
-        },
-        fetchE2eeBackupBlob: () async => currentBlob,
-        restoreE2eeBackupBlob: (blob) async {
-          currentBlob = blob ?? '';
-        },
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -1374,7 +1321,6 @@ void main() {
       expect(res.pinCommitted, isFalse);
       expect(await authRepo.validatePIN('135790'), isTrue);
       expect(await authRepo.validatePIN('852963'), isFalse);
-      expect(currentBlob, 'blob-lama');
       expect(localDeleted, isEmpty);
       expect(
         await SessionResetService.instance.getPendingResetSpace(
@@ -1397,7 +1343,6 @@ void main() {
       final t1 = DateTime.parse('2026-12-16T04:00:00Z');
       final t2 = DateTime.parse('2026-12-16T05:00:00Z');
       var failRoom2 = true;
-      var backupCalls = 0;
       final markerByRoom = <String, DateTime>{};
       final startedAtSeen = <DateTime>[];
 
@@ -1444,12 +1389,6 @@ void main() {
               required deleteUnmappedCache,
             }) async {},
             clearPseudoPendingRequests: (accountId) async {},
-            backupE2eeWithPin: (pin) async {
-              backupCalls++;
-              return true;
-            },
-            fetchE2eeBackupBlob: () async => 'blob-lama',
-            restoreE2eeBackupBlob: (blob) async {},
             wipeVaultSpace: ({
               required VaultSpace space,
               required String userId,
@@ -1471,7 +1410,6 @@ void main() {
       );
       expect(first.completed, isFalse);
       expect(first.pinCommitted, isTrue);
-      expect(backupCalls, 1);
       final room1FirstMarker = markerByRoom['room-1']!;
 
       // Simulasi aplikasi ditutup lalu dibuka ulang: baca keadaan tertunda v2
@@ -1493,7 +1431,6 @@ void main() {
         appDocsDirPath: tempDir.path,
       );
       expect(resumed.completed, isTrue);
-      expect(backupCalls, 1); // Tidak dipanggil lagi
       expect(startedAtSeen.every((ts) => ts == t1), isTrue);
       expect(markerByRoom['room-1'], room1FirstMarker);
     });
@@ -1506,7 +1443,6 @@ void main() {
         vaultedUserIds: {},
         vaultedRoomIds: {},
       );
-      var backupCalled = false;
 
       final ports = SessionResetPorts(
         fetchAllRoomScopes: () async => const [
@@ -1530,12 +1466,6 @@ void main() {
           required deleteUnmappedCache,
         }) async {},
         clearPseudoPendingRequests: (accountId) async {},
-        backupE2eeWithPin: (pin) async {
-          backupCalled = true;
-          return true;
-        },
-        fetchE2eeBackupBlob: () async => 'blob',
-        restoreE2eeBackupBlob: (blob) async {},
         wipeVaultSpace: ({
           required VaultSpace space,
           required String userId,
@@ -1558,7 +1488,6 @@ void main() {
 
       expect(res.completed, isFalse);
       expect(res.pinCommitted, isFalse);
-      expect(backupCalled, isFalse);
       expect(await authRepo.validatePIN('135790'), isTrue);
     });
 
@@ -1634,7 +1563,6 @@ void main() {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       final notifier = AuthNotifier(authRepo);
       String? rolledBackToOldPin;
-      final backupPins = <String>[];
 
       final ok = await notifier.updateActivePin(
         '852963',
@@ -1654,14 +1582,10 @@ void main() {
           rolledBackToOldPin = oldPin;
           return true;
         },
-        backupWithPinOverride: (pin) async {
-          backupPins.add(pin);
-        },
         applyPinOverride: (_) async => throw StateError('Verifier gagal'),
       );
 
       expect(ok, isFalse);
-      expect(backupPins, ['852963', '135790']);
       expect(rolledBackToOldPin, '135790');
       expect(await authRepo.validatePIN('135790'), isTrue);
       expect(await authRepo.validatePIN('852963'), isFalse);
@@ -1671,7 +1595,6 @@ void main() {
       final authRepo = _FakeAuthRepo(masterPin: '135790', guestPin: '246810');
       final notifier = AuthNotifier(authRepo);
       String? rolledBackToOldPin;
-      final backupPins = <String>[];
 
       final ok = await notifier.updateActivePin(
         '852963',
@@ -1691,16 +1614,12 @@ void main() {
           rolledBackToOldPin = oldPin;
           return true;
         },
-        backupWithPinOverride: (pin) async {
-          backupPins.add(pin);
-        },
         applyPinOverride: (pin) async {
           throw StateError('Simpan PIN gagal');
         },
       );
 
       expect(ok, isFalse);
-      expect(backupPins, ['852963', '135790']);
       expect(rolledBackToOldPin, '135790');
       expect(await authRepo.validatePIN('135790'), isTrue);
       expect(await authRepo.validatePIN('852963'), isFalse);

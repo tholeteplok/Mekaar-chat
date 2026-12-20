@@ -9,7 +9,6 @@ import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/bubbles/view_once_store.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../data/services/database_key_service.dart';
-import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/local_storage_usage_service.dart';
 import '../../../data/services/local_vault_database.dart';
@@ -99,9 +98,6 @@ class SessionResetPorts {
     required bool deleteUnmappedCache,
   }) clearScopedMediaCache;
   final Future<void> Function(String accountId) clearPseudoPendingRequests;
-  final Future<bool> Function(String pin) backupE2eeWithPin;
-  final Future<String?> Function() fetchE2eeBackupBlob;
-  final Future<void> Function(String? blob) restoreE2eeBackupBlob;
   final Future<VaultWipeResult> Function({
     required VaultSpace space,
     required String userId,
@@ -123,9 +119,6 @@ class SessionResetPorts {
     required this.removePendingRoutes,
     required this.clearScopedMediaCache,
     required this.clearPseudoPendingRequests,
-    required this.backupE2eeWithPin,
-    required this.fetchE2eeBackupBlob,
-    required this.restoreE2eeBackupBlob,
     required this.wipeVaultSpace,
   });
 }
@@ -311,10 +304,6 @@ class SessionResetService {
           );
         }
       },
-      // Identitas E2EE bersifat device-only (D-5 A1): backup PIN 6-digit di server dihentikan.
-      backupE2eeWithPin: (_) async => false,
-      fetchE2eeBackupBlob: E2eeService.instance.fetchBackupBlobStrict,
-      restoreE2eeBackupBlob: E2eeService.instance.restoreBackupBlobStrict,
       wipeVaultSpace: ({
         required space,
         required userId,
@@ -471,8 +460,6 @@ class SessionResetService {
 
     late final DateTime resetStartedAt;
     String? pinHashSnapshot;
-    String? backupBlobSnapshot;
-    var backupApplied = false;
     var pinApplied = false;
 
     Future<void> restoreSnapshotStrict() async {
@@ -481,9 +468,6 @@ class SessionResetService {
           guest: isGuestSession,
           hash: pinHashSnapshot,
         );
-      }
-      if (backupApplied) {
-        await ports.restoreE2eeBackupBlob(backupBlobSnapshot);
       }
     }
 
@@ -530,14 +514,11 @@ class SessionResetService {
         );
       }
 
-      // 3. Snapshot pemulihan ketat (Guest tidak menyentuh backup).
+      // 3. Snapshot pemulihan ketat.
       try {
         pinHashSnapshot = await authRepo.readPinHashForSnapshot(
           guest: isGuestSession,
         );
-        if (!isGuestSession) {
-          backupBlobSnapshot = await ports.fetchE2eeBackupBlob();
-        }
       } catch (e) {
         return SessionResetResult(
           completed: false,
@@ -549,8 +530,7 @@ class SessionResetService {
       // 4. Pasang PIN baru ketat.
       try {
         if (!isGuestSession) {
-          backupApplied = await ports.backupE2eeWithPin(newPin!);
-          await authRepo.setPINStrict(newPin);
+          await authRepo.setPINStrict(newPin!);
           pinApplied = true;
         } else {
           await authRepo.setDecoyPINStrict(newPin!);
@@ -558,7 +538,7 @@ class SessionResetService {
         }
       } catch (e) {
         return await handleRollbackOrLeavePending(
-          'Gagal memperbarui PIN atau cadangan enkripsi: $e.',
+          'Gagal memperbarui PIN: $e.',
         );
       }
 

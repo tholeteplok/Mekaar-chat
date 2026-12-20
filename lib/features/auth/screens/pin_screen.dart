@@ -4,12 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/motion.dart';
-import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/pin_verifier_service.dart';
-import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_pin_dots_indicator.dart';
 import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_privacy_consent_bottom_sheet.dart';
@@ -19,7 +17,6 @@ import '../../../core/widgets/sos_button.dart';
 import '../../guardian/providers/guardian_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../../sos/utils/sos_quick_trigger.dart';
-import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/local_vault_database.dart';
@@ -301,9 +298,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                 _statusMessage = authState.error!;
               });
             } else {
-              if (authState.e2eeNeedsRestore) {
-                await _showE2eeRestoreDialog();
-              }
               if (!mounted) return;
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
@@ -381,10 +375,6 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               } catch (_) {}
             }(),
           ]);
-
-          if (authState.e2eeNeedsRestore) {
-            await _showE2eeRestoreDialog();
-          }
 
           if (!mounted) return;
 
@@ -732,141 +722,5 @@ class _PinScreenState extends ConsumerState<PinScreen> {
   ),
       ),
     );
-  }
-
-  /// Dialog yang muncul setelah PIN valid tapi E2EE perlu restore.
-  /// Menawarkan: input PIN lama untuk restore, atau reset E2EE secara sadar.
-  Future<void> _showE2eeRestoreDialog() async {
-    final pinController = TextEditingController();
-    bool isLoading = false;
-
-    final result = await showDialog<String>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          backgroundColor: MekaarColors.surfaceOf(context),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(MekaarRadius.lg)),
-          title: const Row(
-            children: [
-              Icon(SolarIconsOutline.shieldKeyhole, color: MekaarColors.warnAmber),
-              SizedBox(width: 8),
-              Expanded(
-                child: Text('Pemulihan Kunci E2EE',
-                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-              ),
-            ],
-          ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Perangkat ini belum memiliki kunci enkripsi. '
-                'Masukkan PIN lama Anda untuk memulihkan riwayat chat, '
-                'atau reset untuk memulai dengan kunci baru.',
-                style: TextStyle(fontSize: 13),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: pinController,
-                obscureText: true,
-                autocorrect: false,
-                enableSuggestions: false,
-                keyboardType: TextInputType.number,
-                maxLength: 6,
-                decoration: InputDecoration(
-                  labelText: 'PIN Lama (6 digit)',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  counterText: '',
-                ),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: isLoading
-                  ? null
-                  : () async {
-                      // PM-05: Reset E2EE destruktif memerlukan konfirmasi ketik eksplisit
-                      final confirmReset =
-                          await MekaarDialog.showTypedConfirmation(
-                        context: ctx,
-                        title: 'Reset Kunci E2EE?',
-                        message:
-                            'Riwayat obrolan lama yang terenkripsi TIDAK akan '
-                            'bisa dibaca lagi selamanya. Backup kunci lama juga '
-                            'akan dihapus dan hanya pesan baru yang terenkripsi '
-                            'dengan kunci baru.\n\n'
-                            'Tindakan ini tidak dapat dibatalkan.',
-                        requiredPhrase: 'RESET ENKRIPSI',
-                        confirmLabel: 'Reset E2EE',
-                        isDestructive: true,
-                      );
-                      if (confirmReset && ctx.mounted) {
-                        Navigator.pop(ctx, 'reset');
-                      }
-                    },
-              child: const Text('Reset E2EE',
-                  style: TextStyle(color: MekaarColors.sosRed)),
-            ),
-            FilledButton(
-              onPressed: isLoading
-                  ? null
-                  : () async {
-                      final oldPin = pinController.text.trim();
-                      if (oldPin.length != 6) return;
-
-                      setDialogState(() => isLoading = true);
-                      final success =
-                          await E2eeService.instance.tryRestoreWithPin(oldPin);
-                      setDialogState(() => isLoading = false);
-
-                      if (success) {
-                        // Identitas E2EE bersifat device-only (D-5 A1): tidak lagi mengunggah ulang backup PIN 6-digit.
-                        if (ctx.mounted) Navigator.pop(ctx, 'restored');
-                      } else {
-                        if (ctx.mounted) {
-                          MekaarSnackbar.error(
-                            ctx,
-                            'PIN lama salah. Coba lagi.',
-                          );
-                        }
-                      }
-                    },
-              child: isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Text('Pulihkan'),
-            ),
-          ],
-        ),
-      ),
-    );
-
-    pinController.dispose();
-
-    if (result == 'reset' && mounted) {
-      try {
-        await E2eeService.instance.forceResetIdentity();
-        if (mounted) {
-          ref.read(authProvider.notifier).setE2eeNeedsRestore(false);
-        }
-      } catch (e) {
-        if (mounted) {
-          MekaarSnackbar.error(
-            context,
-            'Gagal mereset kunci enkripsi. Periksa koneksi Anda lalu coba lagi.',
-          );
-        }
-      }
-    } else if (result == 'restored' && mounted) {
-      ref.read(authProvider.notifier).setE2eeNeedsRestore(false);
-    }
   }
 }

@@ -5,7 +5,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/services/pin_verifier_service.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
-import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/local_vault_database.dart';
 import '../../../data/services/opaque_notification_queue_service.dart';
 import '../../../data/services/push_notification_service.dart';
@@ -41,10 +40,6 @@ class AuthState {
   final AuthUnlockMode unlockMode;
   final bool newDeviceLogin;
 
-  /// True jika E2EE memerlukan restore (ada backup di server tapi kunci lokal belum ada).
-  /// UI harus meminta PIN untuk memulihkan kunci E2EE.
-  final bool e2eeNeedsRestore;
-
   AuthState({
     this.user,
     this.profile,
@@ -55,7 +50,6 @@ class AuthState {
     this.pinLockedUntil,
     this.unlockMode = AuthUnlockMode.master,
     this.newDeviceLogin = false,
-    this.e2eeNeedsRestore = false,
   });
 
   bool get isGuestActive => unlockMode == AuthUnlockMode.decoy;
@@ -89,7 +83,6 @@ class AuthState {
     DateTime? pinLockedUntil,
     AuthUnlockMode? unlockMode,
     bool? newDeviceLogin,
-    bool? e2eeNeedsRestore,
   }) {
     final effectiveUnlockMode = unlockMode ?? this.unlockMode;
 
@@ -103,7 +96,6 @@ class AuthState {
       pinLockedUntil: pinLockedUntil ?? this.pinLockedUntil,
       unlockMode: effectiveUnlockMode,
       newDeviceLogin: newDeviceLogin ?? this.newDeviceLogin,
-      e2eeNeedsRestore: e2eeNeedsRestore ?? this.e2eeNeedsRestore,
     );
   }
 }
@@ -624,10 +616,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  void setE2eeNeedsRestore(bool value) {
-    state = state.copyWith(e2eeNeedsRestore: value);
-  }
-
   /// Reset PIN dan E2EE dengan verifikasi password / otentikasi Google.
   /// Membuka kunci pengguna dan langsung mengizinkan setup PIN baru.
   Future<bool> verifyAccountPassword(String password) =>
@@ -654,14 +642,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
       await _authRepository.setPIN(pin);
 
-      // Identitas E2EE bersifat device-only (D-5 A1): tidak lagi mengunggah
-      // backup kunci privat terbungkus PIN 6-digit ke server.
-      final e2ee = E2eeService.instance;
-
       state = state.copyWith(
         isPinSet: true,
         isLoading: false,
-        e2eeNeedsRestore: e2ee.needsRestore,
       );
     } catch (e) {
       state = state.copyWith(isLoading: false, error: _translateError(e));
@@ -684,14 +667,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
         guestPin: guestPin,
       );
 
-      // Identitas E2EE bersifat device-only (D-5 A1): tidak lagi mengunggah
-      // backup kunci privat terbungkus PIN 6-digit ke server.
-      final e2ee = E2eeService.instance;
-
       state = state.copyWith(
         isPinSet: true,
         isLoading: false,
-        e2eeNeedsRestore: e2ee.needsRestore,
       );
     } catch (e) {
       state = state.copyWith(isLoading: false, error: _translateError(e));
@@ -701,14 +679,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   /// Memperbarui PIN untuk mode sesi aktif saat ini secara atomik:
   /// 1. Validasi PIN baru & kelengkapan `currentPin`, lalu ambil snapshot awal.
-  /// 2. Rekey brankas sesi -> bungkus backup E2EE ketat -> pasang verifier ketat ->
-  ///    perbarui pinless ketat (bila aktif).
+  /// 2. Rekey brankas sesi -> pasang verifier ketat.
   /// 3. Kegagalan setelah rekey menjalankan kompensasi terbalik penuh:
-  ///    pinless -> verifier -> backup -> rekey balik brankas.
+  ///    verifier -> rekey balik brankas.
   Future<bool> updateActivePin(
     String newPin, {
     String? currentPin,
-    Future<void> Function(String pin)? backupWithPinOverride,
     Future<bool> Function({
       required VaultSpace space,
       required String? oldPin,
@@ -758,15 +734,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
             space: activeSpace,
             userId: state.user?.id,
           );
-      // Identitas E2EE bersifat device-only (D-5 A1): produksi tidak lagi
-      // mengunggah backup PIN 6-digit; hook override dipertahankan untuk uji rollback.
-      final bool shouldWrapBackup = !isGuest && backupWithPinOverride != null;
-
-      if ((vaultWasOpen || vaultOnDisk || shouldWrapBackup) &&
+      if ((vaultWasOpen || vaultOnDisk) &&
           (currentPin == null || currentPin.isEmpty)) {
         state = state.copyWith(
           isLoading: false,
-          error: 'PIN saat ini diperlukan untuk memperbarui kunci dan cadangan.',
+          error: 'PIN saat ini diperlukan untuk memperbarui kunci brankas.',
         );
         return false;
       }
@@ -848,7 +820,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
         return true;
       }
 
-      var backupAttempted = false;
       var verifierAttempted = false;
 
       Future<String> compensateAfterRekey(Object originalError) async {
@@ -858,9 +829,6 @@ class AuthNotifier extends StateNotifier<AuthState> {
               guest: isGuest,
               hash: pinHashSnapshot,
             );
-          }
-          if (backupAttempted && backupWithPinOverride != null) {
-            await backupWithPinOverride(currentPin!);
           }
           final vaultRolledBack = await rollbackVaultToOldPin();
           if (!vaultRolledBack) {
@@ -873,13 +841,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
 
       try {
-        // 2. Bungkus ulang backup E2EE ketat (hanya hook override uji).
-        if (shouldWrapBackup) {
-          backupAttempted = true;
-          await backupWithPinOverride(newPin);
-        }
-
-        // 3. Pasang verifier ketat.
+        // 2. Pasang verifier ketat.
         verifierAttempted = true;
         if (applyPinOverride != null) {
           await applyPinOverride(newPin);
@@ -986,21 +948,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await _authRepository.clearPinLockout();
       await _authRepository.saveUnlockMode('master');
       unawaited(PushNotificationService.syncSessionUnlockMode('master'));
-      // Coba restore E2EE dengan PIN yang valid HANYA jika memang membutuhkan restore
-      final e2ee = E2eeService.instance;
-      bool e2eeRestored = false;
-      if (e2ee.needsRestore) {
-        try {
-          e2eeRestored = await e2ee.tryRestoreWithPin(pin);
-        } catch (_) {}
-      }
 
       state = state.copyWith(
         pinAttempts: 0,
         pinLockedUntil: null,
         isLoading: false,
         unlockMode: AuthUnlockMode.master,
-        e2eeNeedsRestore: e2ee.needsRestore && !e2eeRestored,
       );
       return true;
     } else {

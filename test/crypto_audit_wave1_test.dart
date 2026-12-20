@@ -183,7 +183,6 @@ void main() {
           pinHash: 'salt123:argon2hashvalue',
           duressPinHash: 'salt456:duresshashvalue',
           twoFaSecret: 'TOTPSECRETKEY123',
-          e2eeKeyBackup: '{"v":3,"ct":"rahasia_backup"}',
           createdAt: now,
           updatedAt: now,
         );

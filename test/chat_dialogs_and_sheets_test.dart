@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/dialogs/chat_deletion_dialogs.dart';
-import 'package:mekaar_chat/features/chat/widgets/chat_e2ee_restore_sheet.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_forward_sheet.dart';
 
 void main() {
@@ -175,7 +174,7 @@ void main() {
     });
   });
 
-  group('ChatForwardSheet & ChatE2eeRestoreSheet Tests', () {
+  group('ChatForwardSheet Tests', () {
     testWidgets('ChatForwardSheet menampilkan bottom sheet Teruskan ke', (
       tester,
     ) async {
@@ -221,42 +220,6 @@ void main() {
 
       expect(find.text('Teruskan ke'), findsOneWidget);
       expect(find.text('Tidak ada chat lain untuk meneruskan pesan.'), findsOneWidget);
-    });
-
-    testWidgets('ChatE2eeRestoreSheet menampilkan dialog Pulihkan Kunci E2EE', (
-      tester,
-    ) async {
-      late BuildContext capturedContext;
-      late WidgetRef capturedRef;
-
-      await tester.pumpWidget(
-        ProviderScope(
-          child: MaterialApp(
-            home: Scaffold(
-              body: Consumer(
-                builder: (context, ref, _) {
-                  capturedContext = context;
-                  capturedRef = ref;
-                  return const SizedBox.shrink();
-                },
-              ),
-            ),
-          ),
-        ),
-      );
-
-      ChatE2eeRestoreSheet.show(
-        capturedContext,
-        ref: capturedRef,
-        roomId: 'room_1',
-        isGroup: false,
-      );
-
-      await tester.pumpAndSettle();
-
-      expect(find.text('Pulihkan Kunci E2EE'), findsOneWidget);
-      expect(find.text('Reset Kunci'), findsOneWidget);
-      expect(find.text('Buka Kunci'), findsOneWidget);
     });
   });
 }
