@@ -22,6 +22,7 @@ import '../services/local_message_database.dart';
 import '../services/aegis_shredder_service.dart';
 import '../services/media_compressor.dart';
 import '../services/media_upload_service.dart';
+import '../services/protocol_v2_service.dart';
 import '../services/push_notification_service.dart';
 import 'call_repository.dart';
 import 'reconnect_policy.dart';
@@ -251,6 +252,63 @@ class ChatRepository {
       return false;
     } catch (_) {
       return false;
+    }
+  }
+
+  /// Memeriksa apakah room aktif menggunakan Protokol v2 (feature flag + versi >= 2).
+  Future<bool> isRoomProtocolV2Active(String roomId) async {
+    if (!ProtocolV2Service.instance.isEnabled) return false;
+    return (await getRoomEncryptionVersion(roomId)) >= 2;
+  }
+
+  /// Meningkatkan room 1:1 ke Protokol v2 bila flag aktif dan lawan memiliki bundle v2.
+  Future<bool> upgradeDirectRoomToV2IfCapable({
+    required String roomId,
+    required String peerUserId,
+  }) async {
+    if (!ProtocolV2Service.instance.isEnabled) return false;
+    final hasBundle = await ProtocolV2Service.instance.hasPeerV2Bundle(peerUserId);
+    if (!hasBundle) return false;
+    final upgraded = await ProtocolV2Service.instance.upgradeRoomToV2(roomId);
+    if (upgraded) {
+      _roomEncryptionVersions[roomId] = 2;
+    }
+    return upgraded;
+  }
+
+  /// Mengenkripsi pesan 1:1 dengan Protokol v2 dan menolak *downgrade* diam-diam (D-8 A).
+  Future<String> encryptDirectV2OrRejectDowngrade({
+    required String roomId,
+    required String peerUserId,
+    required List<int> plaintext,
+    int? knownRoomEncryptionVersion,
+  }) async {
+    final roomVer =
+        knownRoomEncryptionVersion ?? await getRoomEncryptionVersion(roomId);
+    if (roomVer >= 2 &&
+        (!ProtocolV2Service.instance.isEnabled ||
+            !ProtocolV2Service.instance.isEngineReady)) {
+      throw ProtocolV2DowngradeBlockedException(
+        roomId: roomId,
+        peerUserId: peerUserId,
+        message: 'Room sudah Protokol v2; downgrade diam-diam ke v1 diblokir.',
+      );
+    }
+    try {
+      return await ProtocolV2Service.instance.encryptDirectMessage(
+        peerUserId: peerUserId,
+        roomId: roomId,
+        plaintext: plaintext,
+      );
+    } catch (e) {
+      if (roomVer >= 2) {
+        throw ProtocolV2DowngradeBlockedException(
+          roomId: roomId,
+          peerUserId: peerUserId,
+          message: 'Enkripsi Protokol v2 gagal ($e); downgrade ke v1 diblokir.',
+        );
+      }
+      rethrow;
     }
   }
 

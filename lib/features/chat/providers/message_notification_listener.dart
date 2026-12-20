@@ -82,6 +82,7 @@ class MessageNotificationListener {
     final content = newRow['content'] as String? ?? '';
     final isDeleted = newRow['is_deleted'] as bool? ?? false;
     final isEncrypted = newRow['is_encrypted'] as bool? ?? false;
+    final isControlEvent = newRow['is_control_event'] as bool? ?? false;
     final msgType = newRow['msg_type'] as String? ?? 'text';
 
     final currentUserId = _ref.read(supabaseServiceProvider).currentUserId;
@@ -112,8 +113,9 @@ class MessageNotificationListener {
     }
 
     // 0ms Instant Inbox Mutation:
-    // Jangan mutasi inbox jika pesan berpotensi merupakan paket kontrol internal E2EE (system + encrypted).
-    final isPotentialControl = msgType == 'system' && isEncrypted;
+    // Jangan mutasi inbox jika pesan adalah event kontrol append-only v2 atau paket kontrol internal E2EE.
+    final isPotentialControl =
+        isControlEvent || (msgType == 'system' && isEncrypted);
     final createdAt =
         DateTime.tryParse(newRow['created_at'] as String? ?? '')?.toUtc() ??
             DateTime.now().toUtc();

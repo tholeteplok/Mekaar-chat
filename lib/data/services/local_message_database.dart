@@ -32,7 +32,7 @@ class LocalMessageDatabase {
   static const String _groupSenderKeysTableName = 'group_sender_keys';
   static const String _groupSenderStatesTableName = 'group_sender_states';
   static const String _groupSkippedKeysTableName = 'group_skipped_keys';
-  static const int _dbVersion = 9;
+  static const int _dbVersion = 10;
   static const int _sqlInChunkSize = 500;
   bool _ftsAvailable = true;
 
@@ -165,6 +165,25 @@ class LocalMessageDatabase {
               await db.execute(
                 'ALTER TABLE $_roomsCacheTableName ADD COLUMN local_last_read_at TEXT',
               );
+            } catch (_) {}
+          }
+          if (oldVersion < 10) {
+            try {
+              await db.execute(
+                'ALTER TABLE $_tableName ADD COLUMN encryption_version INTEGER NOT NULL DEFAULT 0',
+              );
+            } catch (_) {}
+            try {
+              await db.execute(
+                'ALTER TABLE $_tableName ADD COLUMN is_control_event INTEGER NOT NULL DEFAULT 0',
+              );
+            } catch (_) {}
+            try {
+              await db.execute('''
+                CREATE INDEX IF NOT EXISTS idx_local_messages_reply_to_id
+                ON $_tableName (room_id, reply_to_id)
+                WHERE reply_to_id IS NOT NULL
+              ''');
             } catch (_) {}
           }
         },
@@ -432,6 +451,8 @@ class LocalMessageDatabase {
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         is_encrypted INTEGER NOT NULL DEFAULT 0,
+        encryption_version INTEGER NOT NULL DEFAULT 0,
+        is_control_event INTEGER NOT NULL DEFAULT 0,
         is_forwarded INTEGER NOT NULL DEFAULT 0
       )
     ''');
@@ -444,6 +465,12 @@ class LocalMessageDatabase {
     await db.execute('''
       CREATE INDEX IF NOT EXISTS idx_local_messages_auto_delete
       ON $_tableName (auto_delete_at)
+    ''');
+
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_local_messages_reply_to_id
+      ON $_tableName (room_id, reply_to_id)
+      WHERE reply_to_id IS NOT NULL
     ''');
   }
 
@@ -2370,6 +2397,8 @@ class LocalMessageDatabase {
       'created_at': m.createdAt.toUtc().toIso8601String(),
       'updated_at': m.updatedAt.toUtc().toIso8601String(),
       'is_encrypted': m.isEncrypted ? 1 : 0,
+      'encryption_version': m.encryptionVersion,
+      'is_control_event': m.isControlEvent ? 1 : 0,
       'is_forwarded': m.isForwarded ? 1 : 0,
     };
   }
@@ -2432,8 +2461,25 @@ class LocalMessageDatabase {
               .toUtc()
           : DateTime.now().toUtc(),
       isEncrypted: (row['is_encrypted'] as int? ?? 0) == 1,
+      encryptionVersion: (row['encryption_version'] as int? ?? 0),
+      isControlEvent: (row['is_control_event'] as int? ?? 0) == 1,
       isForwarded: (row['is_forwarded'] as int? ?? 0) == 1,
       isSending: false,
     );
+  }
+
+  /// Mengambil daftar balasan lokal menggunakan indeks `idx_local_messages_reply_to_id`.
+  Future<List<Message>> getRepliesForMessage(
+    String roomId,
+    String parentMessageId,
+  ) async {
+    final db = await database;
+    final rows = await db.query(
+      _tableName,
+      where: 'room_id = ? AND reply_to_id = ? AND is_deleted = 0',
+      whereArgs: [roomId, parentMessageId],
+      orderBy: 'created_at ASC',
+    );
+    return rows.map(_mapToMessage).toList();
   }
 }
