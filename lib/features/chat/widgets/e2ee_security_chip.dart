@@ -19,6 +19,7 @@ class E2eeSecurityChip extends StatefulWidget {
   final E2eeRoomStatus status;
   final VoidCallback? onRetry;
   final VoidCallback? onRestore;
+  final VoidCallback? onShowSafetyNumber;
   final Duration? autoDismissDelay;
 
   const E2eeSecurityChip({
@@ -26,6 +27,7 @@ class E2eeSecurityChip extends StatefulWidget {
     required this.status,
     this.onRetry,
     this.onRestore,
+    this.onShowSafetyNumber,
     this.autoDismissDelay,
   });
 
@@ -51,7 +53,8 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         widget.autoDismissDelay != oldWidget.autoDismissDelay) {
       if (widget.autoDismissDelay == null ||
           (widget.status != E2eeRoomStatus.ready &&
-              widget.status != E2eeRoomStatus.groupE2eeReady)) {
+              widget.status != E2eeRoomStatus.groupE2eeReady &&
+              widget.status != E2eeRoomStatus.v2Ready)) {
         _dismissTimer?.cancel();
         _dismissed = false;
       }
@@ -67,7 +70,8 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
       return;
     }
     if (widget.status == E2eeRoomStatus.ready ||
-        widget.status == E2eeRoomStatus.groupE2eeReady) {
+        widget.status == E2eeRoomStatus.groupE2eeReady ||
+        widget.status == E2eeRoomStatus.v2Ready) {
       _dismissTimer?.cancel();
       if (delay == Duration.zero) {
         _dismissed = true;
@@ -148,6 +152,32 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         accentColor = MekaarColors.frostedWarnOf(context);
         message = 'Belum E2EE (Standar)';
         showSpinner = false;
+        break;
+
+      case E2eeRoomStatus.v2Ready:
+        iconData = SolarIconsBold.shieldCheck;
+        accentColor = MekaarColors.frostedSafeOf(context);
+        message = 'Terenkripsi PQC + Ratchet (v2)';
+        showSpinner = false;
+        chipTapAction = widget.onShowSafetyNumber;
+        break;
+
+      case E2eeRoomStatus.v2DowngradeBlocked:
+        iconData = SolarIconsOutline.dangerTriangle;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Enkripsi v2 terkunci (tidak turun ke v1)';
+        showSpinner = false;
+        if (widget.onRetry != null) {
+          actionWidget = _buildActionButton(
+            label: 'Coba Lagi',
+            icon: SolarIconsOutline.restart,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              widget.onRetry!();
+            },
+          );
+        }
         break;
     }
 

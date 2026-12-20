@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 
 enum E2eeRoomStatus {
   preparing,
@@ -8,9 +9,14 @@ enum E2eeRoomStatus {
   ready,
   peerMissingKey,
   groupServerEncrypted,
-  groupE2eeReady;
+  groupE2eeReady,
+  v2Ready,
+  v2DowngradeBlocked;
 
-  bool get isE2ee => this == E2eeRoomStatus.ready || this == E2eeRoomStatus.groupE2eeReady;
+  bool get isE2ee =>
+      this == E2eeRoomStatus.ready ||
+      this == E2eeRoomStatus.groupE2eeReady ||
+      this == E2eeRoomStatus.v2Ready;
 }
 
 class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
@@ -28,10 +34,16 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
+    } else if (ProtocolV2Service.instance.isEnabled && encryptionVersion >= 2) {
+      state = ProtocolV2Service.instance.isEngineReady
+          ? E2eeRoomStatus.v2Ready
+          : E2eeRoomStatus.v2DowngradeBlocked;
     } else if (state == E2eeRoomStatus.groupServerEncrypted ||
         state == E2eeRoomStatus.groupE2eeReady ||
+        state == E2eeRoomStatus.v2Ready ||
+        state == E2eeRoomStatus.v2DowngradeBlocked ||
         state == E2eeRoomStatus.preparing) {
-      initializeRoomSecurity();
+      initializeRoomSecurity(encryptionVersion: encryptionVersion);
     }
   }
 
@@ -44,6 +56,14 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
+      return;
+    }
+
+    // Protokol v2 (D-8 A): bila room sudah v2, jangan pernah downgrade diam-diam ke v1.
+    if (ProtocolV2Service.instance.isEnabled && encryptionVersion >= 2) {
+      state = ProtocolV2Service.instance.isEngineReady
+          ? E2eeRoomStatus.v2Ready
+          : E2eeRoomStatus.v2DowngradeBlocked;
       return;
     }
 
