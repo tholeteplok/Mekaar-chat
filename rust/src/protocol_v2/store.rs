@@ -24,11 +24,24 @@ const ACCOUNTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_ac
 const SESSIONS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_sessions");
 const STAGING_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_staging");
 const SELF_KEYS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_self_keys");
+const GROUP_OUR_KEYS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_group_our_keys");
+const GROUP_SENDER_STATES_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("v2_group_sender_states");
+const GROUP_SKIPPED_KEYS_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("v2_group_skipped_keys");
+const GROUP_MEMBERS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_group_members");
+const GROUP_SKDM_DIST_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("v2_group_skdm_dist");
 
 const ACCOUNTS_NAME: &str = "v2_accounts";
 const SESSIONS_NAME: &str = "v2_sessions";
 const STAGING_NAME: &str = "v2_staging";
 const SELF_KEYS_NAME: &str = "v2_self_keys";
+const GROUP_OUR_KEYS_NAME: &str = "v2_group_our_keys";
+const GROUP_SENDER_STATES_NAME: &str = "v2_group_sender_states";
+const GROUP_SKIPPED_KEYS_NAME: &str = "v2_group_skipped_keys";
+const GROUP_MEMBERS_NAME: &str = "v2_group_members";
+const GROUP_SKDM_DIST_NAME: &str = "v2_group_skdm_dist";
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct StoredAccountSecrets {
@@ -52,6 +65,71 @@ pub(crate) struct StoredPeerSession {
     pub responder: IdentityPubKeyPair,
     pub pq_state: PqEpochState,
     pub last_bundle_serial: u64,
+}
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct StoredOurSenderKeySecrets {
+    pub chain_key: [u8; 32],
+    pub signing_seed: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredOurSenderKey {
+    pub group_id: String,
+    pub key_id: u32,
+    pub secrets: StoredOurSenderKeySecrets,
+    pub signing_pk: [u8; 32],
+    pub counter: u32,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct StoredSenderChainSecret {
+    pub chain_key: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredSenderState {
+    pub group_id: String,
+    pub sender_id: String,
+    pub key_id: u32,
+    pub secret: StoredSenderChainSecret,
+    pub signing_pk: [u8; 32],
+    pub counter: u32,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct StoredSkippedMessageKeySecret {
+    pub message_key: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct StoredSkippedMessageKey {
+    pub group_id: String,
+    pub sender_id: String,
+    pub key_id: u32,
+    pub counter: u32,
+    pub secret: StoredSkippedMessageKeySecret,
+    pub expires_at_ms: i64,
+}
+
+pub(crate) fn group_sender_state_key(group_id: &str, sender_id: &str, key_id: u32) -> String {
+    format!("{group_id}:{sender_id}:{key_id}")
+}
+
+pub(crate) fn group_skipped_key_id(
+    group_id: &str,
+    sender_id: &str,
+    key_id: u32,
+    counter: u32,
+) -> String {
+    format!("{group_id}:{sender_id}:{key_id}:{counter}")
+}
+
+pub(crate) fn group_skdm_dist_key(group_id: &str, key_id: u32) -> String {
+    format!("{group_id}:{key_id}")
 }
 
 pub(crate) struct CryptoStore {
@@ -88,6 +166,21 @@ impl CryptoStore {
         let _ = txn
             .open_table(SELF_KEYS_TABLE)
             .map_err(|e| format!("Gagal membuka v2_self_keys: {e}"))?;
+        let _ = txn
+            .open_table(GROUP_OUR_KEYS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_group_our_keys: {e}"))?;
+        let _ = txn
+            .open_table(GROUP_SENDER_STATES_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?;
+        let _ = txn
+            .open_table(GROUP_SKIPPED_KEYS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+        let _ = txn
+            .open_table(GROUP_MEMBERS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_group_members: {e}"))?;
+        let _ = txn
+            .open_table(GROUP_SKDM_DIST_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_group_skdm_dist: {e}"))?;
         txn.commit()
             .map_err(|e| format!("Gagal commit tabel redb: {e}"))
     }
@@ -441,5 +534,557 @@ impl CryptoStore {
         txn.commit()
             .map_err(|e| format!("Gagal commit kunci v2_self_keys: {e}"))?;
         Ok(key)
+    }
+
+    // ── Fase 1A: 5 tabel Sender Keys grup terenkripsi AEAD per-entry ───────
+
+    pub(crate) fn save_our_sender_key(&self, record: &StoredOurSenderKey) -> Result<(), String> {
+        let blob = self.encode_json(GROUP_OUR_KEYS_NAME, &record.group_id, record)?;
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai tulis v2_group_our_keys: {e}"))?;
+        {
+            let mut table = txn
+                .open_table(GROUP_OUR_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_our_keys: {e}"))?;
+            table
+                .insert(record.group_id.as_str(), blob.as_slice())
+                .map_err(|e| format!("Gagal menulis v2_group_our_keys: {e}"))?;
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit v2_group_our_keys: {e}"))
+    }
+
+    pub(crate) fn load_our_sender_key(
+        &self,
+        group_id: &str,
+    ) -> Result<Option<StoredOurSenderKey>, String> {
+        let blob = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca v2_group_our_keys: {e}"))?;
+            let table = txn
+                .open_table(GROUP_OUR_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_our_keys: {e}"))?;
+            let val = table
+                .get(group_id)
+                .map_err(|e| format!("Gagal membaca v2_group_our_keys: {e}"))?
+                .map(|v| v.value().to_vec());
+            val
+        };
+        match blob {
+            Some(b) => Ok(Some(self.decode_json(GROUP_OUR_KEYS_NAME, group_id, &b)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn delete_our_sender_key(&self, group_id: &str) -> Result<(), String> {
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai hapus v2_group_our_keys: {e}"))?;
+        {
+            let mut table = txn
+                .open_table(GROUP_OUR_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_our_keys: {e}"))?;
+            table
+                .remove(group_id)
+                .map_err(|e| format!("Gagal menghapus v2_group_our_keys: {e}"))?;
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit hapus v2_group_our_keys: {e}"))
+    }
+
+    pub(crate) fn save_group_sender_state(&self, state: &StoredSenderState) -> Result<(), String> {
+        let key = group_sender_state_key(&state.group_id, &state.sender_id, state.key_id);
+        let blob = self.encode_json(GROUP_SENDER_STATES_NAME, &key, state)?;
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai tulis v2_group_sender_states: {e}"))?;
+        {
+            let mut table = txn
+                .open_table(GROUP_SENDER_STATES_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?;
+            table
+                .insert(key.as_str(), blob.as_slice())
+                .map_err(|e| format!("Gagal menulis v2_group_sender_states: {e}"))?;
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit v2_group_sender_states: {e}"))
+    }
+
+    pub(crate) fn load_group_sender_state(
+        &self,
+        group_id: &str,
+        sender_id: &str,
+        key_id: u32,
+    ) -> Result<Option<StoredSenderState>, String> {
+        let key = group_sender_state_key(group_id, sender_id, key_id);
+        let blob = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca v2_group_sender_states: {e}"))?;
+            let table = txn
+                .open_table(GROUP_SENDER_STATES_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?;
+            let val = table
+                .get(key.as_str())
+                .map_err(|e| format!("Gagal membaca v2_group_sender_states: {e}"))?
+                .map(|v| v.value().to_vec());
+            val
+        };
+        match blob {
+            Some(b) => Ok(Some(self.decode_json(GROUP_SENDER_STATES_NAME, &key, &b)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn load_group_skipped_key(
+        &self,
+        group_id: &str,
+        sender_id: &str,
+        key_id: u32,
+        counter: u32,
+    ) -> Result<Option<StoredSkippedMessageKey>, String> {
+        let key = group_skipped_key_id(group_id, sender_id, key_id, counter);
+        let blob = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca v2_group_skipped_keys: {e}"))?;
+            let table = txn
+                .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+            let val = table
+                .get(key.as_str())
+                .map_err(|e| format!("Gagal membaca v2_group_skipped_keys: {e}"))?
+                .map(|v| v.value().to_vec());
+            val
+        };
+        match blob {
+            Some(b) => Ok(Some(self.decode_json(GROUP_SKIPPED_KEYS_NAME, &key, &b)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn count_group_skipped_keys(
+        &self,
+        group_id: &str,
+        sender_id: &str,
+        key_id: u32,
+    ) -> Result<usize, String> {
+        let prefix = format!("{group_id}:{sender_id}:{key_id}:");
+        let txn = self
+            .db
+            .begin_read()
+            .map_err(|e| format!("Gagal memulai baca hitung skipped keys: {e}"))?;
+        let table = txn
+            .open_table(GROUP_SKIPPED_KEYS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+        let mut count = 0usize;
+        let iter = table
+            .iter()
+            .map_err(|e| format!("Gagal iterasi v2_group_skipped_keys: {e}"))?;
+        for entry in iter {
+            let (k, _) = entry.map_err(|e| format!("Gagal membaca entri skipped key: {e}"))?;
+            if k.value().starts_with(&prefix) {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    /// Transaksi atomik dekripsi grup + *Two-Phase Staging*:
+    /// memperbarui state pengirim, menyimpan `new_skipped`, menghapus `consumed_skipped_key`
+    /// (bila ada), dan menulis plaintext ke `v2_staging[message_id]` dalam 1 transaksi `redb`.
+    pub(crate) fn commit_group_decrypt_and_stage(
+        &self,
+        updated_state: Option<&StoredSenderState>,
+        new_skipped: &[StoredSkippedMessageKey],
+        consumed_skipped_key: Option<&str>,
+        message_id: &str,
+        plaintext: &[u8],
+    ) -> Result<(), String> {
+        let state_entry = match updated_state {
+            Some(s) => {
+                let k = group_sender_state_key(&s.group_id, &s.sender_id, s.key_id);
+                let b = self.encode_json(GROUP_SENDER_STATES_NAME, &k, s)?;
+                Some((k, b))
+            }
+            None => None,
+        };
+        let mut skipped_entries = Vec::with_capacity(new_skipped.len());
+        for sk in new_skipped {
+            let k = group_skipped_key_id(&sk.group_id, &sk.sender_id, sk.key_id, sk.counter);
+            let b = self.encode_json(GROUP_SKIPPED_KEYS_NAME, &k, sk)?;
+            skipped_entries.push((k, b));
+        }
+        let stage_blob = self.seal_entry(STAGING_NAME, message_id, plaintext)?;
+
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai transaksi staging grup: {e}"))?;
+        {
+            if let Some((k, b)) = &state_entry {
+                let mut states = txn
+                    .open_table(GROUP_SENDER_STATES_TABLE)
+                    .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?;
+                states
+                    .insert(k.as_str(), b.as_slice())
+                    .map_err(|e| format!("Gagal menulis v2_group_sender_states: {e}"))?;
+            }
+            if !skipped_entries.is_empty() || consumed_skipped_key.is_some() {
+                let mut skipped = txn
+                    .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                    .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+                if let Some(rm_key) = consumed_skipped_key {
+                    skipped
+                        .remove(rm_key)
+                        .map_err(|e| format!("Gagal menghapus skipped key terpakai: {e}"))?;
+                }
+                for (k, b) in &skipped_entries {
+                    skipped
+                        .insert(k.as_str(), b.as_slice())
+                        .map_err(|e| format!("Gagal menyimpan skipped key baru: {e}"))?;
+                }
+            }
+            let mut staging = txn
+                .open_table(STAGING_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
+            staging
+                .insert(message_id, stage_blob.as_slice())
+                .map_err(|e| format!("Gagal menulis v2_staging grup: {e}"))?;
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit transaksi staging grup: {e}"))
+    }
+
+    pub(crate) fn purge_expired_group_skipped_keys(&self, now_ms: i64) -> Result<usize, String> {
+        let entries: Vec<(String, Vec<u8>)> = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca purge skipped keys: {e}"))?;
+            let table = txn
+                .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+            let mut out = Vec::new();
+            let iter = table
+                .iter()
+                .map_err(|e| format!("Gagal iterasi v2_group_skipped_keys: {e}"))?;
+            for item in iter {
+                let (k, v) = item.map_err(|e| format!("Gagal membaca skipped key: {e}"))?;
+                out.push((k.value().to_string(), v.value().to_vec()));
+            }
+            out
+        };
+
+        let mut to_remove = Vec::new();
+        for (k, b) in entries {
+            let sk: StoredSkippedMessageKey = self.decode_json(GROUP_SKIPPED_KEYS_NAME, &k, &b)?;
+            if sk.expires_at_ms <= now_ms {
+                to_remove.push(k);
+            }
+        }
+        if to_remove.is_empty() {
+            return Ok(0);
+        }
+
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai hapus expired skipped keys: {e}"))?;
+        {
+            let mut table = txn
+                .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+            for k in &to_remove {
+                table
+                    .remove(k.as_str())
+                    .map_err(|e| format!("Gagal menghapus expired skipped key: {e}"))?;
+            }
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit purge expired skipped keys: {e}"))?;
+        Ok(to_remove.len())
+    }
+
+    pub(crate) fn purge_old_group_sender_states(
+        &self,
+        group_id: &str,
+        sender_id: &str,
+        min_key_id_to_keep: u32,
+    ) -> Result<(), String> {
+        let prefix = format!("{group_id}:{sender_id}:");
+        let (old_state_keys, old_skipped_keys): (Vec<String>, Vec<String>) = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca purge old sender states: {e}"))?;
+            let states_table = txn
+                .open_table(GROUP_SENDER_STATES_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?;
+            let mut s_keys = Vec::new();
+            for item in states_table
+                .iter()
+                .map_err(|e| format!("Gagal iterasi sender states: {e}"))?
+            {
+                let (k, _) = item.map_err(|e| format!("Gagal membaca key state: {e}"))?;
+                let ks = k.value();
+                if let Some(rest) = ks.strip_prefix(&prefix) {
+                    if let Ok(kid) = rest.parse::<u32>() {
+                        if kid < min_key_id_to_keep {
+                            s_keys.push(ks.to_string());
+                        }
+                    }
+                }
+            }
+
+            let skipped_table = txn
+                .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+            let mut sk_keys = Vec::new();
+            for item in skipped_table
+                .iter()
+                .map_err(|e| format!("Gagal iterasi skipped keys: {e}"))?
+            {
+                let (k, _) = item.map_err(|e| format!("Gagal membaca key skipped: {e}"))?;
+                let ks = k.value();
+                if let Some(rest) = ks.strip_prefix(&prefix) {
+                    if let Some((kid_str, _)) = rest.split_once(':') {
+                        if let Ok(kid) = kid_str.parse::<u32>() {
+                            if kid < min_key_id_to_keep {
+                                sk_keys.push(ks.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            (s_keys, sk_keys)
+        };
+
+        if old_state_keys.is_empty() && old_skipped_keys.is_empty() {
+            return Ok(());
+        }
+
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai purge old sender states: {e}"))?;
+        {
+            let mut states_table = txn
+                .open_table(GROUP_SENDER_STATES_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?;
+            for k in &old_state_keys {
+                states_table
+                    .remove(k.as_str())
+                    .map_err(|e| format!("Gagal menghapus sender state lama: {e}"))?;
+            }
+            let mut skipped_table = txn
+                .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+            for k in &old_skipped_keys {
+                skipped_table
+                    .remove(k.as_str())
+                    .map_err(|e| format!("Gagal menghapus skipped key lama: {e}"))?;
+            }
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit purge old sender states: {e}"))
+    }
+
+    pub(crate) fn save_group_members(
+        &self,
+        group_id: &str,
+        member_ids: &[String],
+    ) -> Result<(), String> {
+        let blob = self.encode_json(GROUP_MEMBERS_NAME, group_id, &member_ids)?;
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai tulis v2_group_members: {e}"))?;
+        {
+            let mut table = txn
+                .open_table(GROUP_MEMBERS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_members: {e}"))?;
+            table
+                .insert(group_id, blob.as_slice())
+                .map_err(|e| format!("Gagal menulis v2_group_members: {e}"))?;
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit v2_group_members: {e}"))
+    }
+
+    pub(crate) fn load_group_members(
+        &self,
+        group_id: &str,
+    ) -> Result<Option<Vec<String>>, String> {
+        let blob = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca v2_group_members: {e}"))?;
+            let table = txn
+                .open_table(GROUP_MEMBERS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_members: {e}"))?;
+            let val = table
+                .get(group_id)
+                .map_err(|e| format!("Gagal membaca v2_group_members: {e}"))?
+                .map(|v| v.value().to_vec());
+            val
+        };
+        match blob {
+            Some(b) => Ok(Some(self.decode_json(GROUP_MEMBERS_NAME, group_id, &b)?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn load_group_skdm_distributed(
+        &self,
+        group_id: &str,
+        key_id: u32,
+    ) -> Result<Vec<String>, String> {
+        let key = group_skdm_dist_key(group_id, key_id);
+        let blob = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca v2_group_skdm_dist: {e}"))?;
+            let table = txn
+                .open_table(GROUP_SKDM_DIST_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skdm_dist: {e}"))?;
+            let val = table
+                .get(key.as_str())
+                .map_err(|e| format!("Gagal membaca v2_group_skdm_dist: {e}"))?
+                .map(|v| v.value().to_vec());
+            val
+        };
+        match blob {
+            Some(b) => Ok(self.decode_json(GROUP_SKDM_DIST_NAME, &key, &b)?),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    pub(crate) fn mark_group_skdm_distributed(
+        &self,
+        group_id: &str,
+        key_id: u32,
+        member_ids: &[String],
+    ) -> Result<(), String> {
+        let mut current = self.load_group_skdm_distributed(group_id, key_id)?;
+        for id in member_ids {
+            if !current.contains(id) {
+                current.push(id.clone());
+            }
+        }
+        current.sort();
+        let key = group_skdm_dist_key(group_id, key_id);
+        let blob = self.encode_json(GROUP_SKDM_DIST_NAME, &key, &current)?;
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai tulis v2_group_skdm_dist: {e}"))?;
+        {
+            let mut table = txn
+                .open_table(GROUP_SKDM_DIST_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skdm_dist: {e}"))?;
+            table
+                .insert(key.as_str(), blob.as_slice())
+                .map_err(|e| format!("Gagal menulis v2_group_skdm_dist: {e}"))?;
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit v2_group_skdm_dist: {e}"))
+    }
+
+    pub(crate) fn clear_group_all(&self, group_id: &str) -> Result<(), String> {
+        let prefix = format!("{group_id}:");
+        let (state_keys, skipped_keys, skdm_keys): (Vec<String>, Vec<String>, Vec<String>) = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca clear_group_all: {e}"))?;
+            let mut st_keys = Vec::new();
+            for item in txn
+                .open_table(GROUP_SENDER_STATES_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?
+                .iter()
+                .map_err(|e| format!("Gagal iterasi sender states: {e}"))?
+            {
+                let (k, _) = item.map_err(|e| format!("Gagal baca key state: {e}"))?;
+                if k.value().starts_with(&prefix) {
+                    st_keys.push(k.value().to_string());
+                }
+            }
+            let mut sk_keys = Vec::new();
+            for item in txn
+                .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?
+                .iter()
+                .map_err(|e| format!("Gagal iterasi skipped keys: {e}"))?
+            {
+                let (k, _) = item.map_err(|e| format!("Gagal baca key skipped: {e}"))?;
+                if k.value().starts_with(&prefix) {
+                    sk_keys.push(k.value().to_string());
+                }
+            }
+            let mut dist_keys = Vec::new();
+            for item in txn
+                .open_table(GROUP_SKDM_DIST_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skdm_dist: {e}"))?
+                .iter()
+                .map_err(|e| format!("Gagal iterasi skdm dist: {e}"))?
+            {
+                let (k, _) = item.map_err(|e| format!("Gagal baca key skdm dist: {e}"))?;
+                if k.value().starts_with(&prefix) {
+                    dist_keys.push(k.value().to_string());
+                }
+            }
+            (st_keys, sk_keys, dist_keys)
+        };
+
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai transaksi clear_group_all: {e}"))?;
+        {
+            txn.open_table(GROUP_OUR_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_our_keys: {e}"))?
+                .remove(group_id)
+                .map_err(|e| format!("Gagal menghapus our sender key: {e}"))?;
+            txn.open_table(GROUP_MEMBERS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_members: {e}"))?
+                .remove(group_id)
+                .map_err(|e| format!("Gagal menghapus group members: {e}"))?;
+            let mut states = txn
+                .open_table(GROUP_SENDER_STATES_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_sender_states: {e}"))?;
+            for k in &state_keys {
+                states
+                    .remove(k.as_str())
+                    .map_err(|e| format!("Gagal menghapus sender state: {e}"))?;
+            }
+            let mut skipped = txn
+                .open_table(GROUP_SKIPPED_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skipped_keys: {e}"))?;
+            for k in &skipped_keys {
+                skipped
+                    .remove(k.as_str())
+                    .map_err(|e| format!("Gagal menghapus skipped key: {e}"))?;
+            }
+            let mut dist = txn
+                .open_table(GROUP_SKDM_DIST_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_group_skdm_dist: {e}"))?;
+            for k in &skdm_keys {
+                dist.remove(k.as_str())
+                    .map_err(|e| format!("Gagal menghapus skdm dist: {e}"))?;
+            }
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit clear_group_all: {e}"))
     }
 }

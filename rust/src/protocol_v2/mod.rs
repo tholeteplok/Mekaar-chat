@@ -5,11 +5,13 @@
 //! - Fase 0A: uji asap Gerbang 5 (host Windows + Android cross-check).
 //! - Fase 0B: prototipe pure Rust Gerbang 1–4 + `proptest` (`pq_layer`, `store`, `engine`).
 //! - Fase 0C: prototipe pure Rust Gerbang 6–7 (`media_v2`, `contracts`, `v2_self_keys`).
+//! - Fase 1A: porting Sender Keys grup 5-state atomik di `redb` (`group_sender_keys`).
 
 #![allow(dead_code)]
 
 pub(crate) mod contracts;
 pub(crate) mod engine;
+pub(crate) mod group_sender_keys;
 pub(crate) mod media_v2;
 pub(crate) mod pq_layer;
 pub(crate) mod store;
@@ -29,6 +31,10 @@ mod tests {
         open_self_message, seal_self_message, DeviceEpochRegistry, V2Payload, V2PayloadEnvelope,
     };
     use super::engine::{ProtocolEngine, VodozemacPqEngine};
+    use super::group_sender_keys::{
+        GroupSenderKeyEngine, GROUP_MAX_SKIPPED_KEYS, GROUP_ROTATION_MAX_DAYS_MS,
+        GROUP_ROTATION_MAX_MESSAGES,
+    };
     use super::media_v2::{
         decrypt_file_mkst_v2, encrypt_file_mkst_v2, matches_migration_128_rls,
         v2_media_object_name, v2_media_url, MediaAttachmentV2, MKST_V2_PADDING_BLOCK,
@@ -650,6 +656,281 @@ mod tests {
         assert!(reg.verify_active_device("alice", "dev-1", 2).is_err());
         assert!(reg.verify_active_device("alice", "dev-2", 1).is_err());
         assert!(reg.verify_active_device("alice", "dev-2", 2).is_ok());
+    }
+
+    // ── Fase 1A: Sender Keys Grup 5-State Atomik di redb ──────────────────
+
+    #[test]
+    fn phase1a_group_sender_keys_roundtrip_out_of_order_and_replay_rejection() {
+        let a_path = temp_db_path("grp_alice");
+        let b_path = temp_db_path("grp_bob");
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+
+        let a_store = Arc::new(CryptoStore::open(&a_path, [0x91u8; 32]).unwrap());
+        let b_store = Arc::new(CryptoStore::open(&b_path, [0x92u8; 32]).unwrap());
+        let alice = GroupSenderKeyEngine::new("alice", a_store.clone());
+        let bob = GroupSenderKeyEngine::new("bob", b_store.clone());
+        let now = 1_766_244_000_000i64;
+
+        let skdm = alice.ensure_our_sender_key("grp-1", now).unwrap();
+        assert!(bob.register_sender_key_state(&skdm, now).unwrap());
+
+        let mut envs = Vec::new();
+        for i in 0..5 {
+            let msg = format!("pesan grup #{i}");
+            envs.push((
+                msg.clone(),
+                alice
+                    .encrypt_group_message("grp-1", msg.as_bytes(), now + i)
+                    .unwrap(),
+            ));
+        }
+
+        // Kirim di luar urutan: [3, 1, 0, 4, 2]
+        for idx in [3usize, 1, 0, 4, 2] {
+            let msg_id = format!("grp-msg-{idx}");
+            let pt = bob
+                .decrypt_group_message(&msg_id, &envs[idx].1, now + 100)
+                .unwrap();
+            assert_eq!(pt, envs[idx].0.as_bytes());
+            assert!(bob.ack_message_persisted(&msg_id).unwrap());
+        }
+
+        // Replay setelah ack wajib ditolak.
+        assert!(bob
+            .decrypt_group_message("grp-msg-1-replay", &envs[1].1, now + 200)
+            .is_err());
+
+        // Tanda tangan dipalsukan wajib ditolak tanpa merusak ratchet untuk pesan #5.
+        let (msg5, mut bad_env5) = (
+            "pesan grup #5".to_string(),
+            alice
+                .encrypt_group_message("grp-1", b"pesan grup #5", now + 300)
+                .unwrap(),
+        );
+        let good_sig = bad_env5.sig.clone();
+        bad_env5.sig = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==".to_string();
+        assert!(bob
+            .decrypt_group_message("grp-msg-5-bad", &bad_env5, now + 301)
+            .is_err());
+        bad_env5.sig = good_sig;
+        let pt5 = bob
+            .decrypt_group_message("grp-msg-5", &bad_env5, now + 302)
+            .unwrap();
+        assert_eq!(pt5, msg5.as_bytes());
+        assert!(bob.ack_message_persisted("grp-msg-5").unwrap());
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn phase1a_group_two_phase_staging_crash_recovery_is_idempotent() {
+        let a_path = temp_db_path("grp_crash_a");
+        let b_path = temp_db_path("grp_crash_b");
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+
+        let a_store = Arc::new(CryptoStore::open(&a_path, [0x93u8; 32]).unwrap());
+        let alice = GroupSenderKeyEngine::new("alice", a_store.clone());
+        let now = 1_766_244_000_000i64;
+        let skdm = alice.ensure_our_sender_key("grp-crash", now).unwrap();
+        let env = alice
+            .encrypt_group_message("grp-crash", b"penting sebelum crash", now + 1)
+            .unwrap();
+
+        {
+            let b_store = Arc::new(CryptoStore::open(&b_path, [0x94u8; 32]).unwrap());
+            let bob = GroupSenderKeyEngine::new("bob", b_store);
+            assert!(bob.register_sender_key_state(&skdm, now).unwrap());
+            let pt1 = bob
+                .decrypt_group_message("grp-crash-msg-1", &env, now + 2)
+                .unwrap();
+            assert_eq!(pt1, b"penting sebelum crash");
+            // Simulasi crash: DB ditutup sebelum ack_message_persisted() dipanggil.
+        }
+
+        {
+            let b_store_reopened = Arc::new(CryptoStore::open(&b_path, [0x94u8; 32]).unwrap());
+            let bob_reopened = GroupSenderKeyEngine::new("bob", b_store_reopened.clone());
+            let pt2 = bob_reopened
+                .decrypt_group_message("grp-crash-msg-1", &env, now + 3)
+                .unwrap();
+            assert_eq!(pt2, b"penting sebelum crash");
+            assert!(bob_reopened.ack_message_persisted("grp-crash-msg-1").unwrap());
+            assert!(!bob_reopened.ack_message_persisted("grp-crash-msg-1").unwrap());
+            assert!(b_store_reopened
+                .get_staged_plaintext("grp-crash-msg-1")
+                .unwrap()
+                .is_none());
+        }
+
+        drop(alice);
+        drop(a_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn phase1a_group_max_skipped_keys_limit_and_membership_shrink_rotation() {
+        let a_path = temp_db_path("grp_lim_a");
+        let b_path = temp_db_path("grp_lim_b");
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+
+        let a_store = Arc::new(CryptoStore::open(&a_path, [0x95u8; 32]).unwrap());
+        let b_store = Arc::new(CryptoStore::open(&b_path, [0x96u8; 32]).unwrap());
+        let alice = GroupSenderKeyEngine::new("alice", a_store.clone());
+        let bob = GroupSenderKeyEngine::new("bob", b_store.clone());
+        let now = 1_766_244_000_000i64;
+
+        let skdm = alice.ensure_our_sender_key("grp-lim", now).unwrap();
+        assert!(bob.register_sender_key_state(&skdm, now).unwrap());
+        // Anti-rollback guard: SKDM basi/duplikat ditolak.
+        assert!(!bob.register_sender_key_state(&skdm, now + 1).unwrap());
+
+        // Lompatan > MAX_SKIPPED_KEYS (1000) wajib ditolak tanpa mutasi state.
+        let mut far_env = None;
+        for i in 0..=(GROUP_MAX_SKIPPED_KEYS + 1) {
+            far_env = Some(
+                alice
+                    .encrypt_group_message("grp-lim", b"skip", now + (i as i64))
+                    .unwrap(),
+            );
+        }
+        assert!(bob
+            .decrypt_group_message("far-msg", far_env.as_ref().unwrap(), now + 5000)
+            .is_err());
+        assert_eq!(
+            b_store
+                .load_group_sender_state("grp-lim", "alice", 1)
+                .unwrap()
+                .unwrap()
+                .counter,
+            0
+        );
+        assert_eq!(
+            b_store
+                .count_group_skipped_keys("grp-lim", "alice", 1)
+                .unwrap(),
+            0
+        );
+
+        // Uji membership shrink -> otomatis rotasi key_id + tracking SKDM.
+        let initial_members = vec![
+            "alice".to_string(),
+            "bob".to_string(),
+            "charlie".to_string(),
+        ];
+        let sync1 = alice
+            .sync_group_members("grp-lim", &initial_members, now + 6000)
+            .unwrap();
+        assert!(!sync1.rotated);
+        assert_eq!(sync1.added_members.len(), 3);
+
+        let after_kick = vec!["alice".to_string(), "bob".to_string()];
+        let sync2 = alice
+            .sync_group_members("grp-lim", &after_kick, now + 7000)
+            .unwrap();
+        assert!(sync2.rotated);
+        assert_eq!(sync2.removed_members, vec!["charlie".to_string()]);
+        let new_skdm = sync2.new_skdm.unwrap();
+        assert_eq!(new_skdm.key_id, 2);
+
+        let pending = alice
+            .pending_skdm_recipients("grp-lim", 2, &after_kick)
+            .unwrap();
+        assert_eq!(pending, vec!["bob".to_string()]);
+        alice
+            .mark_skdm_distributed("grp-lim", 2, &["bob".to_string()])
+            .unwrap();
+        assert!(alice
+            .pending_skdm_recipients("grp-lim", 2, &after_kick)
+            .unwrap()
+            .is_empty());
+
+        // Uji ambang batas rotasi 5000 pesan & 30 hari.
+        let mut rec = a_store.load_our_sender_key("grp-lim").unwrap().unwrap();
+        assert!(!GroupSenderKeyEngine::needs_key_rotation(&rec, now + 7000));
+        assert!(GroupSenderKeyEngine::needs_key_rotation(
+            &rec,
+            rec.created_at_ms + GROUP_ROTATION_MAX_DAYS_MS
+        ));
+        rec.counter = GROUP_ROTATION_MAX_MESSAGES;
+        assert!(GroupSenderKeyEngine::needs_key_rotation(&rec, now + 7000));
+
+        // clear_group menghapus seluruh state grup di 5 tabel.
+        alice.clear_group("grp-lim").unwrap();
+        assert!(a_store.load_our_sender_key("grp-lim").unwrap().is_none());
+        assert!(a_store.load_group_members("grp-lim").unwrap().is_none());
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        #[test]
+        fn proptest_group_sender_keys_arbitrary_delivery_permutations(
+            messages in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..64), 1..12),
+            order_keys in prop::collection::vec(any::<u32>(), 1..12),
+        ) {
+            let a_path = temp_db_path("pt_grp_a");
+            let b_path = temp_db_path("pt_grp_b");
+            cleanup_db(&a_path);
+            cleanup_db(&b_path);
+
+            let a_store = Arc::new(CryptoStore::open(&a_path, [0xA1u8; 32]).unwrap());
+            let b_store = Arc::new(CryptoStore::open(&b_path, [0xA2u8; 32]).unwrap());
+            let alice = GroupSenderKeyEngine::new("alice", a_store.clone());
+            let bob = GroupSenderKeyEngine::new("bob", b_store.clone());
+            let now = 1_766_244_000_000i64;
+
+            let skdm = alice.ensure_our_sender_key("pt-grp", now).unwrap();
+            prop_assert!(bob.register_sender_key_state(&skdm, now).unwrap());
+
+            let mut sent = Vec::with_capacity(messages.len());
+            for (i, payload) in messages.iter().enumerate() {
+                let env = alice
+                    .encrypt_group_message("pt-grp", payload, now + i as i64)
+                    .unwrap();
+                sent.push((i, payload, env));
+            }
+
+            let mut indices: Vec<usize> = (0..sent.len()).collect();
+            indices.sort_by_key(|&i| order_keys[i % order_keys.len()]);
+
+            for i in indices {
+                let msg_id = format!("pt-grp-msg-{i}");
+                let pt = bob
+                    .decrypt_group_message(&msg_id, &sent[i].2, now + 100)
+                    .unwrap();
+                prop_assert_eq!(&pt, sent[i].1);
+                prop_assert!(bob.ack_message_persisted(&msg_id).unwrap());
+                // Replay wajib ditolak setelah ack.
+                let dup_id = format!("{msg_id}-dup");
+                prop_assert!(bob
+                    .decrypt_group_message(&dup_id, &sent[i].2, now + 101)
+                    .is_err());
+            }
+
+            drop(alice);
+            drop(bob);
+            drop(a_store);
+            drop(b_store);
+            cleanup_db(&a_path);
+            cleanup_db(&b_path);
+        }
     }
 
     proptest! {
