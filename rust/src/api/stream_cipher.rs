@@ -273,6 +273,7 @@ mod tests {
 
     #[test]
     fn test_stream_encrypt_and_decrypt_small_file() {
+        let _guard = memory_guard::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let temp_dir = std::env::temp_dir().join("test_stream_small");
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
@@ -307,11 +308,13 @@ mod tests {
         let recovered_data = std::fs::read(&dec_file).unwrap();
         assert_eq!(recovered_data, original_data);
 
+        memory_guard::zeroize_key(key_id);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_stream_encrypt_multi_chunk_256kb() {
+        let _guard = memory_guard::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let temp_dir = std::env::temp_dir().join("test_stream_256k");
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
@@ -345,11 +348,13 @@ mod tests {
         let recovered = std::fs::read(&dec_file).unwrap();
         assert_eq!(recovered, large_payload);
 
+        memory_guard::zeroize_key(key_id);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_stream_tamper_detection() {
+        let _guard = memory_guard::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let temp_dir = std::env::temp_dir().join("test_stream_tamper");
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
@@ -384,11 +389,13 @@ mod tests {
         assert!(result.unwrap_err().contains("integritas MAC gagal"));
         assert!(!dec_file.exists());
 
+        memory_guard::zeroize_key(key_id);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_stream_rejects_truncation_at_chunk_boundary() {
+        let _guard = memory_guard::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let temp_dir = std::env::temp_dir().join("test_stream_truncation");
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
@@ -424,11 +431,13 @@ mod tests {
         assert!(result.unwrap_err().contains("is_last=1"));
         assert!(!dec_file.exists());
 
+        memory_guard::zeroize_key(key_id);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[test]
     fn test_stream_cleans_partial_output_on_midstream_mac_failure() {
+        let _guard = memory_guard::TEST_REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let temp_dir = std::env::temp_dir().join("test_stream_midstream_mac");
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).unwrap();
@@ -463,6 +472,7 @@ mod tests {
         assert!(result.unwrap_err().contains("chunk #1"));
         assert!(!dec_file.exists());
 
+        memory_guard::zeroize_key(key_id);
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

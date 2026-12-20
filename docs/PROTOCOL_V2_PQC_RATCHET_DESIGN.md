@@ -1,0 +1,281 @@
+# Desain Diskusi: Protokol v2 — PQC + Ratchet Mekaar Chat (Arsitektur *Thick Rust, Thin Dart*)
+
+Dokumen **spesifikasi awal terkunci** (**rev5, 20 Des 2026**, pembaruan pasca-rilis `v2.16.0` atas rev4 20 Des 2026, rev3 17 Des 2026, dan kesepakatan awal mika–Muse 13 Des 2026). Basis kode: head `development` **`c65d31b`** per 20 Des 2026 (rilis `v2.16.0`, *rollback baseline* bersih di perangkat uji). Seluruh keputusan **`D-1` sampai `D-16` telah terkunci** (termasuk **D-5 = A1** faktual, **D-11 `libcrux-ml-kem`**, **D-14 `vodozemac` Apache-2.0 + *hybrid* `libcrux-ml-kem`**, **D-15 = A** *casual/UI deniability*, dan **D-16 = B** sesi per pasangan pengguna dengan `room_id` hanya di AAD). Eksekusi Fase 1 tetap bersyarat seluruh **7 Gerbang Fase 0** lulus. Status **Gerbang 5 saat rev5: LULUS SEBAGIAN** (host Windows + cross-check Android `aarch64`/`armv7`/`x86_64`; benturan linker iOS `staticlib` vs `sqflite_sqlcipher` **belum terbukti** sampai ada build iOS nyata).
+
+Status klaim dipisahkan: **(A) terbukti dari kode**, **(B) inferensi**, **(C) belum terverifikasi** + siapa yang bisa memverifikasi.
+
+## Prinsip pengingat (mika, 17 Des 2026)
+
+Rancangan keamanan yang bagus mengutamakan pengalaman pengguna, termasuk kejujuran dan batasan. Setiap keputusan v2 wajib lulus tiga uji: (1) pengguna biasa bisa memakainya tanpa berpikir, (2) batas jaminannya dinyatakan jujur, tidak dijual lebih, (3) kegagalannya terlihat jelas, bukan diam-diam. Keamanan yang membingungkan, memperlambat, atau menjanjikan berlebih adalah keamanan yang gagal dipakai.
+
+## 1. Keadaan kini
+
+### A. Terbukti dari kode (`development` HEAD `c65d31b`, rilis `v2.16.0`)
+
+* **1:1 statis, `self_device`, & pola dekripsi *stateless*.** Identitas X25519 per akun; kunci room = ECDH(priv saya, pub lawan) → HKDF-SHA256 info `mekaar-room:{roomId}` → XChaCha20-Poly1305. Envelope `{"v":1,...}`. Tidak ada ratchet, tidak ada *forward secrecy*: kompromi satu *private key* membuka seluruh riwayat room itu, dulu dan nanti, sampai identitas diganti (`lib/data/services/e2ee_service.dart`). Fakta arsitektur tambahan yang berdampak langsung ke v2:
+  * **Room `self_device`** (`e2ee_service.dart:500`) memakai ECDH ke kunci publik sendiri (tidak ada lawan).
+  * **Tiga jalur dekripsi independen & paralel:** `MessageNotificationListener` (`lib/features/chat/providers/message_notification_listener.dart:160-179`), `ChatRepository.streamMessages` → `processBatch` yang memakai `Future.wait` paralel (`lib/data/repositories/chat_repository.dart:1494-1603`), dan `get_user_inbox` → `resolveLastMessageText` (`chat_repository.dart:1120-1166`).
+  * ***In-place overwrite* pada edit & live location:** `editMessage()` (`chat_repository.dart:2468-2512`) dan `updateMessageContent()` (`chat_repository.dart:2291-2353`) menimpa kolom `messages.content` baris yang sama dengan ciphertext baru.
+* **Backup PIN dipensiunkan penuh di `v2.16.0` (D-5 = A1 faktual).** Seluruh 7 API backup/restore PIN, helper KDF yatim, `needsRestore`, `_showE2eeRestoreDialog`, `chat_e2ee_restore_sheet.dart`, kait transaksi backup di `updateActivePin`/`SessionResetService`, `user_model.e2eeKeyBackup`, dan kolom select `e2ee_key_backup` telah dihapus (`e26363a`), sementara server ditutup oleh `supabase/migrations/165_retire_e2ee_key_backup.sql` (`UPDATE ... SET e2ee_key_backup = NULL` + trigger `BEFORE INSERT OR UPDATE` `SECURITY INVOKER` memaksa `NEW.e2ee_key_backup := NULL`). Identitas v1 kini murni *device-only* tanpa risiko *offline brute-force* $10^6$ atas backup PIN 6-digit.
+* **Grup v1 Sender Keys (5 tabel, bukan 3).** Rantai per pengirim HKDF (`mekaar-sk-msg`/`mekaar-sk-next`), XChaCha20-Poly1305, Ed25519 diverifikasi sebelum dekripsi, SKDM bertanda tangan anti-rollback, rotasi 5.000 pesan/30 hari, *skipped keys* maks 1.000 (`lib/data/services/group_e2ee_service.dart`). State grup disimpan di **5 tabel** pada database Dart (`lib/data/services/group_sender_key_store.dart:285-289`): `group_sender_keys`, `group_sender_states`, `group_skipped_keys`, serta **`group_membership_tracker`** dan **`group_skdm_distributed`** (dua terakhir dibuat *lazy* via `CREATE TABLE IF NOT EXISTS` di luar migrasi skema utama `LocalMessageDatabase`). Grup v0 plaintext masih ada (`encryption_version` per room). Selain itu:
+  * Cek `encVersion == 1` di `chat_repository.dart` dan `e2ee_room_status_provider.dart` sudah diperbaiki menjadi `>= 1` (`32fb003`).
+  * Trigger `141_enforce_group_v1_encryption.sql` saat ini **hanya** melindungi `room_type = 'group'` (tidak mencakup room 1:1) dan mengecualikan `msg_type = 'system'`.
+* **Database pesan tunggal (SQLCipher + FTS5 di Dart) & konsolidasi Shredder.** `LocalMessageDatabase` (`lib/data/services/local_message_database.dart`) mengelola satu berkas **`mekaar_local_messages.db`** dengan `sqflite_sqlcipher` (AES-256 + `PRAGMA secure_delete = ON`), dikunci satu kunci acak 256-bit di `FlutterSecureStorage` (`sqlcipher_message_db_key_v1`, *fail-closed* di `lib/core/storage/mekaar_secure_storage.dart`). Di dalamnya tersimpan pesan terdekripsi (`local_messages`), indeks FTS5 (`local_messages_fts`, `local_messages_fts_map`), draf, panggilan lokal, dan 5 tabel *state* grup. `DatabaseKeyService.shredFile()` telah didelegasikan ke `AegisShredderService.instance.shredFile` (`32fb003`, termasuk berkas `-wal`/`-shm`/`-journal`).
+* **Mode Duress sudah dihapus; mode Guest adalah filter tampilan atas stream Supabase *live*.** Artefak Duress dan berkas `mekaar_decoy.db` dihapus oleh `DatabaseKeyService.destroyLegacyDuressArtifacts()` dan `LocalMessageDatabase.destroyLegacyDecoyMessageDb()`. **Koreksi total atas rev3:** `getDecoyRooms()` (`"Mekaar Official"`) adalah ***dead code*** — karena `LocalMessageDatabase.isDecoy` selalu `false` (`local_message_database.dart:55`), cabang `if (isDecoy)` di `chat_repository.dart:485-487` tidak pernah terpanggil. Mode Guest sebenarnya menampilkan **obrolan non-vault asli dari Supabase**, disaring lokal oleh `SessionVisibilityGate` (`lib/core/services/session_visibility_gate.dart`) + `PrivateContactRepository` (`lib/data/repositories/private_contact_repository.dart`; kolom cloud `is_vaulted` & `vault_slot` sudah dipensiunkan oleh `supabase/migrations/161_retire_user_contacts_is_vaulted.sql`).
+* **Antrean referensi buram (`OpaqueNotificationQueueService`) & gerbang Guest pra-dekripsi.** `lib/data/services/opaque_notification_queue_service.dart` sudah mengenkripsi antrean dengan `XChaCha20-Poly1305` ke `SharedPreferences` (kunci di `FlutterSecureStorage`), termasuk struktur `senderChainKey`, `messageIndex`, `ciphertextB64`. Sejak `32fb003` (`v2.16.0`), gerbang Guest+Vault sudah dipasang di awal `MessageNotificationListener.handleInsert()` sebelum mutasi inbox, `_processLocalFirstUpdate()`, atau penulisan DB lokal.
+* **Brankas berkas (*File Vault*) masih 2-jalur & derivasi kunci ganda.** `LocalVaultDatabase` (`lib/data/services/local_vault_database.dart`) masih membuat dua berkas DB terpisah (**`mekaar_vault_<uid>.db`** dan **`mekaar_vault_guest_<uid>.db`**) serta dua direktori `.aegis` terpisah (`vault_files/<uid>/master/` dan `vault_files/<uid>/guest/`). Pada `DatabaseKeyService._deriveArgon2KeyAndSlot` (`lib/data/services/database_key_service.dart:222-265`), derivasi kunci brankas berjalan **dua kali**: (1) lewat Rust (`memory_guard.rs`, Argon2id **64 MiB, `t=3`, `p=4`**) ke `slot_id` untuk `.aegis`, dan (2) lewat Dart `Isolate.run` (`_deriveArgon2idHexSync`, Argon2id **19 MiB, `t=2`, `p=1`**) menjadi *hex* `String` di *heap* Dart untuk membuka `sqflite_sqlcipher`.
+* **Media, Bucket Private, & Legal Hold Supabase.** Bucket `chat-media` sudah `public = false` (`128_private_chat_media_bucket.sql`). Empat mekanisme server aktif **bergantung penuh pada kolom `public.messages.media_url`**: (1) RLS SELECT `can_access_chat_media()` (`128:48-58`), (2) pembersih objek orphan > 1 jam `purge_expired_chat_media_storage()` (`123:101-109`), (3) immediate purge `delete_message_for_everyone_with_media()` (`124:112-141`), dan (4) Legal Hold & hapus akun `delete_account_atomic()` (`152:307-366`). Di klien, `MediaUploadService` (`media_upload_service.dart:85-89`) memuat seluruh berkas (hingga 15 MB) ke RAM lalu mengenkripsinya di Dart (`E2eeService.encryptMedia`, padding blok 16 KB `MKP1`), sementara `stream_cipher.rs` (`MKST` v1) streaming 64 KB **belum** memiliki padding blok maupun kalkulasi `ciphertext_hash` (SHA-256).
+* **Multi-perangkat & Panggilan WebRTC.** `DeviceRepository` (`lib/data/repositories/device_repository.dart`, tabel `user_devices`) saat ini **mengizinkan multi-device aktif bersamaan** tanpa *auto-revoke* perangkat lama saat login baru. Sementara `WebRtcSignalingService` (`lib/data/services/webrtc_signaling_service.dart:780-789`) mengirim SDP `a=fingerprint:sha-256` lewat Broadcast tanpa tanda tangan Ed25519 (verifikasi dilakukan manual via 4 emoji `CallE2eeHelper`).
+* **Rust core (`mekaar_aegis_core`) & lisensi.** Crate di `rust/src/api/` berisi `memory_guard.rs` (`KEY_REGISTRY` berbasis `Zeroizing<[u8; 32]>`), `stream_cipher.rs` (`MKST` v1), `shredder.rs` (`OsRng` → `0x00` → `set_len(0)` → hapus), dan `safety_signature.rs`. `rust/Cargo.toml` membangun `crate-type = ["cdylib", "staticlib", "lib"]`. Repositori berlisensi **MIT** (`LICENSE`).
+* **Trust records & aturan ganti perangkat.** TOFU + verifikasi manual, fingerprint X25519 dan Ed25519 terpisah, banner kunci berubah (`e2ee_key_trust_service.dart`). Aturan ganti perangkat: keypair baru, obrolan lama terhapus, verifikasi ulang per percakapan via PIN. Reaksi masih metadata plaintext server (KG-08 terbuka); legal hold pengecualian sah atas penghapusan.
+
+### B. Inferensi
+
+* Risiko terbesar v1 bukan komputer kuantum besok, melainkan **satu *private key* bocor = seluruh riwayat 1:1 terbuka** (perangkat disita terbuka, *offline brute-force* `e2ee_key_backup` PIN 6 digit yang saat ini bahkan sudah tidak dipakai restore, atau operator menukar kunci publik). Ratchet menyerang risiko ini langsung; PQC menyerang risiko panen-sekarang-dekripsi-nanti (HNDL).
+* **Kebocoran ratchet di mode Guest** dan **crash split-brain 2-DB** (store kripto Rust vs `mekaar_local_messages.db` Dart) adalah dua sumber bug fatal paling mungkin bila pola *stateless* v1 dibawa langsung ke `vodozemac`.
+* Menambahkan `rusqlite` + `bundled-sqlcipher` di Rust (`staticlib` iOS) berdampingan dengan `sqflite_sqlcipher` Dart berisiko tinggi memicu **konflik simbol linker C (`_sqlite3_*` / OpenSSL) di iOS** serta bloat biner +3–5 MB per ABI di Android.
+* Derivasi kunci ganda di `DatabaseKeyService` membuat database metadata brankas jauh lebih murah di-*brute-force* (19 MiB, `t=2`, `p=1`) dibanding berkas `.aegis`-nya (64 MiB, `t=3`, `p=4`), sekaligus membiarkan *hex key* SQLCipher menetap di *heap* Dart tanpa `zeroize` deterministik.
+* Keberadaan dua file `mekaar_vault_*.db` dan folder `vault_files/<uid>/master/` berdampingan dengan `guest/` merupakan sidik jari forensik ruang Master di level *filesystem*. Selama `mekaar_local_messages.db` + `local_messages_fts` dibuka satu kunci Keystore tunggal, mode Guest hanya memberikan *casual/UI deniability*, bukan *forensic disk deniability*.
+* Membangun *state machine* Double Ratchet mandiri di Rust membawa risiko tinggi **kegagalan hening (*silent failure*)**. Menggunakan pustaka teraudit (`vodozemac` + `libcrux-ml-kem`) menutup risiko tersebut dengan lisensi permisif (MIT / Apache-2.0).
+
+### C. Belum terverifikasi
+
+* Performa `libcrux-ml-kem` (ML-KEM-768) dan `vodozemac` pada perangkat Android kelas bawah pengguna Mekaar (verifikasi: benchmark di perangkat mika pada Fase 1).
+* Overhead ukuran biner APK/IPA dan hasil uji linker Android/iOS untuk perbandingan **`redb` (pure Rust) + AEAD per-entry** vs `rusqlite` + `bundled-sqlcipher` berdampingan dengan `sqflite_sqlcipher` (verifikasi: prototipe Fase 0, Gerbang 5).
+* Strategi pemindahan metadata brankas (`vault_items`) ke store Rust agar kunci SQLCipher brankas 100% tidak pernah menyentuh *heap* Dart (verifikasi: keputusan desain Fase 0/4).
+
+## 2. Tujuan & model ancaman
+
+Urutan prioritas:
+
+1. **Forward secrecy (FS) per pesan 1:1** — kompromi perangkat hari ini tidak membuka ciphertext pesan kemarin.
+2. **Post-compromise security (PCS / *healing*)** — sesudah kompromi berhenti, percakapan pulih sendiri tanpa ganti identitas.
+3. **Mitigasi HNDL (*Harvest Now, Decrypt Later*)** — ciphertext yang dipanen hari ini tidak terbuka oleh komputer kuantum relevan-kripto (CRQC) di masa depan.
+4. **Isolasi *key material* & *state* kripto di Rust** — tidak ada kunci privat, *chain key*, *ratchet state*, maupun kunci enkripsi brankas yang menetap di *heap* Dart; seluruh siklus hidup kunci dikelola `memory_guard.rs` (`Zeroizing`).
+5. **Operator tidak bisa** membaca atau menukar kunci diam-diam tanpa terdeteksi (batas: deteksi, bukan pencegahan mutlak, selama direktori kunci berada di server).
+6. **Kompatibilitas lisensi permisif, integritas storage/Legal Hold, & fitur khas Mekaar** — tetap kompatibel dengan lisensi MIT (bebas *copyleft* AGPL-3.0), tidak mematahkan RLS/purge/Legal Hold Supabase (`123`/`124`/`128`/`152`), tanpa nomor telepon, mempertahankan brankas/mode Guest, SOS, dan aturan ganti perangkat = putus kontinuitas.
+
+Di luar cakupan: metadata server (siapa bicara dengan siapa, kapan) — jalur *sealed-sender* terpisah bila pernah diinginkan.
+
+## 3. Arsitektur Inti: *Thick Rust, Thin Dart*
+
+Protokol v2 menjadikan `mekaar_aegis_core` sebagai **mesin kripto ber-*state* tunggal** (*Thick Rust*) yang membungkus `vodozemac` (Olm) dan `libcrux-ml-kem` (serta *Sender Keys* Mekaar yang di-porting) di balik *trait* internal, sementara Flutter/Dart berperan sebagai lapisan UI, transport jaringan Supabase, dan tampilan pesan (*Thin Dart*).
+
+### Prinsip Pemisahan Tanggung Jawab
+
+| Lapisan | Tanggung Jawab di v2 | Yang Dilarang |
+| :--- | :--- | :--- |
+| **Rust (`mekaar_aegis_core`)** | Kepemilikan penuh identitas kripto, *prekey*, *state* sesi `vodozemac` (Olm) + *PQ hybrid state* (`libcrux-ml-kem`), *Sender Keys* grup (5 state), jalur `v2-self`, enkripsi *streaming* media `MKST` v2, derivasi kunci tunggal (`memory_guard.rs`), pemusnahan berkas tunggal (`shredder.rs`), serta DB kripto atomik (*Two-Phase Staging*). | Melakukan panggilan jaringan langsung (tetap agnostik transport agar mudah diuji dan di-*fuzz*). |
+| **Flutter / Dart** | UI, transport Supabase (Realtime/RPC), antrean pengiriman, **Single Decryption Coordinator** serial per `peer_user_id` (1:1) / `group_id` (grup), penyimpanan riwayat *plaintext* untuk pencarian/tampilan di `mekaar_local_messages.db` (batas FS dinyatakan jujur: perangkat terbuka membaca DB UI), gerbang `SessionVisibilityGate` sebelum dekripsi, dan orkestrasi mode (Master/Guest). | Menjalankan dekripsi Olm paralel (`Future.wait`) atau multijalur, menyimpan/menurunkan kunci SQLCipher brankas via Isolate Dart, menyentuh *private key* / *ratchet state* mentah di *heap* Dart, atau memakai `DatabaseKeyService.shredFile()`. |
+
+### Lima Pilar Implementasi
+
+1. **Batas FFI Tingkat Tinggi (`flutter_rust_bridge`) + *Single Decryption Coordinator*:**
+   * Dart tidak pernah meminta kunci mentah dari Rust. Interaksi dibatasi pada perintah berlevel pesan (`init_session`, `encrypt_message`, `decrypt_envelope`, `ack_message_persisted`, `encrypt_media_file`, `export_prekey_bundle`).
+   * Di dalam Rust, `vodozemac` dan `libcrux-ml-kem` disembunyikan di balik *trait* `ProtocolEngine` + *field* versi amplop `"v": 2` agar mesin kripto bisa diganti pada `v3` tanpa merombak Dart/Supabase.
+   * **Single Decryption Coordinator (wajib):** Seluruh jalur masuk (`MessageNotificationListener`, `streamMessages`, `resolveLastMessageText`) wajib menyalurkan amplop v2 lewat **satu antrean serial per `peer_user_id` untuk sesi 1:1** (dan per `group_id` untuk grup) — karena di bawah arah **D-16 (B)**, pesan serentak di room `normal` dan `guardian` berbagi satu sesi Olm+PQ yang sama — agar tidak terjadi balapan dekripsi atau lonjakan *skipped keys* palsu. Hapus `Future.wait` pada dekripsi batch di `chat_repository.dart:1494`.
+
+2. **Transaksi Atomik + *Two-Phase Staging* (Anti-Message-Loss):**
+   * Karena plaintext UI disimpan di DB terpisah (`mekaar_local_messages.db` di Dart), transaksi *"decrypt + pickle commit"* saja **tidak cukup**: crash OS tepat setelah commit DB Rust dan sebelum Dart menulis plaintext akan memusnahkan kunci pesan selamanya (**pesan hilang hening**).
+   * **Solusi *Two-Phase Staging*:** Transaksi atomik di store Rust menyimpan `(message_id → plaintext staging terenkripsi)` **bersamaan** dengan pembaruan *pickle* `vodozemac` + *PQ epoch state*. Setelah Dart sukses menulis plaintext ke `mekaar_local_messages.db`, Dart memanggil `ack_message_persisted(message_id)` agar Rust menghapus baris staging tersebut. Jika aplikasi crash sebelum `ack`, pemanggilan ulang `decrypt_envelope(message_id)` mengembalikan plaintext dari staging secara idempoten tanpa menyentuh ratchet lagi.
+
+3. **Penyimpanan Kripto Rust (`redb` Pure Rust + AEAD vs SQLCipher) & Kejujuran Mode Guest:**
+   * Karena seluruh *state* kripto disimpan dalam **satu tabel homogen** berisi *blob* terenkripsi AEAD (`XChaCha20-Poly1305`) per-entry, DB kripto Rust **tidak membutuhkan SQLCipher maupun OpenSSL**. Kandidat utama Fase 0 adalah **`redb`** (embedded ACID B-tree **100% pure Rust**, MIT/Apache-2.0, *copy-on-write crash-safe*, **nol konflik simbol linker iOS/Android**), yang diadu langsung melawan `rusqlite`+`bundled-sqlcipher` pada Gerbang 5.
+   * **Penghapusan derivasi kunci ganda + auto-rekey brankas:** Hapus `_deriveArgon2idHexSync` (19 MiB) di Dart dan jalankan seluruh derivasi Argon2id (64 MiB, `t=3`, `p=4`) satu kali di `memory_guard.rs`. Wajib sertakan jalur **auto-rekey satu kali** di `LocalVaultDatabase.openVault` agar pengguna brankas 19 MiB lama tidak terkunci. *Catatan jujur:* selama metadata `vault_items` masih dibuka via `sqflite_sqlcipher` Dart, kunci SQLCipher secara teknis masih melintasi *heap* Dart sekali saat `openDatabase`; eliminasi 100% menuntut pemindahan metadata brankas ke store Rust.
+   * **Gerbang Guest di pintu masuk `handleInsert`:** `SessionVisibilityGate` wajib memeriksa status kontak *vaulted* **sebelum** memanggil Rust di `MessageNotificationListener.handleInsert` — amplop kontak Master yang masuk saat Guest aktif langsung diarahkan ke `OpaqueNotificationQueueService` tanpa memajukan ratchet Olm maupun menulis ke `mekaar_local_messages.db`.
+   * **Kejujuran *deniability* (TERKUNCI D-15 = A, 20 Des 2026):** Selama `mekaar_local_messages.db` + FTS5 + cache `decrypted_<msgId>.*` + `SharedPreferences` antrean buram + `PrivateContactRepository` masih menggunakan satu kunci Keystore tunggal, v2 **tidak** mengejar klaim *forensic disk deniability* semu. Mode Guest dikunci jujur sebagai ***casual/UI deniability*** (konsisten dengan prinsip privasi bukan keamanan semu); fokus nyata adalah memblokir dekripsi kontak *vaulted* saat Guest aktif, menghapus derivasi kunci ganda 19 MiB vs 64 MiB, dan menyatukan direktori `vault_files/<uid>/master/` & `guest/`.
+
+4. **Enkripsi Media Terpadu di Rust (Kompatibel RLS & Legal Hold):**
+   * **Koreksi wajib atas rev3:** Kolom `public.messages.media_url` **tetap wajib menyimpan path anonim `blobs/<uuid>.bin`** (tanpa `roomId`, `userId`, waktu, atau ekstensi asli). Menghapus `media_url` dari kolom SQL akan mematahkan RLS `can_access_chat_media()` (Migrasi 128), orphan cleanup > 1 jam (Migrasi 123), immediate purge (Migrasi 124), dan Legal Hold/hapus akun (Migrasi 152).
+   * Metadata sensitif `{media_key, ciphertext_hash, cipher_format, orig_size, mime, file_name}` dimasukkan ke dalam *payload* terenkripsi 1:1 / grup.
+   * `stream_cipher.rs` diperluas dari `MKST` v1 ke **`MKST` v2** dengan **padding blok kelipatan 16 KB** (setara `MKP1` Dart saat ini) + **streaming SHA-256** untuk menghitung `ciphertext_hash` tanpa memuat berkas 15 MB ke RAM.
+
+5. **Kontrak `editMessage`, Live Location, & `self_device`:**
+   * **Event *append-only* (tanpa *in-place overwrite*):** Pada room v2, `editMessage()` dan pembaruan live location tidak lagi menimpa kolom `messages.content` baris lama dengan ciphertext Olm baru (yang memicu timbunan *skipped keys* yatim bagi penerima *offline* dan membuat pengirim tak bisa mendekripsi ulang pesannya sendiri). Keduanya dikirim sebagai **event/pesan kontrol terenkripsi *append-only*** (memakai jalur yang sama dengan reaksi V2-5).
+   * **Jalur `v2-self`:** Room `self_device` ("Pesan Tersimpan") memakai enkripsi AEAD `XChaCha20-Poly1305` dengan kunci simetris lokal perangkat di store Rust (bukan sesi Olm 2-pihak). `ChatRepository` **tidak pernah** mengirim pesan `sender_id == currentUserId` ke `decrypt_envelope` Olm.
+
+## 4. Pilihan ratchet 1:1 & Fondasi Pustaka (`vodozemac`)
+
+| Pilihan | FS | Healing (PCS) | Risiko *Silent Failure* | Lisensi & Catatan |
+| :--- | :--- | :--- | :--- | :--- |
+| A. Simetris saja (rantai HKDF) | Ya, per pesan | Tidak | Rendah | Kunci awal bocor = masa depan bocor |
+| B. Bangun Double Ratchet mandiri di Rust | Ya | Ya, tiap *turn* | **Tinggi** | Rawan *bug* tersembunyi di *skipped keys* / *glare* / uji bias sendiri |
+| C. `libsignal-protocol` resmi (`signalapp/libsignal`) | Ya | Ya (klasik + SPQR) | Sangat rendah | **AGPL-3.0** (mengikat biner gabungan; potensi friksi Apple App Store & *closed-source*) |
+| **D. `vodozemac` (Olm) + lapisan `libcrux-ml-kem`** | **Ya** | **Ya (klasik via Olm)** | **Rendah** | **Apache-2.0** (kompatibel MIT), diaudit Least Authority (2022), *pickling* Serde matang |
+
+**Keputusan terkunci mika 17 Des 2026 (D-14): Opsi D — `vodozemac` (`v0.12.x`, Apache-2.0) di balik *trait* internal, ditambah lapisan *hybrid* `libcrux-ml-kem` di luar Olm.**
+
+Batasan & disiplin pemakaian `vodozemac` yang wajib dipatuhi di Fase 0–1:
+
+* **Dilarang memakai `low-level-api` Olm:** Gunakan hanya API publik `olm::Account` dan `olm::Session` beserta Serde *pickling* bawaannya.
+* **Kejujuran primitif kawat Olm:** Di dalam lapisan Olm, enkripsi pesan menggunakan spesifikasi Matrix Olm (**X25519 + AES-256-CBC + HMAC-SHA256 terpotong 8-byte** — catatan protokol audit Least Authority 2022), bukan XChaCha20-Poly1305. Lapisan *hybrid* PQ luar dan *streaming* media tetap memakai **XChaCha20-Poly1305** (AEAD 16-byte tag), sehingga setiap amplop v2 di jaringan tetap terotentikasi penuh oleh tag Poly1305 128-bit.
+* **Aturan *simultaneous initiation* (*glare*):** Lapisan orkestrasi Rust menetapkan *tie-breaker* deterministik (perbandingan leksikografis `IK_X25519`). **Koreksi penting:** saat glare terjadi, pesan inisiasi dari pihak yang "kalah" *tie-breaker* tetap terenkripsi dengan `SS_MLKEM` milik *prekey* pihak "menang" — Rust **wajib mendekripsi pesan *in-flight* tersebut terlebih dulu** sebelum mengonvergensikan ke satu sesi aktif agar pesan pembuka tidak hilang.
+* **Bonus bawaan:** `vodozemac` menyediakan modul **SAS** (verifikasi emoji/angka) yang dapat dievaluasi untuk verifikasi identitas.
+
+## 5. Hybrid KEM: X25519 (Olm) + `libcrux-ml-kem` (ML-KEM-768)
+
+Karena `vodozemac` tidak menyediakan hook PQXDH di dalam *root key* Olm tanpa meretas internalnya, proteksi kuantum diterapkan sebagai **lapisan *hybrid* terikat transkrip di luar Olm** menggunakan **`libcrux-ml-kem`** (FIPS 203 final, Apache-2.0/MIT, terverifikasi formal dengan `hax`/F\* untuk bebas *panic* & *constant-time* anti-KyberSlash, pembuktian FIPS 203 per Des 2026, serta digunakan di produksi Signal SPQR):
+
+1. **Handshake awal (*Hybrid Outer Layer*):** Saat Alice menginisiasi sesi v2 dengan Bob, Alice melakukan dua operasi serentak: (a) membuat sesi *outbound* `vodozemac::olm::Session` menggunakan *identity key* + *one-time prekey* X25519 Bob, dan (b) mengenkapsulasi `SS_MLKEM` (32 byte) terhadap *PQ one-time prekey* ML-KEM-768 Bob (atau *PQ last-resort* bila habis).
+2. **Satu Kunci AEAD Tetap per `pq_epoch` + *Transcript Binding* (Koreksi rev3):**
+   * **Jangan membangun ratchet simetris kedua di lapisan luar.** Meratchet kunci pembungkus luar per pesan memaksa terciptanya `pq_msg_counter` dan tabel *skipped keys* kedua — mengembalikan risiko *silent failure* yang justru dihindari dengan memilih `vodozemac`.
+   * Dari `SS_MLKEM` diturunkan **satu kunci pembungkus AEAD tetap untuk seluruh `pq_epoch`** via HKDF-SHA256 label `mekaar-v2-pq-outer` dengan *salt* berupa *transcript hash* sesi (`IK_X25519_A || IK_Ed25519_A || IK_X25519_B || IK_Ed25519_B || pq_epoch`). Setiap amplop Olm dibungkus `XChaCha20-Poly1305` memakai **24-byte random `XNonce`** (aman secara kriptografis hingga $2^{64}$ pesan per epoch) dengan **`room_id` + `sender_id` + header v2 sebagai AAD**. Penyerang wajib mematahkan **X25519/Olm dan ML-KEM-768** sekaligus, dan `room_id` di AAD mencegah *cross-room replay* antara room `normal` dan `guardian`.
+   * **Ruang lingkup sesi terhadap dual-room (D-16 condong B, dikonfirmasi di Fase 0 Gerbang 3):** Mekaar mengizinkan pasangan pengguna yang sama memiliki **dua room 1:1** (`normal` dan `guardian`; SKDM grup selalu lewat `'normal'`, `group_key_distribution_service.dart:470`). Dengan arah **B (sesi Olm+PQ per pasangan `user_id`, `room_id` hanya di AAD)**, dual-room tidak menggandakan *handshake* dan klaim *prekey*. Dua implikasi wajib yang harus divalidasi di Gerbang 3: (a) **lock serial dekripsi per `peer_user_id`** (bukan per `room_id`), dan (b) **`burn_on_exit` / `scheduled_wipe` satu room tidak boleh mereset sesi Olm+PQ pasangan** agar room pasangannya tidak ikut putus.
+3. **Rotasi *Acknowledged PQ Epoch* Berkala (Tahan Paket Hilang):** Ambang 7 hari atau 1.000 pesan menggunakan **state *acknowledged PQ epoch* eksplisit** dengan jendela terima pendek `(current_epoch, previous_epoch)` untuk pesan *in-flight*: pengirim menyertakan *ephemeral ML-KEM-768 pubkey* (ditandatangani `IK_Ed25519` + `pq_epoch`) hingga menerima `ciphertext` balasan untuk `pq_epoch + 1`, lalu memajukan kunci pembungkus luar dan **menghapus `previous_epoch`**.
+4. **Batas jaminan yang dinyatakan jujur:** Desain ini memberikan **perlindungan HNDL penuh** (baik saat *handshake* maupun lintas *PQ epoch*), **FS per pesan** (Olm) + **FS PQ per epoch** (saat `previous_epoch` dihapus), dan **PCS klasik tiap giliran balas** (Olm) + **PCS PQ tertunda** (per *PQ epoch*). SPQR penuh tetap di luar cakupan v2.
+
+## 6. Tanda tangan & *Cross-Binding* Identitas
+
+* Pertahankan **Ed25519** untuk penandatanganan *prekey bundle*, *PQ epoch rekey*, dan SKDM grup; **tunda ML-DSA** karena tidak ada risiko HNDL retroaktif untuk tanda tangan yang sudah diverifikasi, namun siapkan *field* versi dan slot tanda tangan kedua sejak format v2.
+* **Wajib *Cross-Binding* X25519 + Ed25519:** `IK_Ed25519` wajib menandatangani seluruh *bundle* termasuk `IK_X25519 || user_id || device_id || bundle_version || serial`, dan kedua kunci publik (`IK_X25519 || IK_Ed25519`) wajib masuk ke *transcript hash* lapisan PQ maupun AD amplop awal untuk menutup serangan *unknown key-share* dan *key-substitution*.
+
+## 7. Prekey bundle di server
+
+Server Supabase menyimpan *bundle* publik per pengguna:
+
+* *Identity key* X25519 + Ed25519 (jangka panjang, basis *safety number*).
+* *Signed prekey* X25519 (rotasi mingguan, ditandatangani `IK_Ed25519`).
+* *One-time prekeys* X25519 (`vodozemac::olm::Account`, batch ±100, sekali pakai, dihapus server sesudah diklaim).
+* PQ *prekey* ML-KEM-768 (`libcrux-ml-kem`): **batch *one-time* 50–100 kunci** (1.184 B × 50–100 ≈ 60–118 KB) + **satu *last-resort* bertanda tangan** yang dirotasi mingguan. Tambahkan **ambang *auto-replenish* proaktif** (mis. unggah ulang otomatis saat sisa < 30 kunci) untuk mengantisipasi ledakan $N - 1$ klaim sekaligus saat distribusi SKDM grup baru.
+
+**Mitigasi penyalahgunaan & integritas:**
+
+* Rust menolak *bundle* tak bertanda tangan atau nomor seri *bundle* yang mundur (*anti-rollback*). Pemakaian *last-resort* ditampilkan lewat penanda jujur di UI chip.
+* **Proteksi *prekey exhaustion* di Supabase:** RPC pengambilan *bundle* dibatasi lewat RLS (hanya kontak terhubung / undangan aktif / satu grup aktif) + *rate limit* berbasis pasangan `(caller_id, target_id)` (dengan arah **D-16 condong B**, dual-room tidak lagi menggandakan klaim *prekey*; *rate limit* cukup memberi ruang wajar bagi *re-handshake* terotentikasi).
+* **Isolasi SOS/Guardian:** Jalur darurat SOS tidak bergantung pada *prekey* lawan dan tetap berjalan di luar sesi ratchet seperti saat ini.
+
+## 8. Semantik backup PIN baru & Identitas
+
+Karena kode v1 hari ini sudah mengalami *split-brain* (`ensureIdentity()` sudah *device-only*, namun `auth_provider.dart`, `pin_screen.dart`, dan `session_reset_service.dart` masih menulis `profiles.e2ee_key_backup`):
+
+* **Quick Win pra-v2 (rekomendasi segera):** Hentikan penulisan `profiles.e2ee_key_backup` di `auth_provider.dart`, `pin_screen.dart`, dan `session_reset_service.dart`, lalu kosongkan kolom server agar risiko *offline brute-force* $10^6$ atas backup PIN 6 digit langsung hilang **bahkan sebelum Fase 1 v2 dimulai**.
+* **A1 (*Device-only identity*, rekomendasi utama v2):** Tanpa backup *private key* di server. Perangkat baru membuat identitas baru secara penuh (memicu verifikasi ulang jujur), obrolan lama tidak pulih. PIN 6 digit hanya dipakai lokal untuk membuka aplikasi dan brankas via `memory_guard.rs`.
+* **A2 (Opsi cadangan bila daftar *trust* wajib pulih):** Backup hanya `IK_Ed25519` + daftar *trust* dengan *Recovery Key* acak 128/256-bit luring (bukan PIN 6 digit); riwayat lama tetap tidak pulih.
+
+Yang **tidak pernah** dibackup: *pickle* sesi `vodozemac`, *PQ epoch keys*, *private one-time prekeys*, *private last-resort ML-KEM*, dan *sender keys* grup.
+
+## 9. Grup
+
+* **V2-1 Riwayat anggota baru:** Tidak mendapat riwayat sebelum bergabung. Pertahankan.
+* **V2-2 Kerahasiaan pasca-keluar & penegakan `group_epoch`:** Rotasi aktif *sender key* semua anggota terpicu peristiwa anggota keluar/dikeluarkan (menutup KG-02). Server Supabase menegakkan `group_epoch` monoton pada RPC kirim pesan grup dan menolak amplop dengan `group_epoch` usang.
+* **V2-3 Grup v0:** Migrasi paksa ke v2 saat semua anggota memakai klien v2; beri label jujur sampai waktu itu, lalu bekukan (hanya-baca) pada tanggal yang diumumkan.
+* **V2-4 Penegakan enkripsi server (diperluas ke 1:1):** Perluas trigger `141_enforce_group_v1_encryption.sql` agar menolak *plaintext* di **room 1:1 v2 maupun grup v2**, serta batasi pengecualian `msg_type = 'system'` agar tidak menjadi celah injeksi plaintext.
+* **V2-5 Reaksi, edit, live location, & `reply_to_id`:** Reaksi (menutup KG-08), `editMessage`, dan pembaruan live location pada room v2 dikirim sebagai **event kontrol terenkripsi *append-only*** yang disaring di `get_user_inbox`, `MessageNotificationListener`, dan webhook push FCM. Karena `reply_to_id` dipindah ke dalam amplop, `LocalMessageDatabase` wajib mengindeks `reply_to_id` hasil dekripsi agar fitur *jump-to-reply* (`chat_repository.dart:1917`) tetap bekerja.
+* **V2-6 Backup/keberlanjutan grup:** *Sender key* tidak dibackup; perangkat baru meminta SKDM ulang.
+* **V2-7 Kepercayaan verifikasi anggota:** *Safety number* per anggota + penanda terverifikasi; perubahan identitas memicu banner grup.
+* **V2-8 Bentuk ratchet grup (rekomendasi diperkuat):** Seluruh SKDM dikirim lewat sesi 1:1 v2 (`vodozemac` + `libcrux-ml-kem`) di Rust sehingga celah HNDL grup tertutup lewat 1:1. **Rekomendasi: porting *Sender Keys* v1 Mekaar ke Rust** (mempertahankan `XChaCha20-Poly1305`, canonical AAD, batas keras 1.000 *skipped keys*, dan seluruh **5 tabel state grup** termasuk `group_membership_tracker` & `group_skdm_distributed`) alih-alih pindah ke `vodozemac::megolm` yang menurunkan primitif ke AES-256-CBC + HMAC-SHA256.
+
+## 10. Migrasi v1 → v2, Single-Device, & koeksistensi
+
+* **Audit cek versi `== 1`:** Perbaiki seluruh pengecekan `encVersion == 1` (seperti di `chat_repository.dart:116, 2071`) menjadi `>= 1` atau pencabangan eksplisit per versi sebelum `encryption_version = 2` diaktifkan.
+* **Penegakan *single-active-device* (konsisten dengan D-9):** Karena `user_devices` saat ini mengizinkan multi-device aktif bersamaan, publikasi *bundle* perangkat baru wajib menaikkan `device_epoch` / `bundle_serial`, otomatis mengirim `device_commands` (`logout` / `superseded`) ke perangkat lama, dan **menolak `INSERT` pesan v2 / klaim prekey dari `device_id` usang** di level RPC/RLS.
+* Negosiasi per room: `encryption_version` 2 aktif hanya bila **kedua** pihak (1:1) atau semua anggota aktif (grup) mengumumkan dukungan v2 di *bundle*.
+* Pesan v2 ke klien lama **tidak** diturunkan diam-diam ke v1 — pengirim diberi pilihan jujur berlabel atau batal untuk mencegah *forced downgrade*.
+* Sesi v2 dimulai bersih (*handshake* baru); riwayat v1 tetap terbaca lokal di `mekaar_local_messages.db` sampai room diarsipkan/dihapus. Kunci identitas v1 dan backup PIN v1 di server dimusnahkan sesudah masa transisi (mis. 90 hari).
+* Legal hold membekukan penghapusan, bukan memaksa dekripsi atau migrasi paksa.
+
+## 11. Metadata & reaksi
+
+Ratchet/PQC tidak menyembunyikan graf sosial maupun waktu pengiriman di Supabase. Yang diperbaiki di v2: reaksi/edit/live-location terenkripsi (V2-5), *padding* ukuran pesan ke kelipatan blok (dengan catatan jujur bahwa *timing correlation* dan selisih ukuran ekstrem reaksi vs lampiran masih dapat diamati secara statistik), dan enkripsi *streaming* media `MKST` v2 dengan padding 16 KB + hash SHA-256 di Rust.
+
+## 12. Verifikasi identitas / *safety number*
+
+* *Safety number* diturunkan di Rust dari `IK_X25519 + IK_Ed25519` kedua pihak (bisa memanfaatkan modul SAS `vodozemac`), ditampilkan sebagai angka + QR; *trust record* lokal mencakup nomor seri *bundle*.
+* Perubahan identitas memicu banner dan membekukan sesi v2 lama sampai pengguna mengakui secara eksplisit.
+* **Quick Win opsional untuk panggilan WebRTC (D-10):** Meski pengikatan kunci media WebRTC ke ratchet ditunda ke v2.1, menandatangani SDP `a=fingerprint:sha-256` dengan `IK_Ed25519` saat v2 sudah otomatis menutup risiko MITM operator di `WebRtcSignalingService` dengan biaya sangat rendah.
+
+## 13. Performa & ukuran
+
+* **Per pesan 1:1:** Amplop Olm (AES-256-CBC + HMAC-SHA256) dibungkus AEAD `XChaCha20-Poly1305` lapisan PQ (overhead \~40–60 B). Seluruh siklus baca-*pickle* → dekripsi → tulis staging → commit *pickle* selesai dalam satu panggilan FFI Dart–Rust.
+* **Per *handshake* / rotasi *PQ epoch*:** +1.088 B *ciphertext* ML-KEM-768 (+1.184 B *ephemeral public key* + 64 B tanda tangan Ed25519 saat inisiasi *PQ epoch* baru).
+* **Bundle server per pengguna:** ±70–130 KB (untuk 50–100 PQ *one-time prekeys* + 100 X25519 OPK).
+* **Komputasi:** `libcrux-ml-kem` beroperasi di orde puluhan mikrodetik pada CPU modern; performa di ponsel Android kelas bawah diukur di Fase 1 (C).
+
+## 14. Pustaka, lisensi & risiko
+
+* **Kripto inti & penyimpanan Fase 0A di `mekaar_aegis_core` (semua permisif, kompatibel MIT, `rust/Cargo.lock` di-pin & `cargo test` paralel aktif di CI):**
+  * **`vodozemac = "0.12.0"` (`default-features = false`, `features = ["precomputed-tables"]`, Apache-2.0):** Double Ratchet (Olm), SAS, dan Serde *pickling* — tanpa `libolm-compat` dan tanpa `low-level-api`. Diaudit eksternal oleh Least Authority (2022).
+  * **`libcrux-ml-kem = "0.0.13"` (`default-features = false`, `features = ["mlkem768", "std"]`, Apache-2.0):** ML-KEM-768 FIPS 203 final, terverifikasi formal (`hax`/F\* untuk bebas *panic* & *constant-time* anti-KyberSlash, pembuktian FIPS 203 Des 2026), dipakai di produksi Signal SPQR.
+  * **`redb = "5.0.1"` (MIT/Apache-2.0, 100% pure Rust, ACID *copy-on-write*) + AEAD `XChaCha20-Poly1305` per-entry** — nol dependensi C/OpenSSL; status uji linker dicatat jujur di Gerbang 5.
+* **Pembanding Fase 0 (cadangan bila build iOS `redb` bermasalah):** `rusqlite` + `bundled-sqlcipher`. Hanya dipilih bila lulus uji linker rilis iOS + Android dan memberi keunggulan konkret.
+* **Wajib sebelum v2 menjadi bawaan:** vektor uji NIST ACVP untuk `libcrux-ml-kem`, uji *interoperability* + *property-based testing* (`proptest`) untuk *glare* (termasuk pesan *in-flight* pihak kalah), paket hilang/duplikat pada rotasi *PQ epoch*, *crash-recovery* *Two-Phase Staging* (kill di antara DB Rust & DB Dart), *fuzzing* parser amplop v2, serta tinjauan eksternal.
+
+## 15. Fase pengerjaan & estimasi
+
+Gerbang stabil tetap prasyarat mulai.
+
+* **Fase 0 — Spesifikasi tertulis & 7 Gerbang Prototipe (`2–3 minggu`):**
+  1. **Gerbang 1 (Pickling atomik):** Buktikan Serde *pickling* `vodozemac` + *PQ epoch state* dalam satu transaksi ACID.
+  2. **Gerbang 2 (Glare Olm + PQ):** Buktikan *tie-breaker* deterministik mendekripsi pesan *in-flight* pihak kalah sebelum konvergensi.
+  3. **Gerbang 3 (Ikatan transkrip PQ & model sesi D-16 B):** Buktikan spesifikasi *byte-exact* *cross-binding*, kunci AEAD per `pq_epoch` (tanpa ratchet kedua), jendela `(epoch, epoch-1)`, serta validasi sesi per-pasangan-`user_id` dengan `room_id` hanya di AAD (anti *cross-room replay*, lock serial per `peer_user_id`, dan isolasi *room wipe* agar `burn_on_exit`/`scheduled_wipe` satu room tidak memutus sesi room pasangan).
+  4. **Gerbang 4 (*Two-Phase Staging* anti-message-loss):** Uji *kill/crash* tepat di antara commit store Rust dan penulisan `mekaar_local_messages.db` Dart.
+  5. **Gerbang 5 (Linker & ukuran biner) — STATUS: LULUS SEBAGIAN (20 Des 2026):** Uji asap `vodozemac 0.12.0` + `libcrux-ml-kem 0.0.13` + `redb 5.0.1` lulus `cargo test` paralel di host Windows dan *cross-check* Android (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`). **Benturan linker iOS (`staticlib` vs `sqflite_sqlcipher`) belum terbukti sampai ada build iOS nyata**, sehingga Gerbang 5 belum dinyatakan tuntas.
+  6. **Gerbang 6 (Kompatibilitas Storage & Legal Hold):** Kunci kontrak `messages.media_url` tetap menautkan `blobs/<uuid>.bin` (Migrasi `123`/`124`/`128`/`152`) dan desain `MKST` v2 (padding 16 KB + streaming SHA-256).
+  7. **Gerbang 7 (Single-device & *append-only*):** Kunci kontrak penegakan single-device (`user_devices` / `device_epoch`), jalur `v2-self`, serta event *append-only* untuk edit & live location.
+* **Fase 1 — *Thick Rust* core (`4–5 minggu`):** Integrasi `vodozemac` + `libcrux-ml-kem` di balik *trait* `ProtocolEngine`, porting *Sender Keys* Mekaar (5 state), jalur `v2-self`, `MKST` v2, DB kripto atomik + *Two-Phase Staging*, penghapusan derivasi ganda `DatabaseKeyService`, konsolidasi ke `shredder.rs`, `proptest` + *fuzz*.
+* **Fase 2 — Server Supabase (`2 minggu` + *probe live*):** Tabel *prekey bundle* (50–100 PQ OPK), RPC ambil/isi ulang dengan RLS + *rate limit* per `(caller_id, target_id)`, penegakan `device_epoch` (single-device), `group_epoch`, perluasan trigger enkripsi v2 ke 1:1 & grup, filter event kontrol di `get_user_inbox` & push webhook.
+* **Fase 3 — *Thin Dart* klien 1:1 (`2–3 minggu`):** Integrasi FFI, *Single Decryption Coordinator* serial per `peer_user_id` (1:1) / `group_id` (grup), gerbang `SessionVisibilityGate` sebelum dekripsi di `MessageNotificationListener`, audit `encVersion == 1`, negosiasi/migrasi room, UI chip/banner/*safety number*, `reply_to_id` lokal terindeks.
+* **Fase 4 — Grup, Brankas & Media (`2–3 minggu`):** SKDM lewat sesi v2, rotasi keanggotaan + `group_epoch`, reaksi/edit/live-location *append-only*, auto-rekey brankas 19 MiB → 64 MiB + penyatuan direktori brankas, bekukan v0.
+* **Fase 5 — Koeksistensi, uji dua ponsel nyata, benchmark perangkat kelas bawah, tinjauan eksternal, rilis bertahap (`3–4 minggu`).**
+* **Total:** ±3,5–4,5 bulan kalender paruh-waktu (atau sekitar 6–8 minggu bila fokus penuh).
+
+## 16. Risiko & *blind spot*
+
+* **Split-brain 2-DB (Rust crypto store vs `mekaar_local_messages.db` Dart):** Tanpa *Two-Phase Staging*, crash tepat sesudah commit ratchet Rust mengakibatkan pesan hilang selamanya.
+* **Dekripsi paralel / multijalur & kebocoran ratchet mode Guest:** Wajib ditutup oleh *Single Decryption Coordinator* serial per room dan gerbang `SessionVisibilityGate` di pintu masuk `handleInsert`.
+* **Regresi Storage & Legal Hold:** Menghapus `messages.media_url` akan mematahkan Migrasi `123`, `124`, `128`, dan `152` secara diam-diam.
+* **Konflik linker `Double SQLCipher` di iOS:** Risiko nyata pada `staticlib` Rust + `sqflite_sqlcipher`; dimitigasi dengan memprioritaskan `redb` pure Rust + AEAD per-entry.
+* **Split-brain v1 yang sudah aktif (`e2ee_key_backup`):** Menulis backup PIN 6-digit saat `ensureIdentity()` sudah *device-only* memberi risiko *brute-force* tanpa manfaat pemulihan.
+* **Multi-device tak tertegakkan (`user_devices`):** Tanpa `device_epoch` + *auto-revoke* di server, login perangkat kedua akan merusak sesi Olm.
+* **In-place overwrite `editMessage` / live location:** Tanpa event *append-only*, akan memicu penumpukan *skipped keys* yatim.
+* **Batas *deniability* DB UI vs DB kripto:** Selama `mekaar_local_messages.db` + FTS5 + cache media + antrean buram memakai satu kunci Keystore tunggal, mode Guest hanya memberikan *casual/UI deniability*.
+* **Desinkronisasi *PQ epoch* atau sesi Olm:** Ditekan lewat transaksi atomik dan *acknowledged PQ epoch*, tetapi tetap butuh mekanisme *re-handshake* terotentikasi yang tak bisa dipalsukan operator untuk *downgrade*.
+* **Utang HNDL backup lama:** Menghapus backup v1 di server tidak menarik kembali salinan yang mungkin sudah dipanen sebelumnya; komunikasi jujur ke pengguna lebih penting daripada janji bersih.
+
+## 17. Keputusan Terkunci (`D-1` sampai `D-16`, 20 Des 2026)
+
+Seluruh keputusan berikut telah **dikunci** untuk menjalankan Fase 0 di branch `feat/protocol-v2-phase0` (berbasis `development` HEAD `c65d31b`). Perubahan apa pun wajib melalui revisi dokumen.
+
+* **D-1 = A (TERKUNCI):** Double Ratchet penuh di Rust via `vodozemac`.
+* **D-2 = A (TERKUNCI):** *Hybrid outer layer* `libcrux-ml-kem` (satu kunci AEAD tetap per `pq_epoch` + jendela `(epoch, epoch-1)`) pada *handshake* + rotasi *acknowledged PQ epoch* berkala di atas Olm.
+* **D-3 = A (TERKUNCI):** Parameter `ML-KEM-768`.
+* **D-4 = A (TERKUNCI):** Tunda `ML-DSA`, siapkan slot format + *cross-binding* `IK_Ed25519`.
+* **D-5 = A1 (TERKUNCI, faktual di `v2.16.0`):** *Device-only identity* tanpa backup *private key* di server (diwujudkan via `e26363a` + Migrasi `165_retire_e2ee_key_backup.sql`).
+* **D-6 = A (TERKUNCI):** Grup v0 dibekukan hanya-baca sesudah semua anggota aktif berada di v2.
+* **D-7 = A (TERKUNCI):** Reaksi terenkripsi (tutup KG-08) & event *append-only* untuk edit/live-location di v2.
+* **D-8 = A (TERKUNCI):** Tidak pernah *downgrade* diam-diam ke klien v1; pengirim diberi pilihan jujur berlabel atau batal.
+* **D-9 = A (TERKUNCI):** Tetap satu perangkat aktif per akun di v2 (ditegakkan via `device_epoch` + *auto-revoke* di `user_devices`).
+* **D-10 = B + Quick Win (TERKUNCI):** Kunci media panggilan tetap terpisah di v2 (pengikatan ke ratchet ditunda ke v2.1), **namun** tanda tangani SDP DTLS fingerprint dengan `IK_Ed25519` sejak v2.
+* **D-11 = `libcrux-ml-kem` (TERKUNCI mika 17 Des 2026):** `libcrux-ml-kem 0.0.13` (Apache-2.0, fitur `mlkem768` + `std`) di belakang *trait* internal.
+* **D-12 = A (TERKUNCI):** Gerbang stabil selesai (`v2.16.0`); eksekusi dimulai dari **Fase 0 (7 Gerbang)**, belum masuk Fase 1 sebelum 7 Gerbang lulus.
+* **D-13 = A (TERKUNCI):** *Thick Rust* (`redb 5.0.1` pure Rust + AEAD per-entry + *Two-Phase Staging* + penghapusan derivasi ganda `DatabaseKeyService`).
+* **D-14 = `vodozemac` + `libcrux-ml-kem` (TERKUNCI mika 17 Des 2026):** `vodozemac 0.12.0` (Apache-2.0, tanpa `libolm-compat`/`low-level-api`) + lapisan *hybrid* `libcrux-ml-kem` di belakang *trait* `ProtocolEngine`.
+* **D-15 = A (TERKUNCI 20 Des 2026):** Target *deniability* mode Guest jujur sebagai ***casual/UI deniability*** (konsisten prinsip privasi bukan keamanan semu; tetap wajib blokir dekripsi Vault saat Guest aktif, hapus derivasi kunci ganda, & satukan folder brankas; *tidak* mengklaim *forensic disk deniability* selama `mekaar_local_messages.db` + FTS5 + cache media + antrean buram memakai satu kunci Keystore tunggal).
+* **D-16 = B (TERKUNCI 20 Des 2026):** Sesi Olm+PQ per pasangan `user_id` dengan `room_id` hanya di AAD amplop — dual-room (`normal` vs `guardian`) tidak menggandakan *handshake* dan klaim *prekey* (syarat wajib di Fase 0 Gerbang 3: lock serial dekripsi per `peer_user_id`, anti *cross-room replay* via AAD, dan *burn_on_exit*/*scheduled_wipe* satu room tidak mereset sesi pasangan).
+
+## Sumber
+
+* Kode sumber repositori `tholeteplok/Mekaar_chat` (HEAD `7a1e516`):
+  * Kripto & penyimpanan Dart: `lib/data/services/e2ee_service.dart`, `lib/data/services/group_e2ee_service.dart`, `lib/data/services/group_sender_key_store.dart`, `lib/data/services/group_key_distribution_service.dart`, `lib/data/services/e2ee_key_trust_service.dart`, `lib/data/services/local_message_database.dart`, `lib/data/services/local_vault_database.dart`, `lib/data/services/database_key_service.dart`, `lib/data/services/opaque_notification_queue_service.dart`, `lib/data/services/media_upload_service.dart`, `lib/data/services/webrtc_signaling_service.dart`, `lib/core/utils/call_e2ee_helper.dart`, `lib/core/storage/mekaar_secure_storage.dart`, `lib/core/services/session_visibility_gate.dart`.
+  * Orkestrasi & fitur: `lib/data/repositories/chat_repository.dart`, `lib/data/repositories/device_repository.dart`, `lib/data/repositories/private_contact_repository.dart`, `lib/features/chat/providers/message_notification_listener.dart`, `lib/features/auth/providers/auth_provider.dart`, `lib/features/auth/services/session_reset_service.dart`.
+  * Rust & build: `rust/Cargo.toml`, `rust/src/api/mod.rs`, `rust/src/api/memory_guard.rs`, `rust/src/api/stream_cipher.rs`, `rust/src/api/shredder.rs`, `rust/src/api/safety_signature.rs`, `pubspec.yaml`, `LICENSE`.
+  * Migrasi Supabase: `23_e2ee_schema.sql`, `117_add_group_e2ee_and_identity_signatures.sql`, `119_harden_group_e2ee_and_inbox_control_filter.sql`, `123_strict_media_retention_and_batch_guard.sql`, `124_immediate_media_purge_and_deleted_message_scrub.sql`, `128_private_chat_media_bucket.sql`, `140_p0_security_delta_and_group_revocation.sql`, `141_enforce_group_v1_encryption.sql`, `152_harden_legal_hold_locks_reactions_and_media_paths.sql`, `161_retire_user_contacts_is_vaulted.sql`, `162_session_reset_room_marker_rpc.sql`.
+* FIPS 203/204 ukuran parameter (ML-KEM-768 1.184/1.088 B; ML-DSA-65 1.952/3.309 B).
+* Audit `vodozemac` (Matrix): Least Authority Final Audit Report (Mar 2022) & dokumentasi `vodozemac` `v0.12.0` (Des 2026).
+* Verifikasi formal `libcrux-ml-kem`: Cryspen/pereq `hax`/F\* verification (2024), pemakaian produksi pada Signal SPQR (Okt 2025 / ACM CCS 2026), dan pembuktian FIPS 203 dengan Aristotle (Des 2026).
+
+## Catatan pembaruan rev4 (20 Des 2026)
+
+- Basis kode diperbarui dari `579c4b1` ke `development` HEAD `7a1e516` (pasca-persiapan v2.15.0).
+- **Koreksi 5 fakta Bagian 1A:** (1) *split-brain* `e2ee_key_backup` aktif di v1, (2) `getDecoyRooms()` adalah *dead code* & Guest menyaring stream live Supabase, (3) `DatabaseKeyService.shredFile()` Dart masih dipakai di jalur legacy/rekey, (4) state grup sebenarnya 5 tabel (`+group_membership_tracker`, `+group_skdm_distributed`), (5) `OpaqueNotificationQueueService` sudah ada tetapi belum memblokir dekripsi Guest di `MessageNotificationListener`.
+- **Penutupan 7 blind spot arsitektur:** kompatibilitas `messages.media_url` (Migrasi `123`/`124`/`128`/`152`) + `MKST` v2, *Single Decryption Coordinator* + *Two-Phase Staging* anti-message-loss, evaluasi `redb` pure Rust vs *double SQLCipher* iOS, penegakan *single-active-device* (`device_epoch`), jalur `v2-self` & event *append-only* edit/live-location, desain 1 kunci AEAD tetap per `pq_epoch` + ruang lingkup dual-room `room_id`, serta audit `encVersion == 1` & perluasan trigger enkripsi ke 1:1.
+- Gerbang kelulusan prototipe Fase 0 diperluas dari 3 menjadi **7 Gerbang**.
+- D-11 dan D-14 tetap terkunci oleh mika (17 Des 2026). **Pembaruan 20 Des 2026:** **D-15 terkunci = A** (*deniability* jujur *casual/UI*, konsisten dengan prinsip privasi bukan keamanan semu); **D-16 condong B** (sesi Olm+PQ per pasangan pengguna dengan `room_id` hanya di AAD amplop agar dual-room tidak menggandakan *handshake* dan klaim *prekey*, dikonfirmasi di Fase 0 Gerbang 3). D-1..D-10, D-12, dan D-13 masih rekomendasi/terbuka dan belum terkunci.
+
+## Catatan pembaruan rev5 (20 Des 2026)
+
+- Basis kode diperbarui dari `7a1e516` ke `development` HEAD **`c65d31b`** (rilis `v2.16.0` hijau di CI dan terpasang di perangkat uji).
+- Seluruh 4 perbaikan pra-v2 tercatat selesai: pensiun `e2ee_key_backup` + `needsRestore` + `chat_e2ee_restore_sheet` (`e26363a`) + Migrasi `165_retire_e2ee_key_backup.sql`, gerbang Guest pra-dekripsi (`32fb003`), cek `encVersion >= 1` (`32fb003`), dan konsolidasi `DatabaseKeyService.shredFile()` ke `AegisShredderService` (`32fb003`).
+- Seluruh keputusan **`D-1..D-16` dikunci** di branch `feat/protocol-v2-phase0`.
+- Infrastruktur Rust Fase 0A ditambahkan: `rust/Cargo.lock` di-pin (dicabut dari `rust/.gitignore`), race `TEST_REGISTRY_LOCK` pada `cargo test` paralel diperbaiki (`memory_guard.rs` & `stream_cipher.rs`), langkah `cargo test --manifest-path rust/Cargo.toml` ditambahkan ke `.github/workflows/release.yml`, dan uji asap `vodozemac 0.12.0` + `libcrux-ml-kem 0.0.13` + `redb 5.0.1` ditambahkan di `rust/src/protocol_v2/mod.rs`.
+- **Status jujur Gerbang 5:** **LULUS SEBAGIAN** (host Windows + cross-check Android `aarch64`/`armv7`/`x86_64`). Benturan linker iOS (`staticlib` vs `sqflite_sqlcipher`) belum terbukti sampai ada build iOS nyata.
