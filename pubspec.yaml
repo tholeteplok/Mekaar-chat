@@ -50,7 +50,7 @@ dependencies:
 
   # QR Code (tambah kontak luring)
   qr_flutter: ^4.1.0
-  mobile_scanner: ^3.5.5
+  mobile_scanner: ^7.5.1
 
   # Maps
   flutter_map: ^6.1.0

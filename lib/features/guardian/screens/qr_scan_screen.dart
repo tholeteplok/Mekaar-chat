@@ -57,6 +57,7 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
     setState(() => _isProcessing = true);
     await _controller.stop();
 
+    var popped = false;
     try {
       final profile = await ref
           .read(guardianRepositoryProvider)
@@ -68,6 +69,7 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
       }
       final sent = await _showInviteSheet(profile, token);
       if (sent == true && mounted) {
+        popped = true;
         Navigator.pop(context, true);
         return;
       }
@@ -78,9 +80,17 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
         );
       }
     } finally {
-      if (mounted) {
+      if (mounted && !popped) {
         setState(() => _isProcessing = false);
-        await _controller.start();
+        try {
+          await _controller.start();
+        } catch (_) {
+          if (mounted) {
+            _showError(
+              'Gagal melanjutkan kamera pemindai. Coba buka ulang layar ini.',
+            );
+          }
+        }
       }
     }
   }
