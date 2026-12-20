@@ -23,10 +23,12 @@ use crate::protocol_v2::pq_layer::{IdentityPubKeyPair, PqEpochState};
 const ACCOUNTS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_accounts");
 const SESSIONS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_sessions");
 const STAGING_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_staging");
+const SELF_KEYS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_self_keys");
 
 const ACCOUNTS_NAME: &str = "v2_accounts";
 const SESSIONS_NAME: &str = "v2_sessions";
 const STAGING_NAME: &str = "v2_staging";
+const SELF_KEYS_NAME: &str = "v2_self_keys";
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct StoredAccountSecrets {
@@ -83,6 +85,9 @@ impl CryptoStore {
         let _ = txn
             .open_table(STAGING_TABLE)
             .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
+        let _ = txn
+            .open_table(SELF_KEYS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_self_keys: {e}"))?;
         txn.commit()
             .map_err(|e| format!("Gagal commit tabel redb: {e}"))
     }
@@ -389,5 +394,52 @@ impl CryptoStore {
         }
         txn.commit()
             .map_err(|e| format!("Gagal commit simpan sesi: {e}"))
+    }
+
+    pub fn get_or_create_self_key(&self, user_id: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+        let existing_blob = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca v2_self_keys: {e}"))?;
+            let table = txn
+                .open_table(SELF_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_self_keys: {e}"))?;
+            let maybe_vec = {
+                table
+                    .get(user_id)
+                    .map_err(|e| format!("Gagal membaca v2_self_keys: {e}"))?
+                    .map(|v| v.value().to_vec())
+            };
+            maybe_vec
+        };
+
+        if let Some(blob) = existing_blob {
+            let raw = self.open_entry(SELF_KEYS_NAME, user_id, &blob)?;
+            let key: [u8; 32] = raw
+                .try_into()
+                .map_err(|_| "Panjang kunci v2-self tidak valid".to_string())?;
+            return Ok(Zeroizing::new(key));
+        }
+
+        let mut key = Zeroizing::new([0u8; 32]);
+        rand::thread_rng().fill_bytes(key.as_mut());
+        let sealed = self.seal_entry(SELF_KEYS_NAME, user_id, key.as_ref())?;
+
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai tulis v2_self_keys: {e}"))?;
+        {
+            let mut table = txn
+                .open_table(SELF_KEYS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_self_keys: {e}"))?;
+            table
+                .insert(user_id, sealed.as_slice())
+                .map_err(|e| format!("Gagal menyimpan kunci v2_self_keys: {e}"))?;
+        }
+        txn.commit()
+            .map_err(|e| format!("Gagal commit kunci v2_self_keys: {e}"))?;
+        Ok(key)
     }
 }

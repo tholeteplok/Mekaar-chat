@@ -4,10 +4,13 @@
 //! dinyatakan lulus.
 //! - Fase 0A: uji asap Gerbang 5 (host Windows + Android cross-check).
 //! - Fase 0B: prototipe pure Rust Gerbang 1–4 + `proptest` (`pq_layer`, `store`, `engine`).
+//! - Fase 0C: prototipe pure Rust Gerbang 6–7 (`media_v2`, `contracts`, `v2_self_keys`).
 
 #![allow(dead_code)]
 
+pub(crate) mod contracts;
 pub(crate) mod engine;
+pub(crate) mod media_v2;
 pub(crate) mod pq_layer;
 pub(crate) mod store;
 
@@ -22,7 +25,14 @@ mod tests {
     use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
     use vodozemac::olm::{Account, OlmMessage, Session, SessionConfig, SessionPickle};
 
+    use super::contracts::{
+        open_self_message, seal_self_message, DeviceEpochRegistry, V2Payload, V2PayloadEnvelope,
+    };
     use super::engine::{ProtocolEngine, VodozemacPqEngine};
+    use super::media_v2::{
+        decrypt_file_mkst_v2, encrypt_file_mkst_v2, matches_migration_128_rls,
+        v2_media_object_name, v2_media_url, MediaAttachmentV2, MKST_V2_PADDING_BLOCK,
+    };
     use super::pq_layer::{open_outer, seal_outer, V2EnvelopeHeader};
     use super::store::CryptoStore;
 
@@ -408,6 +418,272 @@ mod tests {
         drop(b_store_reopened);
         cleanup_db(&a_path);
         cleanup_db(&b_path);
+    }
+
+    // ── Fase 0C: Gerbang 6 & 7 ────────────────────────────────────────────
+
+    fn temp_media_path(label: &str) -> PathBuf {
+        let id = NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed);
+        std::env::temp_dir().join(format!(
+            "mekaar_v2_media_{label}_{}_{id}.bin",
+            std::process::id()
+        ))
+    }
+
+    fn expected_padded_plaintext_size(orig_size: u64) -> u64 {
+        let block = MKST_V2_PADDING_BLOCK as u64;
+        if orig_size == 0 {
+            block
+        } else {
+            let rem = orig_size % block;
+            if rem == 0 {
+                orig_size
+            } else {
+                orig_size + (block - rem)
+            }
+        }
+    }
+
+    #[test]
+    fn gate6_mkst_v2_streaming_16kb_padding_sha256_and_media_url_rls_contract() {
+        let key = [0xA5u8; 32];
+        let cases: &[usize] = &[0, 13, 16_384, 65_536, 150_000];
+
+        for &len in cases {
+            let in_path = temp_media_path(&format!("in_{len}"));
+            let ct_path = temp_media_path(&format!("ct_{len}"));
+            let out_path = temp_media_path(&format!("out_{len}"));
+
+            let original: Vec<u8> = (0..len).map(|i| ((i * 31 + 7) % 256) as u8).collect();
+            std::fs::write(&in_path, &original).unwrap();
+
+            let enc = encrypt_file_mkst_v2(&in_path, &ct_path, &key).unwrap();
+            assert_eq!(enc.orig_size, len as u64);
+            assert_eq!(enc.padded_plaintext_size % (MKST_V2_PADDING_BLOCK as u64), 0);
+            assert!(enc.padded_plaintext_size >= MKST_V2_PADDING_BLOCK as u64);
+            assert_eq!(
+                enc.padded_plaintext_size,
+                expected_padded_plaintext_size(len as u64)
+            );
+
+            let dec_len =
+                decrypt_file_mkst_v2(&ct_path, &out_path, &key, &enc.ciphertext_hash).unwrap();
+            assert_eq!(dec_len, len as u64);
+            let recovered = std::fs::read(&out_path).unwrap();
+            assert_eq!(recovered, original);
+
+            // Uji fail-closed pada kasus multi-chunk (150_000 B).
+            if len == 150_000 {
+                let fail_out = temp_media_path("fail_out");
+
+                // 1. expected_ciphertext_hash dipalsukan.
+                let mut bad_hash = enc.ciphertext_hash;
+                bad_hash[0] ^= 0xFF;
+                assert!(decrypt_file_mkst_v2(&ct_path, &fail_out, &key, &bad_hash).is_err());
+                assert!(!fail_out.exists(), "output parsial harus dihapus saat hash gagal");
+
+                // 2. Byte ciphertext diubah.
+                let tampered_ct = temp_media_path("tampered_ct");
+                let mut raw = std::fs::read(&ct_path).unwrap();
+                let mid = raw.len() / 2;
+                raw[mid] ^= 0x01;
+                std::fs::write(&tampered_ct, &raw).unwrap();
+                assert!(
+                    decrypt_file_mkst_v2(&tampered_ct, &fail_out, &key, &enc.ciphertext_hash)
+                        .is_err()
+                );
+                assert!(!fail_out.exists(), "output parsial harus dihapus saat MAC gagal");
+                cleanup_db(&tampered_ct);
+
+                // 3. Berkas ciphertext terpotong (truncation).
+                let trunc_ct = temp_media_path("trunc_ct");
+                let mut raw = std::fs::read(&ct_path).unwrap();
+                raw.truncate(raw.len() - 500);
+                std::fs::write(&trunc_ct, &raw).unwrap();
+                assert!(
+                    decrypt_file_mkst_v2(&trunc_ct, &fail_out, &key, &enc.ciphertext_hash).is_err()
+                );
+                assert!(!fail_out.exists(), "output parsial harus dihapus saat terpotong");
+                cleanup_db(&trunc_ct);
+
+                // 4. Byte tambahan setelah chunk terakhir.
+                let trail_ct = temp_media_path("trail_ct");
+                let mut raw = std::fs::read(&ct_path).unwrap();
+                raw.push(0x00);
+                std::fs::write(&trail_ct, &raw).unwrap();
+                assert!(
+                    decrypt_file_mkst_v2(&trail_ct, &fail_out, &key, &enc.ciphertext_hash).is_err()
+                );
+                assert!(!fail_out.exists(), "output parsial harus dihapus saat trailing byte");
+                cleanup_db(&trail_ct);
+            }
+
+            cleanup_db(&in_path);
+            cleanup_db(&ct_path);
+            cleanup_db(&out_path);
+        }
+
+        // Validasi kontrak RLS Migrasi 128 (`strpos(media_url, '/chat-media/' || object_name) > 0`).
+        let uuid = "550e8400-e29b-41d4-a716-446655440000";
+        let obj = v2_media_object_name(uuid);
+        assert_eq!(obj, "blobs/550e8400-e29b-41d4-a716-446655440000.bin");
+
+        let rel_url = v2_media_url("", uuid);
+        assert_eq!(rel_url, "/chat-media/blobs/550e8400-e29b-41d4-a716-446655440000.bin");
+        assert!(matches_migration_128_rls(&rel_url, &obj));
+
+        let full_url =
+            v2_media_url("https://proj.supabase.co/storage/v1/object/authenticated", uuid);
+        assert!(matches_migration_128_rls(&full_url, &obj));
+        assert!(!matches_migration_128_rls("/other-bucket/blobs/x.bin", &obj));
+        assert!(!matches_migration_128_rls(&full_url, "blobs/other.bin"));
+    }
+
+    #[test]
+    fn gate7_self_device_aead_append_only_events_and_single_device_epoch() {
+        // 1. Jalur v2-self: persist lintas buka-ulang DB & isolasi AAD lintas room/user.
+        let self_path = temp_db_path("v2_self");
+        cleanup_db(&self_path);
+        let blob = {
+            let store = CryptoStore::open(&self_path, [0x77u8; 32]).unwrap();
+            let ct =
+                seal_self_message(&store, "alice", "room-saved", b"catatan pribadi").unwrap();
+            let pt = open_self_message(&store, "alice", "room-saved", &ct).unwrap();
+            assert_eq!(pt, b"catatan pribadi");
+            assert!(open_self_message(&store, "alice", "room-other", &ct).is_err());
+            assert!(open_self_message(&store, "bob", "room-saved", &ct).is_err());
+            ct
+        };
+        {
+            let reopened = CryptoStore::open(&self_path, [0x77u8; 32]).unwrap();
+            let pt = open_self_message(&reopened, "alice", "room-saved", &blob).unwrap();
+            assert_eq!(pt, b"catatan pribadi");
+        }
+        cleanup_db(&self_path);
+
+        // 2. Event kontrol & konten append-only melalui VodozemacPqEngine 1:1.
+        let (a_path, a_store, alice) = new_peer("g7-alice", 0x81);
+        let (b_path, b_store, bob) = new_peer("g7-bob", 0x82);
+        let a_id = alice.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("bob-dev-1").unwrap();
+        alice.init_outbound_session(&b_bundle).unwrap();
+
+        let events = vec![
+            V2Payload::Text {
+                body: "Halo Bob".to_string(),
+                reply_to_id: Some("msg-0".to_string()),
+            },
+            V2Payload::Media {
+                attachment: MediaAttachmentV2 {
+                    media_url: "/chat-media/blobs/test-uuid.bin".to_string(),
+                    object_name: "blobs/test-uuid.bin".to_string(),
+                    media_key: [0x11u8; 32],
+                    ciphertext_hash: [0x22u8; 32],
+                    cipher_format: "mkst-v2".to_string(),
+                    orig_size: 42_000,
+                    mime: "image/jpeg".to_string(),
+                    file_name: "foto.jpg".to_string(),
+                },
+                caption: Some("Dokumen".to_string()),
+                reply_to_id: None,
+            },
+            V2Payload::Reaction {
+                target_message_id: "msg-1".to_string(),
+                emoji: "👍".to_string(),
+                remove: false,
+            },
+            V2Payload::Edit {
+                target_message_id: "msg-1".to_string(),
+                new_body: "Halo Bob (revisi)".to_string(),
+                edited_at_ms: 1_766_244_000_000,
+            },
+            V2Payload::LiveLocationUpdate {
+                session_id: "loc-1".to_string(),
+                lat: -6.2088,
+                lng: 106.8456,
+                accuracy_m: 12.5,
+                expires_at_ms: 1_766_247_600_000,
+            },
+        ];
+
+        for (i, payload) in events.into_iter().enumerate() {
+            let encoded = V2PayloadEnvelope::new(payload.clone())
+                .encode_json()
+                .unwrap();
+            let env = alice
+                .encrypt_message("g7-bob", "room-normal", &encoded)
+                .unwrap();
+            let msg_id = format!("g7-msg-{i}");
+            let dec_bytes = bob
+                .decrypt_envelope(&msg_id, "g7-alice", &a_id, &env)
+                .unwrap();
+            let decoded = V2PayloadEnvelope::decode_json(&dec_bytes).unwrap();
+            assert_eq!(decoded.v, 2);
+            assert_eq!(decoded.payload, payload);
+            assert!(bob.ack_message_persisted(&msg_id).unwrap());
+        }
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+
+        // 3. Penegakan single-active-device (`device_epoch` monotonik).
+        let mut reg = DeviceEpochRegistry::new();
+        assert!(reg.verify_active_device("alice", "dev-1", 1).is_err());
+
+        let e1 = reg.register_device("alice", "dev-1");
+        assert_eq!(e1, 1);
+        assert!(reg.verify_active_device("alice", "dev-1", 1).is_ok());
+        assert!(!reg.is_revoked("alice", "dev-1"));
+
+        // Registrasi ulang perangkat aktif bersifat idempoten.
+        assert_eq!(reg.register_device("alice", "dev-1"), 1);
+
+        // Login perangkat baru menaikkan epoch & mencabut perangkat lama.
+        let e2 = reg.register_device("alice", "dev-2");
+        assert_eq!(e2, 2);
+        assert!(reg.is_revoked("alice", "dev-1"));
+        assert!(reg.verify_active_device("alice", "dev-1", 1).is_err());
+        assert!(reg.verify_active_device("alice", "dev-1", 2).is_err());
+        assert!(reg.verify_active_device("alice", "dev-2", 1).is_err());
+        assert!(reg.verify_active_device("alice", "dev-2", 2).is_ok());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(16))]
+
+        #[test]
+        fn proptest_mkst_v2_arbitrary_lengths_preserve_16kb_bucket_and_roundtrip(
+            data in prop::collection::vec(any::<u8>(), 0..=200_000),
+            key in any::<[u8; 32]>(),
+        ) {
+            let in_path = temp_media_path("pt_in");
+            let ct_path = temp_media_path("pt_ct");
+            let out_path = temp_media_path("pt_out");
+
+            std::fs::write(&in_path, &data).unwrap();
+            let enc = encrypt_file_mkst_v2(&in_path, &ct_path, &key).unwrap();
+            prop_assert_eq!(enc.orig_size, data.len() as u64);
+            prop_assert_eq!(enc.padded_plaintext_size % (MKST_V2_PADDING_BLOCK as u64), 0);
+            prop_assert!(enc.padded_plaintext_size >= MKST_V2_PADDING_BLOCK as u64);
+            prop_assert_eq!(
+                enc.padded_plaintext_size,
+                expected_padded_plaintext_size(data.len() as u64)
+            );
+
+            let dec_len = decrypt_file_mkst_v2(&ct_path, &out_path, &key, &enc.ciphertext_hash)
+                .unwrap();
+            prop_assert_eq!(dec_len, data.len() as u64);
+            let recovered = std::fs::read(&out_path).unwrap();
+            prop_assert_eq!(recovered, data);
+
+            cleanup_db(&in_path);
+            cleanup_db(&ct_path);
+            cleanup_db(&out_path);
+        }
     }
 
     proptest! {
