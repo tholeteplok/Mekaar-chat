@@ -13,6 +13,7 @@ use libcrux_ml_kem::mlkem768::{
     self, MlKem768Ciphertext, MlKem768PrivateKey, MlKem768PublicKey,
 };
 use rand::RngCore;
+use serde::{Deserialize, Serialize};
 use vodozemac::{
     olm::{Account, OlmMessage, PreKeyMessage, Session, SessionConfig},
     Curve25519PublicKey,
@@ -20,12 +21,20 @@ use vodozemac::{
 
 use crate::protocol_v2::{
     pq_layer::{
-        compute_transcript_hash, derive_pq_outer_key, open_outer, seal_outer, sign_pq_rekey,
-        verify_pq_rekey, IdentityPubKeyPair, PendingPqRekey, PqEpochState, SignedPrekeyBundle,
-        V2EnvelopeHeader, V2WireEnvelope, MLKEM768_CT_LEN, MLKEM768_PK_LEN,
+        compute_safety_number, compute_transcript_hash, derive_pq_outer_key, open_outer,
+        seal_outer, sign_pq_rekey, sign_sdp_fingerprint, verify_pq_rekey, verify_sdp_fingerprint,
+        IdentityPubKeyPair, PendingPqRekey, PqEpochState, SignedPrekeyBundle, V2EnvelopeHeader,
+        V2WireEnvelope, MLKEM768_CT_LEN, MLKEM768_PK_LEN,
     },
     store::{CryptoStore, StoredAccountSecrets, StoredAccountState, StoredPeerSession},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PrekeyRefillBatch {
+    pub olm_one_time_keys: Vec<[u8; 32]>,
+    pub pq_pk: Vec<u8>,
+    pub total_unpublished_olm_otks: usize,
+}
 
 pub(crate) trait ProtocolEngine {
     fn export_signed_bundle(&self, device_id: &str) -> Result<SignedPrekeyBundle, String>;
@@ -91,6 +100,63 @@ impl VodozemacPqEngine {
 
     pub fn load_peer_session(&self, peer_user_id: &str) -> Result<Option<StoredPeerSession>, String> {
         self.store.load_session(peer_user_id)
+    }
+
+    pub fn refill_prekeys(&self, target_count: usize) -> Result<PrekeyRefillBatch, String> {
+        let clamped = target_count.clamp(1, 100);
+        let mut acc_state = self.load_account_state()?;
+        let mut account = Account::from_pickle(acc_state.account_pickle);
+        let max_otks = account.max_number_of_one_time_keys();
+        let target = clamped.min(max_otks);
+        let current = account.one_time_keys().len();
+        if current < target {
+            account.generate_one_time_keys(target - current);
+        }
+        let olm_one_time_keys: Vec<[u8; 32]> = account
+            .one_time_keys()
+            .values()
+            .map(|k| k.to_bytes())
+            .collect();
+        let total_unpublished_olm_otks = olm_one_time_keys.len();
+        let pq_pk = acc_state.pq_pk.clone();
+        acc_state.account_pickle = account.pickle();
+        self.store.save_account(&self.user_id, &acc_state)?;
+        Ok(PrekeyRefillBatch {
+            olm_one_time_keys,
+            pq_pk,
+            total_unpublished_olm_otks,
+        })
+    }
+
+    pub fn sign_sdp_fingerprint(
+        &self,
+        call_id: &str,
+        dtls_fingerprint: &str,
+    ) -> Result<Vec<u8>, String> {
+        let acc_state = self.load_account_state()?;
+        let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
+        Ok(sign_sdp_fingerprint(&ed_sk, call_id, dtls_fingerprint))
+    }
+
+    pub fn verify_sdp_fingerprint(
+        peer_ed25519: &[u8; 32],
+        call_id: &str,
+        dtls_fingerprint: &str,
+        signature_bytes: &[u8],
+    ) -> Result<(), String> {
+        verify_sdp_fingerprint(peer_ed25519, call_id, dtls_fingerprint, signature_bytes)
+    }
+
+    pub fn compute_safety_number_with(
+        &self,
+        peer_identity: &IdentityPubKeyPair,
+    ) -> Result<String, String> {
+        let local_id = self.local_identity()?;
+        Ok(compute_safety_number(&local_id, peer_identity))
+    }
+
+    pub fn list_pending_staged_messages(&self) -> Result<Vec<String>, String> {
+        self.store.list_staged_message_ids()
     }
 
     fn load_account_state(&self) -> Result<StoredAccountState, String> {

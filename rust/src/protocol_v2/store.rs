@@ -471,6 +471,26 @@ impl CryptoStore {
         Ok(removed)
     }
 
+    pub fn list_staged_message_ids(&self) -> Result<Vec<String>, String> {
+        let txn = self
+            .db
+            .begin_read()
+            .map_err(|e| format!("Gagal memulai baca daftar staging: {e}"))?;
+        let table = txn
+            .open_table(STAGING_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
+        let mut ids = Vec::new();
+        for item in table
+            .iter()
+            .map_err(|e| format!("Gagal iterasi v2_staging: {e}"))?
+        {
+            let (k, _) = item.map_err(|e| format!("Gagal baca key staging: {e}"))?;
+            ids.push(k.value().to_string());
+        }
+        ids.sort();
+        Ok(ids)
+    }
+
     pub(crate) fn save_session(&self, peer_user_id: &str, session: &StoredPeerSession) -> Result<(), String> {
         let blob = self.encode_json(SESSIONS_NAME, peer_user_id, session)?;
         let txn = self

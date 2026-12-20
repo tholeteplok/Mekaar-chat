@@ -5,7 +5,7 @@ use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
     XChaCha20Poly1305, XNonce,
 };
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ pub(crate) const TRANSCRIPT_DOMAIN: &[u8] = b"mekaar-v2-transcript-v1";
 pub(crate) const PQ_OUTER_INFO: &[u8] = b"mekaar-v2-pq-outer";
 pub(crate) const PQ_REKEY_SIG_DOMAIN: &[u8] = b"mekaar-v2-pq-rekey-v1";
 pub(crate) const AAD_DOMAIN: &[u8] = b"mekaar-v2-aad-v1";
+pub(crate) const SDP_SIG_DOMAIN: &[u8] = b"mekaar-v2-sdp-dtls-v1";
+pub(crate) const SAFETY_NUMBER_DOMAIN: &[u8] = b"mekaar-v2-safety-number-v1";
 
 pub(crate) const MLKEM768_PK_LEN: usize = 1184;
 pub(crate) const MLKEM768_CT_LEN: usize = 1088;
@@ -136,7 +138,7 @@ impl SignedPrekeyBundle {
             &self.pq_pk,
         );
         verifying_key
-            .verify(&msg, &signature)
+            .verify_strict(&msg, &signature)
             .map_err(|_| "Tanda tangan cross-binding bundle tidak valid".to_string())
     }
 }
@@ -204,8 +206,73 @@ pub(crate) fn verify_pq_rekey(
     msg.extend_from_slice(PQ_REKEY_SIG_DOMAIN);
     msg.extend_from_slice(&next_epoch.to_be_bytes());
     push_len_prefixed(&mut msg, ephemeral_pk);
-    vk.verify(&msg, &sig)
+    vk.verify_strict(&msg, &sig)
         .map_err(|_| "Tanda tangan PQ rekey tidak valid".to_string())
+}
+
+/// Quick Win D-10: menandatangani fingerprint DTLS SDP panggilan dengan `IK_Ed25519`.
+pub(crate) fn sign_sdp_fingerprint(
+    ed_signing_key: &SigningKey,
+    call_id: &str,
+    dtls_fingerprint: &str,
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(
+        SDP_SIG_DOMAIN.len() + call_id.len() + dtls_fingerprint.len() + 8,
+    );
+    msg.extend_from_slice(SDP_SIG_DOMAIN);
+    push_len_prefixed(&mut msg, call_id.as_bytes());
+    push_len_prefixed(&mut msg, dtls_fingerprint.as_bytes());
+    ed_signing_key.sign(&msg).to_bytes().to_vec()
+}
+
+/// Quick Win D-10: memverifikasi tanda tangan fingerprint DTLS SDP panggilan secara *strict*.
+pub(crate) fn verify_sdp_fingerprint(
+    peer_ed25519: &[u8; 32],
+    call_id: &str,
+    dtls_fingerprint: &str,
+    signature_bytes: &[u8],
+) -> Result<(), String> {
+    if signature_bytes.len() != 64 {
+        return Err("Panjang tanda tangan SDP tidak valid".to_string());
+    }
+    let vk = VerifyingKey::from_bytes(peer_ed25519)
+        .map_err(|e| format!("Kunci Ed25519 peer SDP tidak valid: {e}"))?;
+    let sig_arr: [u8; 64] = signature_bytes
+        .try_into()
+        .map_err(|_| "Konversi tanda tangan SDP gagal".to_string())?;
+    let sig = Signature::from_bytes(&sig_arr);
+    let mut msg = Vec::with_capacity(
+        SDP_SIG_DOMAIN.len() + call_id.len() + dtls_fingerprint.len() + 8,
+    );
+    msg.extend_from_slice(SDP_SIG_DOMAIN);
+    push_len_prefixed(&mut msg, call_id.as_bytes());
+    push_len_prefixed(&mut msg, dtls_fingerprint.as_bytes());
+    vk.verify_strict(&msg, &sig)
+        .map_err(|_| "Tanda tangan SDP DTLS fingerprint tidak valid".to_string())
+}
+
+/// Menghitung *Safety Number* simetris 60 digit (12 grup x 5 digit) dari pasangan
+/// identitas `(x25519, ed25519)` kedua pihak.
+pub(crate) fn compute_safety_number(a: &IdentityPubKeyPair, b: &IdentityPubKeyPair) -> String {
+    let (first, second) = if (a.x25519, a.ed25519) <= (b.x25519, b.ed25519) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let mut groups = Vec::with_capacity(12);
+    for idx in 0u8..12u8 {
+        let mut hasher = Sha256::new();
+        hasher.update(SAFETY_NUMBER_DOMAIN);
+        hasher.update([idx]);
+        hasher.update(first.x25519);
+        hasher.update(first.ed25519);
+        hasher.update(second.x25519);
+        hasher.update(second.ed25519);
+        let digest = hasher.finalize();
+        let val = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]) % 100_000;
+        groups.push(format!("{val:05}"));
+    }
+    groups.join(" ")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

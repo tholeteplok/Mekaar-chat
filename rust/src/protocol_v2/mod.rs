@@ -6,6 +6,7 @@
 //! - Fase 0B: prototipe pure Rust Gerbang 1–4 + `proptest` (`pq_layer`, `store`, `engine`).
 //! - Fase 0C: prototipe pure Rust Gerbang 6–7 (`media_v2`, `contracts`, `v2_self_keys`).
 //! - Fase 1A: porting Sender Keys grup 5-state atomik di `redb` (`group_sender_keys`).
+//! - Fase 1B: hardening `engine`/`pq_layer` (Quick Win D-10, safety number, prekey pool, ACVP/fuzz).
 
 #![allow(dead_code)]
 
@@ -32,14 +33,14 @@ mod tests {
     };
     use super::engine::{ProtocolEngine, VodozemacPqEngine};
     use super::group_sender_keys::{
-        GroupSenderKeyEngine, GROUP_MAX_SKIPPED_KEYS, GROUP_ROTATION_MAX_DAYS_MS,
-        GROUP_ROTATION_MAX_MESSAGES,
+        GroupMessageEnvelope, GroupSenderKeyEngine, GROUP_MAX_SKIPPED_KEYS,
+        GROUP_ROTATION_MAX_DAYS_MS, GROUP_ROTATION_MAX_MESSAGES,
     };
     use super::media_v2::{
         decrypt_file_mkst_v2, encrypt_file_mkst_v2, matches_migration_128_rls,
         v2_media_object_name, v2_media_url, MediaAttachmentV2, MKST_V2_PADDING_BLOCK,
     };
-    use super::pq_layer::{open_outer, seal_outer, V2EnvelopeHeader};
+    use super::pq_layer::{open_outer, seal_outer, V2EnvelopeHeader, V2WireEnvelope};
     use super::store::CryptoStore;
 
     static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(1);
@@ -656,6 +657,125 @@ mod tests {
         assert!(reg.verify_active_device("alice", "dev-1", 2).is_err());
         assert!(reg.verify_active_device("alice", "dev-2", 1).is_err());
         assert!(reg.verify_active_device("alice", "dev-2", 2).is_ok());
+    }
+
+    // ── Fase 1B: D-10 SDP Signature, Safety Number, Prekey Pool, ACVP & Fuzz ─
+
+    #[test]
+    fn phase1b_sdp_dtls_signature_safety_number_and_prekey_refill() {
+        let (a_path, a_store, alice) = new_peer("p1b-alice", 0xB1);
+        let (b_path, b_store, bob) = new_peer("p1b-bob", 0xB2);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+
+        // Quick Win D-10: tanda tangan DTLS fingerprint SDP.
+        let call_id = "call-12345";
+        let fp = "sha-256 AB:CD:EF:01:23:45:67:89";
+        let sig = alice.sign_sdp_fingerprint(call_id, fp).unwrap();
+        assert_eq!(sig.len(), 64);
+        assert!(VodozemacPqEngine::verify_sdp_fingerprint(&a_id.ed25519, call_id, fp, &sig).is_ok());
+        assert!(
+            VodozemacPqEngine::verify_sdp_fingerprint(&a_id.ed25519, "call-other", fp, &sig)
+                .is_err()
+        );
+        assert!(
+            VodozemacPqEngine::verify_sdp_fingerprint(&a_id.ed25519, call_id, "sha-256 00", &sig)
+                .is_err()
+        );
+        assert!(VodozemacPqEngine::verify_sdp_fingerprint(&b_id.ed25519, call_id, fp, &sig).is_err());
+
+        // Safety Number simetris 12 grup x 5 digit.
+        let sn_ab = alice.compute_safety_number_with(&b_id).unwrap();
+        let sn_ba = bob.compute_safety_number_with(&a_id).unwrap();
+        assert_eq!(sn_ab, sn_ba);
+        let groups: Vec<&str> = sn_ab.split(' ').collect();
+        assert_eq!(groups.len(), 12);
+        assert!(groups
+            .iter()
+            .all(|g| g.len() == 5 && g.bytes().all(|c| c.is_ascii_digit())));
+
+        let mut modified_b = b_id.clone();
+        modified_b.x25519[0] ^= 0x01;
+        assert_ne!(sn_ab, alice.compute_safety_number_with(&modified_b).unwrap());
+
+        // Prekey refill batch 50 kunci Olm.
+        let refill = bob.refill_prekeys(50).unwrap();
+        assert_eq!(refill.total_unpublished_olm_otks, 50);
+        assert_eq!(refill.olm_one_time_keys.len(), 50);
+        assert_eq!(refill.pq_pk.len(), 1184);
+
+        // Daftar pesan tertunda di staging.
+        let b_bundle = bob.export_signed_bundle("bob-dev").unwrap();
+        alice.init_outbound_session(&b_bundle).unwrap();
+        let env = alice.encrypt_message("p1b-bob", "room-normal", b"halo").unwrap();
+        bob.decrypt_envelope("staged-1b-1", "p1b-alice", &a_id, &env)
+            .unwrap();
+        assert_eq!(
+            bob.list_pending_staged_messages().unwrap(),
+            vec!["staged-1b-1".to_string()]
+        );
+        bob.ack_message_persisted("staged-1b-1").unwrap();
+        assert!(bob.list_pending_staged_messages().unwrap().is_empty());
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn phase1b_mlkem768_fips203_deterministic_acvp_consistency() {
+        use libcrux_ml_kem::mlkem768;
+
+        let kg_seed = [0x42u8; 64];
+        let enc_seed = [0x24u8; 32];
+
+        let kp1 = mlkem768::generate_key_pair(kg_seed);
+        let kp2 = mlkem768::generate_key_pair(kg_seed);
+        assert_eq!(kp1.public_key().as_slice().len(), 1184);
+        assert_eq!(kp1.private_key().as_slice().len(), 2400);
+        assert_eq!(kp1.public_key().as_slice(), kp2.public_key().as_slice());
+        assert_eq!(kp1.private_key().as_slice(), kp2.private_key().as_slice());
+
+        let (ct1, ss_enc1) = mlkem768::encapsulate(kp1.public_key(), enc_seed);
+        let (ct2, ss_enc2) = mlkem768::encapsulate(kp2.public_key(), enc_seed);
+        assert_eq!(ct1.as_slice().len(), 1088);
+        assert_eq!(ct1.as_slice(), ct2.as_slice());
+        assert_eq!(ss_enc1, ss_enc2);
+
+        let ss_dec = mlkem768::decapsulate(kp1.private_key(), &ct1);
+        assert_eq!(ss_enc1, ss_dec);
+
+        // FIPS 203 implicit rejection: ubah 1 byte ct -> tidak panic & secret berbeda deterministik.
+        let mut bad_ct_arr: [u8; 1088] = *ct1.as_slice();
+        bad_ct_arr[0] ^= 0x01;
+        let bad_ct = mlkem768::MlKem768Ciphertext::from(bad_ct_arr);
+        let ss_bad1 = mlkem768::decapsulate(kp1.private_key(), &bad_ct);
+        let ss_bad2 = mlkem768::decapsulate(kp1.private_key(), &bad_ct);
+        assert_eq!(ss_bad1, ss_bad2);
+        assert_ne!(ss_bad1, ss_enc1);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        #[test]
+        fn proptest_fuzz_v2_envelope_and_payload_parsers_never_panic(
+            raw in prop::collection::vec(any::<u8>(), 0..=512),
+        ) {
+            let _ = serde_json::from_slice::<V2WireEnvelope>(&raw);
+            let _ = V2PayloadEnvelope::decode_json(&raw);
+            let _ = serde_json::from_slice::<GroupMessageEnvelope>(&raw);
+            // Parser header v2-self tidak boleh panic untuk input acak mana pun.
+            let tmp_path = temp_db_path("fuzz_self");
+            let _ = std::fs::remove_file(&tmp_path);
+            let store = CryptoStore::open(&tmp_path, [0x55u8; 32]).unwrap();
+            let _ = open_self_message(&store, "alice", "room", &raw);
+            drop(store);
+            cleanup_db(&tmp_path);
+        }
     }
 
     // ── Fase 1A: Sender Keys Grup 5-State Atomik di redb ──────────────────
