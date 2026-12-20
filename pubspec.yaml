@@ -64,7 +64,7 @@ dependencies:
   firebase_core: ^5.2.0
   firebase_messaging: ^17.1.0
   google_sign_in: ^6.2.1
-  file_picker: ^8.0.0
+  file_picker: ^13.6.3
 
   # Audio/Video
   flutter_webrtc: ^1.0.0
@@ -88,15 +88,15 @@ dependencies:
 
   # Security
   cryptography: ^2.5.0
-  flutter_secure_storage: ^10.0.0
+  flutter_secure_storage: ^11.2.0
 
   # Utilities
   receive_sharing_intent: 1.8.1
   intl: any # Versi dikelola otomatis oleh flutter_localizations SDK
   url_launcher: ^6.3.0
   connectivity_plus: ^6.0.3
-  device_info_plus: ^10.1.0
-  package_info_plus: ^8.0.0
+  device_info_plus: ^13.3.0
+  package_info_plus: ^10.2.2
 
   # Logging
   logger: ^2.3.0
@@ -120,7 +120,7 @@ dependencies:
   flutter_rust_bridge: 2.13.0
   mekaar_aegis_core:
     path: rust_builder
-  share_plus: ^12.0.2
+  share_plus: ^13.3.1
 
 dev_dependencies:
   flutter_test:
