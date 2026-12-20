@@ -121,6 +121,7 @@ interface MessageRecord {
   msg_type: string;
   is_deleted: boolean;
   is_encrypted?: boolean;
+  is_control_event?: boolean;
   created_at: string;
 }
 
@@ -163,6 +164,7 @@ async function getUserDeviceTokens(
       .from("user_devices")
       .select("fcm_token, device_id")
       .eq("profile_id", profileId)
+      .eq("is_active", true)
       .not("fcm_token", "is", null);
 
     if (targetDeviceId) {
@@ -416,8 +418,12 @@ Deno.serve(async (req: Request) => {
     if (payload.table === "messages") {
       const msg = payload.record as MessageRecord;
 
-      // Skip system messages dan deleted messages
-      if (msg.msg_type === "system" || msg.is_deleted) {
+      // Skip system messages, deleted messages, dan event kontrol append-only v2
+      if (
+        msg.msg_type === "system" ||
+        msg.is_deleted ||
+        msg.is_control_event === true
+      ) {
         return new Response(JSON.stringify({ ok: true, skipped: true }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
