@@ -19,9 +19,6 @@ class FakeAuthRepoForPinProtection extends Fake implements AuthRepository {
   Future<bool> validatePIN(String pin) async => pin == primaryPin;
 
   @override
-  Future<bool> validateDuressPIN(String pin) async => pin == duressPin;
-
-  @override
   Future<bool> validateDecoyPIN(String pin) async => pin == decoyPin;
 
   @override

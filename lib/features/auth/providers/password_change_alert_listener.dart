@@ -193,7 +193,6 @@ class PasswordChangeAlertListener {
   final Ref? _ref;
   final Logger _log = Logger();
   final Future<SOSSession?> Function()? _getActiveSosOverride;
-  final Future<bool> Function()? _getDuressStatusOverride;
   final Future<void> Function()? _localSignOutOverride;
   final void Function(String? reason, String? suspendedAt)?
       _navigateSuspendedOverride;
@@ -215,7 +214,6 @@ class PasswordChangeAlertListener {
   PasswordChangeAlertListener(
     Ref ref, {
     Future<SOSSession?> Function()? getActiveSosOverride,
-    Future<bool> Function()? getDuressStatusOverride,
     Future<void> Function()? localSignOutOverride,
     void Function(String? reason, String? suspendedAt)?
         navigateSuspendedOverride,
@@ -225,7 +223,6 @@ class PasswordChangeAlertListener {
     Duration sosRecheckInterval = const Duration(seconds: 15),
   })  : _ref = ref,
         _getActiveSosOverride = getActiveSosOverride,
-        _getDuressStatusOverride = getDuressStatusOverride,
         _localSignOutOverride = localSignOutOverride,
         _navigateSuspendedOverride = navigateSuspendedOverride,
         _triggerSecurityAlertOverride = triggerSecurityAlertOverride,
@@ -236,7 +233,6 @@ class PasswordChangeAlertListener {
   @visibleForTesting
   PasswordChangeAlertListener.forTest({
     Future<SOSSession?> Function()? getActiveSosOverride,
-    Future<bool> Function()? getDuressStatusOverride,
     Future<void> Function()? localSignOutOverride,
     void Function(String? reason, String? suspendedAt)?
         navigateSuspendedOverride,
@@ -246,7 +242,6 @@ class PasswordChangeAlertListener {
     Duration sosRecheckInterval = const Duration(milliseconds: 50),
   })  : _ref = null,
         _getActiveSosOverride = getActiveSosOverride,
-        _getDuressStatusOverride = getDuressStatusOverride,
         _localSignOutOverride = localSignOutOverride,
         _navigateSuspendedOverride = navigateSuspendedOverride,
         _triggerSecurityAlertOverride = triggerSecurityAlertOverride,

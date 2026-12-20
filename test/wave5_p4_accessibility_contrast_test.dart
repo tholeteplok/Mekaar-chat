@@ -33,9 +33,6 @@ import 'package:solar_icons/solar_icons.dart';
 class _FakeAuthRepo extends Fake implements AuthRepository {
   @override
   Future<String> getUnlockMode() async => 'master';
-
-  @override
-  Future<bool> getDuressUnlockStatus() async => false;
 }
 
 class _FakeAuthNotifier extends AuthNotifier {
