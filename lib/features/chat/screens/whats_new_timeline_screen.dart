@@ -15,6 +15,7 @@ import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/video/mekaar_video_player_controller.dart';
 import '../../../core/widgets/video/mekaar_video_player_screen.dart';
+import '../../../core/widgets/whats_new_card_image.dart';
 import '../../../core/widgets/whats_new_inline_video_player.dart';
 import '../../../data/models/whats_new_feed_model.dart';
 import '../../../data/services/database_key_service.dart';
@@ -32,12 +33,14 @@ import '../providers/whats_new_feed_provider.dart';
 ///   saat beralih ke `Guest`.
 class WhatsNewTimelineScreen extends ConsumerStatefulWidget {
   final MekaarVideoAdapterFactory? videoAdapterFactory;
+  final VideoPlaybackLifecycleService? videoLifecycleService;
   final WhatsNewInlineAdapterFactory? inlineVideoAdapterFactory;
   final WhatsNewInlineVideoCoordinator? inlineVideoCoordinator;
 
   const WhatsNewTimelineScreen({
     super.key,
     this.videoAdapterFactory,
+    this.videoLifecycleService,
     this.inlineVideoAdapterFactory,
     this.inlineVideoCoordinator,
   });
@@ -76,7 +79,8 @@ class _WhatsNewTimelineScreenState
     final file = File(path);
     if (!await file.exists() || !mounted) return;
 
-    final lifecycle = VideoPlaybackLifecycleService.instance;
+    final lifecycle =
+        widget.videoLifecycleService ?? VideoPlaybackLifecycleService.instance;
     final playable = await lifecycle.preparePlayableFile(
       mediaId: 'whats_new_${card.id}',
       sourceFile: file,
@@ -282,16 +286,21 @@ class _WhatsNewTimelineScreenState
     final path = card.localFilePath;
 
     Widget mediaContent;
-    if (path == null || path.isEmpty) {
+    if (card.mediaType == WhatsNewMediaType.image) {
+      mediaContent = WhatsNewCardImage(
+        filePath: path,
+        caption: rawCaption,
+        tapKey: Key('whats_new_timeline_image_${card.id}'),
+      );
+    } else if (path == null || path.isEmpty) {
       mediaContent = Icon(MekaarIcons.brokenImage, size: 40, color: primary);
     } else {
       switch (card.mediaType) {
         case WhatsNewMediaType.image:
-          mediaContent = Image.file(
-            File(path),
-            fit: BoxFit.contain,
-            errorBuilder: (_, _, _) =>
-                Icon(MekaarIcons.brokenImage, size: 40, color: primary),
+          mediaContent = WhatsNewCardImage(
+            filePath: path,
+            caption: rawCaption,
+            tapKey: Key('whats_new_timeline_image_${card.id}'),
           );
         case WhatsNewMediaType.lottie:
           mediaContent = Lottie.file(

@@ -135,7 +135,7 @@ void main() {
       }
     });
 
-    testWidgets('E2eeSecurityChip needsRestore & ChatComposer tidak overflow pada skala teks 2.0x', (
+    testWidgets('E2eeSecurityChip peerMissingKey & ChatComposer tidak overflow pada skala teks 2.0x', (
       tester,
     ) async {
       await tester.binding.setSurfaceSize(const Size(320, 640));
@@ -152,8 +152,8 @@ void main() {
             child: Scaffold(
               body: Center(
                 child: E2eeSecurityChip(
-                  status: E2eeRoomStatus.needsRestore,
-                  onRestore: () {},
+                  status: E2eeRoomStatus.peerMissingKey,
+                  onRetry: () {},
                 ),
               ),
             ),
@@ -194,7 +194,7 @@ void main() {
                       textColor: MekaarColors.textPrimaryLight,
                       subtitleColor: MekaarColors.textSecondaryLight,
                     ),
-                    e2eeStatus: E2eeRoomStatus.needsRestore,
+                    e2eeStatus: E2eeRoomStatus.peerMissingKey,
                     onRestoreE2ee: () {},
                   ),
                 ),

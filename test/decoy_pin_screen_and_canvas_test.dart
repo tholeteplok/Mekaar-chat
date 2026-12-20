@@ -31,8 +31,6 @@ class MockAuthRepository extends Fake implements AuthRepository {
   @override
   Future<bool> validateDecoyPIN(String pin) async => pin == '654321';
   @override
-  Future<bool> validateDuressPIN(String pin) async => pin == '999999';
-  @override
   Future<void> clearPinLockout() async {}
   @override
   Future<void> saveUnlockMode(String mode) async {}

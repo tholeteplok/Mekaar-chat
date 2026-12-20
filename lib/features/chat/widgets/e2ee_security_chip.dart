@@ -129,25 +129,6 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         }
         break;
 
-      case E2eeRoomStatus.needsRestore:
-        iconData = SolarIconsOutline.keyMinimalisticSquare;
-        accentColor = MekaarColors.frostedErrorOf(context);
-        message = 'Kunci obrolan perlu dipulihkan via PIN';
-        showSpinner = false;
-        if (widget.onRestore != null) {
-          chipTapAction = () {
-            HapticService.trigger(MekaarHapticIntent.selection);
-            widget.onRestore!();
-          };
-          actionWidget = _buildActionButton(
-            label: 'Pulihkan',
-            icon: SolarIconsOutline.lockUnlocked,
-            color: accentColor,
-            onPressed: chipTapAction,
-          );
-        }
-        break;
-
       case E2eeRoomStatus.ready:
         iconData = SolarIconsBold.checkCircle;
         accentColor = MekaarColors.frostedSafeOf(context);

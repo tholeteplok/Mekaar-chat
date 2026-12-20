@@ -1,0 +1,24 @@
+{
+  "version": "2.16.0",
+  "title_id": "Keamanan Perangkat Lebih Ketat & Pratinjau Gambar Penuh",
+  "title_en": "Stronger Device-Only Security & Full-Screen Image Preview",
+  "github_url": "https://github.com/tholeteplok/Mekaar-chat/releases/tag/v2.16.0",
+  "cards": [
+    {
+      "sort_order": 1,
+      "audience": "all",
+      "media_type": "image",
+      "file": "docs/whats_new/v2.16.0/kartu_poster1_pratinjau_qr.jpg",
+      "caption_id": "Pratinjau Gambar Layar Penuh & Pemindai QR Lebih Tangguh\nKetuk gambar pada kartu Apa yang Baru di seluruh area gambar untuk membukanya di penampil layar penuh lengkap dengan keterangan dan dukungan pembaca layar. Pemindai kode QR juga diperbarui agar lebih stabil saat kamera dilanjutkan kembali.",
+      "caption_en": "Full-Screen Image Preview & More Reliable QR Scanner\nTap anywhere on a What's New card image to open it in the full-screen viewer with captions and screen-reader support. The QR scanner has also been upgraded for greater stability when resuming the camera."
+    },
+    {
+      "sort_order": 2,
+      "audience": "all",
+      "media_type": "image",
+      "file": "docs/whats_new/v2.16.0/kartu_poster2_keamanan_perangkat.jpg",
+      "caption_id": "Enkripsi Khusus Perangkat & Isolasi Sesi Tamu\nKunci enkripsi kini sepenuhnya tersimpan hanya di perangkat tanpa cadangan kunci berbasis PIN di server. Pesan ruang brankas disaring sebelum dekripsi saat sesi tamu aktif, dan penghapusan berkas lokal disatukan melalui penimpaan aman.",
+      "caption_en": "Device-Only Encryption & Tighter Guest Isolation\nEncryption keys now stay strictly on your device with no PIN-wrapped key backup stored on the server. Vault messages are filtered before decryption during guest sessions, and local file erasure is unified through secure shredding."
+    }
+  ]
+}

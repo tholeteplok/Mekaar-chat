@@ -199,22 +199,6 @@ class GroupE2eeService {
     return pub.bytes;
   }
 
-  /// Mengekstrak seed 32-byte Ed25519 identitas untuk disertakan dalam backup PIN.
-  Future<List<int>> exportIdentitySeed({String? userId}) async {
-    final pair = await getOrGenerateIdentityKeyPair(userId: userId);
-    return await pair.extractPrivateKeyBytes();
-  }
-
-  /// Memulihkan pasangan kunci identitas Ed25519 dari seed backup dan menyimpannya ke secure storage.
-  Future<void> importIdentitySeed(List<int> seed, {String? userId}) async {
-    if (seed.length != 32) {
-      throw const GroupE2eeException('Panjang seed identitas Ed25519 tidak valid');
-    }
-    final storageKey = _getStorageKey(userId);
-    await _secureStorage.write(key: storageKey, value: base64Encode(seed));
-    _identityKeyPair = await _ed25519.newKeyPairFromSeed(seed);
-  }
-
   /// Membersihkan cache kunci identitas Ed25519 dari RAM saat logout.
   void clearSession() {
     _identityKeyPair = null;

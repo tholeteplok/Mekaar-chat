@@ -61,10 +61,10 @@ class RingtonePickerService {
 
     // Fallback umum (non-Android atau jika native picker error): gunakan FilePicker
     try {
-      final fileResult = await FilePicker.platform.pickFiles(type: FileType.audio);
-      if (fileResult != null && fileResult.files.single.path != null) {
-        final path = fileResult.files.single.path!;
-        final name = fileResult.files.single.name;
+      final pickedFile = await FilePicker.pickFile(type: FileType.audio);
+      if (pickedFile != null && pickedFile.path != null) {
+        final path = pickedFile.path!;
+        final name = pickedFile.name;
         return RingtonePickResult(
           path: path,
           title: name,

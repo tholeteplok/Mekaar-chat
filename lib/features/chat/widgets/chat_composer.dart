@@ -773,15 +773,14 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
   Future<void> _pickDocument() async {
     if (widget.onSendMedia == null) return;
     try {
-      final result = await FilePicker.platform.pickFiles(
+      final pickedFiles = await FilePicker.pickFiles(
         type: FileType.any,
-        allowMultiple: true,
       );
 
-      if (result == null || result.files.isEmpty) return;
+      if (pickedFiles.isEmpty) return;
 
       final draftItems = <DocumentDraftItem>[];
-      for (final picked in result.files) {
+      for (final picked in pickedFiles) {
         final pickedPath = picked.path;
         if (pickedPath == null) continue;
         final file = File(pickedPath);

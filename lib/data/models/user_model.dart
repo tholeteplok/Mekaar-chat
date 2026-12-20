@@ -41,7 +41,6 @@ class Profile {
   final DateTime? lastSeenAt;
   final String? e2eePublicKey;
   final String? ed25519IdentityKey;
-  final String? e2eeKeyBackup;
   final String? fcmToken;
   final bool isSuspended;
   final DateTime? suspendedAt;
@@ -79,7 +78,6 @@ class Profile {
     this.lastSeenAt,
     this.e2eePublicKey,
     this.ed25519IdentityKey,
-    this.e2eeKeyBackup,
     this.fcmToken,
     this.isSuspended = false,
     this.suspendedAt,
@@ -140,7 +138,6 @@ class Profile {
           : null,
       e2eePublicKey: json['e2ee_public_key'] as String?,
       ed25519IdentityKey: json['ed25519_identity_key'] as String?,
-      e2eeKeyBackup: json['e2ee_key_backup'] as String?,
       fcmToken: json['fcm_token'] as String?,
       isSuspended: json['is_suspended'] as bool? ?? false,
       suspendedAt: json['suspended_at'] != null
@@ -184,7 +181,6 @@ class Profile {
       'last_seen_at': lastSeenAt?.toIso8601String(),
       'e2ee_public_key': e2eePublicKey,
       'ed25519_identity_key': ed25519IdentityKey,
-      'e2ee_key_backup': e2eeKeyBackup,
       'fcm_token': fcmToken,
       'is_suspended': isSuspended,
       'suspended_at': suspendedAt?.toIso8601String(),
@@ -223,7 +219,6 @@ class Profile {
     DateTime? lastSeenAt,
     String? e2eePublicKey,
     String? ed25519IdentityKey,
-    String? e2eeKeyBackup,
     String? fcmToken,
     bool? isSuspended,
     DateTime? suspendedAt,
@@ -261,7 +256,6 @@ class Profile {
       lastSeenAt: lastSeenAt ?? this.lastSeenAt,
       e2eePublicKey: e2eePublicKey ?? this.e2eePublicKey,
       ed25519IdentityKey: ed25519IdentityKey ?? this.ed25519IdentityKey,
-      e2eeKeyBackup: e2eeKeyBackup ?? this.e2eeKeyBackup,
       fcmToken: fcmToken ?? this.fcmToken,
       isSuspended: isSuspended ?? this.isSuspended,
       suspendedAt: suspendedAt ?? this.suspendedAt,

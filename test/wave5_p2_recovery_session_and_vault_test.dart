@@ -51,9 +51,6 @@ class _MatrixAuthRepository extends Fake implements AuthRepository {
   Future<bool> validatePIN(String pin) async => pin == masterPin;
 
   @override
-  Future<bool> validateDuressPIN(String pin) async => pin == duressPin;
-
-  @override
   Future<bool> validateDecoyPIN(String pin) async => pin == decoyPin;
 
   @override
@@ -266,7 +263,6 @@ void main() {
           sosCalls++;
           throw Exception('network timeout');
         },
-        getDuressStatusOverride: () async => false,
         localSignOutOverride: () async => localSignOutCalls++,
         navigateSuspendedOverride: (_, _) => navigatedCount++,
       );
@@ -298,7 +294,6 @@ void main() {
                 status: 'active',
               )
             : null,
-        getDuressStatusOverride: () async => false,
         localSignOutOverride: () async => localSignOutCalls++,
         navigateSuspendedOverride: (_, _) => navigatedCount++,
         sosRecheckInterval: const Duration(milliseconds: 20),

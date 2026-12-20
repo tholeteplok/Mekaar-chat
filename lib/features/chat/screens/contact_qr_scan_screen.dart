@@ -113,7 +113,7 @@ class _ContactQrScanScreenState extends ConsumerState<ContactQrScanScreen> {
 
       if (profile == null) {
         _showError('Pengguna tidak ditemukan.');
-        _resumeScanner();
+        await _resumeScanner();
         return;
       }
 
@@ -126,7 +126,7 @@ class _ContactQrScanScreenState extends ConsumerState<ContactQrScanScreen> {
 
       if (isBlocked) {
         _showError('Pengguna ini telah Anda blokir.');
-        _resumeScanner();
+        await _resumeScanner();
         return;
       }
 
@@ -143,14 +143,23 @@ class _ContactQrScanScreenState extends ConsumerState<ContactQrScanScreen> {
     } catch (e) {
       if (mounted) {
         _showError('Gagal memproses kode QR. Coba pindai ulang.');
-        _resumeScanner();
+        await _resumeScanner();
       }
     }
   }
 
-  void _resumeScanner() {
+  Future<void> _resumeScanner() async {
+    if (!mounted) return;
     setState(() => _isProcessing = false);
-    _controller.start();
+    try {
+      await _controller.start();
+    } catch (_) {
+      if (mounted) {
+        _showError(
+          'Gagal melanjutkan kamera pemindai. Coba buka ulang layar ini.',
+        );
+      }
+    }
   }
 
   void _showError(String message) {

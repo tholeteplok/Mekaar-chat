@@ -7,7 +7,6 @@ import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_wordmark.dart';
 import '../../../data/services/deep_link_service.dart';
-import '../../../data/services/e2ee_service.dart';
 import '../../chat/providers/call_state_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../providers/auth_provider.dart';
@@ -199,11 +198,6 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       if (!mounted) return;
       final isPinLockEnabled = ref.read(pinLockEnabledProvider);
 
-      // Cek apakah E2EE memerlukan restore (perangkat baru / reinstall).
-      // Jika ya, PAKSA layar PIN meskipun PIN Lock dinonaktifkan,
-      // agar kunci E2EE bisa dipulihkan sebelum user masuk chat.
-      final e2eeNeedsRestore = E2eeService.instance.needsRestore;
-
       // Defensive re-check ke repository (memeriksa Fast Cache SharedPreferences & profil lokal)
       // untuk mengantisipasi race-condition jika inisialisasi awal sempat terpotong timeout
       bool isPinSet = authState.isPinSet;
@@ -213,7 +207,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
       if (!mounted) return;
 
       if (isPinSet) {
-        if (isPinLockEnabled || e2eeNeedsRestore) {
+        if (isPinLockEnabled) {
           // Go to validation screen (1x input)
           Navigator.pushReplacementNamed(
             context,

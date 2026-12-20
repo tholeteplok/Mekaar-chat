@@ -7,7 +7,6 @@ enum E2eeRoomStatus {
   negotiating,
   ready,
   peerMissingKey,
-  needsRestore,
   groupServerEncrypted,
   groupE2eeReady;
 
@@ -24,7 +23,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
   void configureForRoom({required bool isGroup, int encryptionVersion = 0}) {
     if (!mounted) return;
     if (isGroup) {
-      if (encryptionVersion == 1) {
+      if (encryptionVersion >= 1) {
         state = E2eeRoomStatus.groupE2eeReady;
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
@@ -39,7 +38,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
   Future<void> initializeRoomSecurity({bool isGroup = false, int encryptionVersion = 0}) async {
     if (!mounted) return;
     if (isGroup) {
-      if (encryptionVersion == 1) {
+      if (encryptionVersion >= 1) {
         state = E2eeRoomStatus.groupE2eeReady;
         unawaited(E2eeService.instance.ensureIdentity());
       } else {
@@ -57,11 +56,6 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     // 1. Pastikan identitas lokal E2EE sudah siap
     await E2eeService.instance.ensureIdentity();
     if (!mounted) return;
-
-    if (E2eeService.instance.needsRestore) {
-      state = E2eeRoomStatus.needsRestore;
-      return;
-    }
 
     state = E2eeRoomStatus.negotiating;
     await Future.delayed(const Duration(milliseconds: 350));

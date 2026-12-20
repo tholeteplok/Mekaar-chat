@@ -43,9 +43,8 @@ class E2eeUnavailableException implements Exception {
 ///   {"v":1,"a":"xchacha20poly1305","ct":base64(nonce||cipher||mac)}.
 /// - Media: kunci file acak per lampiran; ciphertext yang di-upload; kunci file
 ///   dikirim di dalam envelope pesan (ikut terenkripsi E2EE).
-/// - Backup: private key di-wrap dengan kunci Argon2id(PIN) v3 (dengan dukungan
-///   migrasi backup PBKDF2 legacy) dan disimpan di profiles.e2ee_key_backup
-///   agar riwayat dapat dipulihkan di perangkat baru.
+/// - Identitas bersifat device-only: private key tidak pernah di-backup ke
+///   server. Perangkat baru membuat identitas baru secara penuh.
 class E2eeService {
   E2eeService._();
 
@@ -53,7 +52,6 @@ class E2eeService {
   static final Logger _logger = Logger();
 
   static const String _privStorageKeyPrefix = 'e2ee_identity_private_v1_';
-  static const int _pbkdf2Iterations = 100000;
   static const String algorithmName = 'xchacha20poly1305';
 
   /// Memeriksa secara constant-time apakah seluruh byte [bytes] bernilai nol
@@ -96,14 +94,7 @@ class E2eeService {
   final Map<String, DateTime> _lastForceRefreshAt = {};
   static const Duration _rekeyCooldown = Duration(seconds: 30);
 
-  /// True jika perangkat ini belum punya kunci lokal tapi ada backup di server.
-  /// UI harus meminta PIN untuk memulihkan sebelum membiarkan user masuk chat.
-  bool _needsRestore = false;
-  bool get needsRestore => _needsRestore;
-
-  /// True jika kunci yang saat ini aktif adalah kunci baru (freshly generated),
-  /// bukan kunci yang dipulihkan dari backup. Digunakan untuk mencegah
-  /// overwrite backup lama secara tidak sengaja.
+  /// True jika kunci yang saat ini aktif adalah kunci baru (freshly generated).
   bool _isFreshKey = false;
   bool get isFreshKey => _isFreshKey;
 
@@ -148,7 +139,6 @@ class E2eeService {
         if (raw != null) {
           final bytes = base64Decode(raw);
           await _loadIdentityFromBytes(bytes);
-          _needsRestore = false;
           _isFreshKey = false;
           await _publishPublicKeyIfNeeded();
           _ensureIdentityCompleter!.complete();
@@ -162,7 +152,6 @@ class E2eeService {
       //    Backup identitas bersifat device-only -> buat identitas baru untuk perangkat ini.
       _logger.i('Identitas lokal tidak ditemukan; membuat identitas E2EE device-only baru.');
       await _generateAndPublishIdentity(userId);
-      _needsRestore = false;
       _isFreshKey = true;
       _ensureIdentityCompleter!.complete();
     } catch (e) {
@@ -194,7 +183,6 @@ class E2eeService {
       _logger.i('Successfully generated and saved new E2EE identity');
       final pub = await _identity!.extractPublicKey();
       _identityPublicB64 = base64Encode(pub.bytes);
-      _needsRestore = false;
       _isFreshKey = true;
       await _publishPublicKeyIfNeeded(
         force: true,
@@ -220,42 +208,7 @@ class E2eeService {
     return 'E2EE_IDENTITY_RESET:$uuid';
   }
 
-  // ── Backup & Restore API ────────────────────────────────────
-
-  /// Cek apakah user sudah punya backup E2EE di server (profiles.e2ee_key_backup).
-  Future<bool> hasBackupOnServer() async {
-    try {
-      final userId = _supabase.currentUserId;
-      if (userId == null) return false;
-      final row = await _supabase.client
-          .from('profiles')
-          .select('e2ee_key_backup')
-          .eq('id', userId)
-          .maybeSingle();
-      final backup = row?['e2ee_key_backup'] as String?;
-      return backup != null && backup.isNotEmpty;
-    } catch (e) {
-      _logger.e('Gagal memeriksa backup E2EE di server', error: e);
-      return false;
-    }
-  }
-
-  /// Coba pulihkan identitas dari backup di server menggunakan [pin].
-  /// Mengembalikan true jika berhasil, false jika gagal (PIN salah / tidak ada backup).
-  /// TIDAK melempar exception — aman digunakan di UI.
-  Future<bool> tryRestoreWithPin(String pin) async {
-    try {
-      final result = await restoreWithPin(pin);
-      if (result) {
-        _needsRestore = false;
-        _isFreshKey = false;
-      }
-      return result;
-    } catch (e) {
-      _logger.e('tryRestoreWithPin gagal', error: e);
-      return false;
-    }
-  }
+  // ── Reset Identitas ─────────────────────────────────────────
 
   /// Reset identitas E2EE secara sadar (user memilih ini karena lupa PIN).
   /// Urutan fail-closed (T-E1-5, T-4):
@@ -329,7 +282,6 @@ class E2eeService {
     _identity = null;
     _identityPublicB64 = null;
     _roomKeys.clear();
-    _needsRestore = false;
 
     // Reset kunci Ed25519 identitas grup sebelum mempublikasikan kunci publik baru
     if (resetGroupIdentityForTest != null) {
@@ -780,292 +732,12 @@ class E2eeService {
     return decryptedBytes;
   }
 
-  // ── Backup & restore via PIN ───────────────────────────────
-
-  /// Wrap private key dengan kunci Argon2id(PIN) lalu simpan ke profil.
-  /// Dipanggil saat PIN dibuat/diubah. Best-effort.
-  Future<void> backupWithPin(String pin) async {
-    try {
-      await ensureIdentity();
-      final userId = _supabase.currentUserId;
-      final identity = _identity;
-      if (userId == null || identity == null) return;
-
-      final privBytes = await identity.extractPrivateKeyBytes();
-      List<int>? edSeed;
-      try {
-        edSeed = await GroupE2eeService.instance.exportIdentitySeed(userId: userId);
-      } catch (_) {}
-
-      final secretPayload = edSeed != null
-          ? utf8.encode(jsonEncode({
-              'x25519': base64Encode(privBytes),
-              'ed25519': base64Encode(edSeed),
-            }))
-          : privBytes;
-
-      final salt = _randomBytes(16);
-      final wrapKey = await _pinKeyArgon2id(pin, salt);
-      final box = await _cipher.encrypt(secretPayload, secretKey: wrapKey);
-
-      await _supabase.client
-          .from('profiles')
-          .update({
-            'e2ee_key_backup': jsonEncode({
-              'v': 3,
-              'kdf': 'argon2id-v3',
-              'salt': base64Encode(salt),
-              'ct': base64Encode(box.concatenation()),
-            }),
-          })
-          .eq('id', userId);
-    } catch (e) {
-      _logger.e('Gagal melakukan backup identitas E2EE dengan PIN', error: e);
-    }
-  }
-
-  /// Varian ketat [backupWithPin]: melempar bila pengguna/identitas lokal tidak ada,
-  /// bila ekspor seed Ed25519 gagal, bila update gagal, atau bila verifikasi baca-ulang
-  /// + dekripsi `ct` dengan kunci turunan [pin] gagal.
-  Future<void> backupWithPinStrict(String pin) async {
-    final userId = _supabase.currentUserId;
-    if (userId == null || userId.isEmpty) {
-      throw StateError('Pengguna belum masuk untuk backup E2EE.');
-    }
-    if (!await hasLocalIdentity(userId: userId)) {
-      throw StateError('Identitas E2EE lokal belum tersedia di perangkat.');
-    }
-    await ensureIdentity();
-    final identity = _identity;
-    if (identity == null) {
-      throw StateError('Identitas E2EE gagal dimuat ke memori.');
-    }
-
-    final privBytes = await identity.extractPrivateKeyBytes();
-    final edSeed =
-        await GroupE2eeService.instance.exportIdentitySeed(userId: userId);
-    if (edSeed.isEmpty) {
-      throw StateError('Seed identitas grup Ed25519 tidak tersedia.');
-    }
-
-    final secretPayload = utf8.encode(jsonEncode({
-      'x25519': base64Encode(privBytes),
-      'ed25519': base64Encode(edSeed),
-    }));
-
-    final salt = _randomBytes(16);
-    final wrapKey = await _pinKeyArgon2id(pin, salt);
-    final box = await _cipher.encrypt(secretPayload, secretKey: wrapKey);
-    final encodedBlob = jsonEncode({
-      'v': 3,
-      'kdf': 'argon2id-v3',
-      'salt': base64Encode(salt),
-      'ct': base64Encode(box.concatenation()),
-    });
-
-    await _supabase.client
-        .from('profiles')
-        .update({'e2ee_key_backup': encodedBlob})
-        .eq('id', userId);
-
-    final verifyBlob = await fetchBackupBlobStrict();
-    if (verifyBlob == null || verifyBlob.isEmpty) {
-      throw StateError('Verifikasi baca ulang backup E2EE kosong.');
-    }
-    final parsed = jsonDecode(verifyBlob);
-    if (parsed is! Map<String, dynamic>) {
-      throw StateError('Format JSON backup E2EE tidak valid.');
-    }
-    final verifySalt = base64Decode(parsed['salt'] as String);
-    final verifyCt = base64Decode(parsed['ct'] as String);
-    final verifyWrapKey = await _pinKeyArgon2id(pin, verifySalt);
-    final verifyBox = SecretBox.fromConcatenation(
-      verifyCt,
-      nonceLength: 24,
-      macLength: 16,
-    );
-    await _cipher.decrypt(verifyBox, secretKey: verifyWrapKey);
-  }
-
-  /// Mengambil blob `e2ee_key_backup` baris profil aktif secara ketat.
-  Future<String?> fetchBackupBlobStrict() async {
-    final userId = _supabase.currentUserId;
-    if (userId == null || userId.isEmpty) {
-      throw StateError('Pengguna belum masuk untuk membaca backup E2EE.');
-    }
-    final row = await _supabase.client
-        .from('profiles')
-        .select('e2ee_key_backup')
-        .eq('id', userId)
-        .maybeSingle();
-    if (row == null) {
-      throw StateError('Baris profil pengguna tidak ditemukan.');
-    }
-    return row['e2ee_key_backup'] as String?;
-  }
-
-  /// Memulihkan blob `e2ee_key_backup` (termasuk `null`) dan membuktikan baca-ulang.
-  Future<void> restoreBackupBlobStrict(String? blob) async {
-    final userId = _supabase.currentUserId;
-    if (userId == null || userId.isEmpty) {
-      throw StateError('Pengguna belum masuk untuk memulihkan backup E2EE.');
-    }
-    await _supabase.client
-        .from('profiles')
-        .update({'e2ee_key_backup': blob})
-        .eq('id', userId);
-    final readBack = await fetchBackupBlobStrict();
-    if (readBack != blob) {
-      throw StateError('Verifikasi pemulihan blob backup E2EE gagal.');
-    }
-  }
-
-  /// Pulihkan identitas dari backup bila perangkat ini belum punya kunci.
-  /// Return true bila identitas lokal sudah/berhasil tersedia.
-  Future<bool> restoreWithPin(String pin) async {
-    try {
-      final userId = _supabase.currentUserId;
-      if (userId == null) return false;
-
-      final hasLocal = await _secureStorage.read(key: _storageKeyFor(userId));
-      if (hasLocal != null) return true;
-
-      final row = await _supabase.client
-          .from('profiles')
-          .select('e2ee_key_backup, e2ee_public_key')
-          .eq('id', userId)
-          .maybeSingle();
-      final backup = row?['e2ee_key_backup'] as String?;
-      final expectedPub = row?['e2ee_public_key'] as String?;
-      if (backup == null || backup.isEmpty) return false;
-
-      final map = jsonDecode(backup) as Map;
-      final salt = base64Decode(map['salt'] as String);
-      final kdfType = map['kdf'] as String? ?? 'pbkdf2-sha256-100000';
-      final version = (map['v'] as num?)?.toInt() ?? 1;
-
-      final SecretKey wrapKey;
-      if (kdfType == 'argon2id-v3' || version >= 3) {
-        wrapKey = await _pinKeyArgon2id(pin, salt);
-      } else if (kdfType == 'argon2id') {
-        wrapKey = await _pinKeyArgon2id(pin, salt, legacy: true);
-      } else {
-        wrapKey = await _pinKeyPBKDF2(pin, salt);
-      }
-
-      final box = SecretBox.fromConcatenation(
-        base64Decode(map['ct'] as String),
-        nonceLength: 24,
-        macLength: 16,
-      );
-      final decryptedBytes = await _cipher.decrypt(box, secretKey: wrapKey);
-
-      List<int> privBytes = decryptedBytes;
-      List<int>? edSeed;
-      try {
-        final maybeJson = jsonDecode(utf8.decode(decryptedBytes));
-        if (maybeJson is Map && maybeJson['x25519'] is String) {
-          privBytes = base64Decode(maybeJson['x25519'] as String);
-          if (maybeJson['ed25519'] is String) {
-            edSeed = base64Decode(maybeJson['ed25519'] as String);
-          }
-        }
-      } catch (_) {
-        // Legacy format: raw 32-byte X25519 seed
-      }
-
-      await _loadIdentityFromBytes(privBytes);
-      if (edSeed != null && edSeed.length == 32) {
-        await GroupE2eeService.instance.importIdentitySeed(edSeed, userId: userId);
-      }
-
-      // Auto-upgrade backup KDF to Argon2id-v3 in background if it was legacy
-      if (kdfType != 'argon2id-v3' || version < 3) {
-        backupWithPin(pin);
-      }
-
-      // Self-healing: Pastikan kunci publik X25519 dan Ed25519 di server selalu sinkron dengan perangkat aktif.
-      final needsForcePublish = expectedPub != null &&
-          expectedPub.isNotEmpty &&
-          expectedPub != _identityPublicB64;
-      if (needsForcePublish) {
-        _logger.w('Self-healing: Kunci publik di server ($expectedPub) '
-            'berbeda dengan kunci hasil restore ($_identityPublicB64). '
-            'Memperbarui kunci publik di server agar cocok dengan backup.');
-      }
-      await _publishPublicKeyIfNeeded(force: needsForcePublish);
-
-      await _secureStorage.write(
-        key: _storageKeyFor(userId),
-        value: base64Encode(privBytes),
-      );
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
-
   /// Reset identitas E2EE secara sadar tanpa menghapus paksa baris `messages`
   /// dari klien (server RLS menjaga integritas pesan; sesi lain diberi tahu
   /// via penanda `E2EE_IDENTITY_RESET:`).
   /// Dipanggil saat user melakukan Reset PIN / Lupa PIN terverifikasi.
   Future<void> forceResetAndPurgeOldMessages() async {
     await forceResetIdentity();
-  }
-
-  Future<SecretKey> _pinKeyPBKDF2(String pin, List<int> salt) async {
-    const iterations = _pbkdf2Iterations;
-    final keyBytes = await Isolate.run(
-      () => _derivePinPbkdf2BytesInIsolate(pin, salt, iterations),
-    );
-    return SecretKey(keyBytes);
-  }
-
-  static Future<List<int>> _derivePinPbkdf2BytesInIsolate(
-    String pin,
-    List<int> salt,
-    int iterations,
-  ) async {
-    final pbkdf2 = Pbkdf2(
-      macAlgorithm: Hmac(Sha256()),
-      iterations: iterations,
-      bits: 256,
-    );
-    final key = await pbkdf2.deriveKey(
-      secretKey: SecretKey(utf8.encode(pin)),
-      nonce: salt,
-    );
-    return key.extractBytes();
-  }
-
-  Future<SecretKey> _pinKeyArgon2id(
-    String pin,
-    List<int> salt, {
-    bool legacy = false,
-  }) async {
-    final memory = legacy ? 12000 : 19456;
-    final keyBytes = await Isolate.run(
-      () => _derivePinArgon2idBytesInIsolate(pin, salt, memory),
-    );
-    return SecretKey(keyBytes);
-  }
-
-  static Future<List<int>> _derivePinArgon2idBytesInIsolate(
-    String pin,
-    List<int> salt,
-    int memory,
-  ) async {
-    final argon2 = Argon2id(
-      memory: memory,
-      iterations: 2,
-      parallelism: 1,
-      hashLength: 32,
-    );
-    final key = await argon2.deriveKey(
-      secretKey: SecretKey(utf8.encode(pin)),
-      nonce: salt,
-    );
-    return key.extractBytes();
   }
 
   /// Generate sidik jari (Safety Number) dari kunci publik E2EE.
@@ -1109,10 +781,5 @@ class E2eeService {
     } catch (_) {
       return (x25519PublicKey: null, ed25519IdentityKey: null);
     }
-  }
-
-  List<int> _randomBytes(int length) {
-    final random = Random.secure();
-    return List<int>.generate(length, (_) => random.nextInt(256));
   }
 }

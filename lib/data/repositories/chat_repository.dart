@@ -113,7 +113,7 @@ class ChatRepository {
     _lastGroupShrinkCheckAt[roomId] = now;
     try {
       final encVersion = await getRoomEncryptionVersion(roomId);
-      if (encVersion != 1) return;
+      if (encVersion < 1) return;
       final membersResp = await _supabaseService.client
           .from('room_participants')
           .select('profile_id')
@@ -2068,7 +2068,7 @@ class ChatRepository {
       isEncrypted = true;
     } else if (content.isNotEmpty && effectiveIsGroup) {
       final encVersion = await getRoomEncryptionVersion(roomId);
-      if (encVersion == 1) {
+      if (encVersion >= 1) {
         try {
           // KG-02: Pastikan penyusutan keanggotaan grup terdeteksi sebelum enkripsi pesan
           await _checkGroupShrinkIfDue(roomId, userId);
@@ -3602,9 +3602,9 @@ class ChatRepository {
 
     await _supabaseService.client.from('room_participants').upsert(toInsert);
 
-    // Distribusikan Sender Key ke anggota baru jika grup adalah E2EE (v1)
+    // Distribusikan Sender Key ke anggota baru jika grup adalah E2EE (v1+)
     final encVersion = await getRoomEncryptionVersion(roomId);
-    if (encVersion == 1) {
+    if (encVersion >= 1) {
       unawaited(
         GroupKeyDistributionService.instance.distributeSenderKeyToGroupMembers(
           groupId: roomId,
@@ -3625,11 +3625,11 @@ class ChatRepository {
       },
     );
 
-    // Rekeying otomatis untuk grup E2EE (v1) sesuai Bab §4.2
+    // Rekeying otomatis untuk grup E2EE (v1+) sesuai Bab §4.2
     final userId = _supabaseService.currentUserId;
     if (userId != null) {
       final encVersion = await getRoomEncryptionVersion(roomId);
-      if (encVersion == 1) {
+      if (encVersion >= 1) {
         try {
           final membersResp = await _supabaseService.client
               .from('room_participants')

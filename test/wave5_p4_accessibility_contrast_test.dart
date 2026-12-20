@@ -33,9 +33,6 @@ import 'package:solar_icons/solar_icons.dart';
 class _FakeAuthRepo extends Fake implements AuthRepository {
   @override
   Future<String> getUnlockMode() async => 'master';
-
-  @override
-  Future<bool> getDuressUnlockStatus() async => false;
 }
 
 class _FakeAuthNotifier extends AuthNotifier {
@@ -1358,9 +1355,6 @@ void main() {
             E2eeRoomStatus.peerMissingKey ||
             E2eeRoomStatus.groupServerEncrypted =>
               MekaarColors.frostedWarnOf(chipContext),
-            E2eeRoomStatus.needsRestore => MekaarColors.frostedErrorOf(
-              chipContext,
-            ),
             E2eeRoomStatus.ready || E2eeRoomStatus.groupE2eeReady =>
               MekaarColors.frostedSafeOf(chipContext),
           };
@@ -1393,8 +1387,8 @@ void main() {
           );
           expect(liveRegionFinder, findsWidgets);
 
-          if (status == E2eeRoomStatus.peerMissingKey || status == E2eeRoomStatus.needsRestore) {
-            final actionLabel = status == E2eeRoomStatus.peerMissingKey ? 'Coba Lagi' : 'Pulihkan';
+          if (status == E2eeRoomStatus.peerMissingKey) {
+            const actionLabel = 'Coba Lagi';
             final actionTextFinder = find.text(actionLabel);
             final actionTextWidget = tester.widget<Text>(actionTextFinder);
             final pillContainerFinder = find.ancestor(

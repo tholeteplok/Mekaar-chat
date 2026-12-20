@@ -18,6 +18,7 @@ import '../constants/typography.dart';
 import 'mekaar_bottom_sheet.dart';
 import 'video/mekaar_video_player_controller.dart';
 import 'video/mekaar_video_player_screen.dart';
+import 'whats_new_card_image.dart';
 import 'whats_new_inline_video_player.dart';
 
 /// Penampil kartu geser Feed "Apa yang Baru" Mekaar.
@@ -349,18 +350,27 @@ class _WhatsNewFeedViewerSheetState
     final path = card.localFilePath;
     final bg = MekaarColors.surface2Of(context);
     final border = MekaarColors.borderOf(context).withValues(alpha: 0.5);
+    final isEn = Localizations.localeOf(context).languageCode == 'en';
+    final rawCaption = isEn && card.captionEn.isNotEmpty
+        ? card.captionEn
+        : card.captionId;
 
     Widget content;
-    if (path == null || path.isEmpty) {
+    if (card.mediaType == WhatsNewMediaType.image) {
+      content = WhatsNewCardImage(
+        filePath: path,
+        caption: rawCaption,
+        tapKey: Key('whats_new_sheet_image_${card.id}'),
+      );
+    } else if (path == null || path.isEmpty) {
       content = Icon(MekaarIcons.brokenImage, size: 40, color: primary);
     } else {
       switch (card.mediaType) {
         case WhatsNewMediaType.image:
-          content = Image.file(
-            File(path),
-            fit: BoxFit.contain,
-            errorBuilder: (_, _, _) =>
-                Icon(MekaarIcons.brokenImage, size: 40, color: primary),
+          content = WhatsNewCardImage(
+            filePath: path,
+            caption: rawCaption,
+            tapKey: Key('whats_new_sheet_image_${card.id}'),
           );
         case WhatsNewMediaType.lottie:
           content = Lottie.file(

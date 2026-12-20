@@ -2,7 +2,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
-import 'package:mekaar_chat/data/services/local_message_database.dart';
 
 class FakeDualPinAuthRepository extends Fake implements AuthRepository {
   String primaryPin;
@@ -20,9 +19,6 @@ class FakeDualPinAuthRepository extends Fake implements AuthRepository {
   Future<bool> validatePIN(String pin) async => pin == primaryPin;
 
   @override
-  Future<bool> validateDuressPIN(String pin) async => pin == duressPin;
-
-  @override
   Future<bool> validateDecoyPIN(String pin) async => pin == decoyPin;
 
   @override
@@ -34,11 +30,6 @@ class FakeDualPinAuthRepository extends Fake implements AuthRepository {
   }
 
   @override
-  Future<void> saveDuressUnlockStatus(bool status) async {
-    lastSavedUnlockMode = status ? 'duress' : 'master';
-  }
-
-  @override
   Future<DateTime> getServerTime() async => DateTime.now();
 
   @override
@@ -47,11 +38,6 @@ class FakeDualPinAuthRepository extends Fake implements AuthRepository {
   @override
   Future<void> setPIN(String pin) async {
     primaryPin = pin;
-  }
-
-  @override
-  Future<void> setDuressPIN(String pin) async {
-    duressPin = pin;
   }
 
   @override
