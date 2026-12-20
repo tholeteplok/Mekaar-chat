@@ -1,0 +1,410 @@
+//! Lapisan *Hybrid* PQ (`libcrux-ml-kem` ML-KEM-768) + *Transcript Binding* +
+//! AEAD luar (`XChaCha20-Poly1305`) dengan `room_id` di AAD (D-16 B).
+
+use chacha20poly1305::{
+    aead::{Aead, KeyInit, Payload},
+    XChaCha20Poly1305, XNonce,
+};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use hkdf::Hkdf;
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use zeroize::{Zeroize, Zeroizing};
+
+pub(crate) const BUNDLE_DOMAIN: &[u8] = b"mekaar-v2-bundle-v1";
+pub(crate) const TRANSCRIPT_DOMAIN: &[u8] = b"mekaar-v2-transcript-v1";
+pub(crate) const PQ_OUTER_INFO: &[u8] = b"mekaar-v2-pq-outer";
+pub(crate) const PQ_REKEY_SIG_DOMAIN: &[u8] = b"mekaar-v2-pq-rekey-v1";
+pub(crate) const AAD_DOMAIN: &[u8] = b"mekaar-v2-aad-v1";
+
+pub(crate) const MLKEM768_PK_LEN: usize = 1184;
+pub(crate) const MLKEM768_CT_LEN: usize = 1088;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct IdentityPubKeyPair {
+    pub x25519: [u8; 32],
+    pub ed25519: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignedPrekeyBundle {
+    pub user_id: String,
+    pub device_id: String,
+    pub bundle_version: u32,
+    pub serial: u64,
+    pub identity: IdentityPubKeyPair,
+    pub olm_otk: [u8; 32],
+    pub pq_pk: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+impl SignedPrekeyBundle {
+    pub fn canonical_sign_bytes(
+        user_id: &str,
+        device_id: &str,
+        bundle_version: u32,
+        serial: u64,
+        identity: &IdentityPubKeyPair,
+        olm_otk: &[u8; 32],
+        pq_pk: &[u8],
+    ) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(
+            BUNDLE_DOMAIN.len() + 32 + 32 + user_id.len() + device_id.len() + 4 + 8 + 32 + pq_pk.len() + 16,
+        );
+        buf.extend_from_slice(BUNDLE_DOMAIN);
+        buf.extend_from_slice(&identity.x25519);
+        buf.extend_from_slice(&identity.ed25519);
+        push_len_prefixed(&mut buf, user_id.as_bytes());
+        push_len_prefixed(&mut buf, device_id.as_bytes());
+        buf.extend_from_slice(&bundle_version.to_be_bytes());
+        buf.extend_from_slice(&serial.to_be_bytes());
+        buf.extend_from_slice(olm_otk);
+        push_len_prefixed(&mut buf, pq_pk);
+        buf
+    }
+
+    pub fn sign_bundle(
+        user_id: String,
+        device_id: String,
+        bundle_version: u32,
+        serial: u64,
+        x25519_pub: [u8; 32],
+        ed_signing_key: &SigningKey,
+        olm_otk: [u8; 32],
+        pq_pk: Vec<u8>,
+    ) -> Result<Self, String> {
+        if pq_pk.len() != MLKEM768_PK_LEN {
+            return Err(format!("Panjang ML-KEM-768 pubkey tidak valid: {}", pq_pk.len()));
+        }
+        let identity = IdentityPubKeyPair {
+            x25519: x25519_pub,
+            ed25519: ed_signing_key.verifying_key().to_bytes(),
+        };
+        let msg = Self::canonical_sign_bytes(
+            &user_id,
+            &device_id,
+            bundle_version,
+            serial,
+            &identity,
+            &olm_otk,
+            &pq_pk,
+        );
+        let sig = ed_signing_key.sign(&msg);
+        Ok(Self {
+            user_id,
+            device_id,
+            bundle_version,
+            serial,
+            identity,
+            olm_otk,
+            pq_pk,
+            signature: sig.to_bytes().to_vec(),
+        })
+    }
+
+    /// Memverifikasi *cross-binding* `IK_Ed25519` atas seluruh bundle serta
+    /// menolak *rollback* serial (`serial < min_expected_serial`).
+    pub fn verify_bundle(&self, min_expected_serial: u64) -> Result<(), String> {
+        if self.serial < min_expected_serial {
+            return Err(format!(
+                "Rollback serial bundle ditolak: {} < {}",
+                self.serial, min_expected_serial
+            ));
+        }
+        if self.pq_pk.len() != MLKEM768_PK_LEN {
+            return Err("Panjang ML-KEM-768 pubkey pada bundle tidak valid".to_string());
+        }
+        if self.signature.len() != 64 {
+            return Err("Panjang tanda tangan bundle tidak valid".to_string());
+        }
+        let verifying_key = VerifyingKey::from_bytes(&self.identity.ed25519)
+            .map_err(|e| format!("Kunci Ed25519 bundle tidak valid: {e}"))?;
+        let sig_bytes: [u8; 64] = self
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Konversi tanda tangan bundle gagal".to_string())?;
+        let signature = Signature::from_bytes(&sig_bytes);
+        let msg = Self::canonical_sign_bytes(
+            &self.user_id,
+            &self.device_id,
+            self.bundle_version,
+            self.serial,
+            &self.identity,
+            &self.olm_otk,
+            &self.pq_pk,
+        );
+        verifying_key
+            .verify(&msg, &signature)
+            .map_err(|_| "Tanda tangan cross-binding bundle tidak valid".to_string())
+    }
+}
+
+pub(crate) fn compute_transcript_hash(
+    initiator: &IdentityPubKeyPair,
+    responder: &IdentityPubKeyPair,
+    pq_epoch: u64,
+) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(TRANSCRIPT_DOMAIN);
+    hasher.update(initiator.x25519);
+    hasher.update(initiator.ed25519);
+    hasher.update(responder.x25519);
+    hasher.update(responder.ed25519);
+    hasher.update(pq_epoch.to_be_bytes());
+    let out = hasher.finalize();
+    let mut hash = [0u8; 32];
+    hash.copy_from_slice(&out);
+    hash
+}
+
+pub(crate) fn derive_pq_outer_key(
+    ss_mlkem: &[u8; 32],
+    transcript_hash: &[u8; 32],
+) -> Zeroizing<[u8; 32]> {
+    let hk = Hkdf::<Sha256>::new(Some(transcript_hash), ss_mlkem);
+    let mut okm = Zeroizing::new([0u8; 32]);
+    hk.expand(PQ_OUTER_INFO, okm.as_mut())
+        .expect("Panjang OKM 32-byte selalu valid untuk HKDF-SHA256");
+    okm
+}
+
+pub(crate) fn sign_pq_rekey(
+    ed_signing_key: &SigningKey,
+    next_epoch: u64,
+    ephemeral_pk: &[u8],
+) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(PQ_REKEY_SIG_DOMAIN.len() + 8 + ephemeral_pk.len() + 4);
+    msg.extend_from_slice(PQ_REKEY_SIG_DOMAIN);
+    msg.extend_from_slice(&next_epoch.to_be_bytes());
+    push_len_prefixed(&mut msg, ephemeral_pk);
+    ed_signing_key.sign(&msg).to_bytes().to_vec()
+}
+
+pub(crate) fn verify_pq_rekey(
+    peer_ed25519: &[u8; 32],
+    next_epoch: u64,
+    ephemeral_pk: &[u8],
+    signature_bytes: &[u8],
+) -> Result<(), String> {
+    if ephemeral_pk.len() != MLKEM768_PK_LEN {
+        return Err("Panjang ephemeral ML-KEM-768 pubkey tidak valid".to_string());
+    }
+    if signature_bytes.len() != 64 {
+        return Err("Panjang tanda tangan PQ rekey tidak valid".to_string());
+    }
+    let vk = VerifyingKey::from_bytes(peer_ed25519)
+        .map_err(|e| format!("Kunci Ed25519 lawan tidak valid: {e}"))?;
+    let sig_arr: [u8; 64] = signature_bytes
+        .try_into()
+        .map_err(|_| "Konversi tanda tangan PQ rekey gagal".to_string())?;
+    let sig = Signature::from_bytes(&sig_arr);
+    let mut msg = Vec::with_capacity(PQ_REKEY_SIG_DOMAIN.len() + 8 + ephemeral_pk.len() + 4);
+    msg.extend_from_slice(PQ_REKEY_SIG_DOMAIN);
+    msg.extend_from_slice(&next_epoch.to_be_bytes());
+    push_len_prefixed(&mut msg, ephemeral_pk);
+    vk.verify(&msg, &sig)
+        .map_err(|_| "Tanda tangan PQ rekey tidak valid".to_string())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct V2EnvelopeHeader {
+    pub v: u8,
+    pub sender_id: String,
+    pub room_id: String,
+    pub pq_epoch: u64,
+    pub pq_ct: Option<Vec<u8>>,
+    pub pq_ephemeral_pk: Option<Vec<u8>>,
+    pub pq_ephemeral_sig: Option<Vec<u8>>,
+    pub pq_ack_epoch: Option<u64>,
+    pub olm_is_prekey: bool,
+}
+
+impl V2EnvelopeHeader {
+    /// AAD kanonis mengikat seluruh konteks amplop termasuk `room_id` (D-16 B)
+    /// untuk mencegah *cross-room replay* antara room `normal` dan `guardian`.
+    pub fn canonical_aad(&self) -> Vec<u8> {
+        let mut buf = Vec::with_capacity(128 + self.sender_id.len() + self.room_id.len());
+        buf.extend_from_slice(AAD_DOMAIN);
+        buf.push(self.v);
+        push_len_prefixed(&mut buf, self.sender_id.as_bytes());
+        push_len_prefixed(&mut buf, self.room_id.as_bytes());
+        buf.extend_from_slice(&self.pq_epoch.to_be_bytes());
+        buf.push(u8::from(self.olm_is_prekey));
+        match &self.pq_ack_epoch {
+            Some(ep) => {
+                buf.push(1);
+                buf.extend_from_slice(&ep.to_be_bytes());
+            }
+            None => buf.push(0),
+        }
+        hash_optional_bytes(&mut buf, self.pq_ct.as_deref());
+        hash_optional_bytes(&mut buf, self.pq_ephemeral_pk.as_deref());
+        hash_optional_bytes(&mut buf, self.pq_ephemeral_sig.as_deref());
+        buf
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct V2WireEnvelope {
+    pub header: V2EnvelopeHeader,
+    pub nonce: [u8; 24],
+    pub ciphertext: Vec<u8>,
+}
+
+pub(crate) fn seal_outer(
+    key: &[u8; 32],
+    header: V2EnvelopeHeader,
+    olm_bytes: &[u8],
+) -> Result<V2WireEnvelope, String> {
+    if header.v != 2 {
+        return Err(format!("Versi amplop v2 tidak valid: {}", header.v));
+    }
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let mut nonce = [0u8; 24];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let aad = header.canonical_aad();
+    let ciphertext = cipher
+        .encrypt(
+            XNonce::from_slice(&nonce),
+            Payload {
+                msg: olm_bytes,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "Enkripsi lapisan luar PQ gagal".to_string())?;
+    Ok(V2WireEnvelope {
+        header,
+        nonce,
+        ciphertext,
+    })
+}
+
+pub(crate) fn open_outer(key: &[u8; 32], env: &V2WireEnvelope) -> Result<Vec<u8>, String> {
+    if env.header.v != 2 {
+        return Err(format!("Versi amplop tidak didukung: {}", env.header.v));
+    }
+    let cipher = XChaCha20Poly1305::new(key.into());
+    let aad = env.header.canonical_aad();
+    cipher
+        .decrypt(
+            XNonce::from_slice(&env.nonce),
+            Payload {
+                msg: &env.ciphertext,
+                aad: &aad,
+            },
+        )
+        .map_err(|_| "Verifikasi AEAD lapisan luar PQ gagal (MAC/AAD tidak cocok)".to_string())
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct PendingPqRekey {
+    pub next_epoch: u64,
+    pub ephemeral_pk: Vec<u8>,
+    pub ephemeral_sk: Vec<u8>,
+    pub ephemeral_sig: Vec<u8>,
+}
+
+impl Drop for PendingPqRekey {
+    fn drop(&mut self) {
+        self.ephemeral_sk.zeroize();
+    }
+}
+
+/// State *acknowledged PQ epoch* tanpa ratchet simetris kedua.
+/// Menyimpan jendela terima pendek `(current_epoch, previous_epoch)` agar
+/// paket *in-flight* saat rotasi tetap terbaca, lalu menghapus `previous_epoch`
+/// segera setelah epoch baru terkonfirmasi.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct PqEpochState {
+    pub current_epoch: u64,
+    pub current_key: [u8; 32],
+    pub previous_epoch: Option<u64>,
+    pub previous_key: Option<[u8; 32]>,
+    pub outbound_pq_ct: Option<Vec<u8>>,
+    pub pending_next_epoch: Option<PendingPqRekey>,
+    pub last_acked_epoch: u64,
+}
+
+impl Drop for PqEpochState {
+    fn drop(&mut self) {
+        self.current_key.zeroize();
+        if let Some(prev) = &mut self.previous_key {
+            prev.zeroize();
+        }
+    }
+}
+
+impl PqEpochState {
+    pub fn new(epoch: u64, key: [u8; 32], outbound_pq_ct: Option<Vec<u8>>) -> Self {
+        Self {
+            current_epoch: epoch,
+            current_key: key,
+            previous_epoch: None,
+            previous_key: None,
+            outbound_pq_ct,
+            pending_next_epoch: None,
+            last_acked_epoch: epoch,
+        }
+    }
+
+    pub fn key_for_epoch(&self, epoch: u64) -> Option<[u8; 32]> {
+        if epoch == self.current_epoch {
+            return Some(self.current_key);
+        }
+        if self.previous_epoch == Some(epoch) {
+            return self.previous_key;
+        }
+        None
+    }
+
+    pub fn advance_epoch(
+        &mut self,
+        new_epoch: u64,
+        new_key: [u8; 32],
+        outbound_pq_ct: Option<Vec<u8>>,
+    ) {
+        if new_epoch <= self.current_epoch {
+            return;
+        }
+        if let Some(prev) = &mut self.previous_key {
+            prev.zeroize();
+        }
+        self.previous_epoch = Some(self.current_epoch);
+        self.previous_key = Some(self.current_key);
+        self.current_epoch = new_epoch;
+        self.current_key = new_key;
+        self.outbound_pq_ct = outbound_pq_ct;
+        self.pending_next_epoch = None;
+    }
+
+    pub fn acknowledge_epoch(&mut self, confirmed_epoch: u64) {
+        if confirmed_epoch >= self.current_epoch {
+            self.last_acked_epoch = self.current_epoch;
+            if let Some(prev) = &mut self.previous_key {
+                prev.zeroize();
+            }
+            self.previous_epoch = None;
+            self.previous_key = None;
+            self.outbound_pq_ct = None;
+        }
+    }
+}
+
+fn push_len_prefixed(buf: &mut Vec<u8>, bytes: &[u8]) {
+    let len = (bytes.len() as u32).to_be_bytes();
+    buf.extend_from_slice(&len);
+    buf.extend_from_slice(bytes);
+}
+
+fn hash_optional_bytes(buf: &mut Vec<u8>, opt: Option<&[u8]>) {
+    match opt {
+        Some(bytes) => {
+            buf.push(1);
+            let digest = Sha256::digest(bytes);
+            buf.extend_from_slice(&digest);
+        }
+        None => buf.push(0),
+    }
+}
