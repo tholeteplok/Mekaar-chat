@@ -74,6 +74,43 @@ pub fn derive_vault_key(mut passcode: String, mut salt: Vec<u8>) -> Result<u64, 
     Ok(slot_id)
 }
 
+/// Transisi aman Pra-Fase 4: menurunkan kunci Argon2id 19 MiB (t=2, p=1, 32 B)
+/// untuk membuka `mekaar_vault.db` SQLCipher lama tanpa derivasi ganda di Dart.
+/// Input `passcode`, `salt`, dan buffer `derived_key` segera di-zeroize.
+pub fn derive_legacy_vault_key_hex_19m(
+    mut passcode: String,
+    mut salt: Vec<u8>,
+) -> Result<String, String> {
+    if passcode.is_empty() {
+        passcode.zeroize();
+        salt.zeroize();
+        return Err("Passcode tidak boleh kosong".to_string());
+    }
+    if salt.len() < 8 {
+        passcode.zeroize();
+        salt.zeroize();
+        return Err("Salt minimal wajib 8 byte".to_string());
+    }
+
+    let params = Params::new(19456, 2, 1, Some(32))
+        .map_err(|e| format!("Konfigurasi parameter Argon2id 19 MiB tidak valid: {}", e))?;
+    let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
+
+    let mut derived_key = [0u8; 32];
+    let res = argon2.hash_password_into(passcode.as_bytes(), &salt, &mut derived_key);
+    passcode.zeroize();
+    salt.zeroize();
+    res.map_err(|e| format!("Gagal melakukan derivasi Argon2id 19 MiB: {}", e))?;
+
+    let mut hex = String::with_capacity(64);
+    for byte in &derived_key {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{:02x}", byte);
+    }
+    derived_key.zeroize();
+    Ok(hex)
+}
+
 /// Memeriksa apakah suatu slot kunci masih aktif di memori RAM
 pub fn has_secure_key(slot_id: u64) -> bool {
     if let Ok(registry) = KEY_REGISTRY.lock() {
@@ -193,5 +230,18 @@ mod tests {
 
         assert!(!has_secure_key(k1));
         assert!(!has_secure_key(k2));
+    }
+
+    #[test]
+    fn test_derive_legacy_vault_key_hex_19m() {
+        let pin = "123456".to_string();
+        let salt = vec![0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0];
+        let hex1 = derive_legacy_vault_key_hex_19m(pin.clone(), salt.clone()).unwrap();
+        let hex2 = derive_legacy_vault_key_hex_19m(pin, salt).unwrap();
+        assert_eq!(hex1.len(), 64);
+        assert_eq!(hex1, hex2);
+        assert!(hex1.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(derive_legacy_vault_key_hex_19m("".to_string(), vec![0u8; 16]).is_err());
+        assert!(derive_legacy_vault_key_hex_19m("123456".to_string(), vec![0u8; 4]).is_err());
     }
 }

@@ -26,6 +26,17 @@ Future<BigInt> deriveVaultKey({
   salt: salt,
 );
 
+/// Transisi aman Pra-Fase 4: menurunkan kunci Argon2id 19 MiB (t=2, p=1, 32 B)
+/// untuk membuka `mekaar_vault.db` SQLCipher lama tanpa derivasi ganda di Dart.
+/// Input `passcode`, `salt`, dan buffer `derived_key` segera di-zeroize.
+Future<String> deriveLegacyVaultKeyHex19M({
+  required String passcode,
+  required List<int> salt,
+}) => RustLib.instance.api.crateApiMemoryGuardDeriveLegacyVaultKeyHex19M(
+  passcode: passcode,
+  salt: salt,
+);
+
 /// Memeriksa apakah suatu slot kunci masih aktif di memori RAM
 Future<bool> hasSecureKey({required BigInt slotId}) =>
     RustLib.instance.api.crateApiMemoryGuardHasSecureKey(slotId: slotId);

@@ -83,6 +83,49 @@ class AegisMemoryGuardService {
     }
   }
 
+  /// Transisi aman Pra-Fase 4: menurunkan kunci Argon2id 19 MiB (t=2, p=1, 32 B)
+  /// di Rust untuk membuka `mekaar_vault.db` SQLCipher lama tanpa derivasi ganda Dart.
+  /// Fallback pure-Dart hanya aktif untuk pengujian headless non-native (non-release).
+  Future<String> deriveLegacyVaultKeyHex19m({
+    required String passcode,
+    required List<int> salt,
+  }) async {
+    if (passcode.isEmpty) {
+      throw ArgumentError('Passcode tidak boleh kosong');
+    }
+    if (salt.length < 8) {
+      throw ArgumentError('Salt minimal wajib 8 byte');
+    }
+
+    await AegisShredderService.ensureInitialized();
+
+    try {
+      return await rust_memory.deriveLegacyVaultKeyHex19M(
+        passcode: passcode,
+        salt: salt,
+      );
+    } catch (e) {
+      if (forceReleaseModeForTest ?? kReleaseMode) {
+        rethrow;
+      }
+      _logger.d(
+        'Argon2id 19 MiB native tidak aktif, menggunakan Pure-Dart Fallback untuk test: $e',
+      );
+      final argon2 = Argon2id(
+        memory: 19456,
+        iterations: 2,
+        parallelism: 1,
+        hashLength: 32,
+      );
+      final secretKey = await argon2.deriveKey(
+        secretKey: SecretKey(utf8.encode(passcode)),
+        nonce: salt,
+      );
+      final keyBytes = await secretKey.extractBytes();
+      return keyBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    }
+  }
+
   /// Memeriksa apakah suatu slot kunci masih aktif di memori
   Future<bool> hasKey(BigInt slotId) async {
     await AegisShredderService.ensureInitialized();

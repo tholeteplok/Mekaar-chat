@@ -239,30 +239,9 @@ class DatabaseKeyService {
     } catch (e) {
       _logger.w('Gagal mengisolasi kunci di AegisMemoryGuard: $e');
     }
-    final hexKey = await Isolate.run(
-      () => _deriveArgon2idHexSync(pin, salt),
-    );
+    final hexKey = await AegisMemoryGuardService.instance
+        .deriveLegacyVaultKeyHex19m(passcode: pin, salt: salt);
     return (key: hexKey, slotId: slotId);
-  }
-
-  static Future<String> _deriveArgon2idHexSync(
-    String pin,
-    List<int> salt,
-  ) async {
-    final argon2 = Argon2id(
-      memory: 19456, // 19 MB (OWASP recommended minimum parameter untuk mobile Dart VM tanpa SIMD native)
-      iterations: 2,
-      parallelism: 1,
-      hashLength: 32,
-    );
-
-    final secretKey = await argon2.deriveKey(
-      secretKey: SecretKey(utf8.encode(pin)),
-      nonce: salt,
-    );
-
-    final keyBytes = await secretKey.extractBytes();
-    return keyBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
   }
 
   /// Menurunkan kunci legacy PBKDF2 (100.000 iterasi) secara on-demand khusus untuk migrasi database lama.
