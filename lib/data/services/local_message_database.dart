@@ -43,6 +43,11 @@ class LocalMessageDatabase {
   Database? _db;
   Completer<Database>? _dbInitCompleter;
   final Map<String, DateTime> _localLastReadMemory = <String, DateTime>{};
+  int _roomsCacheGeneration = 0;
+  final Map<String, int> _deletedRoomGenerations = <String, int>{};
+
+  /// Generasi monotonik cache room saat ini (dipakai untuk menolak snapshot basi — T2b).
+  int get currentRoomsCacheGeneration => _roomsCacheGeneration;
 
   /// Menghapus permanen baris payload kontrol internal (SKDM / SK Request) lama
   /// yang terlanjur tersimpan plaintext di database lokal beserta indeks FTS-nya.
@@ -119,6 +124,8 @@ class LocalMessageDatabase {
     _db = db;
     _dbInitCompleter = null;
     _ftsAvailable = ftsAvailable;
+    _roomsCacheGeneration = 0;
+    _deletedRoomGenerations.clear();
   }
 
   /// Status mode decoy selalu false (slot duress/decoy DB telah dihapus pada Fase 3).
@@ -668,91 +675,153 @@ class LocalMessageDatabase {
     return result;
   }
 
-  /// Menyimpan snapshot daftar chat rooms ke cache SQLCipher lokal secara terisolasi (Master / Decoy)
-  Future<void> saveRoomsCache(List<Map<String, dynamic>> rooms) async {
-    if (rooms.isEmpty) return;
+  /// Menghapus satu baris cache room secara seketika dan mencatat tombstone generasi
+  /// agar snapshot basi yang fetch-nya dimulai sebelum penghapusan tidak menghidupkannya lagi.
+  Future<void> deleteCachedRoom(String roomId) async {
+    if (roomId.isEmpty) return;
+    _roomsCacheGeneration++;
+    _deletedRoomGenerations[roomId] = _roomsCacheGeneration;
     try {
       final db = await database;
-      // Pertahankan metadata pembersihan terjadwal lokal jika payload inbox tidak menyertakannya
-      final existingWipes = <String, Map<String, Object?>>{};
-      try {
-        final existingRows = await db.query(
-          _roomsCacheTableName,
-          columns: [
-            'room_id',
-            'scheduled_wipe_mode',
-            'scheduled_wipe_time',
-            'scheduled_wipe_target_at',
-            'local_last_read_at',
-          ],
-        );
-        for (final row in existingRows) {
-          final id = row['room_id'] as String?;
-          if (id != null) existingWipes[id] = row;
+      await db.delete(
+        _roomsCacheTableName,
+        where: 'room_id = ?',
+        whereArgs: [roomId],
+      );
+    } catch (e) {
+      _logger.w('Gagal menghapus cache room ($roomId): $e');
+    }
+  }
+
+  /// Menyimpan snapshot otoritatif penuh daftar chat rooms ke cache SQLCipher lokal.
+  ///
+  /// - **T1 (Prune):** Menghapus baris `local_rooms_cache` yang tidak ada di snapshot
+  ///   dalam transaksi yang sama (termasuk saat snapshot kosong `[]`).
+  /// - **T2b (Anti-Resurrection):** Snapshot dengan [snapshotGeneration] lebih lama
+  ///   dari tombstone `deleteCachedRoom(roomId)` tidak akan menghidupkan kembali room tersebut.
+  Future<void> saveRoomsCache(
+    List<Map<String, dynamic>> rooms, {
+    int? snapshotGeneration,
+  }) async {
+    try {
+      final db = await database;
+      final effectiveGeneration = snapshotGeneration ?? _roomsCacheGeneration;
+      await db.transaction((txn) async {
+        // Pertahankan metadata pembersihan terjadwal lokal jika payload inbox tidak menyertakannya
+        final existingWipes = <String, Map<String, Object?>>{};
+        try {
+          final existingRows = await txn.query(
+            _roomsCacheTableName,
+            columns: [
+              'room_id',
+              'scheduled_wipe_mode',
+              'scheduled_wipe_time',
+              'scheduled_wipe_target_at',
+              'local_last_read_at',
+            ],
+          );
+          for (final row in existingRows) {
+            final id = row['room_id'] as String?;
+            if (id != null) existingWipes[id] = row;
+          }
+        } catch (_) {}
+
+        final keptIds = <String>{};
+        final batch = txn.batch();
+        final now = DateTime.now().toUtc().toIso8601String();
+
+        for (final r in rooms) {
+          final roomId = r['id'] as String? ?? r['room_id'] as String?;
+          if (roomId == null || roomId.isEmpty) continue;
+
+          final deletedGen = _deletedRoomGenerations[roomId];
+          if (deletedGen != null) {
+            if (effectiveGeneration < deletedGen) {
+              // T2b: Snapshot dimulai sebelum penghapusan lokal — jangan hidupkan kembali.
+              continue;
+            }
+            // Room benar-benar kembali pada snapshot yang fetch-nya dimulai sesudah penghapusan.
+            _deletedRoomGenerations.remove(roomId);
+          }
+
+          keptIds.add(roomId);
+
+          final serializableMap = serializeRoomForCache(r);
+          final rawJson = jsonEncode(serializableMap);
+          final rawTs = r['timestamp'];
+          final String timestampStr;
+          if (rawTs is DateTime) {
+            timestampStr = rawTs.toUtc().toIso8601String();
+          } else if (rawTs is String && rawTs.isNotEmpty) {
+            timestampStr =
+                DateTime.tryParse(rawTs)?.toUtc().toIso8601String() ?? rawTs;
+          } else {
+            timestampStr = rawTs?.toString() ?? now;
+          }
+          final existingWipe = existingWipes[roomId];
+          final wipeMode = r.containsKey('scheduled_wipe_mode')
+              ? (r['scheduled_wipe_mode'] as String? ?? 'off')
+              : (existingWipe?['scheduled_wipe_mode'] as String? ?? 'off');
+          final wipeTime = r.containsKey('scheduled_wipe_time')
+              ? r['scheduled_wipe_time'] as String?
+              : existingWipe?['scheduled_wipe_time'] as String?;
+          final wipeTarget = r.containsKey('scheduled_wipe_target_at')
+              ? r['scheduled_wipe_target_at'] as String?
+              : existingWipe?['scheduled_wipe_target_at'] as String?;
+
+          batch.insert(_roomsCacheTableName, {
+            'room_id': roomId,
+            'room_type':
+                r['roomType'] as String? ?? r['room_type'] as String? ?? 'direct',
+            'chat_name': r['name'] as String? ?? r['chat_name'] as String? ?? '',
+            'avatar_url': r['avatarUrl'] as String? ?? r['avatar_url'] as String?,
+            'other_user_id':
+                r['otherUserId'] as String? ?? r['other_user_id'] as String?,
+            'is_guardian': (r['isGuardian'] == true || r['is_guardian'] == true)
+                ? 1
+                : 0,
+            'is_muted': (r['isMuted'] == true || r['is_muted'] == true) ? 1 : 0,
+            'is_archived': (r['isArchived'] == true || r['is_archived'] == true)
+                ? 1
+                : 0,
+            'unread_count':
+                r['unreadCount'] as int? ?? r['unread_count'] as int? ?? 0,
+            'is_group': (r['isGroup'] == true || r['is_group'] == true) ? 1 : 0,
+            'member_count':
+                r['memberCount'] as int? ?? r['member_count'] as int? ?? 0,
+            'scheduled_wipe_mode': wipeMode,
+            'scheduled_wipe_time': wipeTime,
+            'scheduled_wipe_target_at': wipeTarget,
+            'local_last_read_at':
+                (existingWipe?['local_last_read_at'] as String?) ??
+                    _localLastReadMemory[roomId]?.toUtc().toIso8601String(),
+            'raw_json': rawJson,
+            'updated_at': timestampStr,
+          }, conflictAlgorithm: ConflictAlgorithm.replace);
         }
-      } catch (_) {}
 
-      final batch = db.batch();
-      final now = DateTime.now().toUtc().toIso8601String();
-
-      for (final r in rooms) {
-        final roomId = r['id'] as String? ?? r['room_id'] as String?;
-        if (roomId == null || roomId.isEmpty) continue;
-
-        final serializableMap = serializeRoomForCache(r);
-        final rawJson = jsonEncode(serializableMap);
-        final rawTs = r['timestamp'];
-        final String timestampStr;
-        if (rawTs is DateTime) {
-          timestampStr = rawTs.toUtc().toIso8601String();
-        } else if (rawTs is String && rawTs.isNotEmpty) {
-          timestampStr =
-              DateTime.tryParse(rawTs)?.toUtc().toIso8601String() ?? rawTs;
-        } else {
-          timestampStr = rawTs?.toString() ?? now;
+        if (keptIds.isNotEmpty) {
+          await batch.commit(noResult: true);
         }
-        final existingWipe = existingWipes[roomId];
-        final wipeMode = r.containsKey('scheduled_wipe_mode')
-            ? (r['scheduled_wipe_mode'] as String? ?? 'off')
-            : (existingWipe?['scheduled_wipe_mode'] as String? ?? 'off');
-        final wipeTime = r.containsKey('scheduled_wipe_time')
-            ? r['scheduled_wipe_time'] as String?
-            : existingWipe?['scheduled_wipe_time'] as String?;
-        final wipeTarget = r.containsKey('scheduled_wipe_target_at')
-            ? r['scheduled_wipe_target_at'] as String?
-            : existingWipe?['scheduled_wipe_target_at'] as String?;
 
-        batch.insert(_roomsCacheTableName, {
-          'room_id': roomId,
-          'room_type':
-              r['roomType'] as String? ?? r['room_type'] as String? ?? 'direct',
-          'chat_name': r['name'] as String? ?? r['chat_name'] as String? ?? '',
-          'avatar_url': r['avatarUrl'] as String? ?? r['avatar_url'] as String?,
-          'other_user_id':
-              r['otherUserId'] as String? ?? r['other_user_id'] as String?,
-          'is_guardian': (r['isGuardian'] == true || r['is_guardian'] == true)
-              ? 1
-              : 0,
-          'is_muted': (r['isMuted'] == true || r['is_muted'] == true) ? 1 : 0,
-          'is_archived': (r['isArchived'] == true || r['is_archived'] == true)
-              ? 1
-              : 0,
-          'unread_count':
-              r['unreadCount'] as int? ?? r['unread_count'] as int? ?? 0,
-          'is_group': (r['isGroup'] == true || r['is_group'] == true) ? 1 : 0,
-          'member_count':
-              r['memberCount'] as int? ?? r['member_count'] as int? ?? 0,
-          'scheduled_wipe_mode': wipeMode,
-          'scheduled_wipe_time': wipeTime,
-          'scheduled_wipe_target_at': wipeTarget,
-          'local_last_read_at':
-              (existingWipe?['local_last_read_at'] as String?) ??
-                  _localLastReadMemory[roomId]?.toUtc().toIso8601String(),
-          'raw_json': rawJson,
-          'updated_at': timestampStr,
-        }, conflictAlgorithm: ConflictAlgorithm.replace);
-      }
-      await batch.commit(noResult: true);
+        final idsToPrune =
+            existingWipes.keys.where((id) => !keptIds.contains(id)).toList();
+        if (idsToPrune.isNotEmpty) {
+          for (int i = 0; i < idsToPrune.length; i += _sqlInChunkSize) {
+            final chunk = idsToPrune.sublist(
+              i,
+              (i + _sqlInChunkSize > idsToPrune.length)
+                  ? idsToPrune.length
+                  : i + _sqlInChunkSize,
+            );
+            final placeholders = List.filled(chunk.length, '?').join(',');
+            await txn.rawDelete(
+              'DELETE FROM $_roomsCacheTableName WHERE room_id IN ($placeholders)',
+              chunk,
+            );
+          }
+        }
+      });
     } catch (e) {
       _logger.w('Gagal menyimpan local rooms cache: $e');
     }
@@ -2069,6 +2138,7 @@ class LocalMessageDatabase {
           await txn.delete('group_skdm_distributed');
         } catch (_) {}
       });
+      _deletedRoomGenerations.clear();
     } catch (e) {
       _logger.w('Gagal mengosongkan LocalMessageDatabase: $e');
     }

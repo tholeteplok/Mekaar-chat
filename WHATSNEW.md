@@ -1,2 +1,1 @@
-- Perbaikan: Pertukaran kunci obrolan grup lebih bersih dan senyap — Pesan kontrol enkripsi grup kini selalu diproses di latar belakang sehingga tidak pernah muncul di ruang obrolan, pratinjau daftar chat, penghitung pesan belum dibaca, pencarian, maupun notifikasi.
-- Perbaikan: Pembersihan otomatis pesan kontrol lama — Data pesan kontrol enkripsi lama yang sempat tersimpan di perangkat dibersihkan otomatis tanpa memengaruhi pesan sistem yang sah, menjaga kompatibilitas obrolan grup lintas versi aplikasi.
+- Perbaikan: Grup atau obrolan yang sudah dihapus tidak lagi muncul sekilas — Cache daftar obrolan kini langsung dibersihkan saat Anda menghapus obrolan, keluar dari grup, atau membubarkan grup, sehingga daftar obrolan langsung bersih ketika aplikasi dibuka kembali.
