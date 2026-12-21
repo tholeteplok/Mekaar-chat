@@ -1,11 +1,113 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/constants/media_attachment_limits.dart';
+import '../../src/rust/api/protocol_v2_api.dart' as rust_v2;
+import 'aegis_memory_guard_service.dart';
+import 'aegis_shredder_service.dart';
 import 'e2ee_service.dart';
 import 'supabase_service.dart';
+
+/// Hasil enkripsi & unggah media streaming `MKST` v2 (Protokol v2 Fase 4C).
+class MkstV2MediaUploadResult {
+  final String url;
+  final String objectName;
+  final String keyB64;
+  final String ciphertextHashB64;
+  final int origSize;
+  final int paddedPlaintextSize;
+  final int wireSize;
+  final String cipherFormat;
+
+  const MkstV2MediaUploadResult({
+    required this.url,
+    required this.objectName,
+    required this.keyB64,
+    required this.ciphertextHashB64,
+    required this.origSize,
+    required this.paddedPlaintextSize,
+    required this.wireSize,
+    this.cipherFormat = 'mkst-v2',
+  });
+}
+
+/// Kontrak kripto streaming `MKST` v2 agar dapat diuji tanpa DLL native.
+abstract class MkstV2NativeCrypto {
+  Future<({
+    List<int> ciphertextHash,
+    int origSize,
+    int paddedPlaintextSize,
+    int wireSize,
+  })> encryptFile({
+    required String inputPath,
+    required String outputPath,
+    required List<int> key,
+  });
+
+  Future<int> decryptFile({
+    required String inputPath,
+    required String outputPath,
+    required List<int> key,
+    required List<int> expectedCiphertextHash,
+  });
+}
+
+class FrbMkstV2NativeCrypto implements MkstV2NativeCrypto {
+  @override
+  Future<({
+    List<int> ciphertextHash,
+    int origSize,
+    int paddedPlaintextSize,
+    int wireSize,
+  })> encryptFile({
+    required String inputPath,
+    required String outputPath,
+    required List<int> key,
+  }) async {
+    await AegisShredderService.ensureInitialized();
+    final slotId = await AegisMemoryGuardService.instance.storeKey(key);
+    try {
+      final dto = await rust_v2.v2EncryptFileMkstV2(
+        inputPath: inputPath,
+        outputPath: outputPath,
+        keySlotId: slotId,
+      );
+      return (
+        ciphertextHash: dto.ciphertextHash,
+        origSize: dto.origSize.toInt(),
+        paddedPlaintextSize: dto.paddedPlaintextSize.toInt(),
+        wireSize: dto.wireSize.toInt(),
+      );
+    } finally {
+      await AegisMemoryGuardService.instance.zeroizeKey(slotId);
+    }
+  }
+
+  @override
+  Future<int> decryptFile({
+    required String inputPath,
+    required String outputPath,
+    required List<int> key,
+    required List<int> expectedCiphertextHash,
+  }) async {
+    await AegisShredderService.ensureInitialized();
+    final slotId = await AegisMemoryGuardService.instance.storeKey(key);
+    try {
+      final len = await rust_v2.v2DecryptFileMkstV2(
+        inputPath: inputPath,
+        outputPath: outputPath,
+        keySlotId: slotId,
+        expectedCiphertextHash: expectedCiphertextHash,
+      );
+      return len.toInt();
+    } finally {
+      await AegisMemoryGuardService.instance.zeroizeKey(slotId);
+    }
+  }
+}
 
 /// Exception dilempar saat pengguna membatalkan unggahan media yang sedang berjalan (C4).
 class MediaUploadCancelledException implements Exception {
@@ -114,6 +216,116 @@ class MediaUploadService {
       throw const MediaUploadCancelledException();
     }
     return (url: publicUrl, keyB64: encryptedResult.keyB64);
+  }
+
+  /// Mengenkripsi [file] secara streaming (`MKST` v2, padding blok 16 KiB,
+  /// SHA-256 *streaming* atas ciphertext) tanpa memuat seluruh berkas ke RAM,
+  /// lalu mengunggah ke path anonim `blobs/{uuid}.bin` (kompatibel Migrasi
+  /// 123/124/128/152) dan selalu menghancurkan berkas sementara.
+  Future<MkstV2MediaUploadResult> uploadEncryptedChatMediaMkstV2(
+    File file,
+    String roomId, {
+    MediaUploadCancelToken? cancelToken,
+    MkstV2NativeCrypto? cryptoOverride,
+  }) async {
+    if (cancelToken?.isCancelled == true) {
+      throw const MediaUploadCancelledException();
+    }
+
+    final length = await file.length();
+    if (length > maxFileSizeBytes) {
+      throw Exception('Ukuran berkas melebihi batas maksimal 15 MB.');
+    }
+
+    final randomBlobId = const Uuid().v4();
+    final storagePath = 'blobs/$randomBlobId.bin';
+    final random = Random.secure();
+    final key = List<int>.generate(32, (_) => random.nextInt(256));
+    final tempFile = File(
+      '${Directory.systemTemp.path}/mkst_v2_$randomBlobId.enc',
+    );
+    final crypto = cryptoOverride ?? FrbMkstV2NativeCrypto();
+
+    try {
+      final enc = await crypto.encryptFile(
+        inputPath: file.path,
+        outputPath: tempFile.path,
+        key: key,
+      );
+      if (cancelToken?.isCancelled == true) {
+        throw const MediaUploadCancelledException();
+      }
+
+      if (cancelToken != null) {
+        final ctBytes = await tempFile.readAsBytes();
+        await _uploadBytesAbortable(
+          storagePath: storagePath,
+          bytes: ctBytes,
+          cancelToken: cancelToken,
+        );
+      } else {
+        await _client.storage.from(chatMediaBucket).upload(
+              storagePath,
+              tempFile,
+              fileOptions: const FileOptions(
+                contentType: 'application/octet-stream',
+                upsert: false,
+              ),
+            );
+      }
+
+      final publicUrl =
+          _client.storage.from(chatMediaBucket).getPublicUrl(storagePath);
+      if (cancelToken?.isCancelled == true) {
+        await deleteMediaByUrl(publicUrl);
+        throw const MediaUploadCancelledException();
+      }
+
+      return MkstV2MediaUploadResult(
+        url: publicUrl,
+        objectName: storagePath,
+        keyB64: base64Encode(key),
+        ciphertextHashB64: base64Encode(enc.ciphertextHash),
+        origSize: enc.origSize,
+        paddedPlaintextSize: enc.paddedPlaintextSize,
+        wireSize: enc.wireSize,
+      );
+    } finally {
+      if (await tempFile.exists()) {
+        try {
+          await AegisShredderService.instance.shredFile(tempFile.path);
+        } catch (_) {
+          try {
+            await tempFile.delete();
+          } catch (_) {}
+        }
+      }
+    }
+  }
+
+  /// Mendekripsi berkas media `MKST` v2 secara streaming & *fail-closed*.
+  static Future<int> decryptDownloadedMediaMkstV2({
+    required File encryptedFile,
+    required File outputFile,
+    required String keyB64,
+    required String expectedCiphertextHashB64,
+    MkstV2NativeCrypto? cryptoOverride,
+  }) async {
+    final key = base64Decode(keyB64);
+    if (key.length != 32) {
+      throw ArgumentError('Panjang media key MKST v2 wajib 32 byte');
+    }
+    final hash = base64Decode(expectedCiphertextHashB64);
+    if (hash.length != 32) {
+      throw ArgumentError('Panjang ciphertext_hash MKST v2 wajib 32 byte');
+    }
+    final crypto = cryptoOverride ?? FrbMkstV2NativeCrypto();
+    return crypto.decryptFile(
+      inputPath: encryptedFile.path,
+      outputPath: outputFile.path,
+      key: key,
+      expectedCiphertextHash: hash,
+    );
   }
 
   @visibleForTesting
