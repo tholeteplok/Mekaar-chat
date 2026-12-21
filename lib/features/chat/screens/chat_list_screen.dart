@@ -1349,47 +1349,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     }
 
     // 1. Unifikasi 1 Kontak = 1 Percakapan untuk direct chats (mencegah duplikasi entri seperti Thole normal vs guardian)
-    final Map<String, Map<String, dynamic>> unifiedByOtherUser = {};
-    final List<Map<String, dynamic>> nonDirectRooms = [];
-
-    for (final room in rooms) {
-      final otherUserId = room['otherUserId'] as String?;
-      final isGroup = _isGroupRoom(room);
-
-      if (isGroup || otherUserId == null || otherUserId.isEmpty) {
-        nonDirectRooms.add(room);
-      } else {
-        if (!unifiedByOtherUser.containsKey(otherUserId)) {
-          unifiedByOtherUser[otherUserId] = Map<String, dynamic>.from(room);
-        } else {
-          final existing = unifiedByOtherUser[otherUserId]!;
-          final existingTime = _extractRoomTimestamp(existing['timestamp']);
-          final roomTime = _extractRoomTimestamp(room['timestamp']);
-
-          // Prioritaskan room dengan pesan & aktivitas paling mutakhir
-          final dominantRoom = roomTime.isAfter(existingTime)
-              ? room
-              : existing;
-          final isGuardian =
-              (existing['isGuardian'] == true) ||
-              (room['isGuardian'] == true);
-          final totalUnread =
-              (existing['unreadCount'] as int? ?? 0) +
-              (room['unreadCount'] as int? ?? 0);
-          final isArchived =
-              (existing['isArchived'] == true) &&
-              (room['isArchived'] == true);
-
-          final merged = Map<String, dynamic>.from(dominantRoom);
-          merged['isGuardian'] = isGuardian;
-          merged['unreadCount'] = totalUnread;
-          merged['isArchived'] = isArchived;
-          unifiedByOtherUser[otherUserId] = merged;
-        }
-      }
-    }
-
-    final unifiedRooms = [...unifiedByOtherUser.values, ...nonDirectRooms];
+    final unifiedRooms = unifyDirectRoomsForDisplay(rooms);
     unifiedRooms.sort((a, b) {
       final tA = _extractRoomTimestamp(a['timestamp']);
       final tB = _extractRoomTimestamp(b['timestamp']);
@@ -1774,4 +1734,85 @@ class _EmptyChats extends StatelessWidget {
       ],
     );
   }
+}
+
+bool _isGroupRoomMap(Map<String, dynamic> room) =>
+    room['isGroup'] == true ||
+    room['is_group'] == true ||
+    room['room_type'] == 'group' ||
+    room['type'] == 'group';
+
+DateTime _extractRoomTimestampFromMap(dynamic timestamp) {
+  if (timestamp is DateTime) return timestamp;
+  if (timestamp is String) {
+    return DateTime.tryParse(timestamp) ??
+        DateTime.fromMillisecondsSinceEpoch(0);
+  }
+  return DateTime.fromMillisecondsSinceEpoch(0);
+}
+
+bool _isControlOnlyEmptyDirectRoom(Map<String, dynamic> room) {
+  final lastMsg = (room['lastMessage'] as String?)?.trim() ?? '';
+  final hasTimestamp = room['timestamp'] != null;
+  return !hasTimestamp && (lastMsg.isEmpty || lastMsg == 'Mulai percakapan...');
+}
+
+/// Unifikasi 1 kontak = 1 percakapan untuk ruang direct (`normal` + `guardian`).
+///
+/// Ruang yang hanya berisi paket kontrol (tanpa pesan pengguna/timestamp)
+/// tidak pernah mengalahkan ruang yang memiliki pesan nyata dan tidak boleh
+/// menyumbang angka badge belum dibaca.
+@visibleForTesting
+List<Map<String, dynamic>> unifyDirectRoomsForDisplay(
+  List<Map<String, dynamic>> rooms,
+) {
+  final Map<String, Map<String, dynamic>> unifiedByOtherUser = {};
+  final List<Map<String, dynamic>> nonDirectRooms = [];
+
+  for (final room in rooms) {
+    final otherUserId = room['otherUserId'] as String?;
+    final isGroup = _isGroupRoomMap(room);
+
+    if (isGroup || otherUserId == null || otherUserId.isEmpty) {
+      nonDirectRooms.add(room);
+    } else {
+      if (!unifiedByOtherUser.containsKey(otherUserId)) {
+        unifiedByOtherUser[otherUserId] = Map<String, dynamic>.from(room);
+      } else {
+        final existing = unifiedByOtherUser[otherUserId]!;
+        final existingTime = _extractRoomTimestampFromMap(existing['timestamp']);
+        final roomTime = _extractRoomTimestampFromMap(room['timestamp']);
+
+        final existingEmpty = _isControlOnlyEmptyDirectRoom(existing);
+        final roomEmpty = _isControlOnlyEmptyDirectRoom(room);
+
+        // Prioritaskan room dengan pesan & aktivitas paling mutakhir.
+        final Map<String, dynamic> dominantRoom;
+        if (existingEmpty && !roomEmpty) {
+          dominantRoom = room;
+        } else if (!existingEmpty && roomEmpty) {
+          dominantRoom = existing;
+        } else {
+          dominantRoom = roomTime.isAfter(existingTime) ? room : existing;
+        }
+
+        final isGuardian =
+            (existing['isGuardian'] == true) || (room['isGuardian'] == true);
+        final existingUnread =
+            existingEmpty ? 0 : (existing['unreadCount'] as int? ?? 0);
+        final roomUnread = roomEmpty ? 0 : (room['unreadCount'] as int? ?? 0);
+        final totalUnread = existingUnread + roomUnread;
+        final isArchived =
+            (existing['isArchived'] == true) && (room['isArchived'] == true);
+
+        final merged = Map<String, dynamic>.from(dominantRoom);
+        merged['isGuardian'] = isGuardian;
+        merged['unreadCount'] = totalUnread;
+        merged['isArchived'] = isArchived;
+        unifiedByOtherUser[otherUserId] = merged;
+      }
+    }
+  }
+
+  return [...unifiedByOtherUser.values, ...nonDirectRooms];
 }
