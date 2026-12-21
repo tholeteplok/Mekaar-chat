@@ -7,6 +7,7 @@ import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/storage/mekaar_secure_storage.dart';
+import '../../core/utils/call_e2ee_helper.dart';
 import '../../src/rust/api/protocol_v2_api.dart' as rust_v2;
 import 'aegis_memory_guard_service.dart';
 import 'aegis_shredder_service.dart';
@@ -91,6 +92,17 @@ abstract class ProtocolV2NativeBridge {
     required BigInt handleId,
     required String roomId,
     required List<int> blob,
+  });
+  Future<List<int>> signSdpFingerprint({
+    required BigInt handleId,
+    required String callId,
+    required String dtlsFingerprint,
+  });
+  Future<bool> verifySdpFingerprint({
+    required List<int> peerEd25519,
+    required String callId,
+    required String dtlsFingerprint,
+    required List<int> signature,
   });
 }
 
@@ -235,6 +247,32 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
         handleId: handleId,
         roomId: roomId,
         blob: blob,
+      );
+
+  @override
+  Future<List<int>> signSdpFingerprint({
+    required BigInt handleId,
+    required String callId,
+    required String dtlsFingerprint,
+  }) =>
+      rust_v2.v2SignSdpFingerprint(
+        handleId: handleId,
+        callId: callId,
+        dtlsFingerprint: dtlsFingerprint,
+      );
+
+  @override
+  Future<bool> verifySdpFingerprint({
+    required List<int> peerEd25519,
+    required String callId,
+    required String dtlsFingerprint,
+    required List<int> signature,
+  }) =>
+      rust_v2.v2VerifySdpFingerprint(
+        peerEd25519: peerEd25519,
+        callId: callId,
+        dtlsFingerprint: dtlsFingerprint,
+        signature: signature,
       );
 }
 
@@ -554,4 +592,77 @@ class ProtocolV2Service {
 
   Future<bool> upgradeRoomToV2(String roomId) =>
       _transport.upgradeRoomEncryptionV2(roomId);
+
+  /// Quick Win D-10: menandatangani fingerprint DTLS SDP panggilan dengan `IK_Ed25519`.
+  /// Mengembalikan Base64 signature atau `null` bila SDP tidak memuat `a=fingerprint:sha-256`.
+  Future<String?> signCallSdp({
+    required String callId,
+    required String sdp,
+  }) async {
+    final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
+    if (fp == null) return null;
+    final sig = await _bridge.signSdpFingerprint(
+      handleId: _requireHandle,
+      callId: callId,
+      dtlsFingerprint: fp,
+    );
+    return base64Encode(sig);
+  }
+
+  /// Quick Win D-10: memverifikasi tanda tangan fingerprint DTLS SDP dari peer.
+  Future<bool> verifyCallSdp({
+    required List<int> peerEd25519,
+    required String callId,
+    required String sdp,
+    required String signatureB64,
+  }) async {
+    final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
+    if (fp == null) return false;
+    final sigBytes = base64Decode(signatureB64);
+    return _bridge.verifySdpFingerprint(
+      peerEd25519: peerEd25519,
+      callId: callId,
+      dtlsFingerprint: fp,
+      signature: sigBytes,
+    );
+  }
+
+  /// Bootstrap koeksistensi sesi Protokol v2:
+  /// - Bila feature flag nonaktif (`false`), langsung *no-op* tanpa dampak ke v1.
+  /// - Bila aktif, membuka engine Rust, refill prekey bila perlu, dan menguras
+  ///   pesan `v2_staging` yang tertunda akibat crash sebelumnya.
+  Future<({bool enabled, bool refilledPrekeys, int pendingStagedDrained})>
+      bootstrapSession({
+    required String userId,
+    required String dbPath,
+    required String deviceId,
+    required int deviceEpoch,
+    Future<void> Function(String messageId)? onPendingStaged,
+  }) async {
+    if (!isEnabled) {
+      return (
+        enabled: false,
+        refilledPrekeys: false,
+        pendingStagedDrained: 0,
+      );
+    }
+    await ensureInitialized(userId: userId, dbPath: dbPath);
+    final refilled = await publishAndRefillPrekeys(
+      deviceId: deviceId,
+      deviceEpoch: deviceEpoch,
+    );
+    var drained = 0;
+    if (onPendingStaged != null) {
+      final pending = await listPendingStaged();
+      for (final msgId in pending) {
+        await onPendingStaged(msgId);
+        drained++;
+      }
+    }
+    return (
+      enabled: true,
+      refilledPrekeys: refilled,
+      pendingStagedDrained: drained,
+    );
+  }
 }

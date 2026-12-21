@@ -90,6 +90,23 @@ class _FakeV2Bridge implements ProtocolV2NativeBridge {
     required List<int> blob,
   }) async =>
       blob;
+
+  @override
+  Future<List<int>> signSdpFingerprint({
+    required BigInt handleId,
+    required String callId,
+    required String dtlsFingerprint,
+  }) async =>
+      List<int>.filled(64, 7);
+
+  @override
+  Future<bool> verifySdpFingerprint({
+    required List<int> peerEd25519,
+    required String callId,
+    required String dtlsFingerprint,
+    required List<int> signature,
+  }) async =>
+      signature.length == 64;
 }
 
 class _FakeV2Transport implements ProtocolV2RemoteTransport {

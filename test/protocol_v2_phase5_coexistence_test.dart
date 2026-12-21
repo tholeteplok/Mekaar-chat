@@ -1,0 +1,285 @@
+import 'dart:convert';
+
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/data/services/protocol_v2_group_service.dart';
+import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
+
+class _CoexBridge implements ProtocolV2NativeBridge {
+  bool initialized = false;
+  final List<String> pending = ['crash-pending-1'];
+  String? lastSignedFp;
+
+  @override
+  Future<BigInt> initEngine({
+    required String userId,
+    required String dbPath,
+    required List<int> masterKey,
+  }) async {
+    initialized = true;
+    return BigInt.one;
+  }
+
+  @override
+  Future<void> closeEngine({
+    required BigInt handleId,
+    required BigInt? masterKeySlotId,
+  }) async {
+    initialized = false;
+  }
+
+  @override
+  Future<String> exportSignedBundleJson({
+    required BigInt handleId,
+    required String deviceId,
+  }) async =>
+      jsonEncode({
+        'serial': 1,
+        'identity': {
+          'x25519': List<int>.filled(32, 1),
+          'ed25519': List<int>.filled(32, 2),
+        },
+        'pq_pk': List<int>.filled(1184, 3),
+        'signature': List<int>.filled(64, 4),
+      });
+
+  @override
+  Future<String> refillPrekeysJson({
+    required BigInt handleId,
+    required int targetCount,
+  }) async =>
+      jsonEncode({'olm_one_time_keys': [List<int>.filled(32, 5)]});
+
+  @override
+  Future<String> computeSafetyNumber({
+    required BigInt handleId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+  }) async =>
+      '11111 22222 33333 44444 55555 66666 77777 88888 99999 00000 12345 67890';
+
+  @override
+  Future<void> initOutboundSession({
+    required BigInt handleId,
+    required String peerBundleJson,
+  }) async {}
+
+  @override
+  Future<String> encryptMessageJson({
+    required BigInt handleId,
+    required String peerUserId,
+    required String roomId,
+    required List<int> plaintext,
+  }) async =>
+      '{"v":2}';
+
+  @override
+  Future<List<int>> decryptEnvelopeJson({
+    required BigInt handleId,
+    required String messageId,
+    required String peerUserId,
+    required List<int> peerX25519,
+    required List<int> peerEd25519,
+    required String envelopeJson,
+  }) async =>
+      plaintextBytes(messageId);
+
+  List<int> plaintextBytes(String s) => utf8.encode(s);
+
+  @override
+  Future<bool> ackMessagePersisted({
+    required BigInt handleId,
+    required String messageId,
+  }) async =>
+      pending.remove(messageId);
+
+  @override
+  Future<List<String>> listPendingStaged({required BigInt handleId}) async =>
+      List<String>.from(pending);
+
+  @override
+  Future<List<int>> sealSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> plaintext,
+  }) async =>
+      plaintext;
+
+  @override
+  Future<List<int>> openSelfMessage({
+    required BigInt handleId,
+    required String roomId,
+    required List<int> blob,
+  }) async =>
+      blob;
+
+  @override
+  Future<List<int>> signSdpFingerprint({
+    required BigInt handleId,
+    required String callId,
+    required String dtlsFingerprint,
+  }) async {
+    lastSignedFp = dtlsFingerprint;
+    return utf8.encode('sig:$callId:$dtlsFingerprint');
+  }
+
+  @override
+  Future<bool> verifySdpFingerprint({
+    required List<int> peerEd25519,
+    required String callId,
+    required String dtlsFingerprint,
+    required List<int> signature,
+  }) async {
+    final expected = utf8.encode('sig:$callId:$dtlsFingerprint');
+    if (signature.length != expected.length) return false;
+    for (var i = 0; i < signature.length; i++) {
+      if (signature[i] != expected[i]) return false;
+    }
+    return true;
+  }
+}
+
+class _CoexTransport implements ProtocolV2RemoteTransport {
+  int publishCalls = 0;
+
+  @override
+  Future<Map<String, dynamic>> getMyPrekeyCounts() async =>
+      {'olm_otk_count': 0, 'bundle_serial': null};
+
+  @override
+  Future<void> publishPrekeyBundle({
+    required String deviceId,
+    required int deviceEpoch,
+    required int bundleSerial,
+    required String identityX25519,
+    required String identityEd25519,
+    required String pqPk,
+    required String bundleSignature,
+    required List<Map<String, String>> olmOtks,
+    required List<Map<String, String>> pqOpks,
+  }) async {
+    publishCalls++;
+  }
+
+  @override
+  Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId) async =>
+      const {};
+
+  @override
+  Future<bool> hasPeerBundle(String targetProfileId) async => true;
+
+  @override
+  Future<bool> upgradeRoomEncryptionV2(String roomId) async => true;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+
+  test('bootstrapSession menjadi no-op saat ENABLE_PROTOCOL_V2 default false',
+      () async {
+    expect(kEnableProtocolV2, isFalse);
+    final bridge = _CoexBridge();
+    final transport = _CoexTransport();
+    final service = ProtocolV2Service(bridge: bridge, transport: transport);
+
+    final res = await service.bootstrapSession(
+      userId: 'u-1',
+      dbPath: '/tmp/no.redb',
+      deviceId: 'dev-1',
+      deviceEpoch: 1,
+    );
+    expect(res.enabled, isFalse);
+    expect(res.refilledPrekeys, isFalse);
+    expect(res.pendingStagedDrained, 0);
+    expect(bridge.initialized, isFalse);
+    expect(transport.publishCalls, 0);
+  });
+
+  test('bootstrapSession aktif menginisialisasi engine, refill, & drain staging',
+      () async {
+    final bridge = _CoexBridge();
+    final transport = _CoexTransport();
+    final service = ProtocolV2Service(bridge: bridge, transport: transport)
+      ..protocolV2EnabledOverride = true;
+    final drained = <String>[];
+
+    final res = await service.bootstrapSession(
+      userId: 'u-1',
+      dbPath: '/tmp/yes.redb',
+      deviceId: 'dev-1',
+      deviceEpoch: 1,
+      onPendingStaged: (id) async => drained.add(id),
+    );
+    expect(res.enabled, isTrue);
+    expect(res.refilledPrekeys, isTrue);
+    expect(res.pendingStagedDrained, 1);
+    expect(drained, ['crash-pending-1']);
+    expect(bridge.initialized, isTrue);
+    expect(transport.publishCalls, 1);
+  });
+
+  test('Quick Win D-10 signCallSdp & verifyCallSdp memvalidasi DTLS fingerprint',
+      () async {
+    final bridge = _CoexBridge();
+    final service = ProtocolV2Service(
+      bridge: bridge,
+      transport: _CoexTransport(),
+    )..protocolV2EnabledOverride = true;
+    await service.ensureInitialized(userId: 'u-1', dbPath: '/tmp/sdp.redb');
+
+    const sdp =
+        'v=0\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11\r\nm=audio 9\r\n';
+    const tamperedSdp =
+        'v=0\r\na=fingerprint:sha-256 11:22:33:44:55:66:77:88\r\nm=audio 9\r\n';
+
+    final sig = await service.signCallSdp(callId: 'call-1', sdp: sdp);
+    expect(sig, isNotNull);
+    expect(bridge.lastSignedFp, 'sha-256:AA:BB:CC:DD:EE:FF:00:11');
+    expect(
+      await service.verifyCallSdp(
+        peerEd25519: List<int>.filled(32, 2),
+        callId: 'call-1',
+        sdp: sdp,
+        signatureB64: sig!,
+      ),
+      isTrue,
+    );
+    expect(
+      await service.verifyCallSdp(
+        peerEd25519: List<int>.filled(32, 2),
+        callId: 'call-1',
+        sdp: tamperedSdp,
+        signatureB64: sig,
+      ),
+      isFalse,
+    );
+    expect(
+      await service.signCallSdp(callId: 'call-1', sdp: 'v=0\r\n'),
+      isNull,
+    );
+  });
+
+  test('Matriks koeksistensi grup v0 membeku bila seluruh anggota sudah di v2',
+      () {
+    expect(
+      ProtocolV2GroupService.isGroupV0Frozen(
+        isGroup: true,
+        roomEncryptionVersion: 0,
+        allActiveMembersOnV2: true,
+      ),
+      isTrue,
+    );
+    expect(
+      ProtocolV2GroupService.isGroupV0Frozen(
+        isGroup: true,
+        roomEncryptionVersion: 2,
+        allActiveMembersOnV2: true,
+      ),
+      isFalse,
+    );
+  });
+}
