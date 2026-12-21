@@ -890,6 +890,80 @@ class ChatRepository {
   /// Error jaringan/timeout (`ErrorResolver.isNetworkError`) dan `AuthException` TIDAK boleh
   /// fallback ke N+1 query, sedangkan seluruh `PostgrestException` (error SQL/skema/izin RPC di server)
   /// WAJIB fallback ke `_getRoomsLegacy` agar daftar chat pengguna tetap termuat.
+  /// Filter PostgREST `.or(...)` untuk menyaring paket kontrol E2EE internal
+  /// (`msg_type = 'system' AND is_encrypted = TRUE`) di sisi server, selaras
+  /// dengan RPC `get_user_inbox` (migrasi 122).
+  @visibleForTesting
+  static const String legacyInboxNonControlOrFilter =
+      'msg_type.neq.system,is_encrypted.eq.false';
+
+  /// Mengembalikan `true` jika baris pesan dari Supabase/cache layak dihitung
+  /// sebagai unread atau ditampilkan sebagai preview pesan terakhir inbox.
+  @visibleForTesting
+  static bool isInboxCountableRow(
+    Map<String, dynamic> row, {
+    Set<String> hiddenMsgIds = const {},
+  }) {
+    final id = (row['id'] ?? row['message_id']) as String?;
+    if (id != null && hiddenMsgIds.contains(id)) return false;
+
+    if (row['is_deleted'] == true || row['is_deleted'] == 1) return false;
+    if (row['is_silent_deleted'] == true || row['is_silent_deleted'] == 1) {
+      return false;
+    }
+    if (row['is_control_event'] == true || row['is_control_event'] == 1) {
+      return false;
+    }
+
+    final msgType =
+        (row['msg_type'] ?? row['msgType'] ?? row['type'] ?? 'text') as String;
+    final isEncrypted = row['is_encrypted'] == true ||
+        row['is_encrypted'] == 1 ||
+        row['isEncrypted'] == true;
+    if (msgType == 'system' && isEncrypted) return false;
+
+    final content = (row['content'] as String?) ?? '';
+    if (SystemControlPayloadGuard.isSystemControlRaw(
+      msgType: msgType,
+      content: content,
+    )) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /// Mencoba memanggil RPC `get_user_inbox()`; bila gagal dengan `42501`/`PGRST301`
+  /// (JWT kedaluwarsa), menyegarkan sesi lalu mencoba ulang RPC tepat 1× sebelum
+  /// membolehkan fallback ke `_getRoomsLegacy`.
+  @visibleForTesting
+  static Future<List<dynamic>?> fetchInboxRpcWithAuthRetry({
+    required Future<dynamic> Function() callRpc,
+    required Future<void> Function() refreshSession,
+  }) async {
+    for (var attempt = 0; attempt < 2; attempt++) {
+      try {
+        final rpcResult = await callRpc();
+        if (rpcResult is List) return rpcResult;
+        return null;
+      } catch (e) {
+        if (!shouldFallbackToLegacyGetRooms(e)) {
+          rethrow;
+        }
+        final isAuthPostgrest = e is PostgrestException &&
+            (e.code == '42501' || e.code == 'PGRST301');
+        if (isAuthPostgrest && attempt == 0) {
+          try {
+            await refreshSession();
+          } catch (_) {}
+          continue;
+        }
+        return null;
+      }
+    }
+    return null;
+  }
+
   @visibleForTesting
   static bool shouldFallbackToLegacyGetRooms(Object error) {
     if (error is AuthException) return false;
@@ -933,37 +1007,36 @@ class ChatRepository {
     final hiddenFuture = _getHiddenMessageIds(userId);
 
     // 1. Coba panggil RPC Postgres get_user_inbox() (1 round-trip HTTP ~150-250ms)
+    //    dengan 1× retry pasca refreshSession bila menerima 42501/PGRST301.
+    final List<dynamic>? rpcResult;
     try {
-      final rpcResult = await _supabaseService.client
-          .rpc('get_user_inbox')
-          .timeout(const Duration(seconds: 8));
-      if (rpcResult is List) {
-        final hiddenMsgIds = await hiddenFuture;
-        final parsedRooms = await _parseInboxRpcResult(
-          rpcResult,
-          userId,
-          hiddenMsgIds,
-        );
-        unawaited(
-          LocalMessageDatabase.instance.saveRoomsCache(
-            parsedRooms,
-            snapshotGeneration: snapshotGeneration,
-          ),
-        );
-        return parsedRooms;
-      }
-    } catch (e) {
-      if (!shouldFallbackToLegacyGetRooms(e)) {
-        unawaited(hiddenFuture.catchError((_) => <String>{}));
-        rethrow;
-      }
-      if (e is PostgrestException && (e.code == '42501' || e.code == 'PGRST301')) {
-        try {
-          await _supabaseService.client.auth
-              .refreshSession()
-              .timeout(const Duration(seconds: 5));
-        } catch (_) {}
-      }
+      rpcResult = await fetchInboxRpcWithAuthRetry(
+        callRpc: () => _supabaseService.client
+            .rpc('get_user_inbox')
+            .timeout(const Duration(seconds: 8)),
+        refreshSession: () => _supabaseService.client.auth
+            .refreshSession()
+            .timeout(const Duration(seconds: 5)),
+      );
+    } catch (_) {
+      unawaited(hiddenFuture.catchError((_) => <String>{}));
+      rethrow;
+    }
+
+    if (rpcResult != null) {
+      final hiddenMsgIds = await hiddenFuture;
+      final parsedRooms = await _parseInboxRpcResult(
+        rpcResult,
+        userId,
+        hiddenMsgIds,
+      );
+      unawaited(
+        LocalMessageDatabase.instance.saveRoomsCache(
+          parsedRooms,
+          snapshotGeneration: snapshotGeneration,
+        ),
+      );
+      return parsedRooms;
     }
 
     final hiddenMsgIds = await hiddenFuture;
@@ -1353,10 +1426,17 @@ class ChatRepository {
               .eq('room_id', roomId)
               .neq('sender_id', userId)
               .gt('created_at', effectiveLastRead.toIso8601String())
-              .eq('is_deleted', false);
+              .eq('is_deleted', false)
+              .eq('is_silent_deleted', false)
+              .or(legacyInboxNonControlOrFilter);
 
           if (myHistoryCleared != null) {
             unreadQuery = unreadQuery.gt('created_at', myHistoryCleared);
+          }
+
+          if (hiddenMsgIds.isNotEmpty && hiddenMsgIds.length <= 50) {
+            final excludedIds = hiddenMsgIds.map((id) => '"$id"').join(',');
+            unreadQuery = unreadQuery.not('id', 'in', '($excludedIds)');
           }
 
           final unreadResp = await unreadQuery.count(CountOption.exact);
@@ -1364,13 +1444,15 @@ class ChatRepository {
         }
       } catch (_) {}
 
-      // Ambil pesan aktif (belum dihapus) terakhir setelah history_cleared_at
+      // Ambil pesan aktif (belum dihapus & bukan paket kontrol) terakhir setelah history_cleared_at
+      // Filter PostgREST wajib SEBELUM .limit(10) agar puluhan paket kontrol tidak menenggelamkan pesan teks.
       var lastMsgQuery = _supabaseService.client
           .from('messages')
           .select()
           .eq('room_id', roomId)
           .eq('is_deleted', false)
-          .eq('is_silent_deleted', false);
+          .eq('is_silent_deleted', false)
+          .or(legacyInboxNonControlOrFilter);
 
       if (historyClearedAt != null) {
         lastMsgQuery = lastMsgQuery.gt(
@@ -1385,8 +1467,7 @@ class ChatRepository {
 
       Map<String, dynamic>? activeRemoteMsgJson;
       for (final row in lastMsgResponseList) {
-        final id = row['id'] as String?;
-        if (id != null && !hiddenMsgIds.contains(id)) {
+        if (isInboxCountableRow(row, hiddenMsgIds: hiddenMsgIds)) {
           activeRemoteMsgJson = row;
           break;
         }
@@ -1419,7 +1500,11 @@ class ChatRepository {
         chosenMsg = Message.fromJson(activeRemoteMsgJson);
       }
 
-      if (chosenMsg != null) {
+      if (chosenMsg != null &&
+          !SystemControlPayloadGuard.isSystemControlMessage(
+            type: chosenMsg.type,
+            content: chosenMsg.content,
+          )) {
         final bool isUnreadFromOther =
             unreadCount > 0 && chosenMsg.senderId != userId;
         lastMessageTime = chosenMsg.createdAt;
