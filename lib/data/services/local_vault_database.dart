@@ -111,6 +111,63 @@ class LocalVaultDatabase {
     return '$appDocsPath/vault_files/$safeUid/${space.folderName}';
   }
 
+  /// Fase 4D: *auto-rekey* brankas SQLCipher dari Argon2id 19 MiB ke 64 MiB.
+  /// Penanda migrasi hanya ditulis SETELAH `PRAGMA rekey` berhasil.
+  Future<bool> upgradeVaultKdf19mTo64mIfNeeded({
+    required Database db,
+    required String pin,
+    required VaultSpace space,
+    String? userId,
+  }) async {
+    final alreadyMigrated = await DatabaseKeyService.instance
+        .isVaultKdf64mMigrated(space: space, userId: userId);
+    if (alreadyMigrated) return false;
+
+    final newHexKey = await DatabaseKeyService.instance.deriveVaultKey64mHex(
+      pin,
+      space: space,
+      userId: userId,
+    );
+    final escaped = newHexKey.replaceAll("'", "''");
+    await db.rawQuery("PRAGMA rekey = '$escaped'");
+    await DatabaseKeyService.instance.markVaultKdf64mMigrated(
+      space: space,
+      userId: userId,
+    );
+    return true;
+  }
+
+  /// Fase 4D: menyatukan berkas `.aegis` dari direktori brankas legacy non-UID
+  /// ke direktori terpadu [scopedVaultFilesPath] secara idempoten tanpa menimpa.
+  static Future<int> unifyLegacyVaultDirectories({
+    required String appDocsPath,
+    required String userId,
+  }) async {
+    final safeUid = sanitizeUserId(userId);
+    if (safeUid == null) return 0;
+
+    var movedCount = 0;
+    for (final space in VaultSpace.values) {
+      final legacyDir = Directory('$appDocsPath/vault_files/${space.folderName}');
+      if (!await legacyDir.exists()) continue;
+
+      final targetDir = Directory(
+        scopedVaultFilesPath(appDocsPath, space, safeUid),
+      );
+      await targetDir.create(recursive: true);
+
+      await for (final entity in legacyDir.list(followLinks: false)) {
+        if (entity is! File) continue;
+        final fileName = entity.uri.pathSegments.last;
+        final destFile = File('${targetDir.path}/$fileName');
+        if (await destFile.exists()) continue;
+        await entity.rename(destFile.path);
+        movedCount++;
+      }
+    }
+    return movedCount;
+  }
+
   String? _resolveEffectiveUserId(String? explicitUserId) {
     final clean = explicitUserId?.trim();
     if (clean != null && clean.isNotEmpty) return clean;

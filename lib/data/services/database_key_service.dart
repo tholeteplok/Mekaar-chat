@@ -244,6 +244,48 @@ class DatabaseKeyService {
     return (key: hexKey, slotId: slotId);
   }
 
+  String _vaultKdf64mMarkerKey({VaultSpace? space, String? userId}) {
+    final resolvedSpace = resolveVaultSpace(space: space);
+    final safeUid = _sanitizeUid(_resolveEffectiveUserId(userId)) ?? 'default';
+    return 'vault_kdf_64m_migrated_v1_${resolvedSpace.folderName}_$safeUid';
+  }
+
+  /// Memeriksa apakah brankas untuk `(space, userId)` sudah di-rekey ke Argon2id 64 MiB.
+  Future<bool> isVaultKdf64mMigrated({
+    VaultSpace? space,
+    String? userId,
+  }) async {
+    final value = await _secureStorage.read(
+      key: _vaultKdf64mMarkerKey(space: space, userId: userId),
+    );
+    return value == '1';
+  }
+
+  /// Menandai brankas `(space, userId)` sudah berhasil di-rekey ke Argon2id 64 MiB.
+  Future<void> markVaultKdf64mMigrated({
+    VaultSpace? space,
+    String? userId,
+  }) async {
+    await _secureStorage.write(
+      key: _vaultKdf64mMarkerKey(space: space, userId: userId),
+      value: '1',
+    );
+  }
+
+  /// Menurunkan kunci target Argon2id 64 MiB (hex 64 karakter) untuk *auto-rekey*.
+  Future<String> deriveVaultKey64mHex(
+    String pin, {
+    VaultSpace? space,
+    String? userId,
+  }) async {
+    final resolvedSpace = resolveVaultSpace(space: space);
+    final salt = await getOrCreateVaultSalt(space: resolvedSpace, userId: userId);
+    return AegisMemoryGuardService.instance.deriveVaultKeyHex64m(
+      passcode: pin,
+      salt: salt,
+    );
+  }
+
   /// Menurunkan kunci legacy PBKDF2 (100.000 iterasi) secara on-demand khusus untuk migrasi database lama.
   Future<String> deriveLegacyVaultKey(
     String pin, {

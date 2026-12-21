@@ -295,4 +295,9 @@ Seluruh keputusan berikut telah **dikunci** untuk menjalankan Fase 0 di branch `
   - **3A (`d113b93`):** `ProtocolV2Service` (pembungkus tipis FFI + refill prekey otomatis `< 20`), `ProtocolV2DecryptionCoordinator` (serial per `peer:<peer_user_id>` / `group:<group_id>` + *Two-Phase Staging*), dan dukungan `register_device_v2` (`device_epoch`) di `DeviceRepository`.
   - **3B (`9dbf780`):** `Message.encryptionVersion` & `isControlEvent`, migrasi `LocalMessageDatabase` v10 (indeks `idx_local_messages_reply_to_id`), filter `is_control_event` di `MessageNotificationListener`, dan guard anti-downgrade `ProtocolV2DowngradeBlockedException` di `ChatRepository`.
   - **3C (`13cceb1`):** Status `E2eeRoomStatus.v2Ready` & `v2DowngradeBlocked` (D-8 A) di `e2ee_room_status_provider.dart` + dukungan komposer di `chat_bottom_area.dart` & chip di `e2ee_security_chip.dart`.
-  - **3D:** Komponen UI terpusat `SafetyNumberSheet` (60 digit + dialog pilihan jujur D-8 A), widget test UI, dan verifikasi `design_system_guardrail_test.dart`.
+  - **3D (`3a69602`):** Komponen UI terpusat `SafetyNumberSheet` (60 digit + dialog pilihan jujur D-8 A), widget test UI, dan verifikasi `design_system_guardrail_test.dart`.
+- **Pembaruan Fase 4 (21 Des 2026, branch `feat/protocol-v2-phase4`):**
+  - **4A (`5d21fa4`):** `ProtocolV2GroupService` (distribusi SKDM terenkripsi di atas sesi 1:1 v2, rotasi + `bump_group_epoch` saat *membership shrink*, *Two-Phase Staging* grup, dan pembekuan grup v0 **D-6 A**).
+  - **4B (`c1ac040`):** `V2AppendOnlyEnvelope` (paritas 5 varian `V2Payload` Rust) + *reducer* lokal idempoten untuk `edit`, `reaction`, dan `live_location_update` (**D-7 A**).
+  - **4C (`78e86c3`):** Media streaming `MKST` v2 (`uploadEncryptedChatMediaMkstV2` & `decryptDownloadedMediaMkstV2`) di `MediaUploadService` dengan path anonim `blobs/<uuid>.bin` dan pemusnahan berkas temp.
+  - **4D:** `derive_vault_key_hex_64m` di Rust (`memory_guard.rs`) + regen FRB, *auto-rekey* brankas `19 MiB → 64 MiB` (`upgradeVaultKdf19mTo64mIfNeeded`) berpenanda migrasi per `(space, userId)`, dan penyatuan direktori brankas legacy (`unifyLegacyVaultDirectories`).

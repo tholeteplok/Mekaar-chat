@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = 1649099761;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2070813329;
 
 // Section: executor
 
@@ -152,6 +152,41 @@ fn wire__crate__api__memory_guard__derive_vault_key_impl(
                 transform_result_sse::<_, String>((move || {
                     let output_ok =
                         crate::api::memory_guard::derive_vault_key(api_passcode, api_salt)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__memory_guard__derive_vault_key_hex_64m_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "derive_vault_key_hex_64m",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_passcode = <String>::sse_decode(&mut deserializer);
+            let api_salt = <Vec<u8>>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::memory_guard::derive_vault_key_hex_64m(api_passcode, api_salt)?;
                     std::result::Result::Ok(output_ok)
                 })())
             }
@@ -1685,201 +1720,207 @@ fn pde_ffi_dispatcher_primary_impl(
         3 => {
             wire__crate__api__memory_guard__derive_vault_key_impl(port, ptr, rust_vec_len, data_len)
         }
-        4 => wire__crate__api__stream_cipher__encrypt_file_stream_impl(
+        4 => wire__crate__api__memory_guard__derive_vault_key_hex_64m_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        5 => wire__crate__api__safety_signature__generate_sos_keypair_impl(
+        5 => wire__crate__api__stream_cipher__encrypt_file_stream_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        6 => wire__crate__api__memory_guard__has_secure_key_impl(port, ptr, rust_vec_len, data_len),
-        7 => wire__crate__api__shredder__shred_directory_contents_impl(
+        6 => wire__crate__api__safety_signature__generate_sos_keypair_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        8 => wire__crate__api__shredder__shred_file_impl(port, ptr, rust_vec_len, data_len),
-        9 => wire__crate__api__safety_signature__sign_sos_packet_impl(
+        7 => wire__crate__api__memory_guard__has_secure_key_impl(port, ptr, rust_vec_len, data_len),
+        8 => wire__crate__api__shredder__shred_directory_contents_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        10 => {
+        9 => wire__crate__api__shredder__shred_file_impl(port, ptr, rust_vec_len, data_len),
+        10 => wire__crate__api__safety_signature__sign_sos_packet_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        11 => {
             wire__crate__api__memory_guard__store_secure_key_impl(port, ptr, rust_vec_len, data_len)
         }
-        11 => wire__crate__api__protocol_v2_api__v2_ack_message_persisted_impl(
+        12 => wire__crate__api__protocol_v2_api__v2_ack_message_persisted_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        12 => wire__crate__api__protocol_v2_api__v2_close_engine_impl(
+        13 => wire__crate__api__protocol_v2_api__v2_close_engine_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        13 => wire__crate__api__protocol_v2_api__v2_compute_safety_number_impl(
+        14 => wire__crate__api__protocol_v2_api__v2_compute_safety_number_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        14 => wire__crate__api__protocol_v2_api__v2_decrypt_envelope_json_impl(
+        15 => wire__crate__api__protocol_v2_api__v2_decrypt_envelope_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        15 => wire__crate__api__protocol_v2_api__v2_decrypt_file_mkst_v2_impl(
+        16 => wire__crate__api__protocol_v2_api__v2_decrypt_file_mkst_v2_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        16 => wire__crate__api__protocol_v2_api__v2_encrypt_file_mkst_v2_impl(
+        17 => wire__crate__api__protocol_v2_api__v2_encrypt_file_mkst_v2_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        17 => wire__crate__api__protocol_v2_api__v2_encrypt_message_json_impl(
+        18 => wire__crate__api__protocol_v2_api__v2_encrypt_message_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        18 => wire__crate__api__protocol_v2_api__v2_export_signed_bundle_json_impl(
+        19 => wire__crate__api__protocol_v2_api__v2_export_signed_bundle_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        19 => wire__crate__api__protocol_v2_api__v2_group_clear_impl(
+        20 => wire__crate__api__protocol_v2_api__v2_group_clear_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        20 => wire__crate__api__protocol_v2_api__v2_group_decrypt_json_impl(
+        21 => wire__crate__api__protocol_v2_api__v2_group_decrypt_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        21 => wire__crate__api__protocol_v2_api__v2_group_encrypt_json_impl(
+        22 => wire__crate__api__protocol_v2_api__v2_group_encrypt_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        22 => wire__crate__api__protocol_v2_api__v2_group_ensure_sender_key_json_impl(
+        23 => wire__crate__api__protocol_v2_api__v2_group_ensure_sender_key_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        23 => wire__crate__api__protocol_v2_api__v2_group_mark_skdm_distributed_impl(
+        24 => wire__crate__api__protocol_v2_api__v2_group_mark_skdm_distributed_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        24 => wire__crate__api__protocol_v2_api__v2_group_pending_skdm_recipients_impl(
+        25 => wire__crate__api__protocol_v2_api__v2_group_pending_skdm_recipients_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        25 => wire__crate__api__protocol_v2_api__v2_group_register_skdm_json_impl(
+        26 => wire__crate__api__protocol_v2_api__v2_group_register_skdm_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        26 => wire__crate__api__protocol_v2_api__v2_group_sync_members_impl(
+        27 => wire__crate__api__protocol_v2_api__v2_group_sync_members_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        27 => wire__crate__api__protocol_v2_api__v2_init_engine_impl(
+        28 => wire__crate__api__protocol_v2_api__v2_init_engine_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        28 => wire__crate__api__protocol_v2_api__v2_init_outbound_session_impl(
+        29 => wire__crate__api__protocol_v2_api__v2_init_outbound_session_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        29 => wire__crate__api__protocol_v2_api__v2_initiate_pq_rekey_impl(
+        30 => wire__crate__api__protocol_v2_api__v2_initiate_pq_rekey_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        30 => wire__crate__api__protocol_v2_api__v2_list_pending_staged_impl(
+        31 => wire__crate__api__protocol_v2_api__v2_list_pending_staged_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        31 => wire__crate__api__protocol_v2_api__v2_local_identity_impl(
+        32 => wire__crate__api__protocol_v2_api__v2_local_identity_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        32 => wire__crate__api__protocol_v2_api__v2_open_self_message_impl(
+        33 => wire__crate__api__protocol_v2_api__v2_open_self_message_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        33 => wire__crate__api__protocol_v2_api__v2_refill_prekeys_json_impl(
+        34 => wire__crate__api__protocol_v2_api__v2_refill_prekeys_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        34 => wire__crate__api__protocol_v2_api__v2_seal_self_message_impl(
+        35 => wire__crate__api__protocol_v2_api__v2_seal_self_message_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        35 => wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
+        36 => wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        36 => wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
+        37 => wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__api__safety_signature__verify_sos_packet_impl(
+        38 => wire__crate__api__safety_signature__verify_sos_packet_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        38 => {
+        39 => {
             wire__crate__api__memory_guard__zeroize_all_keys_impl(port, ptr, rust_vec_len, data_len)
         }
-        39 => wire__crate__api__memory_guard__zeroize_key_impl(port, ptr, rust_vec_len, data_len),
+        40 => wire__crate__api__memory_guard__zeroize_key_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

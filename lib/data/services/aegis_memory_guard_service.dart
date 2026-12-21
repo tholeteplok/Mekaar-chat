@@ -126,6 +126,49 @@ class AegisMemoryGuardService {
     }
   }
 
+  /// Target Fase 4D: menurunkan kunci Argon2id 64 MiB (t=3, p=4, 32 B) di Rust
+  /// untuk *auto-rekey* brankas SQLCipher `19 MiB -> 64 MiB`.
+  /// Fallback pure-Dart hanya aktif untuk pengujian headless non-native (non-release).
+  Future<String> deriveVaultKeyHex64m({
+    required String passcode,
+    required List<int> salt,
+  }) async {
+    if (passcode.isEmpty) {
+      throw ArgumentError('Passcode tidak boleh kosong');
+    }
+    if (salt.length < 8) {
+      throw ArgumentError('Salt minimal wajib 8 byte');
+    }
+
+    await AegisShredderService.ensureInitialized();
+
+    try {
+      return await rust_memory.deriveVaultKeyHex64M(
+        passcode: passcode,
+        salt: salt,
+      );
+    } catch (e) {
+      if (forceReleaseModeForTest ?? kReleaseMode) {
+        rethrow;
+      }
+      _logger.d(
+        'Argon2id 64 MiB native tidak aktif, menggunakan Pure-Dart Fallback untuk test: $e',
+      );
+      final argon2 = Argon2id(
+        memory: 65536,
+        iterations: 3,
+        parallelism: 4,
+        hashLength: 32,
+      );
+      final secretKey = await argon2.deriveKey(
+        secretKey: SecretKey(utf8.encode(passcode)),
+        nonce: salt,
+      );
+      final keyBytes = await secretKey.extractBytes();
+      return keyBytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    }
+  }
+
   /// Memeriksa apakah suatu slot kunci masih aktif di memori
   Future<bool> hasKey(BigInt slotId) async {
     await AegisShredderService.ensureInitialized();

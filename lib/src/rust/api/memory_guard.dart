@@ -37,6 +37,17 @@ Future<String> deriveLegacyVaultKeyHex19M({
   salt: salt,
 );
 
+/// Target Fase 4D: menurunkan kunci Argon2id 64 MiB (t=3, p=4, 32 B)
+/// dalam format hex 64 karakter untuk *auto-rekey* brankas SQLCipher
+/// `19 MiB -> 64 MiB` via `PRAGMA rekey`.
+Future<String> deriveVaultKeyHex64M({
+  required String passcode,
+  required List<int> salt,
+}) => RustLib.instance.api.crateApiMemoryGuardDeriveVaultKeyHex64M(
+  passcode: passcode,
+  salt: salt,
+);
+
 /// Memeriksa apakah suatu slot kunci masih aktif di memori RAM
 Future<bool> hasSecureKey({required BigInt slotId}) =>
     RustLib.instance.api.crateApiMemoryGuardHasSecureKey(slotId: slotId);
