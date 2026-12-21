@@ -90,15 +90,99 @@ class ScreenProtectionRepository {
     return parts.join('|');
   }
 
+  @visibleForTesting
+  static String extractRoomPolicySignature(List<Map<String, dynamic>> rows) {
+    if (rows.isEmpty) return '';
+    final parts = rows
+        .map(
+          (r) =>
+              '${r['id'] ?? ''}:${r['screenshot_protection_enabled']}:${r['screenshot_protection_updated_at'] ?? ''}',
+        )
+        .toList()
+      ..sort();
+    return parts.join('|');
+  }
+
+  /// Menggabungkan perubahan dari `room_participants` dan `chat_rooms` secara manual
+  /// tanpa dependensi eksternal (`rxdart`/`async`).
+  ///
+  /// - Tidak memakai `skip(1)`: snapshot pertama langsung dibandingkan terhadap `null`
+  ///   agar perubahan admin di antara `refresh()` awal `enterRoom` dan snapshot pertama
+  ///   tidak tertelan.
+  /// - Perubahan kolom `chat_rooms` selain `screenshot_protection_enabled` dan
+  ///   `screenshot_protection_updated_at` menghasilkan signature identik sehingga tidak
+  ///   memicu refresh RPC.
+  /// - Membatalkan stream gabungan membatalkan kedua langganan di bawahnya.
+  @visibleForTesting
+  static Stream<void> mergeRoomChangeStreams({
+    required Stream<List<Map<String, dynamic>>> participantRows,
+    required Stream<List<Map<String, dynamic>>> roomRows,
+  }) {
+    StreamSubscription<List<Map<String, dynamic>>>? participantSub;
+    StreamSubscription<List<Map<String, dynamic>>>? roomSub;
+    String? lastParticipantSig;
+    String? lastRoomSig;
+    late final StreamController<void> controller;
+
+    controller = StreamController<void>(
+      onListen: () {
+        participantSub = participantRows.listen(
+          (rows) {
+            final sig = extractProtectionSignature(rows);
+            if (sig != lastParticipantSig) {
+              lastParticipantSig = sig;
+              if (!controller.isClosed) {
+                controller.add(null);
+              }
+            }
+          },
+          onError: (Object err, StackTrace st) {
+            if (!controller.isClosed) {
+              controller.addError(err, st);
+            }
+          },
+        );
+        roomSub = roomRows.listen(
+          (rows) {
+            final sig = extractRoomPolicySignature(rows);
+            if (sig != lastRoomSig) {
+              lastRoomSig = sig;
+              if (!controller.isClosed) {
+                controller.add(null);
+              }
+            }
+          },
+          onError: (Object err, StackTrace st) {
+            if (!controller.isClosed) {
+              controller.addError(err, st);
+            }
+          },
+        );
+      },
+      onCancel: () async {
+        await Future.wait([
+          if (participantSub != null) participantSub!.cancel(),
+          if (roomSub != null) roomSub!.cancel(),
+        ]);
+      },
+    );
+
+    return controller.stream;
+  }
+
   Stream<void> watchRoomChanges(String roomId) {
-    return _supabase.client
+    final participantStream = _supabase.client
         .from('room_participants')
         .stream(primaryKey: ['room_id', 'profile_id'])
-        .eq('room_id', roomId)
-        .map(extractProtectionSignature)
-        .distinct()
-        .skip(1)
-        .map((_) {});
+        .eq('room_id', roomId);
+    final roomStream = _supabase.client
+        .from('chat_rooms')
+        .stream(primaryKey: ['id'])
+        .eq('id', roomId);
+    return mergeRoomChangeStreams(
+      participantRows: participantStream,
+      roomRows: roomStream,
+    );
   }
 }
 
