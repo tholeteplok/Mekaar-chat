@@ -1,1 +1,1 @@
-- Perbaikan: Grup atau obrolan yang sudah dihapus tidak lagi muncul sekilas — Cache daftar obrolan kini langsung dibersihkan saat Anda menghapus obrolan, keluar dari grup, atau membubarkan grup, sehingga daftar obrolan langsung bersih ketika aplikasi dibuka kembali.
+- Perbaikan: Kebijakan batasi tangkapan layar grup berlaku langsung untuk semua anggota — Perubahan saklar proteksi layar oleh Admin grup kini langsung diterapkan secara real-time untuk seluruh anggota tanpa perlu keluar-masuk ruang obrolan.
