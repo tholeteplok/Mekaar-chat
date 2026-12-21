@@ -779,6 +779,10 @@ class ChatRepository {
       );
     }
 
+    // T2b: Tangkap generasi cache room SEBELUM fetch jaringan dimulai.
+    final snapshotGeneration =
+        LocalMessageDatabase.instance.currentRoomsCacheGeneration;
+
     // Jika JWT baru saja kedaluwarsa (misal pasca-background), coba segarkan sesi
     // sebelum memanggil RPC agar get_user_inbox() tidak menerima auth.uid() == NULL.
     final session = _supabaseService.client.auth.currentSession;
@@ -808,7 +812,12 @@ class ChatRepository {
           userId,
           hiddenMsgIds,
         );
-        unawaited(LocalMessageDatabase.instance.saveRoomsCache(parsedRooms));
+        unawaited(
+          LocalMessageDatabase.instance.saveRoomsCache(
+            parsedRooms,
+            snapshotGeneration: snapshotGeneration,
+          ),
+        );
         return parsedRooms;
       }
     } catch (e) {
@@ -826,7 +835,11 @@ class ChatRepository {
     }
 
     final hiddenMsgIds = await hiddenFuture;
-    return _getRoomsLegacy(userId, hiddenMsgIds);
+    return _getRoomsLegacy(
+      userId,
+      hiddenMsgIds,
+      snapshotGeneration: snapshotGeneration,
+    );
   }
 
   Future<List<Map<String, dynamic>>> _parseInboxRpcResult(
@@ -1004,8 +1017,9 @@ class ChatRepository {
 
   Future<List<Map<String, dynamic>>> _getRoomsLegacy(
     String userId,
-    Set<String> hiddenMsgIds,
-  ) async {
+    Set<String> hiddenMsgIds, {
+    int? snapshotGeneration,
+  }) async {
     // Get rooms the current user participates in, filtering out deleted rooms
     dynamic roomsResponse;
     try {
@@ -1273,7 +1287,12 @@ class ChatRepository {
       if (bTime == null) return -1;
       return bTime.compareTo(aTime);
     });
-    unawaited(LocalMessageDatabase.instance.saveRoomsCache(roomsList));
+    unawaited(
+      LocalMessageDatabase.instance.saveRoomsCache(
+        roomsList,
+        snapshotGeneration: snapshotGeneration,
+      ),
+    );
     return roomsList;
   }
 
@@ -3332,6 +3351,7 @@ class ChatRepository {
 
   /// Soft delete Chat Room for current user (hides from list)
   Future<void> deleteChat(String roomId) async {
+    await LocalMessageDatabase.instance.deleteCachedRoom(roomId);
     unawaited(LocalMessageDatabase.instance.deleteRoomMessages(roomId));
     final userId = _supabaseService.currentUserId;
     if (userId == null) return;
@@ -4168,6 +4188,7 @@ class ChatRepository {
         'p_room_id': roomId,
       },
     );
+    await LocalMessageDatabase.instance.deleteCachedRoom(roomId);
     unawaited(SqlCipherSenderKeyStore.instance.clearGroup(roomId));
   }
 
@@ -4268,6 +4289,7 @@ class ChatRepository {
         'p_room_id': roomId,
       },
     );
+    await LocalMessageDatabase.instance.deleteCachedRoom(roomId);
   }
 
   /// Mengunggah foto avatar grup ke storage bucket 'avatars' setelah
