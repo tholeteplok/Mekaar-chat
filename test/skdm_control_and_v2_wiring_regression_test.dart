@@ -166,7 +166,16 @@ void main() {
         expect(res.isControl, isTrue, reason: 'Kasus $id wajib terdeteksi kontrol');
         expect(res.content, isEmpty, reason: 'Kasus $id tidak boleh membawa plaintext');
         expect(handlerCalls, shouldCallHandler ? 1 : 0, reason: 'Kasus $id');
-        expect(hiddenIds, contains(id), reason: 'Kasus $id wajib disembunyikan');
+        if (handlerThrows) {
+          // T1: Kegagalan sementara (exception) tidak boleh disembunyikan permanen agar bisa retry.
+          expect(
+            hiddenIds.contains(id),
+            isFalse,
+            reason: 'Kasus transient $id tidak boleh disembunyikan permanen',
+          );
+        } else {
+          expect(hiddenIds, contains(id), reason: 'Kasus $id wajib disembunyikan');
+        }
 
         // resolveLastMessageText juga tidak boleh membocorkan preview.
         final preview = await repo.resolveLastMessageText(

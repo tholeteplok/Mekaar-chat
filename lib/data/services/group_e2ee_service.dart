@@ -67,7 +67,8 @@ class GroupE2eeService {
   })  : _store = store ?? SqlCipherSenderKeyStore.instance,
         _secureStorage = secureStorage ?? MekaarSecureStorage.instance,
         _supabase = supabaseService ?? SupabaseService(),
-        _identityKeyPair = initialIdentityKeyPair;
+        _identityKeyPair = initialIdentityKeyPair,
+        _hasInjectedIdentityKey = initialIdentityKeyPair != null;
 
   static final GroupE2eeService instance = GroupE2eeService();
 
@@ -113,6 +114,8 @@ class GroupE2eeService {
   final Random _secureRandom = Random.secure();
 
   SimpleKeyPair? _identityKeyPair;
+  String? _identityKeyUserId;
+  bool _hasInjectedIdentityKey;
   final Map<String, Future<void>> _chainLocks = {};
 
   /// Serialisasi akses baca-ubah-tulis pada rantai kunci agar tidak korup akibat konkurensi async.
@@ -157,15 +160,19 @@ class GroupE2eeService {
   /// Mengambil atau memuat pasangan kunci identitas Ed25519 persisten dari secure storage.
   /// Jika belum ada, membuat seed 32-byte acak baru dan menyimpannya secara aman.
   Future<SimpleKeyPair> getOrGenerateIdentityKeyPair({String? userId}) async {
-    if (_identityKeyPair != null) return _identityKeyPair!;
-
     final storageKey = _getStorageKey(userId);
+    if (_identityKeyPair != null &&
+        (_hasInjectedIdentityKey || _identityKeyUserId == storageKey)) {
+      return _identityKeyPair!;
+    }
+
     try {
       final raw = await _secureStorage.read(key: storageKey);
       if (raw != null && raw.isNotEmpty) {
         final seed = base64Decode(raw);
         if (seed.length == 32) {
           _identityKeyPair = await _ed25519.newKeyPairFromSeed(seed);
+          _identityKeyUserId = storageKey;
           return _identityKeyPair!;
         }
       }
@@ -189,6 +196,7 @@ class GroupE2eeService {
     }
 
     _identityKeyPair = await _ed25519.newKeyPairFromSeed(seed);
+    _identityKeyUserId = storageKey;
     return _identityKeyPair!;
   }
 
@@ -202,11 +210,15 @@ class GroupE2eeService {
   /// Membersihkan cache kunci identitas Ed25519 dari RAM saat logout.
   void clearSession() {
     _identityKeyPair = null;
+    _identityKeyUserId = null;
+    _hasInjectedIdentityKey = false;
   }
 
   /// Menghapus & membuat ulang kunci identitas Ed25519 (saat reset PIN / reset paksa E2EE).
   Future<void> resetIdentity({String? userId}) async {
     _identityKeyPair = null;
+    _identityKeyUserId = null;
+    _hasInjectedIdentityKey = false;
     final storageKey = _getStorageKey(userId);
     try {
       await _secureStorage.delete(key: storageKey);
@@ -218,6 +230,8 @@ class GroupE2eeService {
   /// storage tanpa membuat ulang kunci baru (dipakai saat hapus akun, HA-08).
   Future<void> deleteLocalIdentity({String? userId}) async {
     _identityKeyPair = null;
+    _identityKeyUserId = null;
+    _hasInjectedIdentityKey = false;
     final storageKey = _getStorageKey(userId);
     await _secureStorage
         .delete(key: storageKey)

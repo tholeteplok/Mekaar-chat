@@ -33,12 +33,14 @@ class DirectMessageDecryptResult {
   final bool isControl;
   final bool isUndecryptable;
   final bool handledByControl;
+  final bool shouldHidePermanently;
 
   const DirectMessageDecryptResult({
     required this.content,
     this.isControl = false,
     this.isUndecryptable = false,
     this.handledByControl = false,
+    this.shouldHidePermanently = false,
   });
 }
 
@@ -118,6 +120,9 @@ class ChatRepository {
   /// Pelacakan idempoten pesan kontrol internal (SKDM / SK Request) yang sudah diproses.
   final Set<String> _processedControlMessageIds = {};
 
+  /// Pelacakan pesan kontrol yang sedang diproses secara konkuren (mencegah eksekusi ganda).
+  final Set<String> _inFlightControlMessageIds = {};
+
   /// Handler pengujian terpusat untuk memvalidasi pemrosesan kontrol tanpa jaringan.
   @visibleForTesting
   Future<bool> Function({
@@ -125,6 +130,14 @@ class ChatRepository {
     required String currentUserId,
     required String rawContent,
   })? controlHandlerOverrideForTest;
+
+  /// Handler pengujian terstruktur (processed / permanentReject / transientFailure).
+  @visibleForTesting
+  Future<SystemControlProcessOutcome> Function({
+    required String senderId,
+    required String currentUserId,
+    required String rawContent,
+  })? controlOutcomeHandlerOverrideForTest;
 
   /// Hook pengujian untuk mensimulasikan dekripsi 1:1 tanpa dependensi keystore.
   @visibleForTesting
@@ -174,31 +187,68 @@ class ChatRepository {
     }
 
     var handled = false;
-    if (myId != null &&
-        msg.senderId != myId &&
-        !_processedControlMessageIds.contains(msg.id)) {
-      _processedControlMessageIds.add(msg.id);
+    var shouldHidePermanently = false;
+    if (myId != null && msg.senderId == myId) {
+      shouldHidePermanently = true;
+    } else if (myId != null &&
+        !_processedControlMessageIds.contains(msg.id) &&
+        !_inFlightControlMessageIds.contains(msg.id)) {
+      _inFlightControlMessageIds.add(msg.id);
+      SystemControlProcessOutcome outcome;
       try {
-        final handler = controlHandlerOverrideForTest ??
-            GroupKeyDistributionService.instance
-                .handleIncomingSystemControlMessage;
-        handled = await handler(
-          senderId: msg.senderId,
-          currentUserId: myId,
-          rawContent: plain,
-        );
+        if (controlOutcomeHandlerOverrideForTest != null) {
+          outcome = await controlOutcomeHandlerOverrideForTest!(
+            senderId: msg.senderId,
+            currentUserId: myId,
+            rawContent: plain,
+          );
+        } else if (controlHandlerOverrideForTest != null) {
+          final ok = await controlHandlerOverrideForTest!(
+            senderId: msg.senderId,
+            currentUserId: myId,
+            rawContent: plain,
+          );
+          outcome = ok
+              ? SystemControlProcessOutcome.processed
+              : SystemControlProcessOutcome.permanentReject;
+        } else {
+          outcome = await GroupKeyDistributionService.instance
+              .handleIncomingSystemControlMessageWithOutcome(
+            senderId: msg.senderId,
+            currentUserId: myId,
+            rawContent: plain,
+          );
+        }
       } catch (e) {
         debugPrint(
           '[ChatRepository] Gagal memproses kontrol (${msg.id}): ${e.runtimeType}',
         );
+        outcome = SystemControlProcessOutcome.transientFailure;
+      } finally {
+        _inFlightControlMessageIds.remove(msg.id);
       }
+
+      if (outcome == SystemControlProcessOutcome.processed) {
+        handled = true;
+        shouldHidePermanently = true;
+        _processedControlMessageIds.add(msg.id);
+      } else if (outcome == SystemControlProcessOutcome.permanentReject) {
+        shouldHidePermanently = true;
+        _processedControlMessageIds.add(msg.id);
+      }
+      // Saat transientFailure: JANGAN tandai _processedControlMessageIds & JANGAN
+      // hideMessageForMe agar dapat dicoba ulang pada sinkronisasi berikutnya.
+    } else if (myId != null && _processedControlMessageIds.contains(msg.id)) {
+      shouldHidePermanently = true;
     }
 
     evictMessageLocally(roomId, msg.id);
-    if (hideMessageOverrideForTest != null) {
-      unawaited(hideMessageOverrideForTest!(msg.id, roomId: roomId));
-    } else {
-      unawaited(hideMessageForMe(msg.id, roomId: roomId));
+    if (shouldHidePermanently) {
+      if (hideMessageOverrideForTest != null) {
+        unawaited(hideMessageOverrideForTest!(msg.id, roomId: roomId));
+      } else {
+        unawaited(hideMessageForMe(msg.id, roomId: roomId));
+      }
     }
 
     if (handled && triggerGroupRetry) {
@@ -217,6 +267,7 @@ class ChatRepository {
       content: '',
       isControl: true,
       handledByControl: handled,
+      shouldHidePermanently: shouldHidePermanently,
     );
   }
 
@@ -260,6 +311,7 @@ class ChatRepository {
     _decryptedUpdatedAtCache.clear();
     _lastGroupShrinkCheckAt.clear();
     _processedControlMessageIds.clear();
+    _inFlightControlMessageIds.clear();
     _roomEncryptionVersions.clear();
     _roomTypeCache.clear();
     _activeRoomMessagePools.clear();
@@ -682,6 +734,61 @@ class ChatRepository {
     );
   }
 
+  /// Menghitung badge belum dibaca jalur RPC `get_user_inbox` dengan menghormati
+  /// penanda baca lokal `local_last_read_at` (T2).
+  ///
+  /// - Saat Bukti Baca nonaktif, `mark_room_read` di server tidak memajukan `last_read_at`.
+  /// - Mencegah race condition refresh inbox yang fetch-nya dimulai sebelum `markRoomRead`.
+  @visibleForTesting
+  Future<int> resolveRpcUnreadCount({
+    required String roomId,
+    required String userId,
+    required int serverUnreadCount,
+    required DateTime? lastMessageTime,
+    required Set<String> hiddenMsgIds,
+    DateTime? localLastReadOverride,
+    Future<int> Function(DateTime sinceUtc)? countAfterLocalReadOverride,
+  }) async {
+    if (serverUnreadCount <= 0) return 0;
+
+    final localLastRead = localLastReadOverride ??
+        await LocalMessageDatabase.instance.getRoomLocalLastReadAt(roomId);
+    if (localLastRead == null) return serverUnreadCount;
+
+    final localUtc = localLastRead.toUtc();
+    // Fast path (0 network query): bila pesan terakhir sudah sebelum/pada penanda baca lokal.
+    if (lastMessageTime != null && !lastMessageTime.toUtc().isAfter(localUtc)) {
+      return 0;
+    }
+
+    try {
+      final int counted;
+      if (countAfterLocalReadOverride != null) {
+        counted = await countAfterLocalReadOverride(localUtc);
+      } else {
+        var unreadQuery = _supabaseService.client
+            .from('messages')
+            .select('id')
+            .eq('room_id', roomId)
+            .neq('sender_id', userId)
+            .eq('is_deleted', false)
+            .eq('is_silent_deleted', false)
+            .neq('msg_type', 'system')
+            .gt('created_at', localUtc.toIso8601String());
+        if (hiddenMsgIds.isNotEmpty && hiddenMsgIds.length <= 50) {
+          final excludedIds = hiddenMsgIds.map((id) => '"$id"').join(',');
+          unreadQuery = unreadQuery.not('id', 'in', '($excludedIds)');
+        }
+        final resp = await unreadQuery.count(CountOption.exact);
+        counted = resp.count;
+      }
+      if (counted <= 0) return 0;
+      return counted < serverUnreadCount ? counted : serverUnreadCount;
+    } catch (_) {
+      return serverUnreadCount;
+    }
+  }
+
   Future<List<Map<String, dynamic>>> _parseInboxRpcResult(
     List<dynamic> rpcList,
     String userId,
@@ -697,7 +804,7 @@ class ChatRepository {
       if (roomId.isEmpty) continue;
 
       final isGroup = item['isGroup'] as bool? ?? false;
-      final unreadCount = item['unreadCount'] as int? ?? 0;
+      final serverUnreadCount = item['unreadCount'] as int? ?? 0;
       final lastMsgRaw = item['lastMessage'] as Map<String, dynamic>?;
 
       String lastMessageText = 'Mulai percakapan...';
@@ -708,6 +815,14 @@ class ChatRepository {
           item['timestamp'].toString(),
         )?.toLocal();
       }
+
+      final unreadCount = await resolveRpcUnreadCount(
+        roomId: roomId,
+        userId: userId,
+        serverUnreadCount: serverUnreadCount,
+        lastMessageTime: lastMessageTime,
+        hiddenMsgIds: hiddenMsgIds,
+      );
 
       String? lastMsgSenderId;
       bool lastMsgIsSending = false;
@@ -1818,16 +1933,26 @@ class ChatRepository {
                 content: resolvedMsg.content,
               )) {
                 var handled = false;
+                var shouldHide = resolvedMsg.senderId == userId ||
+                    _processedControlMessageIds.contains(resolvedMsg.id);
                 if (resolvedMsg.senderId != userId &&
                     !_processedControlMessageIds.contains(resolvedMsg.id)) {
-                  _processedControlMessageIds.add(resolvedMsg.id);
                   try {
-                    handled = await GroupKeyDistributionService.instance
-                        .handleIncomingSystemControlMessage(
+                    final outcome = await GroupKeyDistributionService.instance
+                        .handleIncomingSystemControlMessageWithOutcome(
                       senderId: resolvedMsg.senderId,
                       currentUserId: userId,
                       rawContent: resolvedMsg.content,
                     );
+                    if (outcome == SystemControlProcessOutcome.processed) {
+                      handled = true;
+                      shouldHide = true;
+                      _processedControlMessageIds.add(resolvedMsg.id);
+                    } else if (outcome ==
+                        SystemControlProcessOutcome.permanentReject) {
+                      shouldHide = true;
+                      _processedControlMessageIds.add(resolvedMsg.id);
+                    }
                   } catch (e) {
                     debugPrint(
                       '[ChatRepository] Gagal memproses kontrol (${resolvedMsg.id}): ${e.runtimeType}',
@@ -1835,7 +1960,9 @@ class ChatRepository {
                   }
                 }
                 evictMessageLocally(roomId, resolvedMsg.id);
-                unawaited(hideMessageForMe(resolvedMsg.id, roomId: roomId));
+                if (shouldHide) {
+                  unawaited(hideMessageForMe(resolvedMsg.id, roomId: roomId));
+                }
                 if (handled) {
                   for (final activeId in _activeRoomControllers.keys.toList()) {
                     if (activeId != roomId) {
