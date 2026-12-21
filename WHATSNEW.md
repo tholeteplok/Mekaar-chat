@@ -1,1 +1,4 @@
-- Perbaikan: Kebijakan batasi tangkapan layar grup berlaku langsung untuk semua anggota — Perubahan saklar proteksi layar oleh Admin grup kini langsung diterapkan secara real-time untuk seluruh anggota tanpa perlu keluar-masuk ruang obrolan.
+- Perbaikan: Kebijakan larang teruskan pesan grup berlaku untuk semua anggota — Perubahan saklar larangan meneruskan pesan oleh Admin grup kini langsung diterapkan secara real-time untuk seluruh anggota tanpa perlu keluar-masuk ruang obrolan.
+- Perbaikan: Pemulihan kunci enkripsi obrolan grup lebih tangguh — Paket pertukaran kunci grup tidak lagi hilang saat terjadi gangguan jaringan sementara dan identitas penandatangan selalu disinkronkan sebelum pengiriman, sehingga pesan grup lawan dapat didekripsi normal.
+- Perbaikan: Lencana pesan belum dibaca tetap akurat setelah aplikasi dibuka kembali — Jumlah pesan belum dibaca kini selalu menghormati catatan baca lokal meskipun bukti baca dimatikan.
+- Perbaikan: Notifikasi saat aplikasi terkunci selalu generik penuh — Saat aplikasi terkunci, notifikasi pesan, panggilan, dan ringkasan tampil seragam tanpa menampilkan nama pengirim atau membedakan sesi PIN yang terakhir digunakan.
