@@ -18,6 +18,7 @@ import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
 import '../../../data/services/opaque_notification_queue_service.dart';
 import '../../../data/services/push_notification_service.dart';
+import '../../../data/services/system_control_payload_guard.dart';
 import '../../settings/providers/notification_preferences_provider.dart';
 import '../../settings/providers/trip_monitor_scheduler.dart';
 import 'chat_provider.dart';
@@ -172,6 +173,19 @@ class MessageNotificationListener {
       messageObj = Message.fromJson(newRow);
     } catch (_) {}
 
+    final msgId = newRow['id'] as String?;
+    if (SystemControlPayloadGuard.isSystemControlRaw(
+      msgType: msgType,
+      content: rawContent,
+    )) {
+      if (msgId != null) {
+        unawaited(
+          _ref.read(chatRepositoryProvider).hideMessageForMe(msgId, roomId: roomId),
+        );
+      }
+      return;
+    }
+
     if (isEncrypted && rawContent.isNotEmpty) {
       try {
         if (GroupMessageEnvelope.tryParse(rawContent) != null) {
@@ -181,6 +195,18 @@ class MessageNotificationListener {
             senderId: senderId,
             envelopeJson: rawContent,
           );
+        } else if (messageObj != null) {
+          final res = await _ref
+              .read(chatRepositoryProvider)
+              .decryptAndHandleDirectMessage(
+                roomId: roomId,
+                msg: messageObj,
+                currentUserId: currentUserId,
+              );
+          if (res.isControl) {
+            return;
+          }
+          decryptedContent = res.content;
         } else {
           decryptedContent =
               await E2eeService.instance.decryptForRoom(roomId, rawContent);
@@ -193,28 +219,34 @@ class MessageNotificationListener {
       }
     }
 
-    // Intersepsi paket kontrol sistem E2EE (SKDM / SK Request) sebelum menyimpan ke lokal atau mengirim notifikasi
-    final msgId = newRow['id'] as String?;
-    if (msgType == 'system' &&
-        isEncrypted &&
-        decryptedContent != rawContent &&
-        !E2eeService.isUndecryptable(decryptedContent)) {
-      try {
-        final isControl = await GroupKeyDistributionService.instance
-            .handleIncomingSystemControlMessage(
-          senderId: senderId,
-          currentUserId: currentUserId,
-          rawContent: decryptedContent,
-        );
-        if (isControl) {
-          if (msgId != null) {
-            unawaited(
-              _ref.read(chatRepositoryProvider).hideMessageForMe(msgId, roomId: roomId),
-            );
-          }
-          return;
+    // Intersepsi paket kontrol sistem E2EE (SKDM / SK Request) sebelum menyimpan ke lokal atau mengirim notifikasi.
+    // Payload kontrol internal TIDAK BOLEH pernah lolos ke DB lokal, preview, unread, atau notifikasi.
+    if (SystemControlPayloadGuard.isSystemControlRaw(
+      msgType: msgType,
+      content: decryptedContent,
+    )) {
+      if (senderId != currentUserId &&
+          decryptedContent != rawContent &&
+          !E2eeService.isUndecryptable(decryptedContent)) {
+        try {
+          await GroupKeyDistributionService.instance
+              .handleIncomingSystemControlMessage(
+            senderId: senderId,
+            currentUserId: currentUserId,
+            rawContent: decryptedContent,
+          );
+        } catch (e) {
+          debugPrint(
+            '[MessageNotificationListener] Gagal memproses kontrol ($msgId): ${e.runtimeType}',
+          );
         }
-      } catch (_) {}
+      }
+      if (msgId != null) {
+        unawaited(
+          _ref.read(chatRepositoryProvider).hideMessageForMe(msgId, roomId: roomId),
+        );
+      }
+      return;
     }
 
     final isDecryptionFailed = isEncrypted &&

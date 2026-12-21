@@ -647,7 +647,10 @@ class GroupKeyDistributionService {
 
       final rows = await _supabase.client
           .from('messages')
-          .select('id, room_id, sender_id, content, msg_type, is_encrypted')
+          .select(
+            'id, room_id, sender_id, content, msg_type, is_encrypted, '
+            'created_at, updated_at',
+          )
           .eq('msg_type', 'system')
           .eq('is_encrypted', true)
           .eq('is_deleted', false)
@@ -672,21 +675,35 @@ class GroupKeyDistributionService {
         }
 
         try {
-          final plain = await E2eeService.instance.decryptForRoom(roomId, rawContent);
-          if (E2eeService.isUndecryptable(plain)) continue;
-
-          final handled = await handleIncomingSystemControlMessage(
-            senderId: senderId,
+          final nowIso = DateTime.now().toUtc().toIso8601String();
+          final msg = Message.fromJson({
+            'id': msgId,
+            'room_id': roomId,
+            'sender_id': senderId,
+            'content': rawContent,
+            'msg_type': row['msg_type'] ?? 'system',
+            'is_encrypted': row['is_encrypted'] ?? true,
+            'created_at': row['created_at'] ?? nowIso,
+            'updated_at': row['updated_at'] ?? nowIso,
+          });
+          final res = await _chatRepository.decryptAndHandleDirectMessage(
+            roomId: roomId,
+            msg: msg,
             currentUserId: currentUserId,
-            rawContent: plain,
           );
-          if (handled) {
-            processedCount++;
+          if (res.isUndecryptable) continue;
+          if (res.isControl) {
+            if (res.handledByControl) processedCount++;
             unawaited(_chatRepository.hideMessageForMe(msgId, roomId: roomId));
           }
-        } catch (_) {}
+        } catch (e) {
+          _logger.w(
+            'Gagal menyinkronkan pesan kontrol ($msgId): ${e.runtimeType}',
+          );
+        }
       }
-    } catch (_) {
+    } catch (e) {
+      _logger.w('syncPendingControlMessages gagal: ${e.runtimeType}');
     } finally {
       _isSyncingControlMessages = false;
     }
