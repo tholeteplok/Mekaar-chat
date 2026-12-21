@@ -309,7 +309,7 @@ class E2eeService {
     String? ed25519PubB64;
     try {
       final ed25519PubBytes =
-          await GroupE2eeService.instance.getIdentityPublicKey();
+          await GroupE2eeService.instance.getIdentityPublicKey(userId: userId);
       ed25519PubB64 = base64Encode(ed25519PubBytes);
     } catch (e) {
       _logger.w('Gagal mengekstrak ed25519 identity key: $e');
@@ -325,14 +325,24 @@ class E2eeService {
         if (row != null) {
           final serverPub = row['e2ee_public_key'] as String?;
           final serverEd = row['ed25519_identity_key'] as String?;
-          // Jangan timpa balik kunci publik baru di server apabila perangkat ini
+          // Jangan timpa balik kunci publik X25519 baru di server apabila perangkat ini
           // hanya memuat kunci lama lokal (!isFreshKey) dan server sudah berubah.
+          // Namun jika ed25519_identity_key di server masih kosong, tetap terbitkan.
           if (!_isFreshKey &&
               serverPub != null &&
               serverPub.isNotEmpty &&
               serverPub != pubB64) {
+            if (ed25519PubB64 != null &&
+                (serverEd == null || serverEd.isEmpty)) {
+              try {
+                await _supabase.client
+                    .from('profiles')
+                    .update({'ed25519_identity_key': ed25519PubB64})
+                    .eq('id', userId);
+              } catch (_) {}
+            }
             _logger.w(
-              'Kunci publik server berbeda dari kunci lama lokal; tidak menimpa server.',
+              'Kunci publik server berbeda dari kunci lama lokal; tidak menimpa e2ee_public_key server.',
             );
             return;
           }

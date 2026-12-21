@@ -49,18 +49,20 @@ void main() {
                   isRoomMuted: false,
                   sessionMode: sessionMode,
                 );
-                final expectedUnmuted = (sessionMode == 'decoy' && isVault)
-                    ? LockedNotificationAction.suppressSilent
-                    : isLocked
+                // Keputusan terkunci 21 Desember 2026: saat terkunci, PIN utama & kedua identik
+                // (evaluasi saklar global mendahului penekanan vault sesi decoy).
+                final expectedUnmuted = isLocked
                     ? (globalEnabled
                           ? LockedNotificationAction.showGeneric
                           : LockedNotificationAction.suppressSilent)
+                    : (sessionMode == 'decoy' && isVault)
+                    ? LockedNotificationAction.suppressSilent
                     : LockedNotificationAction.deliverFull;
                 expect(
                   unmutedAction,
                   expectedUnmuted,
                   reason:
-                      'Unmuted $label harus sesuai perilaku lama (locked=$isLocked, mode=$sessionMode, global=$globalEnabled, vault=$isVault)',
+                      'Unmuted $label harus sesuai kebijakan 21 Des 2026 (locked=$isLocked, mode=$sessionMode, global=$globalEnabled, vault=$isVault)',
                 );
               }
             }
