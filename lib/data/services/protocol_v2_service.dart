@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logger/logger.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/storage/mekaar_secure_storage.dart';
@@ -11,6 +12,7 @@ import '../../core/utils/call_e2ee_helper.dart';
 import '../../src/rust/api/protocol_v2_api.dart' as rust_v2;
 import 'aegis_memory_guard_service.dart';
 import 'aegis_shredder_service.dart';
+import 'device_identity_service.dart';
 import 'supabase_service.dart';
 
 /// Feature flag compile-time untuk Protokol v2 (default `false` sampai Fase 5).
@@ -291,6 +293,9 @@ abstract class ProtocolV2RemoteTransport {
     required List<Map<String, String>> pqOpks,
   });
   Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId);
+  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
+    String targetProfileId,
+  );
   Future<bool> hasPeerBundle(String targetProfileId);
   Future<bool> upgradeRoomEncryptionV2(String roomId);
 }
@@ -344,6 +349,22 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
   }
 
   @override
+  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
+    String targetProfileId,
+  ) async {
+    final res = await _client
+        .from('v2_identity_bundles')
+        .select('identity_x25519, identity_ed25519')
+        .eq('profile_id', targetProfileId)
+        .maybeSingle();
+    if (res == null) return null;
+    final x = res['identity_x25519'] as String?;
+    final ed = res['identity_ed25519'] as String?;
+    if (x == null || ed == null || x.isEmpty || ed.isEmpty) return null;
+    return (x25519: base64Decode(x), ed25519: base64Decode(ed));
+  }
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async {
     final res = await _client
         .from('v2_identity_bundles')
@@ -381,6 +402,7 @@ class ProtocolV2Service {
   static final ProtocolV2Service instance = ProtocolV2Service();
   static final Logger _logger = Logger();
   static const String _storeKeyPrefix = 'protocol_v2_store_key_';
+  static const String selfMessagePrefix = 'v2self:';
 
   final ProtocolV2NativeBridge _bridge;
   final ProtocolV2RemoteTransport _transport;
@@ -388,6 +410,56 @@ class ProtocolV2Service {
 
   BigInt? _handleId;
   String? _activeUserId;
+  final Map<String, ({List<int> x25519, List<int> ed25519})>
+      _peerIdentityCache = {};
+
+  /// Deteksi cepat apakah string `content` merupakan amplop JSON Protokol v2.
+  static bool isV2WireEnvelope(String content) {
+    final trimmed = content.trim();
+    if (!trimmed.startsWith('{') ||
+        !trimmed.contains('"header"') ||
+        !trimmed.contains('"ciphertext"')) {
+      return false;
+    }
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map && decoded['header'] is Map) {
+        return decoded['header']['v'] == 2;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Mengonversi respons RPC Supabase `claim_v2_prekey_bundle` (Base64)
+  /// menjadi JSON `SignedPrekeyBundle` yang diterima core Rust.
+  @visibleForTesting
+  static Map<String, dynamic> normalizeClaimedBundleForRust(
+    Map<String, dynamic> claimed,
+  ) {
+    if (claimed['identity'] is Map) {
+      return claimed;
+    }
+    final olmObj = claimed['olm_otk'];
+    final olmPubB64 = olmObj is Map ? olmObj['public_key'] as String? : null;
+    if (olmPubB64 == null || olmPubB64.isEmpty) {
+      throw StateError('One-time key Olm pada bundle peer kosong.');
+    }
+    return {
+      'user_id': claimed['profile_id'],
+      'device_id': claimed['device_id'] ?? '',
+      'bundle_version': (claimed['bundle_version'] as num?)?.toInt() ?? 2,
+      'serial': (claimed['bundle_serial'] as num?)?.toInt() ?? 1,
+      'identity': {
+        'x25519': base64Decode(claimed['identity_x25519'] as String),
+        'ed25519': base64Decode(claimed['identity_ed25519'] as String),
+      },
+      'olm_otk': base64Decode(olmPubB64),
+      'pq_pk': base64Decode(claimed['pq_pk'] as String),
+      'signature': base64Decode(claimed['bundle_signature'] as String),
+    };
+  }
 
   @visibleForTesting
   bool? protocolV2EnabledOverride;
@@ -445,6 +517,7 @@ class ProtocolV2Service {
     final h = _handleId;
     _handleId = null;
     _activeUserId = null;
+    _peerIdentityCache.clear();
     if (h != null) {
       try {
         final slotId = _bridge is FrbProtocolV2Bridge
@@ -514,10 +587,43 @@ class ProtocolV2Service {
   Future<void> ensurePeerSession({required String peerUserId}) async {
     final h = _requireHandle;
     final claimed = await _transport.claimPrekeyBundle(peerUserId);
+    final normalized = normalizeClaimedBundleForRust(claimed);
     await _bridge.initOutboundSession(
       handleId: h,
-      peerBundleJson: jsonEncode(claimed),
+      peerBundleJson: jsonEncode(normalized),
     );
+  }
+
+  /// Mengambil & meng-cache pasangan kunci identitas publik v2 lawan.
+  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
+    String peerUserId,
+  ) async {
+    final cached = _peerIdentityCache[peerUserId];
+    if (cached != null) return cached;
+    final fetched = await _transport.fetchPeerIdentity(peerUserId);
+    if (fetched != null) {
+      _peerIdentityCache[peerUserId] = fetched;
+    }
+    return fetched;
+  }
+
+  /// Bootstrap aman non-throwing untuk lifecycle login / startup aplikasi.
+  Future<void> tryBootstrapForCurrentUser(String userId) async {
+    if (!isEnabled) return;
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
+      final deviceId = await DeviceIdentityService.getDeviceId();
+      await bootstrapSession(
+        userId: userId,
+        dbPath: dbPath,
+        deviceId: deviceId,
+        deviceEpoch: 1,
+      );
+    } catch (e) {
+      _logger.w('ProtocolV2Service.tryBootstrapForCurrentUser gagal: $e');
+    }
   }
 
   Future<String> encryptDirectMessage({

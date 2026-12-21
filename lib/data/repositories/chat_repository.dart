@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -22,6 +23,7 @@ import '../services/local_message_database.dart';
 import '../services/aegis_shredder_service.dart';
 import '../services/media_compressor.dart';
 import '../services/media_upload_service.dart';
+import '../services/protocol_v2_decryption_coordinator.dart';
 import '../services/protocol_v2_service.dart';
 import '../services/push_notification_service.dart';
 import 'call_repository.dart';
@@ -274,6 +276,77 @@ class ChatRepository {
       _roomEncryptionVersions[roomId] = 2;
     }
     return upgraded;
+  }
+
+  /// Menyelesaikan ID lawan bicara untuk room 1:1 (mengembalikan `currentUserId` untuk room mandiri).
+  Future<String?> _resolveDirectPeerId(
+    String roomId,
+    String currentUserId,
+  ) async {
+    try {
+      final rows = await _supabaseService.client
+          .from('room_participants')
+          .select('profile_id')
+          .eq('room_id', roomId);
+      final ids = (rows as List)
+          .map((r) => r['profile_id']?.toString())
+          .whereType<String>()
+          .toList();
+      for (final id in ids) {
+        if (id != currentUserId) return id;
+      }
+      if (ids.contains(currentUserId)) return currentUserId;
+    } catch (_) {}
+    return null;
+  }
+
+  /// Helper terpusat dekripsi pesan 1:1 (Protokol v2 / `v2-self` / fallback v1).
+  Future<String> _decryptDirectMessageContent({
+    required String roomId,
+    required Message msg,
+  }) async {
+    final content = msg.content;
+    if (content.startsWith(ProtocolV2Service.selfMessagePrefix)) {
+      if (!ProtocolV2Service.instance.isEngineReady) {
+        return E2eeService.undecryptableSentinel;
+      }
+      final b64 = content.substring(ProtocolV2Service.selfMessagePrefix.length);
+      final plainBytes = await ProtocolV2Service.instance.openSelfMessage(
+        roomId: roomId,
+        blob: base64Decode(b64),
+      );
+      return utf8.decode(plainBytes);
+    }
+
+    if (msg.encryptionVersion >= 2 ||
+        ProtocolV2Service.isV2WireEnvelope(content)) {
+      if (!ProtocolV2Service.instance.isEngineReady) {
+        return E2eeService.undecryptableSentinel;
+      }
+      final myId = _supabaseService.currentUserId;
+      // Pesan keluar milik sendiri sudah disimpan plaintext di DB lokal; jangan
+      // memajukan ratchet penerima menggunakan amplop keluar sendiri.
+      if (myId != null && msg.senderId == myId) {
+        return E2eeService.undecryptableSentinel;
+      }
+      final peerIdentity =
+          await ProtocolV2Service.instance.fetchPeerIdentity(msg.senderId);
+      if (peerIdentity == null) {
+        return E2eeService.undecryptableSentinel;
+      }
+      final plainBytes = await ProtocolV2DecryptionCoordinator.instance
+          .decryptAndPersistDirect(
+        messageId: msg.id,
+        peerUserId: msg.senderId,
+        peerX25519: peerIdentity.x25519,
+        peerEd25519: peerIdentity.ed25519,
+        envelopeJson: content,
+        persistLocal: (_) async {},
+      );
+      return utf8.decode(plainBytes);
+    }
+
+    return E2eeService.instance.decryptForRoom(roomId, content);
   }
 
   /// Mengenkripsi pesan 1:1 dengan Protokol v2 dan menolak *downgrade* diam-diam (D-8 A).
@@ -1203,9 +1276,9 @@ class ChatRepository {
               envelopeJson: contentSource.content,
             );
           } else {
-            plain = await E2eeService.instance.decryptForRoom(
-              roomId,
-              contentSource.content,
+            plain = await _decryptDirectMessageContent(
+              roomId: roomId,
+              msg: contentSource,
             );
           }
 
@@ -1623,9 +1696,9 @@ class ChatRepository {
                           );
                         }
                       } else {
-                        plain = await E2eeService.instance.decryptForRoom(
-                          roomId,
-                          m.content,
+                        plain = await _decryptDirectMessageContent(
+                          roomId: roomId,
+                          msg: m,
                         );
                       }
 
@@ -2019,9 +2092,9 @@ class ChatRepository {
                   envelopeJson: raw.content,
                 );
               } else {
-                plain = await E2eeService.instance.decryptForRoom(
-                  roomId,
-                  raw.content,
+                plain = await _decryptDirectMessageContent(
+                  roomId: roomId,
+                  msg: raw,
                 );
               }
               if (E2eeService.isUndecryptable(plain) || GroupE2eeService.isUndecryptable(plain)) {
@@ -2108,22 +2181,74 @@ class ChatRepository {
     final effectiveIsGroup = isGroup || await isGroupRoom(roomId);
     var finalContent = content;
     var isEncrypted = false;
+    var messageEncryptionVersion = 0;
     if (content.isNotEmpty && !effectiveIsGroup) {
-      String? envelope;
-      try {
-        envelope = await E2eeService.instance.encryptForRoom(roomId, content);
-      } on E2eeUnavailableException catch (e) {
-        throw Exception(
-          'Gagal mengenkripsi pesan, pesan tidak dikirim. Coba lagi. ($e)',
-        );
+      var usedV2 = false;
+      if (ProtocolV2Service.instance.isEnabled &&
+          ProtocolV2Service.instance.isEngineReady) {
+        var roomVer = await getRoomEncryptionVersion(roomId);
+        final peerId = await _resolveDirectPeerId(roomId, userId);
+        if (roomVer < 2 && peerId != null && peerId != userId) {
+          final upgraded = await upgradeDirectRoomToV2IfCapable(
+            roomId: roomId,
+            peerUserId: peerId,
+          );
+          if (upgraded) roomVer = 2;
+        }
+        if (roomVer >= 2 && peerId != null) {
+          if (peerId == userId) {
+            final blob = await ProtocolV2Service.instance.sealSelfMessage(
+              roomId: roomId,
+              plaintext: utf8.encode(content),
+            );
+            finalContent =
+                '${ProtocolV2Service.selfMessagePrefix}${base64Encode(blob)}';
+            isEncrypted = true;
+            messageEncryptionVersion = 2;
+            usedV2 = true;
+          } else {
+            try {
+              finalContent = await encryptDirectV2OrRejectDowngrade(
+                roomId: roomId,
+                peerUserId: peerId,
+                plaintext: utf8.encode(content),
+                knownRoomEncryptionVersion: roomVer,
+              );
+            } on ProtocolV2DowngradeBlockedException {
+              await ProtocolV2Service.instance.ensurePeerSession(
+                peerUserId: peerId,
+              );
+              finalContent = await encryptDirectV2OrRejectDowngrade(
+                roomId: roomId,
+                peerUserId: peerId,
+                plaintext: utf8.encode(content),
+                knownRoomEncryptionVersion: roomVer,
+              );
+            }
+            isEncrypted = true;
+            messageEncryptionVersion = 2;
+            usedV2 = true;
+          }
+        }
       }
-      if (envelope == null) {
-        throw Exception(
-          'Kunci enkripsi penerima belum aktif. Pesan ditahan demi keamanan (Fail-Closed).',
-        );
+
+      if (!usedV2) {
+        String? envelope;
+        try {
+          envelope = await E2eeService.instance.encryptForRoom(roomId, content);
+        } on E2eeUnavailableException catch (e) {
+          throw Exception(
+            'Gagal mengenkripsi pesan, pesan tidak dikirim. Coba lagi. ($e)',
+          );
+        }
+        if (envelope == null) {
+          throw Exception(
+            'Kunci enkripsi penerima belum aktif. Pesan ditahan demi keamanan (Fail-Closed).',
+          );
+        }
+        finalContent = envelope;
+        isEncrypted = true;
       }
-      finalContent = envelope;
-      isEncrypted = true;
     } else if (content.isNotEmpty && effectiveIsGroup) {
       final encVersion = await getRoomEncryptionVersion(roomId);
       if (encVersion >= 1) {
@@ -2184,6 +2309,8 @@ class ChatRepository {
       'reply_to_id': replyToId,
       'auto_delete_at': autoDeleteAt?.toUtc().toIso8601String(),
       'is_encrypted': isEncrypted,
+      if (messageEncryptionVersion >= 2)
+        'encryption_version': messageEncryptionVersion,
       'is_forwarded': isForwarded,
     };
 

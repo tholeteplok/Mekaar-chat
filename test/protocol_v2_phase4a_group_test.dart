@@ -128,6 +128,11 @@ class _FakeV2Transport implements ProtocolV2RemoteTransport {
   Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId) async =>
       const {};
   @override
+  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
+    String targetProfileId,
+  ) async =>
+      (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
   @override
   Future<bool> upgradeRoomEncryptionV2(String roomId) async => true;

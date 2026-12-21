@@ -53,6 +53,7 @@ class ChatBottomArea extends ConsumerWidget {
   final List<GroupMentionCandidate> mentionCandidates;
   final ValueChanged<bool>? onEmojiPanelVisibilityChanged;
   final VoidCallback onRestoreE2ee;
+  final VoidCallback? onShowSafetyNumber;
   final ValueChanged<double>? onHeightChanged;
 
   const ChatBottomArea({
@@ -77,6 +78,7 @@ class ChatBottomArea extends ConsumerWidget {
     this.onShareLiveLocation,
     this.onEmojiPanelVisibilityChanged,
     required this.onRestoreE2ee,
+    this.onShowSafetyNumber,
     this.onHeightChanged,
   });
 
@@ -146,6 +148,7 @@ class ChatBottomArea extends ConsumerWidget {
             .read(e2eeRoomStatusProvider(chatId).notifier)
             .retry(isGroup: isGroup),
         onRestoreE2ee: onRestoreE2ee,
+        onShowSafetyNumber: onShowSafetyNumber,
         controller: textController,
         focusNode: composerFocusNode,
         replyMessage: replyMessage,

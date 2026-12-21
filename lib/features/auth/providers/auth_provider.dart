@@ -7,6 +7,7 @@ import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/local_vault_database.dart';
 import '../../../data/services/opaque_notification_queue_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/push_notification_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:device_info_plus/device_info_plus.dart';
@@ -143,8 +144,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
               );
             }
             state = state.copyWith(user: incomingUser);
+            unawaited(
+              ProtocolV2Service.instance.tryBootstrapForCurrentUser(
+                incomingUser.id,
+              ),
+            );
           }
         case AuthChangeEvent.signedOut:
+          unawaited(ProtocolV2Service.instance.closeSession());
           unawaited(PushNotificationService.syncSessionUnlockMode('master'));
           state = AuthState(isLoading: false);
         default:
@@ -181,6 +188,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
         );
         unawaited(
           DatabaseKeyService.instance.cleanupLegacyPinlessVaultStateForUser(
+            session.user.id,
+          ),
+        );
+        unawaited(
+          ProtocolV2Service.instance.tryBootstrapForCurrentUser(
             session.user.id,
           ),
         );
@@ -528,6 +540,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> logout() async {
+    unawaited(ProtocolV2Service.instance.closeSession());
     unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
     unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
     unawaited(DatabaseKeyService.instance.lockVault());

@@ -173,6 +173,12 @@ class _FakeTransport implements ProtocolV2RemoteTransport {
       {'profile_id': targetProfileId};
 
   @override
+  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
+    String targetProfileId,
+  ) async =>
+      (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
 
   @override

@@ -30,6 +30,8 @@ import '../../../data/repositories/contact_repository.dart';
 import '../../../data/repositories/forwarding_protection_repository.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
+import '../widgets/safety_number_sheet.dart';
 import '../providers/chat_provider.dart';
 import '../providers/chat_draft_provider.dart';
 import '../../../data/services/local_message_database.dart';
@@ -823,9 +825,29 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             }
           });
         } else {
-          ref
-              .read(e2eeRoomStatusProvider(widget.chatId).notifier)
-              .configureForRoom(isGroup: false);
+          final repo = ref.read(chatRepositoryProvider);
+          repo.getRoomEncryptionVersion(widget.chatId).then((ver) async {
+            var effectiveVer = ver;
+            final peerId = _resolvedOtherUserId;
+            if (ProtocolV2Service.instance.isEnabled &&
+                ProtocolV2Service.instance.isEngineReady &&
+                peerId != null &&
+                effectiveVer < 2) {
+              final upgraded = await repo.upgradeDirectRoomToV2IfCapable(
+                roomId: widget.chatId,
+                peerUserId: peerId,
+              );
+              if (upgraded) effectiveVer = 2;
+            }
+            if (mounted) {
+              ref
+                  .read(e2eeRoomStatusProvider(widget.chatId).notifier)
+                  .configureForRoom(
+                    isGroup: false,
+                    encryptionVersion: effectiveVer,
+                  );
+            }
+          });
         }
 
         if (widget.initialSharedFiles != null &&
@@ -1308,6 +1330,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _triggerBurnOnExit() => _controller.triggerBurnOnExit();
+
+  Future<void> _handleShowSafetyNumber() async {
+    final peerId = _resolvedOtherUserId;
+    if (peerId == null || !ProtocolV2Service.instance.isEngineReady) return;
+    try {
+      final peerIdentity =
+          await ProtocolV2Service.instance.fetchPeerIdentity(peerId);
+      if (peerIdentity == null || !mounted) return;
+      final safetyNumber =
+          await ProtocolV2Service.instance.computeSafetyNumber(
+        peerX25519: peerIdentity.x25519,
+        peerEd25519: peerIdentity.ed25519,
+      );
+      if (!mounted) return;
+      await SafetyNumberSheet.show(
+        context,
+        peerDisplayName: _resolvedChatName ?? widget.chatName,
+        safetyNumber: safetyNumber,
+      );
+    } catch (e) {
+      if (mounted) {
+        MekaarSnackbar.error(context, 'Gagal memuat nomor keamanan: $e');
+      }
+    }
+  }
 
   void _handleSend() async {
     final text = _textController.text.trim();
@@ -2333,6 +2380,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 onSendLocation: _handleSendLocation,
                 onShareLiveLocation: _handleShareLiveLocation,
                 onRestoreE2ee: () {},
+                onShowSafetyNumber: _handleShowSafetyNumber,
                 onHeightChanged: (height) {
                   if ((_bottomAreaHeight.value - height).abs() > 0.5) {
                     _bottomAreaHeight.value = height;

@@ -166,6 +166,12 @@ class _CoexTransport implements ProtocolV2RemoteTransport {
       const {};
 
   @override
+  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
+    String targetProfileId,
+  ) async =>
+      (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
 
   @override
@@ -281,5 +287,35 @@ void main() {
       ),
       isFalse,
     );
+  });
+
+  test('isV2WireEnvelope & normalizeClaimedBundleForRust valid', () {
+    expect(
+      ProtocolV2Service.isV2WireEnvelope(
+        '{"header":{"v":2,"sender_id":"a"},"nonce":[],"ciphertext":[]}',
+      ),
+      isTrue,
+    );
+    expect(
+      ProtocolV2Service.isV2WireEnvelope('{"v":1,"ct":"abc"}'),
+      isFalse,
+    );
+
+    final normalized = ProtocolV2Service.normalizeClaimedBundleForRust({
+      'profile_id': 'peer-1',
+      'device_id': 'dev-1',
+      'bundle_version': 2,
+      'bundle_serial': 3,
+      'identity_x25519': base64Encode(List<int>.filled(32, 1)),
+      'identity_ed25519': base64Encode(List<int>.filled(32, 2)),
+      'olm_otk': {'public_key': base64Encode(List<int>.filled(32, 3))},
+      'pq_pk': base64Encode(List<int>.filled(1184, 4)),
+      'bundle_signature': base64Encode(List<int>.filled(64, 5)),
+    });
+    expect(normalized['user_id'], 'peer-1');
+    expect(normalized['serial'], 3);
+    expect((normalized['identity'] as Map)['x25519'], hasLength(32));
+    expect(normalized['olm_otk'], hasLength(32));
+    expect(normalized['pq_pk'], hasLength(1184));
   });
 }
