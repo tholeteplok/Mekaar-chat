@@ -158,7 +158,7 @@ void main() {
         keyId: 1,
         requestedAt: DateTime.now().toUtc(),
       );
-      final handledKicked = await aliceDist.handleIncomingSystemControlMessage(
+      final outcomeKicked = await aliceDist.handleIncomingSystemControlMessageWithOutcome(
         senderId: charlieId,
         currentUserId: aliceId,
         rawContent: jsonEncode({
@@ -166,7 +166,7 @@ void main() {
           'payload': kickedReq.toJson(),
         }),
       );
-      expect(handledKicked, isTrue);
+      expect(outcomeKicked, SystemControlProcessOutcome.permanentReject);
       expect(fakeRepo.sentMessages, isEmpty);
 
       // 2. Pengirim mencoba spoofing requesterId milik bob
@@ -177,7 +177,7 @@ void main() {
         keyId: 1,
         requestedAt: DateTime.now().toUtc(),
       );
-      final handledSpoofed = await aliceDist.handleIncomingSystemControlMessage(
+      final outcomeSpoofed = await aliceDist.handleIncomingSystemControlMessageWithOutcome(
         senderId: charlieId,
         currentUserId: aliceId,
         rawContent: jsonEncode({
@@ -185,7 +185,7 @@ void main() {
           'payload': spoofedReq.toJson(),
         }),
       );
-      expect(handledSpoofed, isTrue);
+      expect(outcomeSpoofed, SystemControlProcessOutcome.permanentReject);
       expect(fakeRepo.sentMessages, isEmpty);
 
       // 3. Anggota sah (bob) mengirim request -> diizinkan
@@ -196,7 +196,7 @@ void main() {
         keyId: 1,
         requestedAt: DateTime.now().toUtc(),
       );
-      final handledValid = await aliceDist.handleIncomingSystemControlMessage(
+      final outcomeValid = await aliceDist.handleIncomingSystemControlMessageWithOutcome(
         senderId: bobId,
         currentUserId: aliceId,
         rawContent: jsonEncode({
@@ -204,7 +204,7 @@ void main() {
           'payload': validReq.toJson(),
         }),
       );
-      expect(handledValid, isTrue);
+      expect(outcomeValid, SystemControlProcessOutcome.processed);
       expect(fakeRepo.sentMessages.length, equals(1));
     });
 
