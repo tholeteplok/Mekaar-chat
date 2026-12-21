@@ -627,7 +627,12 @@ class GroupKeyDistributionService {
 
   /// Memanen pesan kontrol E2EE 1:1 (SKDM / SK Request) yang tiba saat pengguna sedang offline
   /// agar pertukaran kunci grup langsung selesai tanpa harus membuka ruang obrolan 1:1 pengirim.
-  Future<int> syncPendingControlMessages() async {
+  ///
+  /// **A3:** Mendukung dekripsi v1 maupun Protokol v2 melalui `ChatRepository.decryptAndHandleDirectMessage`
+  /// serta opsional gerbang pra-dekripsi Guest ([isGuestCloaked]).
+  Future<int> syncPendingControlMessages({
+    bool Function(String roomId)? isGuestCloaked,
+  }) async {
     if (_isSyncingControlMessages) return 0;
     final currentUserId = _supabase.currentUserId;
     if (currentUserId == null) return 0;
@@ -647,7 +652,10 @@ class GroupKeyDistributionService {
 
       final rows = await _supabase.client
           .from('messages')
-          .select('id, room_id, sender_id, content, msg_type, is_encrypted')
+          .select(
+            'id, room_id, sender_id, content, msg_type, is_encrypted, '
+            'encryption_version, is_control_event, created_at, updated_at',
+          )
           .eq('msg_type', 'system')
           .eq('is_encrypted', true)
           .eq('is_deleted', false)
@@ -670,23 +678,44 @@ class GroupKeyDistributionService {
             hiddenIds.contains(msgId)) {
           continue;
         }
+        // Gerbang pra-dekripsi Guest: jangan memicu dekripsi/ack pada room tertutup mode tamu.
+        if (isGuestCloaked != null && isGuestCloaked(roomId)) {
+          continue;
+        }
 
         try {
-          final plain = await E2eeService.instance.decryptForRoom(roomId, rawContent);
-          if (E2eeService.isUndecryptable(plain)) continue;
+          final nowIso = DateTime.now().toUtc().toIso8601String();
+          final msg = Message.fromJson({
+            'id': msgId,
+            'room_id': roomId,
+            'sender_id': senderId,
+            'content': rawContent,
+            'msg_type': row['msg_type'] ?? 'system',
+            'is_encrypted': row['is_encrypted'] ?? true,
+            'encryption_version': row['encryption_version'] ?? 0,
+            'is_control_event': row['is_control_event'] ?? false,
+            'created_at': row['created_at'] ?? nowIso,
+            'updated_at': row['updated_at'] ?? nowIso,
+          });
 
-          final handled = await handleIncomingSystemControlMessage(
-            senderId: senderId,
+          final res = await _chatRepository.decryptAndHandleDirectMessage(
+            roomId: roomId,
+            msg: msg,
             currentUserId: currentUserId,
-            rawContent: plain,
           );
-          if (handled) {
-            processedCount++;
+          if (res.isUndecryptable) continue;
+          if (res.isControl) {
+            if (res.handledByControl) processedCount++;
             unawaited(_chatRepository.hideMessageForMe(msgId, roomId: roomId));
           }
-        } catch (_) {}
+        } catch (e) {
+          _logger.w(
+            'Gagal menyinkronkan pesan kontrol ($msgId): ${e.runtimeType}',
+          );
+        }
       }
-    } catch (_) {
+    } catch (e) {
+      _logger.w('syncPendingControlMessages gagal: ${e.runtimeType}');
     } finally {
       _isSyncingControlMessages = false;
     }

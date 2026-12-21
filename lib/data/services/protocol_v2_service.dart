@@ -38,6 +38,22 @@ class ProtocolV2DowngradeBlockedException implements Exception {
       'ProtocolV2DowngradeBlockedException($roomId): $message';
 }
 
+/// Exception khusus ketika sesi 1:1 Protokol v2 untuk peer belum tersedia di Rust store (W-3).
+/// Hanya error ini yang boleh memicu tepat satu kali `ensurePeerSession`.
+class ProtocolV2SessionMissingException implements Exception {
+  final String peerUserId;
+  final String message;
+
+  const ProtocolV2SessionMissingException({
+    required this.peerUserId,
+    required this.message,
+  });
+
+  @override
+  String toString() =>
+      'ProtocolV2SessionMissingException($peerUserId): $message';
+}
+
 /// Kontrak bridge native Rust agar logika orkestrasi Dart dapat diuji deterministik.
 abstract class ProtocolV2NativeBridge {
   Future<BigInt> initEngine({
@@ -626,17 +642,37 @@ class ProtocolV2Service {
     }
   }
 
+  /// Mengidentifikasi apakah error berasal dari belum adanya sesi v2 di store Rust (W-3).
+  /// Cocok persis dengan format error di `rust/src/protocol_v2/engine.rs`:
+  /// `"Sesi v2 untuk peer {peer_user_id} belum ada"`.
+  static bool isMissingSessionError(Object error) {
+    if (error is ProtocolV2SessionMissingException) return true;
+    final msg = error.toString();
+    return msg.contains('Sesi v2 untuk peer ') && msg.contains(' belum ada');
+  }
+
   Future<String> encryptDirectMessage({
     required String peerUserId,
     required String roomId,
     required List<int> plaintext,
-  }) =>
-      _bridge.encryptMessageJson(
+  }) async {
+    try {
+      return await _bridge.encryptMessageJson(
         handleId: _requireHandle,
         peerUserId: peerUserId,
         roomId: roomId,
         plaintext: plaintext,
       );
+    } catch (e) {
+      if (isMissingSessionError(e)) {
+        throw ProtocolV2SessionMissingException(
+          peerUserId: peerUserId,
+          message: e.toString(),
+        );
+      }
+      rethrow;
+    }
+  }
 
   Future<List<int>> decryptDirectEnvelope({
     required String messageId,

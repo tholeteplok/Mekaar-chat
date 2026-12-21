@@ -10,6 +10,7 @@ import '../../features/chat/utils/message_search_helper.dart';
 import '../models/message_model.dart';
 import '../models/call_model.dart';
 import 'database_key_service.dart';
+import 'system_control_payload_guard.dart';
 
 /// Database lokal SQLite terenkripsi (SQLCipher AES-256) untuk persistensi pesan yang sudah didekripsi.
 ///
@@ -42,6 +43,77 @@ class LocalMessageDatabase {
   Database? _db;
   Completer<Database>? _dbInitCompleter;
   final Map<String, DateTime> _localLastReadMemory = <String, DateTime>{};
+
+  /// Menghapus permanen baris payload kontrol internal (SKDM / SK Request) lama
+  /// yang terlanjur tersimpan plaintext di database lokal beserta indeks FTS-nya (A5).
+  ///
+  /// Idempoten dan tidak menyentuh pesan `MessageType.system` yang sah.
+  Future<int> purgeLegacyControlMessages() async {
+    try {
+      final db = await database;
+      return await purgeLegacyControlMessagesOnDb(
+        db,
+        ftsAvailable: _ftsAvailable,
+      );
+    } catch (e) {
+      _logger.w('Gagal membersihkan payload kontrol legacy di DB lokal: $e');
+      return 0;
+    }
+  }
+
+  @visibleForTesting
+  Future<int> purgeLegacyControlMessagesOnDb(
+    Database db, {
+    bool ftsAvailable = false,
+  }) async {
+    final candidates = await db.query(
+      _tableName,
+      columns: ['id', 'msg_type', 'content', 'is_control_event'],
+      where: "is_control_event = 1 OR msg_type = 'system'",
+    );
+    if (candidates.isEmpty) return 0;
+
+    final idsToDelete = <String>[];
+    for (final row in candidates) {
+      final id = row['id'] as String?;
+      if (id == null || id.isEmpty) continue;
+      final msgType = (row['msg_type'] as String?) ?? '';
+      final content = (row['content'] as String?) ?? '';
+      final isControlEvent = (row['is_control_event'] as int? ?? 0) == 1;
+      if (SystemControlPayloadGuard.isSystemControlRaw(
+        msgType: msgType,
+        content: content,
+        isControlEvent: isControlEvent,
+      )) {
+        idsToDelete.add(id);
+      }
+    }
+    if (idsToDelete.isEmpty) return 0;
+
+    final prevFts = _ftsAvailable;
+    _ftsAvailable = ftsAvailable;
+    try {
+      await db.transaction((txn) async {
+        await _deleteFtsByMessageIds(txn, idsToDelete);
+        for (int i = 0; i < idsToDelete.length; i += _sqlInChunkSize) {
+          final chunk = idsToDelete.sublist(
+            i,
+            (i + _sqlInChunkSize > idsToDelete.length)
+                ? idsToDelete.length
+                : i + _sqlInChunkSize,
+          );
+          final placeholders = List.filled(chunk.length, '?').join(',');
+          await txn.rawDelete(
+            'DELETE FROM $_tableName WHERE id IN ($placeholders)',
+            chunk,
+          );
+        }
+      });
+    } finally {
+      _ftsAvailable = prevFts;
+    }
+    return idsToDelete.length;
+  }
 
   /// Menyuntikkan instance database (mis. in-memory `sqflite_common_ffi`) untuk pengujian DAO.
   @visibleForTesting

@@ -26,8 +26,24 @@ import '../services/media_upload_service.dart';
 import '../services/protocol_v2_decryption_coordinator.dart';
 import '../services/protocol_v2_service.dart';
 import '../services/push_notification_service.dart';
+import '../services/system_control_payload_guard.dart';
 import 'call_repository.dart';
 import 'reconnect_policy.dart';
+
+/// Hasil terstruktur dekripsi pesan 1:1 (v1 / v2 / v2-self).
+class DirectMessageDecryptResult {
+  final String content;
+  final bool isControl;
+  final bool isUndecryptable;
+  final bool handledByControl;
+
+  const DirectMessageDecryptResult({
+    required this.content,
+    this.isControl = false,
+    this.isUndecryptable = false,
+    this.handledByControl = false,
+  });
+}
 
 /// Hasil eksekusi penghapusan riwayat room (`burn_on_exit` / `scheduled_wipe`) (P2-2).
 enum RoomDeletionOutcome {
@@ -102,6 +118,9 @@ class ChatRepository {
   /// Cooldown throttle pemeriksaan penyusutan anggota grup (KG-02).
   final Map<String, DateTime> _lastGroupShrinkCheckAt = {};
 
+  /// Pelacakan idempoten pesan kontrol internal (SKDM / SK Request) yang sudah diproses.
+  final Set<String> _processedControlMessageIds = {};
+
   /// Memicu pemeriksaan rekey pasif saat keanggotaan grup v1 menyusut dengan throttle 30 detik.
   Future<void> _checkGroupShrinkIfDue(
     String roomId,
@@ -141,6 +160,7 @@ class ChatRepository {
     _decryptedContentCache.clear();
     _decryptedUpdatedAtCache.clear();
     _lastGroupShrinkCheckAt.clear();
+    _processedControlMessageIds.clear();
     _roomEncryptionVersions.clear();
     _roomTypeCache.clear();
     _activeRoomMessagePools.clear();
@@ -300,39 +320,67 @@ class ChatRepository {
     return null;
   }
 
-  /// Helper terpusat dekripsi pesan 1:1 (Protokol v2 / `v2-self` / fallback v1).
-  Future<String> _decryptDirectMessageContent({
+  /// Helper terpusat dekripsi dan penanganan pesan 1:1 (Protokol v2 / `v2-self` / v1).
+  ///
+  /// Jaminan:
+  /// - **W-2 + A4:** Untuk pesan pengguna v2, `LocalMessageDatabase.saveMessage`
+  ///   di-await SEBELUM `ackMessagePersisted` dipanggil oleh koordinator.
+  /// - **A2 + A4:** Payload kontrol internal (SKDM / SK Request) TIDAK PERNAH
+  ///   ditulis plaintext ke DB lokal; pemrosesan hanya dilakukan untuk pesan dari
+  ///   peer (`senderId != currentUserId`), idempoten, dan tidak mencatat payload/ck.
+  Future<DirectMessageDecryptResult> decryptAndHandleDirectMessage({
     required String roomId,
     required Message msg,
+    String? currentUserId,
+    bool triggerGroupRetry = true,
   }) async {
+    final myId = currentUserId ?? _supabaseService.currentUserId;
     final content = msg.content;
+    String plain;
+    var handledInPersist = false;
+    var isControl = false;
+
     if (content.startsWith(ProtocolV2Service.selfMessagePrefix)) {
       if (!ProtocolV2Service.instance.isEngineReady) {
-        return E2eeService.undecryptableSentinel;
+        return const DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+        );
       }
       final b64 = content.substring(ProtocolV2Service.selfMessagePrefix.length);
       final plainBytes = await ProtocolV2Service.instance.openSelfMessage(
         roomId: roomId,
         blob: base64Decode(b64),
       );
-      return utf8.decode(plainBytes);
-    }
-
-    if (msg.encryptionVersion >= 2 ||
+      plain = utf8.decode(plainBytes);
+      isControl = SystemControlPayloadGuard.isSystemControlMessage(
+        type: msg.type,
+        content: plain,
+        isControlEvent: msg.isControlEvent,
+      );
+    } else if (msg.encryptionVersion >= 2 ||
         ProtocolV2Service.isV2WireEnvelope(content)) {
       if (!ProtocolV2Service.instance.isEngineReady) {
-        return E2eeService.undecryptableSentinel;
+        return const DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+        );
       }
-      final myId = _supabaseService.currentUserId;
-      // Pesan keluar milik sendiri sudah disimpan plaintext di DB lokal; jangan
-      // memajukan ratchet penerima menggunakan amplop keluar sendiri.
+      // Pesan keluar milik sendiri sudah disimpan plaintext di DB lokal (kecuali kontrol);
+      // jangan memajukan ratchet penerima menggunakan amplop keluar sendiri.
       if (myId != null && msg.senderId == myId) {
-        return E2eeService.undecryptableSentinel;
+        return const DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+        );
       }
       final peerIdentity =
           await ProtocolV2Service.instance.fetchPeerIdentity(msg.senderId);
       if (peerIdentity == null) {
-        return E2eeService.undecryptableSentinel;
+        return const DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+        );
       }
       final plainBytes = await ProtocolV2DecryptionCoordinator.instance
           .decryptAndPersistDirect(
@@ -341,12 +389,110 @@ class ChatRepository {
         peerX25519: peerIdentity.x25519,
         peerEd25519: peerIdentity.ed25519,
         envelopeJson: content,
-        persistLocal: (_) async {},
+        persistLocal: (decryptedBytes) async {
+          final decoded = utf8.decode(decryptedBytes);
+          final detectedControl =
+              SystemControlPayloadGuard.isSystemControlMessage(
+            type: msg.type,
+            content: decoded,
+            isControlEvent: msg.isControlEvent,
+          );
+          if (detectedControl) {
+            isControl = true;
+            // A2 + A4: Jangan pernah menulis payload kontrol plaintext ke DB lokal.
+            // Proses idempoten sebelum ack hanya bila berasal dari peer.
+            if (myId != null &&
+                msg.senderId != myId &&
+                !_processedControlMessageIds.contains(msg.id)) {
+              try {
+                await GroupKeyDistributionService.instance
+                    .handleIncomingSystemControlMessage(
+                  senderId: msg.senderId,
+                  currentUserId: myId,
+                  rawContent: decoded,
+                );
+                handledInPersist = true;
+              } catch (e) {
+                debugPrint(
+                  '[ChatRepository] Gagal memproses kontrol v2 (${msg.id}): ${e.runtimeType}',
+                );
+              }
+              _processedControlMessageIds.add(msg.id);
+            }
+            return;
+          }
+          // W-2: Pesan pengguna v2 wajib tersimpan lokal SEBELUM ack dipanggil.
+          await LocalMessageDatabase.instance.saveMessage(
+            msg.copyWith(content: decoded),
+          );
+        },
       );
-      return utf8.decode(plainBytes);
+      plain = utf8.decode(plainBytes);
+      if (!isControl) {
+        isControl = SystemControlPayloadGuard.isSystemControlMessage(
+          type: msg.type,
+          content: plain,
+          isControlEvent: msg.isControlEvent,
+        );
+      }
+    } else {
+      plain = await E2eeService.instance.decryptForRoom(roomId, content);
+      if (E2eeService.isUndecryptable(plain)) {
+        return const DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+        );
+      }
+      isControl = SystemControlPayloadGuard.isSystemControlMessage(
+        type: msg.type,
+        content: plain,
+        isControlEvent: msg.isControlEvent,
+      );
+      if (isControl &&
+          myId != null &&
+          msg.senderId != myId &&
+          !_processedControlMessageIds.contains(msg.id)) {
+        try {
+          await GroupKeyDistributionService.instance
+              .handleIncomingSystemControlMessage(
+            senderId: msg.senderId,
+            currentUserId: myId,
+            rawContent: plain,
+          );
+          handledInPersist = true;
+        } catch (e) {
+          debugPrint(
+            '[ChatRepository] Gagal memproses kontrol v1 (${msg.id}): ${e.runtimeType}',
+          );
+        }
+        _processedControlMessageIds.add(msg.id);
+      }
     }
 
-    return E2eeService.instance.decryptForRoom(roomId, content);
+    if (E2eeService.isUndecryptable(plain)) {
+      return const DirectMessageDecryptResult(
+        content: E2eeService.undecryptableSentinel,
+        isUndecryptable: true,
+      );
+    }
+
+    if (isControl) {
+      unawaited(hideMessageForMe(msg.id, roomId: roomId));
+      if (triggerGroupRetry) {
+        for (final activeId in _activeRoomControllers.keys.toList()) {
+          if (activeId != roomId) {
+            unawaited(retryDecryptPendingGroupMessages(activeId));
+          }
+        }
+      }
+      return DirectMessageDecryptResult(
+        content: '',
+        isControl: true,
+        handledByControl: handledInPersist,
+      );
+    }
+
+    return DirectMessageDecryptResult(content: plain);
   }
 
   /// Mengenkripsi pesan 1:1 dengan Protokol v2 dan menolak *downgrade* diam-diam (D-8 A).
@@ -373,6 +519,10 @@ class ChatRepository {
         roomId: roomId,
         plaintext: plaintext,
       );
+    } on ProtocolV2SessionMissingException {
+      // W-3: Biarkan exception sesi hilang diteruskan agar pemanggil dapat
+      // melakukan retry `ensurePeerSession` tepat satu kali.
+      rethrow;
     } catch (e) {
       if (roomVer >= 2) {
         throw ProtocolV2DowngradeBlockedException(
@@ -495,7 +645,12 @@ class ChatRepository {
   /// Menyuntikkan pesan baru/terbaru yang sudah didekripsi dari channel global
   /// ke memory pool & stream `ChatScreen` yang aktif secara 0ms.
   void ingestIncomingMessage(Message message) {
-    if (message.isSilentDeleted) {
+    if (message.isSilentDeleted ||
+        SystemControlPayloadGuard.isSystemControlMessage(
+          type: message.type,
+          content: message.content,
+          isControlEvent: message.isControlEvent,
+        )) {
       evictMessageLocally(message.roomId, message.id);
       return;
     }
@@ -1255,6 +1410,24 @@ class ChatRepository {
     required Message? localMsg,
     required bool isUnreadFromOther,
   }) async {
+    if (SystemControlPayloadGuard.isSystemControlMessage(
+      type: contentSource.type,
+      content: contentSource.content,
+      isControlEvent: contentSource.isControlEvent,
+    )) {
+      evictMessageLocally(roomId, contentSource.id);
+      return 'Mulai percakapan...';
+    }
+    if (localMsg != null &&
+        SystemControlPayloadGuard.isSystemControlMessage(
+          type: localMsg.type,
+          content: localMsg.content,
+          isControlEvent: localMsg.isControlEvent,
+        )) {
+      evictMessageLocally(roomId, contentSource.id);
+      return 'Mulai percakapan...';
+    }
+
     String? resolvedPlain;
 
     if (contentSource.isEncrypted &&
@@ -1264,6 +1437,14 @@ class ChatRepository {
       if (cached != null &&
           !E2eeService.isUndecryptable(cached) &&
           !GroupE2eeService.isUndecryptable(cached)) {
+        if (SystemControlPayloadGuard.isSystemControlMessage(
+          type: contentSource.type,
+          content: cached,
+          isControlEvent: contentSource.isControlEvent,
+        )) {
+          evictMessageLocally(roomId, contentSource.id);
+          return 'Mulai percakapan...';
+        }
         resolvedPlain = cached;
       } else {
         try {
@@ -1276,10 +1457,23 @@ class ChatRepository {
               envelopeJson: contentSource.content,
             );
           } else {
-            plain = await _decryptDirectMessageContent(
+            final res = await decryptAndHandleDirectMessage(
               roomId: roomId,
               msg: contentSource,
             );
+            if (res.isControl) {
+              return 'Mulai percakapan...';
+            }
+            plain = res.content;
+          }
+
+          if (SystemControlPayloadGuard.isSystemControlMessage(
+            type: contentSource.type,
+            content: plain,
+            isControlEvent: contentSource.isControlEvent,
+          )) {
+            evictMessageLocally(roomId, contentSource.id);
+            return 'Mulai percakapan...';
           }
 
           if (plain != contentSource.content &&
@@ -1301,6 +1495,14 @@ class ChatRepository {
     }
 
     if (resolvedPlain != null) {
+      if (SystemControlPayloadGuard.isSystemControlMessage(
+        type: contentSource.type,
+        content: resolvedPlain,
+        isControlEvent: contentSource.isControlEvent,
+      )) {
+        evictMessageLocally(roomId, contentSource.id);
+        return 'Mulai percakapan...';
+      }
       return MessagePreviewResolver.formatChatListPreview(
         type: contentSource.type,
         content: resolvedPlain,
@@ -1622,8 +1824,15 @@ class ChatRepository {
                       idsNeedingLocalLookup,
                     );
 
+          // A5: Bersihkan permanen payload kontrol legacy yang terlanjur tersimpan plaintext lokal.
+          unawaited(LocalMessageDatabase.instance.purgeLegacyControlMessages());
+
           final decryptedMsgs = await Future.wait(
             msgs.map((m) async {
+              if (m.isControlEvent) {
+                unawaited(hideMessageForMe(m.id, roomId: roomId));
+                return null;
+              }
               Message resolvedMsg = m;
 
               if (m.isEncrypted && m.content.isNotEmpty && !m.isDeleted) {
@@ -1636,6 +1845,14 @@ class ChatRepository {
                         !m.updatedAt.toUtc().isAfter(cachedUpdatedAt));
 
                 if (isCacheFresh) {
+                  if (SystemControlPayloadGuard.isSystemControlMessage(
+                    type: m.type,
+                    content: cached,
+                    isControlEvent: m.isControlEvent,
+                  )) {
+                    evictMessageLocally(roomId, m.id);
+                    return null;
+                  }
                   if (E2eeService.isUndecryptable(cached)) {
                     return m.copyWith(content: E2eeService.undecryptableSentinel);
                   }
@@ -1649,6 +1866,14 @@ class ChatRepository {
                       !m.updatedAt.toUtc().isAfter(localMsg.updatedAt.toUtc());
 
                   if (isLocalFresh) {
+                    if (SystemControlPayloadGuard.isSystemControlMessage(
+                      type: localMsg.type,
+                      content: localMsg.content,
+                      isControlEvent: localMsg.isControlEvent,
+                    )) {
+                      evictMessageLocally(roomId, m.id);
+                      return null;
+                    }
                     if (E2eeService.isUndecryptable(localMsg.content)) {
                       unawaited(LocalMessageDatabase.instance.deleteMessage(m.id));
                       return m.copyWith(content: E2eeService.undecryptableSentinel);
@@ -1696,10 +1921,15 @@ class ChatRepository {
                           );
                         }
                       } else {
-                        plain = await _decryptDirectMessageContent(
+                        final res = await decryptAndHandleDirectMessage(
                           roomId: roomId,
                           msg: m,
+                          currentUserId: userId,
                         );
+                        if (res.isControl) {
+                          return null;
+                        }
+                        plain = res.content;
                       }
 
                       if (E2eeService.isUndecryptable(plain) ||
@@ -1733,26 +1963,37 @@ class ChatRepository {
                 }
               }
 
-              // Deteksi pesan sistem kontrol internal (SKDM atau Key Request) SETELAH dekripsi E2EE 1:1
-              if (resolvedMsg.type == MessageType.system &&
-                  resolvedMsg.content.isNotEmpty) {
-                try {
-                  final isControl = await GroupKeyDistributionService.instance
-                      .handleIncomingSystemControlMessage(
-                    senderId: resolvedMsg.senderId,
-                    currentUserId: userId,
-                    rawContent: resolvedMsg.content,
-                  );
-                  if (isControl) {
-                    unawaited(hideMessageForMe(resolvedMsg.id, roomId: roomId));
-                    for (final activeId in _activeRoomControllers.keys.toList()) {
-                      if (activeId != roomId) {
-                        unawaited(retryDecryptPendingGroupMessages(activeId));
-                      }
-                    }
-                    return null;
+              // Deteksi pesan sistem kontrol internal (SKDM atau Key Request) SETELAH dekripsi E2EE 1:1.
+              // Payload kontrol internal TIDAK BOLEH pernah ditampilkan meskipun handler gagal/false (A2).
+              if (SystemControlPayloadGuard.isSystemControlMessage(
+                type: resolvedMsg.type,
+                content: resolvedMsg.content,
+                isControlEvent: resolvedMsg.isControlEvent,
+              )) {
+                if (resolvedMsg.senderId != userId &&
+                    !_processedControlMessageIds.contains(resolvedMsg.id)) {
+                  try {
+                    await GroupKeyDistributionService.instance
+                        .handleIncomingSystemControlMessage(
+                      senderId: resolvedMsg.senderId,
+                      currentUserId: userId,
+                      rawContent: resolvedMsg.content,
+                    );
+                  } catch (e) {
+                    debugPrint(
+                      '[ChatRepository] Gagal memproses kontrol (${resolvedMsg.id}): ${e.runtimeType}',
+                    );
                   }
-                } catch (_) {}
+                  _processedControlMessageIds.add(resolvedMsg.id);
+                }
+                evictMessageLocally(roomId, resolvedMsg.id);
+                unawaited(hideMessageForMe(resolvedMsg.id, roomId: roomId));
+                for (final activeId in _activeRoomControllers.keys.toList()) {
+                  if (activeId != roomId) {
+                    unawaited(retryDecryptPendingGroupMessages(activeId));
+                  }
+                }
+                return null;
               }
 
               return resolvedMsg;
@@ -2070,6 +2311,15 @@ class ChatRepository {
     Message? resolvedMsg = await LocalMessageDatabase.instance.getMessage(
       messageId,
     );
+    if (resolvedMsg != null &&
+        SystemControlPayloadGuard.isSystemControlMessage(
+          type: resolvedMsg.type,
+          content: resolvedMsg.content,
+          isControlEvent: resolvedMsg.isControlEvent,
+        )) {
+      evictMessageLocally(roomId, resolvedMsg.id);
+      return null;
+    }
 
     // 2. Jika tidak ada di lokal dan bukan mode Decoy, coba ambil dari Supabase
     if (resolvedMsg == null && !LocalMessageDatabase.instance.isDecoy) {
@@ -2081,6 +2331,10 @@ class ChatRepository {
             .maybeSingle();
         if (row != null) {
           final raw = Message.fromJson(row);
+          if (raw.isControlEvent) {
+            unawaited(hideMessageForMe(raw.id, roomId: roomId));
+            return null;
+          }
           if (raw.isEncrypted && raw.content.isNotEmpty && !raw.isDeleted) {
             try {
               final isGroup = await isGroupRoom(roomId);
@@ -2092,10 +2346,22 @@ class ChatRepository {
                   envelopeJson: raw.content,
                 );
               } else {
-                plain = await _decryptDirectMessageContent(
+                final res = await decryptAndHandleDirectMessage(
                   roomId: roomId,
                   msg: raw,
                 );
+                if (res.isControl) {
+                  return null;
+                }
+                plain = res.content;
+              }
+              if (SystemControlPayloadGuard.isSystemControlMessage(
+                type: raw.type,
+                content: plain,
+                isControlEvent: raw.isControlEvent,
+              )) {
+                evictMessageLocally(roomId, raw.id);
+                return null;
               }
               if (E2eeService.isUndecryptable(plain) || GroupE2eeService.isUndecryptable(plain)) {
                 return null;
@@ -2106,6 +2372,14 @@ class ChatRepository {
               return null;
             }
           } else {
+            if (SystemControlPayloadGuard.isSystemControlMessage(
+              type: raw.type,
+              content: raw.content,
+              isControlEvent: raw.isControlEvent,
+            )) {
+              evictMessageLocally(roomId, raw.id);
+              return null;
+            }
             resolvedMsg = raw;
           }
           unawaited(LocalMessageDatabase.instance.saveMessage(resolvedMsg));
@@ -2146,6 +2420,12 @@ class ChatRepository {
     final userId = _supabaseService.currentUserId;
     if (userId == null) throw Exception('Not authenticated');
 
+    final isInternalControlPayload =
+        SystemControlPayloadGuard.isSystemControlMessage(
+      type: type,
+      content: content,
+    );
+
     // Zero-Leak Decoy: Simpan pesan hanya di database lokal decoy tanpa kirim ke Supabase
     if (LocalMessageDatabase.instance.isDecoy) {
       final now = DateTime.now();
@@ -2158,9 +2438,14 @@ class ChatRepository {
         type: type,
         isViewOnce: isViewOnce,
         isForwarded: isForwarded,
+        isControlEvent: isInternalControlPayload,
         createdAt: now,
         updatedAt: now,
       );
+      // A6: Payload kontrol internal tidak boleh disimpan atau dipancarkan ke UI decoy.
+      if (isInternalControlPayload) {
+        return decoyMsg;
+      }
       unawaited(LocalMessageDatabase.instance.saveMessage(decoyMsg));
 
       final activePool = _activeRoomMessagePools[roomId];
@@ -2179,34 +2464,65 @@ class ChatRepository {
     // Enkripsi E2EE wajib untuk seluruh obrolan 1:1 (Fail-Closed Murni) dan Grup E2EE v1.
     // Resolusi otomatis isGroup dari room_type agar pemanggil tidak mungkin salah jalur.
     final effectiveIsGroup = isGroup || await isGroupRoom(roomId);
+    final isInternalControl = !effectiveIsGroup && isInternalControlPayload;
     var finalContent = content;
     var isEncrypted = false;
     var messageEncryptionVersion = 0;
     if (content.isNotEmpty && !effectiveIsGroup) {
       var usedV2 = false;
-      if (ProtocolV2Service.instance.isEnabled &&
-          ProtocolV2Service.instance.isEngineReady) {
-        var roomVer = await getRoomEncryptionVersion(roomId);
-        final peerId = await _resolveDirectPeerId(roomId, userId);
-        if (roomVer < 2 && peerId != null && peerId != userId) {
-          final upgraded = await upgradeDirectRoomToV2IfCapable(
+      // W-1: Selalu periksa versi enkripsi room SEBELUM fallback ke v1.
+      var roomVer = await getRoomEncryptionVersion(roomId);
+      final peerId = await _resolveDirectPeerId(roomId, userId);
+
+      // A1: Auto-upgrade room 1:1 ke v2 HANYA untuk pesan pengguna non-kontrol.
+      if (!isInternalControl &&
+          ProtocolV2Service.instance.isEnabled &&
+          ProtocolV2Service.instance.isEngineReady &&
+          roomVer < 2 &&
+          peerId != null &&
+          peerId != userId) {
+        final upgraded = await upgradeDirectRoomToV2IfCapable(
+          roomId: roomId,
+          peerUserId: peerId,
+        );
+        if (upgraded) roomVer = 2;
+      }
+
+      if (roomVer >= 2) {
+        // W-1: Room sudah v2 — blokir fallback diam-diam ke v1 (0 INSERT).
+        if (!ProtocolV2Service.instance.isEnabled ||
+            !ProtocolV2Service.instance.isEngineReady ||
+            peerId == null) {
+          throw ProtocolV2DowngradeBlockedException(
             roomId: roomId,
             peerUserId: peerId,
+            message:
+                'Room sudah Protokol v2; downgrade diam-diam ke v1 diblokir.',
           );
-          if (upgraded) roomVer = 2;
         }
-        if (roomVer >= 2 && peerId != null) {
-          if (peerId == userId) {
-            final blob = await ProtocolV2Service.instance.sealSelfMessage(
+        if (peerId == userId) {
+          final blob = await ProtocolV2Service.instance.sealSelfMessage(
+            roomId: roomId,
+            plaintext: utf8.encode(content),
+          );
+          finalContent =
+              '${ProtocolV2Service.selfMessagePrefix}${base64Encode(blob)}';
+          isEncrypted = true;
+          messageEncryptionVersion = 2;
+          usedV2 = true;
+        } else {
+          try {
+            finalContent = await encryptDirectV2OrRejectDowngrade(
               roomId: roomId,
+              peerUserId: peerId,
               plaintext: utf8.encode(content),
+              knownRoomEncryptionVersion: roomVer,
             );
-            finalContent =
-                '${ProtocolV2Service.selfMessagePrefix}${base64Encode(blob)}';
-            isEncrypted = true;
-            messageEncryptionVersion = 2;
-            usedV2 = true;
-          } else {
+          } on ProtocolV2SessionMissingException {
+            // W-3: Retry ensurePeerSession maksimal 1x HANYA untuk sesi belum ada.
+            await ProtocolV2Service.instance.ensurePeerSession(
+              peerUserId: peerId,
+            );
             try {
               finalContent = await encryptDirectV2OrRejectDowngrade(
                 roomId: roomId,
@@ -2214,21 +2530,18 @@ class ChatRepository {
                 plaintext: utf8.encode(content),
                 knownRoomEncryptionVersion: roomVer,
               );
-            } on ProtocolV2DowngradeBlockedException {
-              await ProtocolV2Service.instance.ensurePeerSession(
-                peerUserId: peerId,
-              );
-              finalContent = await encryptDirectV2OrRejectDowngrade(
+            } catch (retryErr) {
+              throw ProtocolV2DowngradeBlockedException(
                 roomId: roomId,
                 peerUserId: peerId,
-                plaintext: utf8.encode(content),
-                knownRoomEncryptionVersion: roomVer,
+                message:
+                    'Enkripsi Protokol v2 gagal setelah inisialisasi sesi ($retryErr); downgrade ke v1 diblokir.',
               );
             }
-            isEncrypted = true;
-            messageEncryptionVersion = 2;
-            usedV2 = true;
           }
+          isEncrypted = true;
+          messageEncryptionVersion = 2;
+          usedV2 = true;
         }
       }
 
@@ -2311,6 +2624,7 @@ class ChatRepository {
       'is_encrypted': isEncrypted,
       if (messageEncryptionVersion >= 2)
         'encryption_version': messageEncryptionVersion,
+      if (isInternalControl) 'is_control_event': true,
       'is_forwarded': isForwarded,
     };
 
@@ -2321,7 +2635,15 @@ class ChatRepository {
         .single();
 
     final sentMsg = Message.fromJson(response);
-    final plaintextMsg = sentMsg.copyWith(content: content);
+    final plaintextMsg = sentMsg.copyWith(
+      content: content,
+      isControlEvent: sentMsg.isControlEvent || isInternalControl,
+    );
+    if (isInternalControl) {
+      unawaited(hideMessageForMe(sentMsg.id, roomId: roomId));
+      return plaintextMsg;
+    }
+
     _decryptedContentCache[sentMsg.id] = content;
     _decryptedUpdatedAtCache[sentMsg.id] = sentMsg.updatedAt.toUtc();
     unawaited(LocalMessageDatabase.instance.saveMessage(plaintextMsg));
