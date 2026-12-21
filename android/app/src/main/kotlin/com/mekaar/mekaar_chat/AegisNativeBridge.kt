@@ -679,10 +679,12 @@ object AegisNativeBridge {
     }
 
     /**
-     * Kebijakan Opsi 2:
+     * Kebijakan Notifikasi Terkunci (Keputusan Terkunci 21 Desember 2026):
      * - duress: senyap total 100% untuk semua notifikasi UI (kecuali device_command).
-     * - decoy: bungkam panggilan, pesan, & SOS kontak Vault saja; panggilan/pesan/SOS non-Vault tetap normal.
-     * - master: izinkan semua.
+     * - Senyapkan per ruang membungkam pesan & panggilan (terbuka/terkunci, kedua sesi PIN).
+     * - Saat aplikasi terkunci: evaluasi saklar global SEBELUM penekanan vault sesi PIN kedua,
+     *   sehingga kontak vault dan non-vault identik generik penuh sesudah PIN utama maupun kedua.
+     * - Saat aplikasi terbuka di sesi decoy (PIN kedua): bungkam kontak Vault saja.
      */
     fun shouldSuppressPush(
         context: Context,
@@ -699,16 +701,7 @@ object AegisNativeBridge {
         if ((type == "message" || type == "call") && isRoomMuted(context, roomId)) {
             return true
         }
-        if (mode == "decoy") {
-            val suppressForVault = when (type) {
-                "call" -> isRoomVaultLocked(context, roomId, senderId)
-                "message", "sos" -> isRoomVaultLocked(context, roomId, senderId)
-                else -> false
-            }
-            if (suppressForVault) {
-                return true
-            }
-        }
+        // Evaluasi keadaan terkunci SEBELUM penekanan vault decoy (tanpa sidik jari sesi PIN).
         if (isAppLocked(context)) {
             if (type == "sos" ||
                 type == "sos_ended" ||
@@ -721,6 +714,16 @@ object AegisNativeBridge {
                 return !isLockedNotificationsEnabled(context)
             }
             return true
+        }
+        if (mode == "decoy") {
+            val suppressForVault = when (type) {
+                "call" -> isRoomVaultLocked(context, roomId, senderId)
+                "message", "sos" -> isRoomVaultLocked(context, roomId, senderId)
+                else -> false
+            }
+            if (suppressForVault) {
+                return true
+            }
         }
         if (type != "call" &&
             type != "message" &&

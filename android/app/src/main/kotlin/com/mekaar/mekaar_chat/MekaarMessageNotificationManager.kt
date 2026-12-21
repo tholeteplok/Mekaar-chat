@@ -330,9 +330,11 @@ object MekaarMessageNotificationManager {
         }
 
         val isCallActive = AegisNativeBridge.isCallActive(context)
+        val isAppLocked = AegisNativeBridge.isAppLocked(context)
 
-        if (nonVaultSummaries.isEmpty()) {
-            // Semua ruang aktif berstatus Vault terkunci: tetap senyap & stealth di lockscreen
+        if (isAppLocked || nonVaultSummaries.isEmpty()) {
+            // Aplikasi terkunci atau semua ruang aktif Vault: selalu generik penuh
+            // tanpa nama, tanpa cuplikan, dan tanpa hitungan pembeda sesi.
             val stealthSummaryBuilder = NotificationCompat.Builder(context, MESSAGE_CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_mekaar)
                 .setColor(0xFF136CFC.toInt())

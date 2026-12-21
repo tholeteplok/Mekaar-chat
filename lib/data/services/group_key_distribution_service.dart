@@ -13,6 +13,22 @@ import 'group_e2ee_service.dart';
 import 'group_sender_key_store.dart';
 import 'supabase_service.dart';
 
+/// Klasifikasi hasil pemrosesan pesan kontrol E2EE (SKDM / SK Request) (T1).
+enum SystemControlProcessOutcome {
+  /// Berhasil diproses/didaftarkan — boleh ditandai terproses & disembunyikan permanen.
+  processed,
+
+  /// Penolakan permanen terverifikasi (versi tak didukung, bukan anggota aktif,
+  /// senderId tidak cocok, kedaluwarsa/future-skew, tanda tangan salah dengan kunci segar)
+  /// — boleh ditandai terproses & disembunyikan permanen.
+  permanentReject,
+
+  /// Kegagalan sementara (error jaringan/timeout, identitas belum terambil,
+  /// exception tak terduga) — JANGAN sembunyikan di server & JANGAN tandai permanen;
+  /// tetap disembunyikan dari UI agar bisa dicoba ulang pada sinkronisasi berikutnya.
+  transientFailure,
+}
+
 /// Service untuk orkestrasi distribusi Sender Key Distribution Message (SKDM),
 /// penanganan rekeying otomatis saat perubahan keanggotaan grup, serta mekanisme
 /// self-healing request key antar-anggota grup.
@@ -49,6 +65,7 @@ class GroupKeyDistributionService {
 
   final Map<String, List<String>> _lastKnownMemberIdsCache = {};
   final Map<String, String> _identityKeyCache = {};
+  final Map<String, String> _publishedIdentityKeyCache = {};
   final Map<String, DateTime> _skRequestCooldown = {};
   final Map<String, DateTime> _skReplyCooldown = {};
   bool _isSyncingControlMessages = false;
@@ -57,20 +74,28 @@ class GroupKeyDistributionService {
   void clearSession() {
     _lastKnownMemberIdsCache.clear();
     _identityKeyCache.clear();
+    _publishedIdentityKeyCache.clear();
     _skRequestCooldown.clear();
     _skReplyCooldown.clear();
     _isSyncingControlMessages = false;
   }
 
   /// Memverifikasi apakah pengirim dan pengguna saat ini sama-sama anggota aktif grup (PCS enforcement).
-  Future<bool> _verifyBothActiveGroupMembers(
+  /// Mengembalikan `true` jika keduanya anggota aktif, `false` jika terkonfirmasi bukan anggota,
+  /// atau `null` jika pemeriksaan gagal sementara (error jaringan/timeout).
+  Future<bool?> _verifyBothActiveGroupMembersDetailed(
     String groupId,
     String senderId,
     String currentUserId,
   ) async {
     final verifier = _membershipVerifier;
     if (verifier != null) {
-      return await verifier(groupId, senderId, currentUserId);
+      try {
+        return await verifier(groupId, senderId, currentUserId);
+      } catch (e) {
+        _logger.w('Verifier keanggotaan grup $groupId gagal sementara: ${e.runtimeType}');
+        return null;
+      }
     }
     try {
       final rows = await _supabase.client
@@ -83,8 +108,37 @@ class GroupKeyDistributionService {
           (rows as List).map((r) => r['profile_id'] as String).toSet();
       return activeIds.contains(senderId) && activeIds.contains(currentUserId);
     } catch (e) {
-      _logger.w('Gagal memverifikasi keanggotaan aktif grup $groupId (fail-closed): $e');
-      return false;
+      _logger.w('Gagal memverifikasi keanggotaan aktif grup $groupId (transient): ${e.runtimeType}');
+      return null;
+    }
+  }
+
+  /// Sinkronisasi best-effort `profiles.ed25519_identity_key` sebelum menandatangani SKDM
+  /// agar penerima tidak menolak SKDM karena kunci profil pengirim basi/kosong.
+  Future<void> _ensureOwnIdentityKeyPublished(
+    String senderId,
+    SimpleKeyPair signingIdentityKey,
+  ) async {
+    try {
+      final pub = await signingIdentityKey.extractPublicKey();
+      final pubB64 = base64Encode(pub.bytes);
+      if (_publishedIdentityKeyCache[senderId] == pubB64) return;
+      final serverKey = await _fetchIdentityKeyFromProfile(senderId);
+      if (serverKey == pubB64) {
+        _publishedIdentityKeyCache[senderId] = pubB64;
+        return;
+      }
+      if (_identityKeyResolver != null) {
+        return;
+      }
+      await _supabase.client
+          .from('profiles')
+          .update({'ed25519_identity_key': pubB64})
+          .eq('id', senderId);
+      _publishedIdentityKeyCache[senderId] = pubB64;
+      _identityKeyCache[senderId] = pubB64;
+    } catch (e) {
+      _logger.w('Gagal sinkronisasi ed25519_identity_key sebelum tanda tangan SKDM: ${e.runtimeType}');
     }
   }
 
@@ -147,6 +201,11 @@ class GroupKeyDistributionService {
     final signingIdentityKey = identityKeyPair ??
         await _groupE2eeService.getOrGenerateIdentityKeyPair(userId: senderId);
 
+    // Pastikan kunci Ed25519 yang diterbitkan di profil sinkron dengan kunci penandatangan lokal.
+    if (identityKeyPair == null) {
+      await _ensureOwnIdentityKeyPublished(senderId, signingIdentityKey);
+    }
+
     final signature = await _ed25519.sign(
       utf8.encode(canonical),
       keyPair: signingIdentityKey,
@@ -165,10 +224,9 @@ class GroupKeyDistributionService {
     );
   }
 
-  /// Memverifikasi tanda tangan digital Ed25519 terhadap kunci identitas pengirim
-  /// dan mendaftarkan state pengirim ke GroupE2eeService (Brief §3.2, D1).
-  /// Mengembalikan `true` jika valid dan berhasil didaftarkan.
-  Future<bool> verifyAndProcessSkdm(
+  /// Versi terstruktur dari [verifyAndProcessSkdm] yang membedakan penolakan
+  /// permanen dari kegagalan sementara agar SKDM tidak hilang karena gangguan sesaat (T1).
+  Future<SystemControlProcessOutcome> verifyAndProcessSkdmWithOutcome(
     SenderKeyDistributionMessage skdm, {
     required String expectedSenderId,
     String? expectedSenderIdentityKeyB64,
@@ -180,11 +238,11 @@ class GroupKeyDistributionService {
         'Menolak SKDM versi v=${skdm.version} dari ${skdm.senderId}: '
         'protokol mewajibkan SKDM v${SenderKeyDistributionMessage.currentVersion} (MEKAAR_SKDM_V2).',
       );
-      return false;
+      return SystemControlProcessOutcome.permanentReject;
     }
     if (skdm.senderId != expectedSenderId) {
       _logger.w('SKDM senderId (${skdm.senderId}) tidak cocok dengan pengirim 1:1 ($expectedSenderId)');
-      return false;
+      return SystemControlProcessOutcome.permanentReject;
     }
 
     // Validasi kesegaran SKDM (anti-replay paket lama / clock-skew ekstrem) (K-07)
@@ -195,29 +253,32 @@ class GroupKeyDistributionService {
         'Menolak SKDM kedaluwarsa dari ${skdm.senderId} untuk grup ${skdm.groupId} '
         '(createdAt=${skdmTime.toIso8601String()})',
       );
-      return false;
+      return SystemControlProcessOutcome.permanentReject;
     }
     if (skdmTime.difference(referenceNow) > maxSkdmFutureSkew) {
       _logger.w(
         'Menolak SKDM dengan stempel waktu masa depan dari ${skdm.senderId} '
         '(createdAt=${skdmTime.toIso8601String()})',
       );
-      return false;
+      return SystemControlProcessOutcome.permanentReject;
     }
 
     // PCS / Group-Membership Enforcement: pastikan pengirim & penerima anggota aktif grup (K-07)
     if (currentUserId != null) {
-      final isMember = await _verifyBothActiveGroupMembers(
+      final isMember = await _verifyBothActiveGroupMembersDetailed(
         skdm.groupId,
         skdm.senderId,
         currentUserId,
       );
+      if (isMember == null) {
+        return SystemControlProcessOutcome.transientFailure;
+      }
       if (!isMember) {
         _logger.w(
           'PCS BLOCK: Menolak SKDM dari ${skdm.senderId} untuk grup ${skdm.groupId} '
           'karena pengirim atau penerima bukan anggota aktif grup.',
         );
-        return false;
+        return SystemControlProcessOutcome.permanentReject;
       }
     }
 
@@ -235,13 +296,15 @@ class GroupKeyDistributionService {
       final sigBytes = base64Decode(skdm.signatureB64);
       if (sigBytes.length != 64) {
         _logger.w('Panjang tanda tangan SKDM tidak valid');
-        return false;
+        return SystemControlProcessOutcome.permanentReject;
       }
 
       bool isValid = false;
+      bool hadValidFreshKey = false;
       if (senderIdentityKeyB64 != null && senderIdentityKeyB64.isNotEmpty) {
         final identityPubKeyBytes = base64Decode(senderIdentityKeyB64);
         if (identityPubKeyBytes.length == 32) {
+          hadValidFreshKey = expectedSenderIdentityKeyB64 != null;
           final identityPubKey = SimplePublicKey(
             identityPubKeyBytes,
             type: KeyPairType.ed25519,
@@ -253,34 +316,40 @@ class GroupKeyDistributionService {
         }
       }
 
-      // Sisa A: Jika verifikasi awal gagal, batalkan cache lokal dan ambil ulang kunci segar dari profil (anggota ganti perangkat)
+      // Sisa A: Jika verifikasi awal gagal, batalkan cache lokal dan ambil ulang kunci segar dari profil
       if (!isValid) {
         _logger.w('Tanda tangan digital SKDM awal dari ${skdm.senderId} tidak cocok. Membatalkan cache dan mengambil identitas segar...');
         _identityKeyCache.remove(expectedSenderId);
         final freshIdentityKeyB64 = await _fetchIdentityKeyFromProfile(expectedSenderId);
-        if (freshIdentityKeyB64 != null &&
-            freshIdentityKeyB64.isNotEmpty &&
-            freshIdentityKeyB64 != senderIdentityKeyB64) {
+        if (freshIdentityKeyB64 != null && freshIdentityKeyB64.isNotEmpty) {
           final freshBytes = base64Decode(freshIdentityKeyB64);
           if (freshBytes.length == 32) {
-            final freshPubKey = SimplePublicKey(freshBytes, type: KeyPairType.ed25519);
-            final isReverified = await _ed25519.verify(
-              utf8.encode(skdm.canonicalPayload),
-              signature: Signature(sigBytes, publicKey: freshPubKey),
-            );
-            if (isReverified) {
-              _logger.i('SKDM berhasil diverifikasi ulang dengan kunci identitas segar untuk $expectedSenderId (pengirim berganti perangkat)');
-              _identityKeyCache[expectedSenderId] = freshIdentityKeyB64;
-              senderIdentityKeyB64 = freshIdentityKeyB64;
-              isValid = true;
+            hadValidFreshKey = true;
+            if (freshIdentityKeyB64 != senderIdentityKeyB64) {
+              final freshPubKey = SimplePublicKey(freshBytes, type: KeyPairType.ed25519);
+              final isReverified = await _ed25519.verify(
+                utf8.encode(skdm.canonicalPayload),
+                signature: Signature(sigBytes, publicKey: freshPubKey),
+              );
+              if (isReverified) {
+                _logger.i('SKDM berhasil diverifikasi ulang dengan kunci identitas segar untuk $expectedSenderId');
+                _identityKeyCache[expectedSenderId] = freshIdentityKeyB64;
+                senderIdentityKeyB64 = freshIdentityKeyB64;
+                isValid = true;
+              }
             }
           }
         }
       }
 
       if (!isValid) {
-        _logger.w('Tanda tangan digital identitas SKDM dari ${skdm.senderId} tetap tidak valid / ditolak!');
-        return false;
+        if (!hadValidFreshKey) {
+          // Kunci identitas belum tersedia / gagal diambil karena jaringan -> transient (retry lagi nanti).
+          _logger.w('Kunci identitas profil untuk ${skdm.senderId} belum tersedia; tunda percobaan ulang SKDM.');
+          return SystemControlProcessOutcome.transientFailure;
+        }
+        _logger.w('Tanda tangan digital identitas SKDM dari ${skdm.senderId} tetap tidak valid dengan kunci segar / ditolak permanen.');
+        return SystemControlProcessOutcome.permanentReject;
       }
 
       // K-10: Evaluasi & catat sidik jari kunci identitas Ed25519 pengirim secara lokal (non-fatal di test)
@@ -316,11 +385,31 @@ class GroupKeyDistributionService {
       );
 
       _logger.i('SKDM dari ${skdm.senderId} berhasil diverifikasi dengan identity key & didaftarkan untuk grup ${skdm.groupId}');
-      return true;
+      return SystemControlProcessOutcome.processed;
     } catch (e) {
-      _logger.e('Gagal memproses SKDM: $e');
-      return false;
+      _logger.e('Gagal memproses SKDM (transient): ${e.runtimeType}');
+      return SystemControlProcessOutcome.transientFailure;
     }
+  }
+
+  /// Memverifikasi tanda tangan digital Ed25519 terhadap kunci identitas pengirim
+  /// dan mendaftarkan state pengirim ke GroupE2eeService (Brief §3.2, D1).
+  /// Mengembalikan `true` jika valid dan berhasil didaftarkan.
+  Future<bool> verifyAndProcessSkdm(
+    SenderKeyDistributionMessage skdm, {
+    required String expectedSenderId,
+    String? expectedSenderIdentityKeyB64,
+    String? currentUserId,
+    DateTime? now,
+  }) async {
+    return (await verifyAndProcessSkdmWithOutcome(
+          skdm,
+          expectedSenderId: expectedSenderId,
+          expectedSenderIdentityKeyB64: expectedSenderIdentityKeyB64,
+          currentUserId: currentUserId,
+          now: now,
+        )) ==
+        SystemControlProcessOutcome.processed;
   }
 
   /// Memeriksa apakah himpunan anggota grup menyusut (ada yang keluar / di-kick).
@@ -534,16 +623,18 @@ class GroupKeyDistributionService {
     }
   }
 
-  /// Menangani pesan sistem kontrol 1:1 masuk (SKDM atau sender_key_request) secara otomatis.
-  /// Mengembalikan `true` jika pesan berhasil diidentifikasi dan ditangani sebagai kontrol E2EE grup.
-  Future<bool> handleIncomingSystemControlMessage({
+  /// Versi terstruktur dari [handleIncomingSystemControlMessage] yang membedakan
+  /// hasil berhasil, penolakan permanen, dan kegagalan sementara (T1).
+  Future<SystemControlProcessOutcome> handleIncomingSystemControlMessageWithOutcome({
     required String senderId,
     required String currentUserId,
     required String rawContent,
   }) async {
     try {
       final map = jsonDecode(rawContent);
-      if (map is! Map<String, dynamic>) return false;
+      if (map is! Map<String, dynamic>) {
+        return SystemControlProcessOutcome.permanentReject;
+      }
 
       final type = map['type'] as String?;
       final payload = map['payload'];
@@ -556,34 +647,39 @@ class GroupKeyDistributionService {
           if (versionErr != null) {
             _logger.w(versionErr);
           }
-          return false;
+          return SystemControlProcessOutcome.permanentReject;
         }
-        return await verifyAndProcessSkdm(
+        return await verifyAndProcessSkdmWithOutcome(
           skdm,
           expectedSenderId: senderId,
           currentUserId: currentUserId,
         );
       } else if (type == controlTypeSkRequest) {
         final req = SenderKeyRequest.tryParse(payload);
-        if (req == null) return false;
-        if (req.targetSenderId != currentUserId) return true;
+        if (req == null) return SystemControlProcessOutcome.permanentReject;
+        if (req.targetSenderId != currentUserId) {
+          return SystemControlProcessOutcome.processed;
+        }
         if (req.requesterId != senderId || senderId == currentUserId) {
           _logger.w('Menolak sender_key_request palsu: requesterId (${req.requesterId}) != senderId ($senderId)');
-          return true;
+          return SystemControlProcessOutcome.permanentReject;
         }
 
-        // PCS Enforcement (Temuan T1): Verifikasi bahwa peminta dan kita masih anggota aktif grup!
-        final isAuthorized = await _verifyBothActiveGroupMembers(
+        // PCS Enforcement: Verifikasi bahwa peminta dan kita masih anggota aktif grup!
+        final isAuthorized = await _verifyBothActiveGroupMembersDetailed(
           req.groupId,
           senderId,
           currentUserId,
         );
+        if (isAuthorized == null) {
+          return SystemControlProcessOutcome.transientFailure;
+        }
         if (!isAuthorized) {
           _logger.w(
             'PCS BLOCK: Menolak sender_key_request dari $senderId untuk grup ${req.groupId} '
             'karena bukan anggota aktif.',
           );
-          return true;
+          return SystemControlProcessOutcome.permanentReject;
         }
 
         // Rate-limit balasan SKDM agar tidak terjadi badai loop
@@ -591,9 +687,8 @@ class GroupKeyDistributionService {
         final now = DateTime.now().toUtc();
         final lastReply = _skReplyCooldown[replyCooldownKey];
         if (lastReply != null && now.difference(lastReply) < _controlCooldown) {
-          return true;
+          return SystemControlProcessOutcome.processed;
         }
-        _skReplyCooldown[replyCooldownKey] = now;
 
         // Requester meminta kunci aktif kita untuk grup tersebut
         final ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(req.groupId);
@@ -610,19 +705,36 @@ class GroupKeyDistributionService {
           type: MessageType.system,
           isGroup: false,
         );
+        _skReplyCooldown[replyCooldownKey] = now;
         await _senderKeyStore.markMembersDistributed(
           req.groupId,
           ourRecord.keyId,
           [senderId],
         );
         _logger.i('Auto-reply SKDM dikirimkan balik ke $senderId untuk grup ${req.groupId}');
-        return true;
+        return SystemControlProcessOutcome.processed;
       }
 
-      return false;
-    } catch (_) {
-      return false;
+      return SystemControlProcessOutcome.permanentReject;
+    } catch (e) {
+      _logger.w('Gagal menangani pesan kontrol sistem (transient): ${e.runtimeType}');
+      return SystemControlProcessOutcome.transientFailure;
     }
+  }
+
+  /// Menangani pesan sistem kontrol 1:1 masuk (SKDM atau sender_key_request) secara otomatis.
+  /// Mengembalikan `true` jika pesan berhasil diidentifikasi dan ditangani sebagai kontrol E2EE grup.
+  Future<bool> handleIncomingSystemControlMessage({
+    required String senderId,
+    required String currentUserId,
+    required String rawContent,
+  }) async {
+    return (await handleIncomingSystemControlMessageWithOutcome(
+          senderId: senderId,
+          currentUserId: currentUserId,
+          rawContent: rawContent,
+        )) ==
+        SystemControlProcessOutcome.processed;
   }
 
   /// Memanen pesan kontrol E2EE 1:1 (SKDM / SK Request) yang tiba saat pengguna sedang offline
@@ -630,6 +742,8 @@ class GroupKeyDistributionService {
   ///
   /// **A3:** Mendukung dekripsi v1 maupun Protokol v2 melalui `ChatRepository.decryptAndHandleDirectMessage`
   /// serta opsional gerbang pra-dekripsi Guest ([isGuestCloaked]).
+  /// Mengambil batch **terbaru** terlebih dahulu (descending, lalu diproses kronologis)
+  /// agar antrean lama >50 yang gagal sementara tidak pernah menghalangi SKDM baru (T1).
   Future<int> syncPendingControlMessages({
     bool Function(String roomId)? isGuestCloaked,
   }) async {
@@ -650,7 +764,7 @@ class GroupKeyDistributionService {
           .whereType<String>()
           .toSet();
 
-      final rows = await _supabase.client
+      final rawRows = await _supabase.client
           .from('messages')
           .select(
             'id, room_id, sender_id, content, msg_type, is_encrypted, '
@@ -661,11 +775,12 @@ class GroupKeyDistributionService {
           .eq('is_deleted', false)
           .eq('is_silent_deleted', false)
           .neq('sender_id', currentUserId)
-          .order('created_at', ascending: true)
+          .order('created_at', ascending: false)
           .limit(50)
           .timeout(const Duration(seconds: 6));
 
-      for (final row in (rows as List)) {
+      final rows = (rawRows as List).reversed.toList();
+      for (final row in rows) {
         final msgId = row['id'] as String?;
         final roomId = row['room_id'] as String?;
         final senderId = row['sender_id'] as String?;
@@ -706,7 +821,9 @@ class GroupKeyDistributionService {
           if (res.isUndecryptable) continue;
           if (res.isControl) {
             if (res.handledByControl) processedCount++;
-            unawaited(_chatRepository.hideMessageForMe(msgId, roomId: roomId));
+            if (res.shouldHidePermanently) {
+              unawaited(_chatRepository.hideMessageForMe(msgId, roomId: roomId));
+            }
           }
         } catch (e) {
           _logger.w(

@@ -78,14 +78,15 @@ class LockedNotificationPolicy {
             kind == LockedNotificationKind.call)) {
       return LockedNotificationAction.suppressSilent;
     }
-    if (mode == 'decoy' && isVaultRestricted) {
-      return LockedNotificationAction.suppressSilent;
-    }
 
     // Fail-closed: keadaan kunci tidak diketahui = terkunci; saklar tidak terbaca = Nonaktif.
     final effectiveLocked = isLocked ?? true;
     final effectiveEnabled = lockedNotificationsEnabled ?? false;
 
+    // Keputusan terkunci 21 Desember 2026:
+    // Saat aplikasi terkunci, notifikasi SELALU generik penuh (judul & isi) tanpa
+    // sidik jari sesi PIN — kontak vault tetap berbunyi generik bila saklar aktif,
+    // baik sesudah PIN utama maupun PIN kedua. Penekanan vault hanya berlaku saat terbuka.
     if (effectiveLocked) {
       if (kind == LockedNotificationKind.sos ||
           kind == LockedNotificationKind.trip ||
@@ -95,6 +96,10 @@ class LockedNotificationPolicy {
       return effectiveEnabled
           ? LockedNotificationAction.showGeneric
           : LockedNotificationAction.suppressSilent;
+    }
+
+    if (mode == 'decoy' && isVaultRestricted) {
+      return LockedNotificationAction.suppressSilent;
     }
 
     if (isActiveCall && kind == LockedNotificationKind.message) {

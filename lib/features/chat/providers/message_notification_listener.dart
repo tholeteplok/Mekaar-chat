@@ -230,23 +230,26 @@ class MessageNotificationListener {
       content: decryptedContent,
       isControlEvent: rowIsControlEvent,
     )) {
+      var shouldHide = senderId == currentUserId;
       if (senderId != currentUserId &&
           decryptedContent != rawContent &&
           !E2eeService.isUndecryptable(decryptedContent)) {
         try {
-          await GroupKeyDistributionService.instance
-              .handleIncomingSystemControlMessage(
+          final outcome = await GroupKeyDistributionService.instance
+              .handleIncomingSystemControlMessageWithOutcome(
             senderId: senderId,
             currentUserId: currentUserId,
             rawContent: decryptedContent,
           );
+          shouldHide = outcome != SystemControlProcessOutcome.transientFailure;
         } catch (e) {
           debugPrint(
             '[MessageNotificationListener] Gagal memproses kontrol ($msgId): ${e.runtimeType}',
           );
+          shouldHide = false;
         }
       }
-      if (msgId != null) {
+      if (shouldHide && msgId != null) {
         unawaited(
           _ref.read(chatRepositoryProvider).hideMessageForMe(msgId, roomId: roomId),
         );
