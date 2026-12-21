@@ -1,0 +1,69 @@
+# Checklist Uji Lapangan Dua Ponsel Nyata — Protokol v2 (Fase 5C)
+
+> **Status:** Siap diuji pada 2 perangkat Android fisik sebelum masuk **Fase 5D** (merge ke `development` → `main` & rilis bertahap).
+> **Flag build uji:** `--dart-define=ENABLE_PROTOCOL_V2=true` (default produksi masih `false`).
+
+---
+
+## 1. Prasyarat Sebelum Mulai
+
+- [ ] Jalankan migrasi Supabase secara berurutan di SQL Editor:
+  1. `166_protocol_v2_prekey_bundles_and_rate_limit.sql`
+  2. `167_protocol_v2_single_device_epoch.sql`
+  3. `168_protocol_v2_room_encryption_and_group_epoch.sql`
+  4. `169_protocol_v2_inbox_and_push_control_filter.sql`
+- [ ] Deploy ulang Edge Function push:
+  ```bash
+  supabase functions deploy send-push-notification
+  ```
+- [ ] Jalankan 4 query *probe live* (cek RLS tabel v2, kolom baru, trigger `trg_enforce_room_encryption_v2`, dan fungsi `SECURITY DEFINER`).
+- [ ] Build & pasang APK uji pada 2 perangkat Android nyata (A & B):
+  ```bash
+  flutter build apk --split-per-abi --dart-define-from-file=.env --dart-define=ENABLE_PROTOCOL_V2=true
+  ```
+
+---
+
+## 2. Hasil Benchmark Host Release & Ukuran APK (Fase 5B, 21 Des 2026)
+
+| Metrik | Hasil Aktual | Catatan |
+|---|---:|---|
+| ML-KEM-768 Keygen (avg 50x) | `37.1 µs` | `libcrux-ml-kem 0.0.13`, `--release` x86_64 |
+| ML-KEM-768 Encaps (avg 50x) | `37.1 µs` | `libcrux-ml-kem 0.0.13`, `--release` x86_64 |
+| ML-KEM-768 Decaps (avg 50x) | `34.6 µs` | `libcrux-ml-kem 0.0.13`, `--release` x86_64 |
+| Olm + PQ 1:1 round-trip (avg 50x) | `4.66 ms` | Termasuk commit `redb` ACID + `ack` |
+| `MKST` v2 streaming 1 MiB encrypt | `16.35 ms` | Padding 16 KiB + SHA-256 streaming |
+| `MKST` v2 streaming 1 MiB decrypt | `16.79 ms` | Verifikasi MAC + SHA-256 *fail-closed* |
+| Argon2id 19 MiB (legacy buka brankas) | `33.81 ms` | `t=2, p=1, 32 B`, Rust native |
+| Argon2id 64 MiB (target auto-rekey) | `173.72 ms` | `t=3, p=4, 32 B`, Rust native |
+| `app-armeabi-v7a-release.apk` | `56.90 MB` | Linker Android rilis bersih |
+| `app-arm64-v8a-release.apk` | `67.51 MB` | Linker Android rilis bersih |
+| `app-x86_64-release.apk` | `75.61 MB` | Linker Android rilis bersih |
+
+> *Catatan Gerbang 5:* Linker rilis Android (`armeabi-v7a`, `arm64-v8a`, `x86_64`) **lulus penuh**. Build iOS nyata tetap dijadwalkan terpisah sebelum rilis iOS.
+
+---
+
+## 3. 10 Skenario Uji Lapangan Dua Ponsel Nyata
+
+| # | Skenario | Langkah Uji | Kriteria Lulus | Status |
+|---|---|---|---|---|
+| 1 | Upgrade dari `v2.16.0` | Pasang APK v2 di atas `v2.16.0` tanpa hapus data | Riwayat pesan lokal utuh (`LocalMessageDatabase` v9 → v10), indeks `reply_to_id` aktif, tidak crash | [ ] |
+| 2 | Handshake 1:1 v2 & *Safety Number* | A & B buka room 1:1 v2, ketuk chip v2 untuk membuka `SafetyNumberSheet` | Kedua layar menampilkan 60 digit (12 × 5) **identik**; tombol Salin & Tandai Terverifikasi berfungsi | [ ] |
+| 3 | *Glare* kirim simultan | A & B mematikan internet, mengirim pesan pertama bersamaan, lalu nyalakan internet | Kedua pesan *in-flight* berhasil didekripsi dan percakapan konvergen tanpa error | [ ] |
+| 4 | Dual-room (`normal` vs `guardian`) | Kirim pesan bergantian di room `normal` dan `guardian` pasangan yang sama (**D-16 B**) | Tidak terjadi duplikasi handshake; pesan lintas room tidak bisa di-replay | [ ] |
+| 5 | Crash-recovery *Two-Phase Staging* | *Force-stop* aplikasi B tepat saat menerima pesan baru, lalu buka ulang | Pesan muncul utuh setelah `drainPendingStaged()`, tidak hilang dan tidak dobel | [ ] |
+| 6 | *Single-active-device* `device_epoch` | Login akun A di perangkat C, coba publikasi prekey dari perangkat A lama (**D-9 A**) | `user_devices` A lama menjadi `is_active = FALSE`, push berhenti di A lama, RPC prekey A ditolak (`42501`) | [ ] |
+| 7 | Grup v2 SKDM & *membership shrink* | Kirim pesan grup v2, keluarkan anggota C, kirim pesan baru (**D-6 A**) | Sender Key berotasi, `chat_rooms.group_epoch` bertambah, C tidak bisa membaca pesan baru | [ ] |
+| 8 | Event *append-only* tanpa push palsu | Kirim `edit`, `reaction`, dan `live_location_update` dengan `is_control_event = true` (**D-7 A**) | UI memperbarui pesan lokal secara idempoten; `unreadCount` inbox & notifikasi push tidak bertambah | [ ] |
+| 9 | Media streaming `MKST` v2 | Unggah & unduh foto/berkas 10 MB melalui `uploadEncryptedChatMediaMkstV2` | RAM stabil, path storage `blobs/<uuid>.bin`, RLS `chat-media` lolos, berkas temp ter-shred | [ ] |
+| 10 | Panggilan SDP D-10 & auto-rekey brankas | Mulai panggilan suara/video + buka brankas lama 19 MiB | Tanda tangan SDP `IK_Ed25519` terverifikasi; brankas sukses `PRAGMA rekey` ke 64 MiB dan tetap terbuka di restart berikutnya | [ ] |
+
+---
+
+## 4. Kriteria Masuk Fase 5D (Rilis Bertahap)
+
+- Seluruh 10 skenario lapangan pada tabel di atas bertanda `[x]`.
+- Tidak ada crash fatal atau kehilangan pesan di Logcat kedua perangkat.
+- `flutter analyze` bersih (tanpa error/warning baru) dan `cargo test` + `flutter test` hijau.
+- Setelah itu baru lakukan: merge ke `development` → `main`, ubah `kEnableProtocolV2` default sesuai keputusan rilis, perbarui `WHATSNEW.md`, dan terbitkan kartu feed "Apa yang Baru" via `tool/publish_whats_new.dart`.
