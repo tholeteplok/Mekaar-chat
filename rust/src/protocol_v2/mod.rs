@@ -659,6 +659,112 @@ mod tests {
         assert!(reg.verify_active_device("alice", "dev-2", 2).is_ok());
     }
 
+    // ── Fase 5B: Microbenchmark Release (jalankan eksplisit dengan --ignored) ─
+
+    #[test]
+    #[ignore]
+    fn phase5b_benchmark_pqc_ratchet_mkst_v2_and_argon2() {
+        use std::time::Instant;
+
+        use libcrux_ml_kem::mlkem768;
+
+        use crate::api::memory_guard::{
+            derive_legacy_vault_key_hex_19m, derive_vault_key_hex_64m,
+        };
+
+        // 1. ML-KEM-768 keygen / encaps / decaps (50 iterasi)
+        let iters = 50u32;
+        let t0 = Instant::now();
+        let mut last_kp = None;
+        for i in 0..iters {
+            let mut seed = [0u8; 64];
+            seed[0] = i as u8;
+            last_kp = Some(mlkem768::generate_key_pair(seed));
+        }
+        let kg_avg_us = t0.elapsed().as_micros() as f64 / iters as f64;
+        let kp = last_kp.unwrap();
+
+        let t1 = Instant::now();
+        let mut last_ct = None;
+        for i in 0..iters {
+            let mut seed = [0u8; 32];
+            seed[0] = i as u8;
+            let (ct, _) = mlkem768::encapsulate(kp.public_key(), seed);
+            last_ct = Some(ct);
+        }
+        let enc_avg_us = t1.elapsed().as_micros() as f64 / iters as f64;
+        let ct = last_ct.unwrap();
+
+        let t2 = Instant::now();
+        for _ in 0..iters {
+            let _ = mlkem768::decapsulate(kp.private_key(), &ct);
+        }
+        let dec_avg_us = t2.elapsed().as_micros() as f64 / iters as f64;
+
+        // 2. Olm + PQ 1:1 round-trip (50 iterasi)
+        let (a_path, a_store, alice) = new_peer("bench-a", 0xD1);
+        let (b_path, b_store, bob) = new_peer("bench-b", 0xD2);
+        let a_id = alice.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("bench-dev").unwrap();
+        alice.init_outbound_session(&b_bundle).unwrap();
+        let payload = vec![0x42u8; 256];
+        let t3 = Instant::now();
+        for i in 0..iters {
+            let env = alice
+                .encrypt_message("bench-b", "room-bench", &payload)
+                .unwrap();
+            let msg_id = format!("bench-m-{i}");
+            let _ = bob
+                .decrypt_envelope(&msg_id, "bench-a", &a_id, &env)
+                .unwrap();
+            let _ = bob.ack_message_persisted(&msg_id).unwrap();
+        }
+        let olm_pq_rt_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+
+        // 3. MKST v2 streaming 1 MiB encrypt + decrypt
+        let in_path = temp_media_path("bench_1m_in");
+        let ct_path = temp_media_path("bench_1m_ct");
+        let out_path = temp_media_path("bench_1m_out");
+        let data_1m = vec![0x5Au8; 1024 * 1024];
+        std::fs::write(&in_path, &data_1m).unwrap();
+        let media_key = [0x99u8; 32];
+        let t4 = Instant::now();
+        let enc_res = encrypt_file_mkst_v2(&in_path, &ct_path, &media_key).unwrap();
+        let mkst_enc_ms = t4.elapsed().as_secs_f64() * 1000.0;
+        let t5 = Instant::now();
+        let _ =
+            decrypt_file_mkst_v2(&ct_path, &out_path, &media_key, &enc_res.ciphertext_hash)
+                .unwrap();
+        let mkst_dec_ms = t5.elapsed().as_secs_f64() * 1000.0;
+        cleanup_db(&in_path);
+        cleanup_db(&ct_path);
+        cleanup_db(&out_path);
+
+        // 4. Argon2id 19 MiB vs 64 MiB
+        let salt = vec![0x12u8; 16];
+        let t6 = Instant::now();
+        let _ = derive_legacy_vault_key_hex_19m("123456".to_string(), salt.clone()).unwrap();
+        let argon19_ms = t6.elapsed().as_secs_f64() * 1000.0;
+        let t7 = Instant::now();
+        let _ = derive_vault_key_hex_64m("123456".to_string(), salt).unwrap();
+        let argon64_ms = t7.elapsed().as_secs_f64() * 1000.0;
+
+        println!("BENCH_MLKEM768_KEYGEN_US={kg_avg_us:.1}");
+        println!("BENCH_MLKEM768_ENCAPS_US={enc_avg_us:.1}");
+        println!("BENCH_MLKEM768_DECAPS_US={dec_avg_us:.1}");
+        println!("BENCH_OLM_PQ_RT_MS={olm_pq_rt_ms:.2}");
+        println!("BENCH_MKST_V2_1M_ENC_MS={mkst_enc_ms:.2}");
+        println!("BENCH_MKST_V2_1M_DEC_MS={mkst_dec_ms:.2}");
+        println!("BENCH_ARGON2_19M_MS={argon19_ms:.2}");
+        println!("BENCH_ARGON2_64M_MS={argon64_ms:.2}");
+    }
+
     // ── Fase 1B: D-10 SDP Signature, Safety Number, Prekey Pool, ACVP & Fuzz ─
 
     #[test]
