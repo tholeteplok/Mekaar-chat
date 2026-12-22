@@ -28,9 +28,11 @@ class _FakeBridge implements ProtocolV2NativeBridge {
   Future<String> exportSignedBundleJson({
     required BigInt handleId,
     required String deviceId,
+    required int deviceEpoch,
   }) async =>
       jsonEncode({
         'serial': 1,
+        'device_epoch': deviceEpoch,
         'identity': {
           'x25519': List<int>.filled(32, 1),
           'ed25519': List<int>.filled(32, 2),
@@ -42,15 +44,23 @@ class _FakeBridge implements ProtocolV2NativeBridge {
   @override
   Future<String> refillPrekeysJson({
     required BigInt handleId,
+    required String deviceId,
     required int targetCount,
   }) async {
     refillCalls++;
     return jsonEncode({
       'olm_one_time_keys': [
-        List<int>.filled(32, 9),
+        {
+          'key_id': 'otk-1',
+          'public_key': List<int>.filled(32, 9),
+          'signature': List<int>.filled(64, 8),
+        },
       ],
     });
   }
+
+  @override
+  Future<void> markPrekeysPublished({required BigInt handleId}) async {}
 
   @override
   Future<String> computeSafetyNumber({
@@ -61,10 +71,11 @@ class _FakeBridge implements ProtocolV2NativeBridge {
       '11111 22222 33333 44444 55555 66666 77777 88888 99999 00000 12345 67890';
 
   @override
-  Future<void> initOutboundSession({
+  Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
-  }) async {}
+  }) async =>
+      false;
 
   @override
   Future<String> encryptMessageJson({
@@ -150,6 +161,9 @@ class _FakeTransport implements ProtocolV2RemoteTransport {
         'olm_otk_count': olmCount,
         'bundle_serial': hasBundle ? 1 : null,
       };
+
+  @override
+  Future<int> fetchActiveDeviceEpoch(String deviceId) async => 1;
 
   @override
   Future<void> publishPrekeyBundle({

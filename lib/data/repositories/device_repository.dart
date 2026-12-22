@@ -45,8 +45,8 @@ class DeviceRepository {
           'p_platform': platform,
           'p_app_version': appVersion,
         });
-        if (v2Res is Map && v2Res['device_epoch'] is int) {
-          _activeDeviceEpoch = v2Res['device_epoch'] as int;
+        if (v2Res is Map && v2Res['device_epoch'] is num) {
+          _activeDeviceEpoch = (v2Res['device_epoch'] as num).toInt();
         }
       } catch (_) {
         // Fallback kompatibel bila Migrasi 167 belum dijalankan di server.

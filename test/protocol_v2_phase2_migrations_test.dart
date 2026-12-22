@@ -27,7 +27,7 @@ void main() {
       expect(sql, contains('FOR UPDATE SKIP LOCKED'));
       expect(sql, contains("INTERVAL '10 minutes'"));
       expect(sql, contains('v_rl.claim_count >= 10'));
-      expect(sql, contains('Rollback bundle_serial ditolak'));
+      expect(sql, contains('Rollback bundle ditolak'));
       expect(sql, contains('SET search_path = public, auth, pg_temp'));
       expect(sql, contains('REVOKE ALL ON FUNCTION public.claim_v2_prekey_bundle'));
       expect(sql, contains('REVOKE ALL ON FUNCTION public.publish_v2_prekey_bundle'));

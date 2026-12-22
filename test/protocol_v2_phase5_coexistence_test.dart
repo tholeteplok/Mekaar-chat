@@ -32,9 +32,11 @@ class _CoexBridge implements ProtocolV2NativeBridge {
   Future<String> exportSignedBundleJson({
     required BigInt handleId,
     required String deviceId,
+    required int deviceEpoch,
   }) async =>
       jsonEncode({
         'serial': 1,
+        'device_epoch': deviceEpoch,
         'identity': {
           'x25519': List<int>.filled(32, 1),
           'ed25519': List<int>.filled(32, 2),
@@ -46,9 +48,21 @@ class _CoexBridge implements ProtocolV2NativeBridge {
   @override
   Future<String> refillPrekeysJson({
     required BigInt handleId,
+    required String deviceId,
     required int targetCount,
   }) async =>
-      jsonEncode({'olm_one_time_keys': [List<int>.filled(32, 5)]});
+      jsonEncode({
+        'olm_one_time_keys': [
+          {
+            'key_id': 'otk-1',
+            'public_key': List<int>.filled(32, 5),
+            'signature': List<int>.filled(64, 6),
+          },
+        ],
+      });
+
+  @override
+  Future<void> markPrekeysPublished({required BigInt handleId}) async {}
 
   @override
   Future<String> computeSafetyNumber({
@@ -59,10 +73,11 @@ class _CoexBridge implements ProtocolV2NativeBridge {
       '11111 22222 33333 44444 55555 66666 77777 88888 99999 00000 12345 67890';
 
   @override
-  Future<void> initOutboundSession({
+  Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
-  }) async {}
+  }) async =>
+      false;
 
   @override
   Future<String> encryptMessageJson({
@@ -145,6 +160,9 @@ class _CoexTransport implements ProtocolV2RemoteTransport {
   @override
   Future<Map<String, dynamic>> getMyPrekeyCounts() async =>
       {'olm_otk_count': 0, 'bundle_serial': null};
+
+  @override
+  Future<int> fetchActiveDeviceEpoch(String deviceId) async => 1;
 
   @override
   Future<void> publishPrekeyBundle({
@@ -304,18 +322,26 @@ void main() {
     final normalized = ProtocolV2Service.normalizeClaimedBundleForRust({
       'profile_id': 'peer-1',
       'device_id': 'dev-1',
+      'device_epoch': 2,
       'bundle_version': 2,
       'bundle_serial': 3,
       'identity_x25519': base64Encode(List<int>.filled(32, 1)),
       'identity_ed25519': base64Encode(List<int>.filled(32, 2)),
-      'olm_otk': {'public_key': base64Encode(List<int>.filled(32, 3))},
+      'olm_otk': {
+        'key_id': 'otk-abc',
+        'public_key': base64Encode(List<int>.filled(32, 3)),
+        'signature': base64Encode(List<int>.filled(64, 6)),
+      },
       'pq_pk': base64Encode(List<int>.filled(1184, 4)),
       'bundle_signature': base64Encode(List<int>.filled(64, 5)),
     });
     expect(normalized['user_id'], 'peer-1');
+    expect(normalized['device_epoch'], 2);
     expect(normalized['serial'], 3);
+    expect(normalized['olm_otk_key_id'], 'otk-abc');
     expect((normalized['identity'] as Map)['x25519'], hasLength(32));
     expect(normalized['olm_otk'], hasLength(32));
+    expect(normalized['olm_otk_signature'], hasLength(64));
     expect(normalized['pq_pk'], hasLength(1184));
   });
 }

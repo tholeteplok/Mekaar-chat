@@ -26,14 +26,18 @@ class _FakeV2Bridge implements ProtocolV2NativeBridge {
   Future<String> exportSignedBundleJson({
     required BigInt handleId,
     required String deviceId,
+    required int deviceEpoch,
   }) async =>
       '{}';
   @override
   Future<String> refillPrekeysJson({
     required BigInt handleId,
+    required String deviceId,
     required int targetCount,
   }) async =>
       '{}';
+  @override
+  Future<void> markPrekeysPublished({required BigInt handleId}) async {}
   @override
   Future<String> computeSafetyNumber({
     required BigInt handleId,
@@ -42,10 +46,11 @@ class _FakeV2Bridge implements ProtocolV2NativeBridge {
   }) async =>
       '';
   @override
-  Future<void> initOutboundSession({
+  Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
-  }) async {}
+  }) async =>
+      false;
   @override
   Future<String> encryptMessageJson({
     required BigInt handleId,
@@ -112,6 +117,8 @@ class _FakeV2Bridge implements ProtocolV2NativeBridge {
 class _FakeV2Transport implements ProtocolV2RemoteTransport {
   @override
   Future<Map<String, dynamic>> getMyPrekeyCounts() async => const {};
+  @override
+  Future<int> fetchActiveDeviceEpoch(String deviceId) async => 1;
   @override
   Future<void> publishPrekeyBundle({
     required String deviceId,

@@ -13,6 +13,8 @@ import '../../src/rust/api/protocol_v2_api.dart' as rust_v2;
 import 'aegis_memory_guard_service.dart';
 import 'aegis_shredder_service.dart';
 import 'device_identity_service.dart';
+import 'e2ee_key_trust_service.dart';
+import 'e2ee_service.dart';
 import 'supabase_service.dart';
 
 /// Feature flag compile-time untuk Protokol v2 (default `false` sampai Fase 5).
@@ -68,17 +70,22 @@ abstract class ProtocolV2NativeBridge {
   Future<String> exportSignedBundleJson({
     required BigInt handleId,
     required String deviceId,
+    required int deviceEpoch,
   });
   Future<String> refillPrekeysJson({
     required BigInt handleId,
+    required String deviceId,
     required int targetCount,
   });
+  Future<void> markPrekeysPublished({required BigInt handleId});
   Future<String> computeSafetyNumber({
     required BigInt handleId,
     required List<int> peerX25519,
     required List<int> peerEd25519,
   });
-  Future<void> initOutboundSession({
+  /// Menginisialisasi sesi outbound dari bundle peer bertanda tangan.
+  /// Mengembalikan `true` jika identitas lawan berubah dibanding sesi lama (F-8).
+  Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
   });
@@ -162,18 +169,29 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
   Future<String> exportSignedBundleJson({
     required BigInt handleId,
     required String deviceId,
+    required int deviceEpoch,
   }) =>
-      rust_v2.v2ExportSignedBundleJson(handleId: handleId, deviceId: deviceId);
+      rust_v2.v2ExportSignedBundleJson(
+        handleId: handleId,
+        deviceId: deviceId,
+        deviceEpoch: BigInt.from(deviceEpoch),
+      );
 
   @override
   Future<String> refillPrekeysJson({
     required BigInt handleId,
+    required String deviceId,
     required int targetCount,
   }) =>
       rust_v2.v2RefillPrekeysJson(
         handleId: handleId,
+        deviceId: deviceId,
         targetCount: targetCount,
       );
+
+  @override
+  Future<void> markPrekeysPublished({required BigInt handleId}) =>
+      rust_v2.v2MarkPrekeysPublished(handleId: handleId);
 
   @override
   Future<String> computeSafetyNumber({
@@ -188,7 +206,7 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
       );
 
   @override
-  Future<void> initOutboundSession({
+  Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
   }) =>
@@ -297,6 +315,8 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
 /// Kontrak transport RPC Supabase untuk Protokol v2.
 abstract class ProtocolV2RemoteTransport {
   Future<Map<String, dynamic>> getMyPrekeyCounts();
+  /// Mengembalikan `device_epoch` aktif perangkat ini dari server (F-3).
+  Future<int> fetchActiveDeviceEpoch(String deviceId);
   Future<void> publishPrekeyBundle({
     required String deviceId,
     required int deviceEpoch,
@@ -326,6 +346,34 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
       return Map<String, dynamic>.from(res);
     }
     return const {};
+  }
+
+  @override
+  Future<int> fetchActiveDeviceEpoch(String deviceId) async {
+    try {
+      final res = await _client.rpc('register_device_v2', params: {
+        'p_device_id': deviceId,
+        'p_fcm_token': null,
+        'p_device_label': null,
+        'p_platform': DeviceIdentityService.getPlatform(),
+        'p_app_version': null,
+      });
+      if (res is Map && res['device_epoch'] is num) {
+        return (res['device_epoch'] as num).toInt();
+      }
+    } catch (_) {}
+    final uid = _client.auth.currentUser?.id;
+    if (uid != null) {
+      final row = await _client
+          .from('profiles')
+          .select('active_device_epoch')
+          .eq('id', uid)
+          .maybeSingle();
+      if (row != null && row['active_device_epoch'] is num) {
+        return (row['active_device_epoch'] as num).toInt();
+      }
+    }
+    return 1;
   }
 
   @override
@@ -384,10 +432,10 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
   Future<bool> hasPeerBundle(String targetProfileId) async {
     final res = await _client
         .from('v2_identity_bundles')
-        .select('profile_id')
+        .select('profile_id, device_epoch')
         .eq('profile_id', targetProfileId)
         .maybeSingle();
-    return res != null;
+    return res != null && ((res['device_epoch'] as num?)?.toInt() ?? 0) >= 1;
   }
 
   @override
@@ -404,16 +452,23 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
 
 /// Service tipis Dart untuk Protokol v2 (*Thick Rust, Thin Dart*).
 ///
-/// Seluruh operasi kripto berat, penyimpanan `redb`, dan *Two-Phase Staging*
-/// dieksekusi di Rust (`protocol_v2_api.rs`).
+/// Batas kepercayaan jujur (keputusan pemilik 5A + 9A, 22 Des 2026):
+/// - **PQ HNDL (5A):** ML-KEM-768 aktif sejak epoch 1 (kunci statis untuk pesan
+///   pertama); *Forward Secrecy* PQ dimulai pada epoch >= 2 lewat rekey ephemeral.
+/// - **Master key `redb` (9A):** disimpan di Android Keystore/Keychain via
+///   `flutter_secure_storage`, dikirim ke Rust lewat `AegisMemoryGuardService`,
+///   dan buffer `Uint8List` Dart di-zeroize segera sesudah FFI (melindungi
+///   *at-rest / disk forensics*, bukan kompromi runtime memori proses Dart).
 class ProtocolV2Service {
   ProtocolV2Service({
     ProtocolV2NativeBridge? bridge,
     ProtocolV2RemoteTransport? transport,
     FlutterSecureStorage? secureStorage,
+    E2eeKeyTrustService? keyTrustService,
   })  : _bridge = bridge ?? FrbProtocolV2Bridge(),
         _transport = transport ?? SupabaseProtocolV2Transport(),
-        _secureStorage = secureStorage ?? MekaarSecureStorage.instance;
+        _secureStorage = secureStorage ?? MekaarSecureStorage.instance,
+        _keyTrustService = keyTrustService ?? E2eeKeyTrustService.instance;
 
   static final ProtocolV2Service instance = ProtocolV2Service();
   static final Logger _logger = Logger();
@@ -423,6 +478,7 @@ class ProtocolV2Service {
   final ProtocolV2NativeBridge _bridge;
   final ProtocolV2RemoteTransport _transport;
   final FlutterSecureStorage _secureStorage;
+  final E2eeKeyTrustService _keyTrustService;
 
   BigInt? _handleId;
   String? _activeUserId;
@@ -458,20 +514,31 @@ class ProtocolV2Service {
       return claimed;
     }
     final olmObj = claimed['olm_otk'];
+    final olmKeyId = olmObj is Map ? olmObj['key_id'] as String? : null;
     final olmPubB64 = olmObj is Map ? olmObj['public_key'] as String? : null;
+    final olmSigB64 = olmObj is Map ? olmObj['signature'] as String? : null;
     if (olmPubB64 == null || olmPubB64.isEmpty) {
       throw StateError('One-time key Olm pada bundle peer kosong.');
+    }
+    if (olmKeyId == null || olmKeyId.isEmpty) {
+      throw StateError('key_id one-time key Olm pada bundle peer kosong.');
+    }
+    if (olmSigB64 == null || olmSigB64.isEmpty) {
+      throw StateError('Tanda tangan one-time key Olm pada bundle peer kosong.');
     }
     return {
       'user_id': claimed['profile_id'],
       'device_id': claimed['device_id'] ?? '',
+      'device_epoch': (claimed['device_epoch'] as num?)?.toInt() ?? 1,
       'bundle_version': (claimed['bundle_version'] as num?)?.toInt() ?? 2,
       'serial': (claimed['bundle_serial'] as num?)?.toInt() ?? 1,
       'identity': {
         'x25519': base64Decode(claimed['identity_x25519'] as String),
         'ed25519': base64Decode(claimed['identity_ed25519'] as String),
       },
+      'olm_otk_key_id': olmKeyId,
       'olm_otk': base64Decode(olmPubB64),
+      'olm_otk_signature': base64Decode(olmSigB64),
       'pq_pk': base64Decode(claimed['pq_pk'] as String),
       'signature': base64Decode(claimed['bundle_signature'] as String),
     };
@@ -499,7 +566,7 @@ class ProtocolV2Service {
     return '$_storeKeyPrefix$safeUid';
   }
 
-  Future<List<int>> _loadOrCreateMasterKey(String userId) async {
+  Future<Uint8List> _loadOrCreateMasterKey(String userId) async {
     final storageKey = _masterKeyStorageKey(userId);
     final existing = await _secureStorage.read(key: storageKey);
     if (existing != null && existing.isNotEmpty) {
@@ -507,7 +574,9 @@ class ProtocolV2Service {
       if (decoded.length == 32) return decoded;
     }
     final random = Random.secure();
-    final key = List<int>.generate(32, (_) => random.nextInt(256));
+    final key = Uint8List.fromList(
+      List<int>.generate(32, (_) => random.nextInt(256)),
+    );
     await _secureStorage.write(key: storageKey, value: base64Encode(key));
     return key;
   }
@@ -521,12 +590,17 @@ class ProtocolV2Service {
       await closeSession();
     }
     final masterKey = await _loadOrCreateMasterKey(userId);
-    _handleId = await _bridge.initEngine(
-      userId: userId,
-      dbPath: dbPath,
-      masterKey: masterKey,
-    );
-    _activeUserId = userId;
+    try {
+      _handleId = await _bridge.initEngine(
+        userId: userId,
+        dbPath: dbPath,
+        masterKey: masterKey,
+      );
+      _activeUserId = userId;
+    } finally {
+      // F-9A: zeroize salinan buffer master key di heap Dart segera setelah FFI.
+      masterKey.fillRange(0, masterKey.length, 0);
+    }
   }
 
   Future<void> closeSession() async {
@@ -565,22 +639,34 @@ class ProtocolV2Service {
 
     final batchJson = await _bridge.refillPrekeysJson(
       handleId: h,
+      deviceId: deviceId,
       targetCount: targetCount,
     );
     final batch = jsonDecode(batchJson) as Map<String, dynamic>;
     final rawOtks = (batch['olm_one_time_keys'] as List<dynamic>?) ?? const [];
     final olmOtks = <Map<String, String>>[];
-    for (var i = 0; i < rawOtks.length; i++) {
-      final bytes = (rawOtks[i] as List<dynamic>).cast<int>();
+    for (final entry in rawOtks) {
+      if (entry is! Map) continue;
+      final keyId = entry['key_id'] as String?;
+      final pubBytes = (entry['public_key'] as List<dynamic>?)?.cast<int>();
+      final sigBytes = (entry['signature'] as List<dynamic>?)?.cast<int>();
+      if (keyId == null ||
+          keyId.isEmpty ||
+          pubBytes == null ||
+          sigBytes == null) {
+        continue;
+      }
       olmOtks.add({
-        'key_id': 'olm_$i',
-        'public_key': base64Encode(bytes),
+        'key_id': keyId,
+        'public_key': base64Encode(pubBytes),
+        'signature': base64Encode(sigBytes),
       });
     }
 
     final bundleJson = await _bridge.exportSignedBundleJson(
       handleId: h,
       deviceId: deviceId,
+      deviceEpoch: deviceEpoch,
     );
     final bundle = jsonDecode(bundleJson) as Map<String, dynamic>;
     final identity = bundle['identity'] as Map<String, dynamic>;
@@ -597,17 +683,58 @@ class ProtocolV2Service {
       olmOtks: olmOtks,
       pqOpks: const [],
     );
+
+    // F-2: tandai OTK sebagai terbit HANYA sesudah RPC server sukses.
+    await _bridge.markPrekeysPublished(handleId: h);
     return true;
   }
 
-  Future<void> ensurePeerSession({required String peerUserId}) async {
+  /// Mengevaluasi & mencatat sidik jari kunci identitas v2 lawan di
+  /// [E2eeKeyTrustService] (F-8).
+  Future<void> _evaluatePeerV2IdentityTrust(
+    String peerUserId, {
+    required List<int> x25519,
+    required List<int> ed25519,
+  }) async {
+    final ownerId = _activeUserId;
+    if (ownerId == null || ownerId.isEmpty) return;
+    try {
+      final xFp = E2eeService.getPublicKeyFingerprint(base64Encode(x25519));
+      final edFp = E2eeService.getPublicKeyFingerprint(base64Encode(ed25519));
+      if (xFp.isNotEmpty) {
+        final eval = await _keyTrustService.evaluatePeerFingerprint(
+          ownerUserId: ownerId,
+          peerUserId: peerUserId,
+          currentFingerprint: xFp,
+          currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+        );
+        if (eval.hasKeyChanged) {
+          _logger.w(
+            'Peringatan F-8: identitas Protokol v2 peer $peerUserId berubah.',
+          );
+        }
+      }
+    } catch (_) {}
+  }
+
+  Future<bool> ensurePeerSession({required String peerUserId}) async {
     final h = _requireHandle;
     final claimed = await _transport.claimPrekeyBundle(peerUserId);
     final normalized = normalizeClaimedBundleForRust(claimed);
-    await _bridge.initOutboundSession(
+    final identityChanged = await _bridge.initOutboundSession(
       handleId: h,
       peerBundleJson: jsonEncode(normalized),
     );
+    final identity = normalized['identity'] as Map<String, dynamic>;
+    final xBytes = (identity['x25519'] as List).cast<int>();
+    final edBytes = (identity['ed25519'] as List).cast<int>();
+    _peerIdentityCache[peerUserId] = (x25519: xBytes, ed25519: edBytes);
+    await _evaluatePeerV2IdentityTrust(
+      peerUserId,
+      x25519: xBytes,
+      ed25519: edBytes,
+    );
+    return identityChanged;
   }
 
   /// Mengambil & meng-cache pasangan kunci identitas publik v2 lawan.
@@ -619,8 +746,21 @@ class ProtocolV2Service {
     final fetched = await _transport.fetchPeerIdentity(peerUserId);
     if (fetched != null) {
       _peerIdentityCache[peerUserId] = fetched;
+      await _evaluatePeerV2IdentityTrust(
+        peerUserId,
+        x25519: fetched.x25519,
+        ed25519: fetched.ed25519,
+      );
     }
     return fetched;
+  }
+
+  /// Membatalkan cache identitas v2 lawan dan mengambil ulang dari server (F-8).
+  Future<({List<int> x25519, List<int> ed25519})?> refreshPeerIdentity(
+    String peerUserId,
+  ) async {
+    _peerIdentityCache.remove(peerUserId);
+    return fetchPeerIdentity(peerUserId);
   }
 
   /// Bootstrap aman non-throwing untuk lifecycle login / startup aplikasi.
@@ -631,11 +771,12 @@ class ProtocolV2Service {
       final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
       final deviceId = await DeviceIdentityService.getDeviceId();
+      final deviceEpoch = await _transport.fetchActiveDeviceEpoch(deviceId);
       await bootstrapSession(
         userId: userId,
         dbPath: dbPath,
         deviceId: deviceId,
-        deviceEpoch: 1,
+        deviceEpoch: deviceEpoch,
       );
     } catch (e) {
       _logger.w('ProtocolV2Service.tryBootstrapForCurrentUser gagal: $e');
