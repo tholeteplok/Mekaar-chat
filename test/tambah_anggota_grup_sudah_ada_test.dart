@@ -192,6 +192,27 @@ void main() {
         final probeFile = File('supabase/probes/probe_add_group_members_179.sql');
         expect(probeFile.existsSync(), isTrue);
 
+        final mig180 = File(
+          'supabase/migrations/180_allow_add_group_members_rejoin_in_guard.sql',
+        );
+        expect(mig180.existsSync(), isTrue);
+        final sql180 = mig180.readAsStringSync();
+        expect(sql180, contains("mekaar.in_add_group_members_rpc"));
+        expect(sql180, contains("NEW.role = 'member'"));
+        expect(sql180, contains('OLD.deleted_at IS NOT NULL'));
+        expect(
+          sql180,
+          contains(
+            'REVOKE ALL ON FUNCTION public.guard_room_participants_role_escalation() FROM PUBLIC, anon, authenticated;',
+          ),
+        );
+        expect(
+          sql180,
+          contains(
+            'GRANT EXECUTE ON FUNCTION public.add_group_members(UUID, UUID[]) TO authenticated;',
+          ),
+        );
+
         final repoCode =
             File('lib/data/repositories/chat_repository.dart').readAsStringSync();
         expect(repoCode, contains("rpc(\n      'add_group_members'"));
