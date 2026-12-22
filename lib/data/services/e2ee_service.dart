@@ -358,21 +358,30 @@ class E2eeService {
     }
 
     try {
-      final updateData = <String, dynamic>{
+      await _supabase.client.from('profiles').update({
         'e2ee_public_key': pubB64,
         'e2ee_key_updated_at': DateTime.now().toIso8601String(),
-      };
-      if (ed25519PubB64 != null) {
-        updateData['ed25519_identity_key'] = ed25519PubB64;
-      }
-
-      await _supabase.client
-          .from('profiles')
-          .update(updateData)
-          .eq('id', userId);
+      }).eq('id', userId);
     } catch (e) {
-      _logger.e('Gagal memperbarui kunci publik di profil', error: e);
+      _logger.e('Gagal memperbarui kunci publik X25519 di profil', error: e);
       if (rethrowOnFailure) rethrow;
+    }
+
+    // Pisahkan pembaruan ed25519_identity_key agar kegagalan pada satu kolom
+    // (mis. belum adanya grant kolom di server lama) tidak menggagalkan publikasi
+    // kunci publik X25519.
+    if (ed25519PubB64 != null) {
+      try {
+        await _supabase.client
+            .from('profiles')
+            .update({'ed25519_identity_key': ed25519PubB64})
+            .eq('id', userId);
+      } catch (e) {
+        _logger.w(
+          'Gagal memperbarui ed25519_identity_key di profil secara terpisah',
+          error: e,
+        );
+      }
     }
   }
 

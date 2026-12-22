@@ -1,0 +1,22 @@
+-- ==============================================================================
+-- Migration: 181_grant_update_profiles_ed25519_identity_key.sql
+-- Description:
+-- Migrasi 103 mencabut GRANT UPDATE tingkat tabel pada `public.profiles` dan
+-- menggantinya dengan grant per kolom. Migrasi 117 menambahkan kolom
+-- `ed25519_identity_key` (dan memasukkannya ke view `public.public_profiles`),
+-- tetapi belum memberikan GRANT UPDATE kolom tersebut ke role `authenticated`.
+--
+-- Akibatnya:
+-- - `GroupKeyDistributionService._ensureOwnIdentityKeyPublished()` selalu gagal
+--   dengan 42501 (`PostgrestException`), sehingga `ed25519_identity_key` tetap
+--   NULL di server dan verifikasi SKDM grup gagal (`identityKeyMissing` -> loop
+--   pending key permanen di v1 maupun v2).
+-- - `E2eeService._publishPublicKeyIfNeeded()` yang menggabungkan update
+--   `e2ee_public_key` + `ed25519_identity_key` ikut gagal seluruhnya.
+--
+-- Perbaikan aditif minimal (tidak menyentuh kolom istimewa):
+-- Berikan hak UPDATE khusus kolom `ed25519_identity_key` ke `authenticated`.
+-- Policy RLS `Users can update own profile` tetap membatasi hanya baris sendiri.
+-- ==============================================================================
+
+GRANT UPDATE (ed25519_identity_key) ON public.profiles TO authenticated;

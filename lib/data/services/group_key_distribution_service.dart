@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../models/group_sender_key_models.dart';
 import '../models/group_skdm_models.dart';
@@ -162,23 +164,39 @@ class GroupKeyDistributionService {
     }
   }
 
+  /// Hook pengujian untuk mensimulasikan keberhasilan/kegagalan publikasi
+  /// `profiles.ed25519_identity_key` tanpa jaringan.
+  @visibleForTesting
+  Future<bool> Function(String senderId, String pubKeyB64)?
+      identityKeyPublisherOverrideForTest;
+
   /// Sinkronisasi best-effort `profiles.ed25519_identity_key` sebelum menandatangani SKDM
   /// agar penerima tidak menolak SKDM karena kunci profil pengirim basi/kosong.
-  Future<void> _ensureOwnIdentityKeyPublished(
+  /// Mengembalikan `true` bila kunci sudah terkonfirmasi terbit (atau mode resolver test).
+  Future<bool> _ensureOwnIdentityKeyPublished(
     String senderId,
     SimpleKeyPair signingIdentityKey,
   ) async {
     try {
       final pub = await signingIdentityKey.extractPublicKey();
       final pubB64 = base64Encode(pub.bytes);
-      if (_publishedIdentityKeyCache[senderId] == pubB64) return;
+      final publisherOverride = identityKeyPublisherOverrideForTest;
+      if (publisherOverride != null) {
+        final ok = await publisherOverride(senderId, pubB64);
+        if (ok) {
+          _publishedIdentityKeyCache[senderId] = pubB64;
+          _identityKeyCache[senderId] = pubB64;
+        }
+        return ok;
+      }
+      if (_publishedIdentityKeyCache[senderId] == pubB64) return true;
       final serverKey = await _fetchIdentityKeyFromProfile(senderId);
       if (serverKey == pubB64) {
         _publishedIdentityKeyCache[senderId] = pubB64;
-        return;
+        return true;
       }
       if (_identityKeyResolver != null) {
-        return;
+        return true;
       }
       await _supabase.client
           .from('profiles')
@@ -186,8 +204,14 @@ class GroupKeyDistributionService {
           .eq('id', senderId);
       _publishedIdentityKeyCache[senderId] = pubB64;
       _identityKeyCache[senderId] = pubB64;
+      return true;
     } catch (e) {
-      _logger.w('Gagal sinkronisasi ed25519_identity_key sebelum tanda tangan SKDM: ${e.runtimeType}');
+      final code = e is PostgrestException ? e.code : null;
+      _logger.w(
+        'Gagal sinkronisasi ed25519_identity_key sebelum tanda tangan SKDM '
+        '(code=${code ?? 'none'}): ${e.runtimeType}',
+      );
+      return false;
     }
   }
 
@@ -235,6 +259,20 @@ class GroupKeyDistributionService {
     String senderId, {
     SimpleKeyPair? identityKeyPair,
   }) async {
+    final result = await _buildSignedSkdmWithPublishStatus(
+      record,
+      senderId,
+      identityKeyPair: identityKeyPair,
+    );
+    return result.skdm;
+  }
+
+  Future<({SenderKeyDistributionMessage skdm, bool identityPublished})>
+      _buildSignedSkdmWithPublishStatus(
+    SenderKeyRecord record,
+    String senderId, {
+    SimpleKeyPair? identityKeyPair,
+  }) async {
     final now = DateTime.now().toUtc();
     final canonical = SenderKeyDistributionMessage.buildCanonicalPayload(
       groupId: record.groupId,
@@ -251,8 +289,10 @@ class GroupKeyDistributionService {
         await _groupE2eeService.getOrGenerateIdentityKeyPair(userId: senderId);
 
     // Pastikan kunci Ed25519 yang diterbitkan di profil sinkron dengan kunci penandatangan lokal.
+    var identityPublished = true;
     if (identityKeyPair == null) {
-      await _ensureOwnIdentityKeyPublished(senderId, signingIdentityKey);
+      identityPublished =
+          await _ensureOwnIdentityKeyPublished(senderId, signingIdentityKey);
     }
 
     final signature = await _ed25519.sign(
@@ -260,7 +300,7 @@ class GroupKeyDistributionService {
       keyPair: signingIdentityKey,
     );
 
-    return SenderKeyDistributionMessage(
+    final skdm = SenderKeyDistributionMessage(
       version: SenderKeyDistributionMessage.currentVersion,
       groupId: record.groupId,
       senderId: senderId,
@@ -271,6 +311,7 @@ class GroupKeyDistributionService {
       createdAt: now,
       signatureB64: base64Encode(signature.bytes),
     );
+    return (skdm: skdm, identityPublished: identityPublished);
   }
 
   /// Versi diagnostik terstruktur dari [verifyAndProcessSkdmWithOutcome] yang
@@ -664,7 +705,11 @@ class GroupKeyDistributionService {
         .toList();
     if (pendingTargets.isEmpty) return;
 
-    final skdm = await buildSignedSkdm(ourRecord, currentUserId);
+    final built = await _buildSignedSkdmWithPublishStatus(
+      ourRecord,
+      currentUserId,
+    );
+    final skdm = built.skdm;
     final controlPayload = jsonEncode({
       'type': controlTypeSkdm,
       'payload': skdm.toJson(),
@@ -691,11 +736,19 @@ class GroupKeyDistributionService {
     }
 
     if (newlyDistributed.isNotEmpty) {
-      await _senderKeyStore.markMembersDistributed(
-        groupId,
-        ourRecord.keyId,
-        newlyDistributed,
-      );
+      if (built.identityPublished) {
+        await _senderKeyStore.markMembersDistributed(
+          groupId,
+          ourRecord.keyId,
+          newlyDistributed,
+        );
+      } else {
+        _logger.w(
+          'SKDM terkirim ke ${newlyDistributed.length} anggota grup $groupId, '
+          'tetapi tidak ditandai terdistribusi karena ed25519_identity_key '
+          'belum terbit di server.',
+        );
+      }
     }
   }
 
