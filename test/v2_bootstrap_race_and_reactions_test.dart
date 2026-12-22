@@ -4,6 +4,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/services/e2ee_service.dart';
+import 'package:mekaar_chat/data/services/group_e2ee_service.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
 
 class _FakeBridge extends Fake implements ProtocolV2NativeBridge {
@@ -231,6 +233,63 @@ void main() {
           ),
           isFalse,
         );
+
+        // Pesan belum terdekripsi / sentinel pending / undecryptable -> wajib false
+        for (final invalid in [
+          null,
+          '',
+          E2eeService.undecryptableSentinel,
+          GroupE2eeService.pendingKeySentinel,
+          GroupE2eeService.unrecoverableCounterSentinel,
+          GroupE2eeService.undecryptableSentinel,
+        ]) {
+          expect(
+            ChatRepository.isDecryptedCacheUsableForMessage(
+              incoming: reactedMsg,
+              cachedPlaintext: invalid,
+              cachedUpdatedAt: t1,
+              cachedCiphertext: '{"header":{"v":2},"ciphertext":"abc"}',
+            ),
+            isFalse,
+            reason: 'Expected false for cachedPlaintext=$invalid',
+          );
+        }
+      },
+    );
+
+    test(
+      'interleaving retryBootstrap paralel berbagi single-flight lock yang sama',
+      () async {
+        final bridge = _FakeBridge();
+        final transport = _FakeTransport()
+          ..currentEpoch = 1
+          ..failFirstPublish = true;
+        final service = ProtocolV2Service(
+          bridge: bridge,
+          transport: transport,
+        )..protocolV2EnabledOverride = true;
+
+        await expectLater(
+          service.bootstrapSession(
+            userId: 'u1',
+            dbPath: '/tmp/u1.redb',
+            deviceId: 'dev-1',
+            deviceEpoch: 1,
+          ),
+          throwsStateError,
+        );
+
+        transport.currentEpoch = 2;
+        final results = await Future.wait([
+          service.retryBootstrap(),
+          service.retryBootstrap(),
+        ]);
+
+        expect(results, [true, true]);
+        expect(bridge.initCalls, 1);
+        expect(transport.epochFetchCalls, 1);
+        expect(transport.lastPublishedEpoch, 2);
+        expect(service.bootstrapStateNotifier.value.isReady, isTrue);
       },
     );
   });

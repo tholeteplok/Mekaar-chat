@@ -139,7 +139,7 @@ class ChatRepository {
   }) {
     if (cachedPlaintext == null || cachedPlaintext.isEmpty) return false;
     if (E2eeService.isUndecryptable(cachedPlaintext) ||
-        GroupE2eeService.isPendingKey(cachedPlaintext)) {
+        GroupE2eeService.isUndecryptable(cachedPlaintext)) {
       return false;
     }
     if (cachedCiphertext != null && cachedCiphertext == incoming.content) {
@@ -3573,14 +3573,21 @@ class ChatRepository {
             updatedAt: DateTime.now().toUtc(),
           );
           entry.value[messageId] = updated;
-          _decryptedUpdatedAtCache[messageId] = updated.updatedAt.toUtc();
+          final isPlainValid = existing.content.isNotEmpty &&
+              !E2eeService.isUndecryptable(existing.content) &&
+              !GroupE2eeService.isUndecryptable(existing.content);
+          if (isPlainValid) {
+            _decryptedUpdatedAtCache[messageId] = updated.updatedAt.toUtc();
+          }
           final ctrl = _activeRoomControllers[entry.key];
           if (ctrl != null && !ctrl.isClosed) {
             final sorted = entry.value.values.toList()
               ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
             ctrl.add(sorted);
           }
-          unawaited(LocalMessageDatabase.instance.saveMessage(updated));
+          if (isPlainValid) {
+            unawaited(LocalMessageDatabase.instance.saveMessage(updated));
+          }
           break;
         }
       }
