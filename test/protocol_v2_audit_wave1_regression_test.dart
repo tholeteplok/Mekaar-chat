@@ -835,5 +835,15 @@ void main() {
       expect(checklist, contains('174_protocol_v2_room_encryption_and_group_epoch.sql'));
       expect(checklist, contains('175_protocol_v2_inbox_and_push_control_filter.sql'));
     });
+
+    test('Migrasi 176: memastikan kolom signature OTK, device_epoch, dan indeks device_id pada tabel lama',
+        () {
+      final m176 = File(
+        'supabase/migrations/176_protocol_v2_ensure_otk_signature_and_index.sql',
+      ).readAsStringSync();
+      expect(m176, contains('ADD COLUMN IF NOT EXISTS signature'));
+      expect(m176, contains('ADD COLUMN IF NOT EXISTS device_epoch'));
+      expect(m176, contains('CREATE INDEX idx_v2_otk_available'));
+    });
   });
 }
