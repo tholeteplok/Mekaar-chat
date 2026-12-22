@@ -1185,12 +1185,22 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                               MekaarSizes.touchTargetMin,
                             ),
                           ),
-                          onPressed: () {
-                            unawaited(
-                              ProtocolV2Service.instance.retryBootstrap(),
-                            );
-                          },
-                          child: const Text('Coba Lagi'),
+                          onPressed: bootState.isRunning
+                              ? null
+                              : () async {
+                                  final ok = await ProtocolV2Service.instance
+                                      .retryBootstrap();
+                                  if (!ok && context.mounted) {
+                                    MekaarSnackbar.error(
+                                      context,
+                                      'Gagal menginisialisasi enkripsi v2. '
+                                      'Periksa koneksi lalu coba lagi.',
+                                    );
+                                  }
+                                },
+                          child: Text(
+                            bootState.isRunning ? 'Memuat...' : 'Coba Lagi',
+                          ),
                         ),
                       ),
                     );

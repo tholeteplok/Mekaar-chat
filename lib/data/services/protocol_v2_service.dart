@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -560,6 +561,8 @@ class ProtocolV2Service {
   String? _lastBootstrapUserId;
   String? _lastDeviceId;
   int? _lastDeviceEpoch;
+  Future<void>? _inFlightInit;
+  Future<void>? _inFlightBootstrap;
   ({
     String userId,
     String dbPath,
@@ -712,20 +715,37 @@ class ProtocolV2Service {
     required String dbPath,
   }) async {
     if (_handleId != null && _activeUserId == userId) return;
-    if (_handleId != null) {
-      await closeSession();
+    final existingInit = _inFlightInit;
+    if (existingInit != null) {
+      await existingInit;
+      if (_handleId != null && _activeUserId == userId) return;
     }
-    final masterKey = await _loadOrCreateMasterKey(userId);
+    final completer = Completer<void>();
+    _inFlightInit = completer.future;
     try {
-      _handleId = await _bridge.initEngine(
-        userId: userId,
-        dbPath: dbPath,
-        masterKey: masterKey,
-      );
-      _activeUserId = userId;
+      if (_handleId != null) {
+        await closeSession();
+      }
+      final masterKey = await _loadOrCreateMasterKey(userId);
+      try {
+        _handleId = await _bridge.initEngine(
+          userId: userId,
+          dbPath: dbPath,
+          masterKey: masterKey,
+        );
+        _activeUserId = userId;
+      } finally {
+        // F-9A: zeroize salinan buffer master key di heap Dart segera setelah FFI.
+        masterKey.fillRange(0, masterKey.length, 0);
+      }
+      completer.complete();
+    } catch (e, st) {
+      completer.completeError(e, st);
+      rethrow;
     } finally {
-      // F-9A: zeroize salinan buffer master key di heap Dart segera setelah FFI.
-      masterKey.fillRange(0, masterKey.length, 0);
+      if (identical(_inFlightInit, completer.future)) {
+        _inFlightInit = null;
+      }
     }
   }
 
@@ -733,6 +753,8 @@ class ProtocolV2Service {
     final h = _handleId;
     _handleId = null;
     _activeUserId = null;
+    _inFlightInit = null;
+    _inFlightBootstrap = null;
     _peerIdentityCache.clear();
     frozenVerifiedPeersNotifier.value = const <String>{};
     fallbackPrekeyPeersNotifier.value = const <String>{};
@@ -1016,9 +1038,26 @@ class ProtocolV2Service {
   }
 
   /// Bootstrap aman non-throwing untuk lifecycle login / startup aplikasi.
-  Future<void> tryBootstrapForCurrentUser(String userId) async {
+  /// Menggunakan *single-flight lock* agar event auth ganda (`initialSession` /
+  /// `userUpdated`) tidak pernah membuka database `.redb` yang sama bersamaan.
+  Future<void> tryBootstrapForCurrentUser(
+    String userId, {
+    bool force = false,
+  }) async {
     if (!isEnabled) return;
+    if (!force &&
+        _handleId != null &&
+        _activeUserId == userId &&
+        bootstrapStateNotifier.value.isReady) {
+      return;
+    }
+    final inFlight = _inFlightBootstrap;
+    if (inFlight != null) {
+      return inFlight;
+    }
     _lastBootstrapUserId = userId;
+    final completer = Completer<void>();
+    _inFlightBootstrap = completer.future;
     try {
       final dir = await getApplicationSupportDirectory();
       final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
@@ -1035,30 +1074,56 @@ class ProtocolV2Service {
       bootstrapStateNotifier.value =
           ProtocolV2BootstrapState.failed(e.toString());
       _logger.w('ProtocolV2Service.tryBootstrapForCurrentUser gagal: $e');
+    } finally {
+      if (identical(_inFlightBootstrap, completer.future)) {
+        _inFlightBootstrap = null;
+      }
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
     }
   }
 
-  /// Mengulangi proses bootstrap Protokol v2 terakhir (tombol "Coba Lagi").
+  /// Mengulangi proses bootstrap Protokol v2 terakhir (tombol "Coba Lagi"),
+  /// selalu menyegarkan `deviceEpoch` dari server agar tidak terjebak nilai basi.
   Future<bool> retryBootstrap() async {
     if (!isEnabled) return false;
+    final inFlight = _inFlightBootstrap;
+    if (inFlight != null) {
+      await inFlight;
+      return bootstrapStateNotifier.value.isReady;
+    }
     final args = _lastBootstrapArgs;
     if (args != null) {
+      final completer = Completer<void>();
+      _inFlightBootstrap = completer.future;
       try {
+        final freshEpoch = await _transport.fetchActiveDeviceEpoch(args.deviceId);
         await bootstrapSession(
           userId: args.userId,
           dbPath: args.dbPath,
           deviceId: args.deviceId,
-          deviceEpoch: args.deviceEpoch,
+          deviceEpoch: freshEpoch,
           onPendingStaged: args.onPendingStaged,
         );
         return bootstrapStateNotifier.value.isReady;
-      } catch (_) {
+      } catch (e) {
+        bootstrapStateNotifier.value =
+            ProtocolV2BootstrapState.failed(e.toString());
+        _logger.w('ProtocolV2Service.retryBootstrap gagal: $e');
         return false;
+      } finally {
+        if (identical(_inFlightBootstrap, completer.future)) {
+          _inFlightBootstrap = null;
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
       }
     }
     final uid = _lastBootstrapUserId ?? _activeUserId;
     if (uid == null || uid.isEmpty) return false;
-    await tryBootstrapForCurrentUser(uid);
+    await tryBootstrapForCurrentUser(uid, force: true);
     return bootstrapStateNotifier.value.isReady;
   }
 

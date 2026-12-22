@@ -122,6 +122,39 @@ class ChatRepository {
   /// agar pembaruan pesan (edit / live location) otomatis membatalkan cache basi.
   final Map<String, DateTime> _decryptedUpdatedAtCache = {};
 
+  /// Menyimpan ciphertext terakhir yang berhasil didekripsi per messageId agar
+  /// pembaruan metadata saja (mis. reaksi emoji yang menaikkan `updated_at`)
+  /// tidak memicu re-dekripsi kriptografis yang merusak ratchet v2/Sender Keys.
+  final Map<String, String> _decryptedCiphertextCache = {};
+
+  /// Menentukan secara murni apakah plaintext cache/SQLite masih sah dipakai
+  /// untuk pesan masuk [incoming], tanpa memicu dekripsi ulang bila hanya
+  /// metadata (seperti `reactions`) yang berubah.
+  @visibleForTesting
+  static bool isDecryptedCacheUsableForMessage({
+    required Message incoming,
+    required String? cachedPlaintext,
+    required DateTime? cachedUpdatedAt,
+    String? cachedCiphertext,
+  }) {
+    if (cachedPlaintext == null || cachedPlaintext.isEmpty) return false;
+    if (E2eeService.isUndecryptable(cachedPlaintext) ||
+        GroupE2eeService.isPendingKey(cachedPlaintext)) {
+      return false;
+    }
+    if (cachedCiphertext != null && cachedCiphertext == incoming.content) {
+      return true;
+    }
+    if (cachedUpdatedAt == null ||
+        !incoming.updatedAt.toUtc().isAfter(cachedUpdatedAt.toUtc())) {
+      return true;
+    }
+    if (!incoming.isEdited && incoming.type != MessageType.location) {
+      return true;
+    }
+    return false;
+  }
+
   /// Mencatat waktu injeksi pesan terbaru per room (dari `ingestIncomingMessage`
   /// atau `sendMessage`) agar snapshot Realtime/REST yang lebih tua tidak
   /// mengeviksi pesan baru sebelum server mengembalikan baris tersebut.
@@ -203,6 +236,7 @@ class ChatRepository {
   void clearSessionCaches() {
     _decryptedContentCache.clear();
     _decryptedUpdatedAtCache.clear();
+    _decryptedCiphertextCache.clear();
     _recentlyIngestedAtByRoom.clear();
     _lastGroupShrinkCheckAt.clear();
     _processedControlMessageIds.clear();
@@ -436,24 +470,25 @@ class ChatRepository {
       // cek cache RAM/SQLite dulu agar echo Realtime tidak mengembalikan undecryptable.
       if (myId != null && msg.senderId == myId) {
         final cachedOwn = _decryptedContentCache[msg.id];
-        final cachedOwnAt = _decryptedUpdatedAtCache[msg.id];
-        if (cachedOwn != null &&
-            cachedOwn.isNotEmpty &&
-            !E2eeService.isUndecryptable(cachedOwn) &&
-            !GroupE2eeService.isPendingKey(cachedOwn) &&
-            (cachedOwnAt == null ||
-                !msg.updatedAt.toUtc().isAfter(cachedOwnAt))) {
-          return DirectMessageDecryptResult(content: cachedOwn);
+        if (isDecryptedCacheUsableForMessage(
+          incoming: msg,
+          cachedPlaintext: cachedOwn,
+          cachedUpdatedAt: _decryptedUpdatedAtCache[msg.id],
+          cachedCiphertext: _decryptedCiphertextCache[msg.id],
+        )) {
+          return DirectMessageDecryptResult(content: cachedOwn!);
         }
         try {
           final localOwn = await LocalMessageDatabase.instance.getMessage(msg.id);
           if (localOwn != null &&
-              localOwn.content.isNotEmpty &&
-              !E2eeService.isUndecryptable(localOwn.content) &&
-              !GroupE2eeService.isPendingKey(localOwn.content) &&
-              !msg.updatedAt.toUtc().isAfter(localOwn.updatedAt.toUtc())) {
+              isDecryptedCacheUsableForMessage(
+                incoming: msg,
+                cachedPlaintext: localOwn.content,
+                cachedUpdatedAt: localOwn.updatedAt.toUtc(),
+              )) {
             _decryptedContentCache[msg.id] = localOwn.content;
             _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+            _decryptedCiphertextCache[msg.id] = msg.content;
             return DirectMessageDecryptResult(content: localOwn.content);
           }
         } catch (_) {}
@@ -480,25 +515,26 @@ class ChatRepository {
           envelopeJson: content,
           tryLoadCachedPlaintext: () async {
             final cached = _decryptedContentCache[msg.id];
-            final cachedAt = _decryptedUpdatedAtCache[msg.id];
-            if (cached != null &&
-                cached.isNotEmpty &&
-                !E2eeService.isUndecryptable(cached) &&
-                !GroupE2eeService.isPendingKey(cached) &&
-                (cachedAt == null ||
-                    !msg.updatedAt.toUtc().isAfter(cachedAt))) {
-              return utf8.encode(cached);
+            if (isDecryptedCacheUsableForMessage(
+              incoming: msg,
+              cachedPlaintext: cached,
+              cachedUpdatedAt: _decryptedUpdatedAtCache[msg.id],
+              cachedCiphertext: _decryptedCiphertextCache[msg.id],
+            )) {
+              return utf8.encode(cached!);
             }
             try {
               final localMsg =
                   await LocalMessageDatabase.instance.getMessage(msg.id);
               if (localMsg != null &&
-                  localMsg.content.isNotEmpty &&
-                  !E2eeService.isUndecryptable(localMsg.content) &&
-                  !GroupE2eeService.isPendingKey(localMsg.content) &&
-                  !msg.updatedAt.toUtc().isAfter(localMsg.updatedAt.toUtc())) {
+                  isDecryptedCacheUsableForMessage(
+                    incoming: msg,
+                    cachedPlaintext: localMsg.content,
+                    cachedUpdatedAt: localMsg.updatedAt.toUtc(),
+                  )) {
                 _decryptedContentCache[msg.id] = localMsg.content;
                 _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+                _decryptedCiphertextCache[msg.id] = msg.content;
                 return utf8.encode(localMsg.content);
               }
             } catch (_) {}
@@ -2235,12 +2271,12 @@ class ChatRepository {
           final List<String> idsNeedingLocalLookup = [];
           for (final m in msgs) {
             if (m.isEncrypted && m.content.isNotEmpty && !m.isDeleted) {
-              final cached = _decryptedContentCache[m.id];
-              final cachedUpdatedAt = _decryptedUpdatedAtCache[m.id];
-              final isCacheFresh = cached != null &&
-                  !GroupE2eeService.isPendingKey(cached) &&
-                  (cachedUpdatedAt == null ||
-                      !m.updatedAt.toUtc().isAfter(cachedUpdatedAt));
+              final isCacheFresh = isDecryptedCacheUsableForMessage(
+                incoming: m,
+                cachedPlaintext: _decryptedContentCache[m.id],
+                cachedUpdatedAt: _decryptedUpdatedAtCache[m.id],
+                cachedCiphertext: _decryptedCiphertextCache[m.id],
+              );
               if (!isCacheFresh) {
                 idsNeedingLocalLookup.add(m.id);
               }
@@ -2266,15 +2302,16 @@ class ChatRepository {
               Message resolvedMsg = m;
 
               if (m.isEncrypted && m.content.isNotEmpty && !m.isDeleted) {
-                // 1. Cek cache in-memory RAM (validasi kesegaran updatedAt untuk edit / live location)
+                // 1. Cek cache in-memory RAM (pertahankan plaintext pada update reaksi/metadata)
                 final cached = _decryptedContentCache[m.id];
-                final cachedUpdatedAt = _decryptedUpdatedAtCache[m.id];
-                final isCacheFresh = cached != null &&
-                    !GroupE2eeService.isPendingKey(cached) &&
-                    (cachedUpdatedAt == null ||
-                        !m.updatedAt.toUtc().isAfter(cachedUpdatedAt));
+                final isCacheFresh = isDecryptedCacheUsableForMessage(
+                  incoming: m,
+                  cachedPlaintext: cached,
+                  cachedUpdatedAt: _decryptedUpdatedAtCache[m.id],
+                  cachedCiphertext: _decryptedCiphertextCache[m.id],
+                );
 
-                if (isCacheFresh) {
+                if (isCacheFresh && cached != null) {
                   if (SystemControlPayloadGuard.isSystemControlMessage(
                     type: m.type,
                     content: cached,
@@ -2286,14 +2323,18 @@ class ChatRepository {
                   if (E2eeService.isUndecryptable(cached)) {
                     return m.copyWith(content: E2eeService.undecryptableSentinel);
                   }
+                  _decryptedUpdatedAtCache[m.id] = m.updatedAt.toUtc();
+                  _decryptedCiphertextCache[m.id] = m.content;
                   resolvedMsg = m.copyWith(content: cached);
                 } else {
-                  // 2. Cek hasil batch SQLite lokal (validasi kesegaran updatedAt)
+                  // 2. Cek hasil batch SQLite lokal (pertahankan plaintext pada update reaksi/metadata)
                   final localMsg = localMsgsById[m.id];
                   final isLocalFresh = localMsg != null &&
-                      localMsg.content.isNotEmpty &&
-                      !GroupE2eeService.isPendingKey(localMsg.content) &&
-                      !m.updatedAt.toUtc().isAfter(localMsg.updatedAt.toUtc());
+                      isDecryptedCacheUsableForMessage(
+                        incoming: m,
+                        cachedPlaintext: localMsg.content,
+                        cachedUpdatedAt: localMsg.updatedAt.toUtc(),
+                      );
 
                   if (isLocalFresh) {
                     if (SystemControlPayloadGuard.isSystemControlMessage(
@@ -2310,6 +2351,7 @@ class ChatRepository {
                     }
                     _decryptedContentCache[m.id] = localMsg.content;
                     _decryptedUpdatedAtCache[m.id] = m.updatedAt.toUtc();
+                    _decryptedCiphertextCache[m.id] = m.content;
                     resolvedMsg = m.copyWith(content: localMsg.content);
                   } else {
                     // 3. Dekripsi kriptografis (pertama kali pesan diterima atau ada pembaruan konten)
@@ -2382,10 +2424,12 @@ class ChatRepository {
                         for (final k in keysToRemove) {
                           _decryptedContentCache.remove(k);
                           _decryptedUpdatedAtCache.remove(k);
+                          _decryptedCiphertextCache.remove(k);
                         }
                       }
                       _decryptedContentCache[m.id] = plain;
                       _decryptedUpdatedAtCache[m.id] = m.updatedAt.toUtc();
+                      _decryptedCiphertextCache[m.id] = m.content;
                       resolvedMsg = m.copyWith(content: plain);
                     } catch (_) {
                       return m.copyWith(
@@ -3506,15 +3550,44 @@ class ChatRepository {
         .eq('id', messageId);
   }
 
-  /// Toggle emoji reaction. Uses RPC for atomic add/remove.
+  /// Toggle emoji reaction. Uses RPC for atomic add/remove, then updates
+  /// the active room pool immediately (0ms) without forcing re-decryption.
   Future<void> reactToMessage(String messageId, String emoji) async {
     try {
-      await _supabaseService.client.rpc(
+      final res = await _supabaseService.client.rpc(
         'toggle_reaction',
         params: {'message_uuid': messageId, 'emoji_key': emoji},
       );
-    } catch (_) {
-      // Fallback: client-side optimistic update skipped, reaction will sync on next stream event
+      if (res is Map) {
+        final parsed = <String, List<String>>{};
+        res.forEach((k, v) {
+          if (v is List) {
+            parsed[k.toString()] = v.map((e) => e.toString()).toList();
+          }
+        });
+        for (final entry in _activeRoomMessagePools.entries) {
+          final existing = entry.value[messageId];
+          if (existing == null) continue;
+          final updated = existing.copyWith(
+            reactions: parsed,
+            updatedAt: DateTime.now().toUtc(),
+          );
+          entry.value[messageId] = updated;
+          _decryptedUpdatedAtCache[messageId] = updated.updatedAt.toUtc();
+          final ctrl = _activeRoomControllers[entry.key];
+          if (ctrl != null && !ctrl.isClosed) {
+            final sorted = entry.value.values.toList()
+              ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+            ctrl.add(sorted);
+          }
+          unawaited(LocalMessageDatabase.instance.saveMessage(updated));
+          break;
+        }
+      }
+    } catch (e) {
+      debugPrint(
+        '[ChatRepository] toggle_reaction gagal ($messageId): ${e.runtimeType}',
+      );
     }
   }
 
