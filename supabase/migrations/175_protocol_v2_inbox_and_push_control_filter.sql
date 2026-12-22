@@ -1,5 +1,6 @@
 -- ==============================================================================
--- Migration 169: Protokol v2 (Fase 2D) — Filter Event Kontrol di Inbox
+-- Migration 175: Protokol v2 (Fase 2D) — Filter Event Kontrol di Inbox
+-- (Direlokasi dari 169 agar berada sesudah migrasi 170–171 yang sudah live.)
 --
 -- Dibangun penuh di atas 122_guard_inbox_unauthenticated_empty_list.sql:
 -- 1. Tetap menjaga guard auth.uid() IS NULL (HTTP 42501, bukan '[]' palsu).

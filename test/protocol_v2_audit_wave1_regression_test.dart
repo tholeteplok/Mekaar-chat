@@ -5,12 +5,18 @@ import 'dart:typed_data';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/data/services/e2ee_key_trust_service.dart';
+import 'package:mekaar_chat/data/services/e2ee_service.dart';
+import 'package:mekaar_chat/data/services/protocol_v2_decryption_coordinator.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
 
 class _Wave1Bridge implements ProtocolV2NativeBridge {
   int? lastExportDeviceEpoch;
   String? lastRefillDeviceId;
   int markPublishedCalls = 0;
+  bool nextNeedsFallbackRotation = false;
+  int rotateFallbackCalls = 0;
+  int resetPeerSessionCalls = 0;
+  Object? nextDecryptError;
   bool nextInitIdentityChanged = false;
   List<int>? capturedMasterKeyRef;
   Map<String, dynamic>? lastPeerBundleJson;
@@ -85,6 +91,33 @@ class _Wave1Bridge implements ProtocolV2NativeBridge {
   }
 
   @override
+  Future<bool> needsFallbackRotation({required BigInt handleId}) async =>
+      nextNeedsFallbackRotation;
+
+  @override
+  Future<String> rotateFallbackKeyJson({
+    required BigInt handleId,
+    required String deviceId,
+  }) async {
+    rotateFallbackCalls++;
+    nextNeedsFallbackRotation = false;
+    return jsonEncode({
+      'key_id': 'fb:rotated-$rotateFallbackCalls',
+      'public_key': List<int>.filled(32, 14),
+      'signature': List<int>.filled(64, 15),
+    });
+  }
+
+  @override
+  Future<bool> resetPeerSession({
+    required BigInt handleId,
+    required String peerUserId,
+  }) async {
+    resetPeerSessionCalls++;
+    return true;
+  }
+
+  @override
   Future<String> computeSafetyNumber({
     required BigInt handleId,
     required List<int> peerX25519,
@@ -120,8 +153,14 @@ class _Wave1Bridge implements ProtocolV2NativeBridge {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
-  }) async =>
-      plaintextBytes('ok');
+  }) async {
+    final err = nextDecryptError;
+    if (err != null) {
+      nextDecryptError = null;
+      throw err;
+    }
+    return plaintextBytes('ok');
+  }
 
   List<int> plaintextBytes(String s) => utf8.encode(s);
 
@@ -262,6 +301,7 @@ class _FakeKeyTrustService extends E2eeKeyTrustService {
     required String peerUserId,
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
     final prev = lastSeenByPeer[peerUserId];
     final isVerified = verifiedPeers.contains(peerUserId);
@@ -298,6 +338,7 @@ class _FakeKeyTrustService extends E2eeKeyTrustService {
     required String peerUserId,
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
     acknowledgedPeers.add(peerUserId);
     lastSeenByPeer[peerUserId] = currentFingerprint;
@@ -469,16 +510,16 @@ void main() {
       expect(ref!.every((b) => b == 0), isTrue);
     });
 
-    test('Kontrak struktural SQL migrasi 166-168 (F-4, Blind Spot #1-#3, F-13)',
+    test('Kontrak struktural SQL migrasi 172-174 (F-4, Blind Spot #1-#3, F-13)',
         () {
       final m166 = File(
-        'supabase/migrations/166_protocol_v2_prekey_bundles_and_rate_limit.sql',
+        'supabase/migrations/172_protocol_v2_prekey_bundles_and_rate_limit.sql',
       ).readAsStringSync();
       final m167 = File(
-        'supabase/migrations/167_protocol_v2_single_device_epoch.sql',
+        'supabase/migrations/173_protocol_v2_single_device_epoch.sql',
       ).readAsStringSync();
       final m168 = File(
-        'supabase/migrations/168_protocol_v2_room_encryption_and_group_epoch.sql',
+        'supabase/migrations/174_protocol_v2_room_encryption_and_group_epoch.sql',
       ).readAsStringSync();
 
       // F-4: RLS & RPC relasi + blokir dua arah + chat_requests aktif
@@ -650,6 +691,149 @@ void main() {
       expect(design, contains('flutter_secure_storage'));
       expect(design, contains('last-resort Olm fallback key'));
       expect(design, contains('Catatan pembaruan rev6'));
+    });
+
+    test('Koreksi 1: isolasi namespace trust v1 vs v2 memakai E2eeKeyTrustService nyata',
+        () async {
+      final realTrust = E2eeKeyTrustService.forTesting(
+        secureStorage: const FlutterSecureStorage(),
+      );
+      final bridge = _Wave1Bridge();
+      final transport = _Wave1Transport();
+      final service = ProtocolV2Service(
+        bridge: bridge,
+        transport: transport,
+        keyTrustService: realTrust,
+      );
+      await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/ns.redb');
+
+      final v1Fp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(List<int>.filled(32, 55)),
+      );
+      await realTrust.markVerified(
+        ownerUserId: 'u-alice',
+        peerUserId: 'peer-bob',
+        currentFingerprint: v1Fp,
+        namespace: KeyTrustNamespace.v1,
+      );
+
+      // Handshake v2 dengan kunci berbeda tidak boleh salah membekukan kontak verified v1.
+      transport.peerIdentity = (
+        x25519: List<int>.filled(32, 11),
+        ed25519: List<int>.filled(32, 12),
+      );
+      await service.ensurePeerSession(peerUserId: 'peer-bob');
+      expect(service.isPeerFrozen('peer-bob'), isFalse);
+
+      // Catatan v1 wajib tetap verified.
+      final v1After = await realTrust.evaluatePeerFingerprint(
+        ownerUserId: 'u-alice',
+        peerUserId: 'peer-bob',
+        currentFingerprint: v1Fp,
+        namespace: KeyTrustNamespace.v1,
+      );
+      expect(v1After.isVerified, isTrue);
+
+      // Verifikasi di v2 lalu ganti kunci v2 -> baru membekukan kirim v2 tanpa merusak v1.
+      final v2Fp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(transport.peerIdentity.x25519),
+      );
+      await realTrust.markVerified(
+        ownerUserId: 'u-alice',
+        peerUserId: 'peer-bob',
+        currentFingerprint: v2Fp,
+        namespace: KeyTrustNamespace.v2,
+      );
+      transport.peerIdentity = (
+        x25519: List<int>.filled(32, 99),
+        ed25519: List<int>.filled(32, 98),
+      );
+      await expectLater(
+        () => service.ensurePeerSession(peerUserId: 'peer-bob'),
+        throwsA(isA<ProtocolV2IdentityFreezeException>()),
+      );
+      expect(service.isPeerFrozen('peer-bob'), isTrue);
+
+      final v1StillVerified = await realTrust.evaluatePeerFingerprint(
+        ownerUserId: 'u-alice',
+        peerUserId: 'peer-bob',
+        currentFingerprint: v1Fp,
+        namespace: KeyTrustNamespace.v1,
+      );
+      expect(v1StillVerified.isVerified, isTrue);
+    });
+
+    test('Koreksi 5: koordinator otomatis merotasi & mem-publish fallback pasca-dekripsi',
+        () async {
+      final bridge = _Wave1Bridge();
+      final transport = _Wave1Transport();
+      final service = ProtocolV2Service(bridge: bridge, transport: transport);
+      await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/rot.redb');
+      await service.publishAndRefillPrekeys(deviceId: 'dev-a', deviceEpoch: 2);
+      final beforeMark = bridge.markPublishedCalls;
+
+      bridge.nextNeedsFallbackRotation = true;
+      final coordinator = ProtocolV2DecryptionCoordinator(service: service);
+      await coordinator.decryptAndPersistDirect(
+        messageId: 'm-fb-in',
+        peerUserId: 'peer-bob',
+        peerX25519: List<int>.filled(32, 1),
+        peerEd25519: List<int>.filled(32, 2),
+        envelopeJson: '{"v":2}',
+        persistLocal: (_) async {},
+      );
+      expect(bridge.rotateFallbackCalls, 1);
+      expect(bridge.markPublishedCalls, beforeMark + 1);
+      expect(transport.lastPublishedEpoch, 2);
+    });
+
+    test('Koreksi 6 (3A): pesan masuk identitas baru pada kontak verified membekukan lalu pulih via resetPeerSession',
+        () async {
+      final bridge = _Wave1Bridge();
+      final transport = _Wave1Transport();
+      final trust = _FakeKeyTrustService();
+      final service = ProtocolV2Service(
+        bridge: bridge,
+        transport: transport,
+        keyTrustService: trust,
+      );
+      await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/inb.redb');
+
+      await service.ensurePeerSession(peerUserId: 'peer-bob');
+      trust.verifiedPeers.add('peer-bob');
+
+      bridge.nextDecryptError = Exception(
+        'PEER_IDENTITY_CHANGED: Identitas lawan tidak cocok dengan sesi aktif',
+      );
+      await expectLater(
+        () => service.decryptDirectEnvelope(
+          messageId: 'm-new-dev',
+          peerUserId: 'peer-bob',
+          peerX25519: List<int>.filled(32, 77),
+          peerEd25519: List<int>.filled(32, 78),
+          envelopeJson: '{"v":2}',
+        ),
+        throwsException,
+      );
+      expect(service.isPeerFrozen('peer-bob'), isTrue);
+
+      await service.acceptVerifiedPeerIdentityChange('peer-bob');
+      expect(bridge.resetPeerSessionCalls, 1);
+      expect(service.isPeerFrozen('peer-bob'), isFalse);
+    });
+
+    test('Koreksi 3 (1A): checklist memakai alur Supabase CLI & migrasi 172-175',
+        () {
+      final checklist = File('docs/PROTOCOL_V2_PHASE5_FIELD_TEST_CHECKLIST.md')
+          .readAsStringSync();
+      expect(checklist, contains('supabase migration list'));
+      expect(checklist, contains('supabase migration repair --status applied 170'));
+      expect(checklist, contains('supabase migration repair --status applied 171'));
+      expect(checklist, contains('supabase db push'));
+      expect(checklist, contains('172_protocol_v2_prekey_bundles_and_rate_limit.sql'));
+      expect(checklist, contains('173_protocol_v2_single_device_epoch.sql'));
+      expect(checklist, contains('174_protocol_v2_room_encryption_and_group_epoch.sql'));
+      expect(checklist, contains('175_protocol_v2_inbox_and_push_control_filter.sql'));
     });
   });
 }

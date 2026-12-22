@@ -1655,4 +1655,143 @@ mod tests {
         cleanup_db(&c_path);
         cleanup_db(&d_path);
     }
+
+    #[test]
+    fn test_fallback_domain_separation_and_auto_rotation_lifecycle() {
+        let (b_path, b_store, bob) = new_peer("fb-dom-bob", 0x91);
+        let (a1_path, a1_store, alice1) = new_peer("fb-dom-a1", 0x92);
+        let (a2_path, a2_store, alice2) = new_peer("fb-dom-a2", 0x93);
+        let a1_id = alice1.local_identity().unwrap();
+        let a2_id = alice2.local_identity().unwrap();
+
+        let batch1 = bob.refill_prekeys("bob-dev", 5).unwrap();
+        let base_bundle = bob.export_signed_bundle("bob-dev", 1).unwrap();
+        bob.mark_prekeys_published().unwrap();
+        assert!(!bob.needs_fallback_rotation().unwrap());
+
+        // 1. Domain separation: menukar flag olm_otk_is_fallback wajib gagal verify_bundle.
+        let mut reg_as_fb = base_bundle.clone();
+        reg_as_fb.olm_otk_key_id = batch1.olm_one_time_keys[0].key_id.clone();
+        reg_as_fb.olm_otk = batch1.olm_one_time_keys[0].public_key;
+        reg_as_fb.olm_otk_signature = batch1.olm_one_time_keys[0].signature.clone();
+        reg_as_fb.olm_otk_is_fallback = true;
+        assert!(reg_as_fb.verify_bundle(1, 0).is_err());
+
+        let mut fb_as_reg = base_bundle.clone();
+        fb_as_reg.olm_otk_key_id = batch1.olm_fallback_key.key_id.clone();
+        fb_as_reg.olm_otk = batch1.olm_fallback_key.public_key;
+        fb_as_reg.olm_otk_signature = batch1.olm_fallback_key.signature.clone();
+        fb_as_reg.olm_otk_is_fallback = false;
+        assert!(fb_as_reg.verify_bundle(1, 0).is_err());
+
+        // Bundle fallback sah lolos verifikasi.
+        let mut fb_valid = fb_as_reg.clone();
+        fb_valid.olm_otk_is_fallback = true;
+        assert!(fb_valid.verify_bundle(1, 0).is_ok());
+
+        // 2. Alice1 & Alice2 memakai fallback key lama; pesan Alice2 masih in-flight.
+        alice1.init_outbound_session(&fb_valid, false).unwrap();
+        let m1 = alice1
+            .encrypt_message("fb-dom-bob", "r1", b"from-alice1-fb")
+            .unwrap();
+        alice2.init_outbound_session(&fb_valid, false).unwrap();
+        let m2_inflight = alice2
+            .encrypt_message("fb-dom-bob", "r2", b"from-alice2-fb-inflight")
+            .unwrap();
+
+        // Bob mendekripsi pesan Alice1 -> needs_fallback_rotation otomatis true.
+        assert_eq!(
+            bob.decrypt_envelope("m1-fb", "fb-dom-a1", &a1_id, &m1)
+                .unwrap(),
+            b"from-alice1-fb"
+        );
+        assert!(bob.needs_fallback_rotation().unwrap());
+
+        // Rotasi otomatis di refill_prekeys -> key_id & pubkey baru, lalu publish sukses.
+        let batch2 = bob.refill_prekeys("bob-dev", 5).unwrap();
+        assert_ne!(batch2.olm_fallback_key.key_id, batch1.olm_fallback_key.key_id);
+        assert_ne!(
+            batch2.olm_fallback_key.public_key,
+            batch1.olm_fallback_key.public_key
+        );
+        // Panggilan rotate_fallback_key kedua sebelum publish tidak menggeser fallback unpublished.
+        let retry_fb = bob.rotate_fallback_key("bob-dev").unwrap();
+        assert_eq!(retry_fb.key_id, batch2.olm_fallback_key.key_id);
+
+        bob.mark_prekeys_published().unwrap();
+        assert!(!bob.needs_fallback_rotation().unwrap());
+
+        // Pesan in-flight Alice2 yang masih memakai fallback lama tetap terdekripsi!
+        assert_eq!(
+            bob.decrypt_envelope("m2-fb", "fb-dom-a2", &a2_id, &m2_inflight)
+                .unwrap(),
+            b"from-alice2-fb-inflight"
+        );
+
+        drop(bob);
+        drop(alice1);
+        drop(alice2);
+        drop(b_store);
+        drop(a1_store);
+        drop(a2_store);
+        cleanup_db(&b_path);
+        cleanup_db(&a1_path);
+        cleanup_db(&a2_path);
+    }
+
+    #[test]
+    fn test_verified_peer_inbound_message_from_new_identity_rejected_until_reset() {
+        let (a_path, a_store, alice) = new_peer("inb-alice", 0x94);
+        let (b1_path, b1_store, bob_old) = new_peer("inb-bob", 0x95);
+        let (b2_path, b2_store, bob_new) = new_peer("inb-bob", 0x96);
+        let b1_id = bob_old.local_identity().unwrap();
+        let b2_id = bob_new.local_identity().unwrap();
+
+        // Sesi awal aktif antara Alice dan Bob perangkat lama.
+        let b1_bundle = bob_old.export_signed_bundle("bob-d1", 1).unwrap();
+        alice.init_outbound_session(&b1_bundle, false).unwrap();
+        let a_bundle = alice.export_signed_bundle("alice-d1", 1).unwrap();
+
+        // Bob ganti perangkat baru & mengirim PreKey masuk lebih dulu ke Alice.
+        bob_new.init_outbound_session(&a_bundle, false).unwrap();
+        let inbound_new = bob_new
+            .encrypt_message("inb-alice", "room-inb", b"halo-dari-perangkat-baru")
+            .unwrap();
+
+        // Alice wajib menolak dekripsi dengan PEER_IDENTITY_CHANGED tanpa menimpa sesi lama.
+        let err = alice
+            .decrypt_envelope("inb-m1", "inb-bob", &b2_id, &inbound_new)
+            .unwrap_err();
+        assert!(err.contains("PEER_IDENTITY_CHANGED"));
+        assert_eq!(
+            alice.load_peer_session("inb-bob").unwrap().unwrap().peer_identity,
+            b1_id
+        );
+
+        // Setelah pengguna menyetujui perubahan kunci -> reset_peer_session (3A).
+        assert!(alice.reset_peer_session("inb-bob").unwrap());
+        assert!(alice.load_peer_session("inb-bob").unwrap().is_none());
+
+        // Kiriman PreKey perangkat baru Bob kini langsung berhasil didekripsi Alice.
+        assert_eq!(
+            alice
+                .decrypt_envelope("inb-m1", "inb-bob", &b2_id, &inbound_new)
+                .unwrap(),
+            b"halo-dari-perangkat-baru"
+        );
+        assert_eq!(
+            alice.load_peer_session("inb-bob").unwrap().unwrap().peer_identity,
+            b2_id
+        );
+
+        drop(alice);
+        drop(bob_old);
+        drop(bob_new);
+        drop(a_store);
+        drop(b1_store);
+        drop(b2_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b1_path);
+        cleanup_db(&b2_path);
+    }
 }

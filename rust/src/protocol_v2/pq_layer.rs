@@ -14,6 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub(crate) const BUNDLE_DOMAIN: &[u8] = b"mekaar-v2-bundle-v1";
 pub(crate) const OTK_DOMAIN: &[u8] = b"mekaar-v2-otk-sig-v1";
+pub(crate) const FALLBACK_OTK_DOMAIN: &[u8] = b"mekaar-v2-fallback-otk-sig-v1";
 pub(crate) const TRANSCRIPT_DOMAIN: &[u8] = b"mekaar-v2-transcript-v1";
 pub(crate) const PQ_OUTER_INFO: &[u8] = b"mekaar-v2-pq-outer";
 pub(crate) const PQ_REKEY_SIG_DOMAIN: &[u8] = b"mekaar-v2-pq-rekey-v1";
@@ -54,16 +55,17 @@ pub(crate) struct SignedPrekeyBundle {
     pub signature: Vec<u8>,
 }
 
-pub(crate) fn canonical_otk_sign_bytes(
+pub(crate) fn canonical_otk_sign_bytes_with_domain(
+    domain: &[u8],
     user_id: &str,
     device_id: &str,
     key_id: &str,
     olm_otk: &[u8; 32],
 ) -> Vec<u8> {
     let mut buf = Vec::with_capacity(
-        OTK_DOMAIN.len() + user_id.len() + device_id.len() + key_id.len() + 32 + 12,
+        domain.len() + user_id.len() + device_id.len() + key_id.len() + 32 + 12,
     );
-    buf.extend_from_slice(OTK_DOMAIN);
+    buf.extend_from_slice(domain);
     push_len_prefixed(&mut buf, user_id.as_bytes());
     push_len_prefixed(&mut buf, device_id.as_bytes());
     push_len_prefixed(&mut buf, key_id.as_bytes());
@@ -78,11 +80,31 @@ pub(crate) fn sign_olm_otk(
     key_id: &str,
     olm_otk: &[u8; 32],
 ) -> Vec<u8> {
-    let msg = canonical_otk_sign_bytes(user_id, device_id, key_id, olm_otk);
+    let msg =
+        canonical_otk_sign_bytes_with_domain(OTK_DOMAIN, user_id, device_id, key_id, olm_otk);
     ed_signing_key.sign(&msg).to_bytes().to_vec()
 }
 
-pub(crate) fn verify_olm_otk(
+pub(crate) fn sign_olm_fallback_otk(
+    ed_signing_key: &SigningKey,
+    user_id: &str,
+    device_id: &str,
+    key_id: &str,
+    olm_otk: &[u8; 32],
+) -> Vec<u8> {
+    let msg = canonical_otk_sign_bytes_with_domain(
+        FALLBACK_OTK_DOMAIN,
+        user_id,
+        device_id,
+        key_id,
+        olm_otk,
+    );
+    ed_signing_key.sign(&msg).to_bytes().to_vec()
+}
+
+fn verify_olm_otk_with_domain(
+    domain: &[u8],
+    err_label: &str,
     ed_pub: &[u8; 32],
     user_id: &str,
     device_id: &str,
@@ -102,10 +124,50 @@ pub(crate) fn verify_olm_otk(
         .try_into()
         .map_err(|_| "Konversi tanda tangan OTK Olm gagal".to_string())?;
     let sig = Signature::from_bytes(&sig_bytes);
-    let msg = canonical_otk_sign_bytes(user_id, device_id, key_id, olm_otk);
+    let msg = canonical_otk_sign_bytes_with_domain(domain, user_id, device_id, key_id, olm_otk);
     verifying_key
         .verify_strict(&msg, &sig)
-        .map_err(|_| "Tanda tangan OTK Olm tidak valid".to_string())
+        .map_err(|_| err_label.to_string())
+}
+
+pub(crate) fn verify_olm_otk(
+    ed_pub: &[u8; 32],
+    user_id: &str,
+    device_id: &str,
+    key_id: &str,
+    olm_otk: &[u8; 32],
+    signature: &[u8],
+) -> Result<(), String> {
+    verify_olm_otk_with_domain(
+        OTK_DOMAIN,
+        "Tanda tangan OTK Olm tidak valid",
+        ed_pub,
+        user_id,
+        device_id,
+        key_id,
+        olm_otk,
+        signature,
+    )
+}
+
+pub(crate) fn verify_olm_fallback_otk(
+    ed_pub: &[u8; 32],
+    user_id: &str,
+    device_id: &str,
+    key_id: &str,
+    olm_otk: &[u8; 32],
+    signature: &[u8],
+) -> Result<(), String> {
+    verify_olm_otk_with_domain(
+        FALLBACK_OTK_DOMAIN,
+        "Tanda tangan fallback OTK Olm tidak valid",
+        ed_pub,
+        user_id,
+        device_id,
+        key_id,
+        olm_otk,
+        signature,
+    )
 }
 
 impl SignedPrekeyBundle {
@@ -234,14 +296,25 @@ impl SignedPrekeyBundle {
         verifying_key
             .verify_strict(&msg, &signature)
             .map_err(|_| "Tanda tangan cross-binding bundle tidak valid".to_string())?;
-        verify_olm_otk(
-            &self.identity.ed25519,
-            &self.user_id,
-            &self.device_id,
-            &self.olm_otk_key_id,
-            &self.olm_otk,
-            &self.olm_otk_signature,
-        )
+        if self.olm_otk_is_fallback {
+            verify_olm_fallback_otk(
+                &self.identity.ed25519,
+                &self.user_id,
+                &self.device_id,
+                &self.olm_otk_key_id,
+                &self.olm_otk,
+                &self.olm_otk_signature,
+            )
+        } else {
+            verify_olm_otk(
+                &self.identity.ed25519,
+                &self.user_id,
+                &self.device_id,
+                &self.olm_otk_key_id,
+                &self.olm_otk,
+                &self.olm_otk_signature,
+            )
+        }
     }
 }
 

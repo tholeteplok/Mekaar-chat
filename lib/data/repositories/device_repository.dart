@@ -49,7 +49,7 @@ class DeviceRepository {
           _activeDeviceEpoch = (v2Res['device_epoch'] as num).toInt();
         }
       } catch (_) {
-        // Fallback kompatibel bila Migrasi 167 belum dijalankan di server.
+        // Fallback kompatibel bila Migrasi 173 belum dijalankan di server.
         await _client.rpc('register_device', params: {
           'p_device_id': deviceId,
           'p_fcm_token': fcmToken,

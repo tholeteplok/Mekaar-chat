@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -223301664;
+  int get rustContentHash => -518470208;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -251,6 +251,10 @@ abstract class RustLibApi extends BaseApi {
     required BigInt handleId,
   });
 
+  Future<bool> crateApiProtocolV2ApiV2NeedsFallbackRotation({
+    required BigInt handleId,
+  });
+
   Future<Uint8List> crateApiProtocolV2ApiV2OpenSelfMessage({
     required BigInt handleId,
     required String roomId,
@@ -261,6 +265,16 @@ abstract class RustLibApi extends BaseApi {
     required BigInt handleId,
     required String deviceId,
     required int targetCount,
+  });
+
+  Future<bool> crateApiProtocolV2ApiV2ResetPeerSession({
+    required BigInt handleId,
+    required String peerUserId,
+  });
+
+  Future<String> crateApiProtocolV2ApiV2RotateFallbackKeyJson({
+    required BigInt handleId,
+    required String deviceId,
   });
 
   Future<Uint8List> crateApiProtocolV2ApiV2SealSelfMessage({
@@ -1489,6 +1503,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<bool> crateApiProtocolV2ApiV2NeedsFallbackRotation({
+    required BigInt handleId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_64(handleId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 34,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiProtocolV2ApiV2NeedsFallbackRotationConstMeta,
+        argValues: [handleId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiProtocolV2ApiV2NeedsFallbackRotationConstMeta =>
+      const TaskConstMeta(
+        debugName: "v2_needs_fallback_rotation",
+        argNames: ["handleId"],
+      );
+
+  @override
   Future<Uint8List> crateApiProtocolV2ApiV2OpenSelfMessage({
     required BigInt handleId,
     required String roomId,
@@ -1504,7 +1551,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1541,7 +1588,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1563,6 +1610,76 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<bool> crateApiProtocolV2ApiV2ResetPeerSession({
+    required BigInt handleId,
+    required String peerUserId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_64(handleId, serializer);
+          sse_encode_String(peerUserId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 37,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_bool,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiProtocolV2ApiV2ResetPeerSessionConstMeta,
+        argValues: [handleId, peerUserId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiProtocolV2ApiV2ResetPeerSessionConstMeta =>
+      const TaskConstMeta(
+        debugName: "v2_reset_peer_session",
+        argNames: ["handleId", "peerUserId"],
+      );
+
+  @override
+  Future<String> crateApiProtocolV2ApiV2RotateFallbackKeyJson({
+    required BigInt handleId,
+    required String deviceId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_64(handleId, serializer);
+          sse_encode_String(deviceId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 38,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_String,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiProtocolV2ApiV2RotateFallbackKeyJsonConstMeta,
+        argValues: [handleId, deviceId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiProtocolV2ApiV2RotateFallbackKeyJsonConstMeta =>
+      const TaskConstMeta(
+        debugName: "v2_rotate_fallback_key_json",
+        argNames: ["handleId", "deviceId"],
+      );
+
+  @override
   Future<Uint8List> crateApiProtocolV2ApiV2SealSelfMessage({
     required BigInt handleId,
     required String roomId,
@@ -1578,7 +1695,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1615,7 +1732,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1654,7 +1771,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 41,
             port: port_,
           );
         },
@@ -1691,7 +1808,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 42,
             port: port_,
           );
         },
@@ -1721,7 +1838,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1749,7 +1866,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 41,
+            funcId: 44,
             port: port_,
           );
         },

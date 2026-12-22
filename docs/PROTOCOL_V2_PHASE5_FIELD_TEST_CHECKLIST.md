@@ -5,18 +5,33 @@
 
 ---
 
-## 1. Prasyarat Sebelum Mulai
+## 1. Prasyarat Sebelum Mulai (Alur Supabase CLI)
 
-- [ ] Jalankan migrasi Supabase secara berurutan di SQL Editor:
-  1. `166_protocol_v2_prekey_bundles_and_rate_limit.sql`
-  2. `167_protocol_v2_single_device_epoch.sql`
-  3. `168_protocol_v2_room_encryption_and_group_epoch.sql`
-  4. `169_protocol_v2_inbox_and_push_control_filter.sql`
+Migrasi Protokol v2 telah **direlokasi ke `172`–`175`** agar berada sesudah migrasi `170`–`171` yang sudah terpasang *live*:
+- `172_protocol_v2_prekey_bundles_and_rate_limit.sql`
+- `173_protocol_v2_single_device_epoch.sql`
+- `174_protocol_v2_room_encryption_and_group_epoch.sql`
+- `175_protocol_v2_inbox_and_push_control_filter.sql`
+
+- [ ] Periksa status sinkronisasi migrasi di database target:
+  ```bash
+  supabase migration list
+  ```
+- [ ] Bila migrasi terdahulu yang pernah diterapkan lewat SQL Editor (khususnya `170` dan `171`) belum tercatat di kolom *Remote*, selaraskan histori **per versi spesifik** (hindari `--include-all` tanpa verifikasi):
+  ```bash
+  supabase migration repair --status applied 170
+  supabase migration repair --status applied 171
+  ```
+- [ ] Uji kering lalu dorong migrasi `172`–`175` via Supabase CLI:
+  ```bash
+  supabase db push --dry-run
+  supabase db push
+  ```
 - [ ] Deploy ulang Edge Function push:
   ```bash
   supabase functions deploy send-push-notification
   ```
-- [ ] Jalankan probe SQL live [probe_protocol_v2_wave1.sql](../supabase/probes/probe_protocol_v2_wave1.sql) di SQL Editor Supabase (**8 skenario wajib `PASS`** dalam `BEGIN ... ROLLBACK`, mencakup `01` s.d. `08_120_claims_pool_exhaustion_and_fallback`).
+- [ ] Jalankan probe SQL live [probe_protocol_v2_wave1.sql](../supabase/probes/probe_protocol_v2_wave1.sql) (**11 skenario wajib `PASS`** dalam `BEGIN ... ROLLBACK`, mencakup `01` s.d. `11_interleaving_last_otk_consumed_next_sender_gets_fallback_no_dup`, rate limit fallback `09`, race downgrade/epoch `10`, dan catatan uji konkurensi 2-tab `FOR UPDATE SKIP LOCKED`) sebelum memulai uji 2 ponsel.
 - [ ] Catatan batas jujur (**5A + 9A**): ML-KEM-768 statis di epoch 1 (HNDL aktif sejak pesan pertama; FS PQ mulai epoch ≥ 2), dan master key `redb` dilindungi *at-rest* via `flutter_secure_storage` + `AegisMemoryGuardService` + zeroize `Uint8List` Dart sesudah FFI.
 - [ ] Build & pasang APK uji pada 2 perangkat Android nyata (A & B):
   ```bash

@@ -5,6 +5,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/storage/mekaar_secure_storage.dart';
 
+/// Namespace isolasi catatan kepercayaan kunci agar koeksistensi Protokol v1
+/// dan Protokol v2 tidak saling menimpa maupun memicu false-positive freeze.
+enum KeyTrustNamespace { v1, v2 }
+
 /// Status kepercayaan lokal atas sidik jari kunci E2EE lawan bicara (TOFU + verifikasi manual).
 enum PeerKeyTrustStatus {
   unverified,
@@ -100,14 +104,21 @@ class E2eeKeyTrustService {
 
   final FlutterSecureStorage _secureStorage;
 
-  String _storageKey(String ownerUserId, String peerUserId) =>
-      'e2ee_key_trust_${ownerUserId}_$peerUserId';
+  String _storageKey(
+    String ownerUserId,
+    String peerUserId, {
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
+  }) =>
+      namespace == KeyTrustNamespace.v2
+          ? 'e2ee_key_trust_v2_${ownerUserId}_$peerUserId'
+          : 'e2ee_key_trust_${ownerUserId}_$peerUserId';
 
   Future<PeerKeyTrustRecord?> _readRecord(
     String ownerUserId,
-    String peerUserId,
-  ) async {
-    final key = _storageKey(ownerUserId, peerUserId);
+    String peerUserId, {
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
+  }) async {
+    final key = _storageKey(ownerUserId, peerUserId, namespace: namespace);
     try {
       final secureRaw = await _secureStorage.read(key: key);
       if (secureRaw != null && secureRaw.isNotEmpty) {
@@ -122,7 +133,8 @@ class E2eeKeyTrustService {
       }
     } catch (_) {}
 
-    // K-09: Lazy migration dari SharedPreferences plaintext lama ke SecureStorage
+    // K-09: Lazy migration hanya untuk namespace v1 (jangan menarik catatan v1 ke v2).
+    if (namespace != KeyTrustNamespace.v1) return null;
     try {
       final prefs = await SharedPreferences.getInstance();
       final legacyRaw = prefs.getString(key);
@@ -132,7 +144,7 @@ class E2eeKeyTrustService {
         final rec = PeerKeyTrustRecord.fromJson(decoded);
         if (rec.fingerprint.isNotEmpty ||
             (rec.ed25519Fingerprint?.isNotEmpty ?? false)) {
-          await _writeRecord(ownerUserId, peerUserId, rec);
+          await _writeRecord(ownerUserId, peerUserId, rec, namespace: namespace);
           await prefs.remove(key);
           return rec;
         }
@@ -144,9 +156,10 @@ class E2eeKeyTrustService {
   Future<void> _writeRecord(
     String ownerUserId,
     String peerUserId,
-    PeerKeyTrustRecord record,
-  ) async {
-    final key = _storageKey(ownerUserId, peerUserId);
+    PeerKeyTrustRecord record, {
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
+  }) async {
+    final key = _storageKey(ownerUserId, peerUserId, namespace: namespace);
     try {
       await _secureStorage.write(
         key: key,
@@ -164,6 +177,7 @@ class E2eeKeyTrustService {
     required String peerUserId,
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
     final normalizedFp = currentFingerprint.trim();
     final normalizedEdFp = currentEd25519Fingerprint?.trim();
@@ -181,7 +195,8 @@ class E2eeKeyTrustService {
       );
     }
 
-    final stored = await _readRecord(ownerUserId, peerUserId);
+    final stored =
+        await _readRecord(ownerUserId, peerUserId, namespace: namespace);
     if (stored == null || stored.fingerprint.isEmpty) {
       final storedEdFp = stored?.ed25519Fingerprint;
       final edChanged = validEdFp != null &&
@@ -199,6 +214,7 @@ class E2eeKeyTrustService {
           acknowledgedChangedEd25519Fingerprint:
               stored?.acknowledgedChangedEd25519Fingerprint,
         ),
+        namespace: namespace,
       );
       return PeerKeyEvaluation(
         status: PeerKeyTrustStatus.unverified,
@@ -229,6 +245,7 @@ class E2eeKeyTrustService {
                 stored.acknowledgedChangedFingerprint,
             ed25519Fingerprint: validEdFp,
           ),
+          namespace: namespace,
         );
       } else if (storedEd != validEdFp) {
         edChanged = true;
@@ -273,6 +290,7 @@ class E2eeKeyTrustService {
     required String ownerUserId,
     required String peerUserId,
     required String currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
     final normEd = currentEd25519Fingerprint.trim();
     if (ownerUserId.isEmpty || peerUserId.isEmpty || normEd.isEmpty) {
@@ -283,7 +301,8 @@ class E2eeKeyTrustService {
       );
     }
 
-    final stored = await _readRecord(ownerUserId, peerUserId);
+    final stored =
+        await _readRecord(ownerUserId, peerUserId, namespace: namespace);
     if (stored == null) {
       await _writeRecord(
         ownerUserId,
@@ -293,6 +312,7 @@ class E2eeKeyTrustService {
           isVerified: false,
           ed25519Fingerprint: normEd,
         ),
+        namespace: namespace,
       );
       return PeerKeyEvaluation(
         status: PeerKeyTrustStatus.unverified,
@@ -315,6 +335,7 @@ class E2eeKeyTrustService {
               stored.acknowledgedChangedFingerprint,
           ed25519Fingerprint: normEd,
         ),
+        namespace: namespace,
       );
       return PeerKeyEvaluation(
         status: stored.isVerified
@@ -361,6 +382,7 @@ class E2eeKeyTrustService {
     required String peerUserId,
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
     final normalizedFp = currentFingerprint.trim();
     final normEd = currentEd25519Fingerprint?.trim();
@@ -369,7 +391,8 @@ class E2eeKeyTrustService {
     if (ownerUserId.isNotEmpty &&
         peerUserId.isNotEmpty &&
         normalizedFp.isNotEmpty) {
-      final existing = await _readRecord(ownerUserId, peerUserId);
+      final existing =
+          await _readRecord(ownerUserId, peerUserId, namespace: namespace);
       final effectiveEd = validEd ?? existing?.ed25519Fingerprint;
       await _writeRecord(
         ownerUserId,
@@ -380,6 +403,7 @@ class E2eeKeyTrustService {
           verifiedAtUtc: nowUtc,
           ed25519Fingerprint: effectiveEd,
         ),
+        namespace: namespace,
       );
     }
     return PeerKeyEvaluation(
@@ -398,6 +422,7 @@ class E2eeKeyTrustService {
     required String peerUserId,
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
     final normalizedFp = currentFingerprint.trim();
     final normEd = currentEd25519Fingerprint?.trim();
@@ -405,7 +430,8 @@ class E2eeKeyTrustService {
     if (ownerUserId.isNotEmpty &&
         peerUserId.isNotEmpty &&
         normalizedFp.isNotEmpty) {
-      final existing = await _readRecord(ownerUserId, peerUserId);
+      final existing =
+          await _readRecord(ownerUserId, peerUserId, namespace: namespace);
       final effectiveEd = validEd ?? existing?.ed25519Fingerprint;
       await _writeRecord(
         ownerUserId,
@@ -415,6 +441,7 @@ class E2eeKeyTrustService {
           isVerified: false,
           ed25519Fingerprint: effectiveEd,
         ),
+        namespace: namespace,
       );
     }
     return PeerKeyEvaluation(
@@ -434,6 +461,7 @@ class E2eeKeyTrustService {
     required String peerUserId,
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
     final normalizedFp = currentFingerprint.trim();
     final normEd = currentEd25519Fingerprint?.trim();
@@ -443,7 +471,8 @@ class E2eeKeyTrustService {
         (normalizedFp.isEmpty && validEd == null)) {
       return;
     }
-    final stored = await _readRecord(ownerUserId, peerUserId);
+    final stored =
+        await _readRecord(ownerUserId, peerUserId, namespace: namespace);
     if (stored == null) return;
 
     if (stored.isVerified) {
@@ -461,6 +490,7 @@ class E2eeKeyTrustService {
           acknowledgedChangedEd25519Fingerprint: validEd ??
               stored.acknowledgedChangedEd25519Fingerprint,
         ),
+        namespace: namespace,
       );
     } else {
       await _writeRecord(
@@ -472,6 +502,7 @@ class E2eeKeyTrustService {
           isVerified: false,
           ed25519Fingerprint: validEd ?? stored.ed25519Fingerprint,
         ),
+        namespace: namespace,
       );
     }
   }

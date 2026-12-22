@@ -63,6 +63,10 @@ pub(crate) struct StoredAccountState {
     pub bundle_serial: u64,
     #[serde(default)]
     pub active_fallback: Option<StoredFallbackPrekeyMeta>,
+    #[serde(default)]
+    pub fallback_used: bool,
+    #[serde(default)]
+    pub fallback_rotated_at_ms: i64,
 }
 
 fn default_epoch_one() -> u64 {
@@ -311,7 +315,6 @@ impl CryptoStore {
         result
     }
 
-    #[allow(dead_code)]
     pub fn delete_session(&self, peer_user_id: &str) -> Result<bool, String> {
         let txn = self
             .db

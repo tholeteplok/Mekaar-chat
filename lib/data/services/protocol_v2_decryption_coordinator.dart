@@ -59,6 +59,9 @@ class ProtocolV2DecryptionCoordinator {
       // staging Rust tetap utuh untuk retry idempoten.
       await persistLocal(plaintext);
       await _service.ackMessagePersisted(messageId);
+      // 2A: bila pesan PreKey masuk memakai *last-resort fallback*, putar &
+      // unggah fallback baru segera sesudah ack lokal sukses.
+      await _service.rotateFallbackPrekeyIfNeeded();
       return plaintext;
     });
   }

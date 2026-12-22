@@ -1,5 +1,6 @@
 -- ==============================================================================
--- Migration 166: Protokol v2 (Fase 2A) — Prekey Bundles, OPK Pool & Rate Limit
+-- Migration 172: Protokol v2 (Fase 2A) — Prekey Bundles, OPK Pool & Rate Limit
+-- (Direlokasi dari 166 agar berada sesudah migrasi 170–171 yang sudah live.)
 --
 -- Mencakup:
 -- 1. public.v2_identity_bundles (identitas X25519, Ed25519, ML-KEM-768 pq_pk,
@@ -408,7 +409,9 @@ BEGIN
       USING ERRCODE = '42501';
   END IF;
 
-  -- Rate limit: maks 10 klaim per 10 menit per (caller_id, target_id)
+  -- Rate limit: maks 10 klaim per 10 menit per (caller_id, target_id).
+  -- Sengaja dieksekusi SEBELUM pemilihan OTK maupun last-resort fallback agar
+  -- klaim fallback tetap tunduk pada rate limit per pasangan.
   INSERT INTO public.v2_prekey_claim_rate_limits (
     caller_id, target_id, window_started_at, claim_count
   )

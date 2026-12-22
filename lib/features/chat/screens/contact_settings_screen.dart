@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -28,6 +29,7 @@ import '../../chat/widgets/send_chat_invite_dialog.dart';
 import '../../settings/providers/block_provider.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/repositories/report_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 
@@ -60,6 +62,7 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
   String _ed25519Fingerprint = '';
   bool _showE2eeFingerprint = false;
   PeerKeyEvaluation? _keyTrustEvaluation;
+  KeyTrustNamespace _activeTrustNamespace = KeyTrustNamespace.v1;
   String? _avatarUrl;
   String? _username;
   String? _bio;
@@ -109,11 +112,33 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     final blocked = await ref
         .read(blockRepositoryProvider)
         .isBlocked(widget.otherUserId);
-    final peerKeys = await E2eeService.instance.getPeerPublicKeys(
-      widget.otherUserId,
-    );
-    final peerPub = peerKeys.x25519PublicKey;
-    final peerEdPub = peerKeys.ed25519IdentityKey;
+    String? peerPub;
+    String? peerEdPub;
+    var trustNamespace = KeyTrustNamespace.v1;
+    if (ProtocolV2Service.instance.isEnabled &&
+        ProtocolV2Service.instance.isEngineReady &&
+        widget.otherUserId.isNotEmpty) {
+      final isV2Room = widget.roomId.isNotEmpty &&
+          await repo.isRoomProtocolV2Active(widget.roomId);
+      if (isV2Room) {
+        final v2Id = await ProtocolV2Service.instance.refreshPeerIdentity(
+          widget.otherUserId,
+        );
+        if (v2Id != null) {
+          peerPub = base64Encode(v2Id.x25519);
+          peerEdPub = base64Encode(v2Id.ed25519);
+          trustNamespace = KeyTrustNamespace.v2;
+        }
+      }
+    }
+    if (peerPub == null || peerPub.isEmpty) {
+      final peerKeys = await E2eeService.instance.getPeerPublicKeys(
+        widget.otherUserId,
+      );
+      peerPub = peerKeys.x25519PublicKey;
+      peerEdPub = peerKeys.ed25519IdentityKey;
+    }
+    _activeTrustNamespace = trustNamespace;
     final fingerprint = peerPub != null
         ? E2eeService.getPublicKeyFingerprint(peerPub)
         : '';
@@ -131,7 +156,14 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
             peerUserId: widget.otherUserId,
             currentFingerprint: fingerprint,
             currentEd25519Fingerprint: ed25519Fingerprint,
+            namespace: trustNamespace,
           );
+      if (trustNamespace == KeyTrustNamespace.v2) {
+        ProtocolV2Service.instance.syncPeerIdentityFreezeState(
+          widget.otherUserId,
+          keyTrustEvaluation,
+        );
+      }
     }
     final lastSeen = await repo.getLastSeen(widget.otherUserId);
 
@@ -887,6 +919,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                       _e2eeFingerprint,
                                                   currentEd25519Fingerprint:
                                                       _ed25519Fingerprint,
+                                                  namespace:
+                                                      _activeTrustNamespace,
                                                 );
                                             if (mounted) {
                                               setState(
@@ -929,7 +963,16 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                       _e2eeFingerprint,
                                                   currentEd25519Fingerprint:
                                                       _ed25519Fingerprint,
+                                                  namespace:
+                                                      _activeTrustNamespace,
                                                 );
+                                            if (_activeTrustNamespace ==
+                                                KeyTrustNamespace.v2) {
+                                              await ProtocolV2Service.instance
+                                                  .acceptVerifiedPeerIdentityChange(
+                                                widget.otherUserId,
+                                              );
+                                            }
                                             if (mounted) {
                                               setState(
                                                 () =>

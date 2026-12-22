@@ -1,5 +1,6 @@
 -- ==============================================================================
--- Migration 167: Protokol v2 (Fase 2B) — Single-Active-Device (device_epoch)
+-- Migration 173: Protokol v2 (Fase 2B) — Single-Active-Device (device_epoch)
+-- (Direlokasi dari 167 agar berada sesudah migrasi 170–171 yang sudah live.)
 --
 -- Keputusan terkunci D-9 A: satu perangkat aktif per akun pada Protokol v2.
 -- Mencakup:

@@ -1,5 +1,6 @@
 -- ==============================================================================
--- Migration 168: Protokol v2 (Fase 2C) — Enkripsi Room v2, group_epoch &
+-- Migration 174: Protokol v2 (Fase 2C) — Enkripsi Room v2, group_epoch &
+-- (Direlokasi dari 168 agar berada sesudah migrasi 170–171 yang sudah live.)
 --                Event Kontrol Append-Only
 --
 -- Keputusan terkunci D-8 A (anti-downgrade) & D-7 A (event append-only).

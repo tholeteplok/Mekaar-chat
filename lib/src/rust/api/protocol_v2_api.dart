@@ -53,6 +53,27 @@ Future<void> v2MarkPrekeysPublished({required BigInt handleId}) => RustLib
     .api
     .crateApiProtocolV2ApiV2MarkPrekeysPublished(handleId: handleId);
 
+Future<bool> v2NeedsFallbackRotation({required BigInt handleId}) => RustLib
+    .instance
+    .api
+    .crateApiProtocolV2ApiV2NeedsFallbackRotation(handleId: handleId);
+
+Future<String> v2RotateFallbackKeyJson({
+  required BigInt handleId,
+  required String deviceId,
+}) => RustLib.instance.api.crateApiProtocolV2ApiV2RotateFallbackKeyJson(
+  handleId: handleId,
+  deviceId: deviceId,
+);
+
+Future<bool> v2ResetPeerSession({
+  required BigInt handleId,
+  required String peerUserId,
+}) => RustLib.instance.api.crateApiProtocolV2ApiV2ResetPeerSession(
+  handleId: handleId,
+  peerUserId: peerUserId,
+);
+
 Future<String> v2ComputeSafetyNumber({
   required BigInt handleId,
   required List<int> peerX25519,

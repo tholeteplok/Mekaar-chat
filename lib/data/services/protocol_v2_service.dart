@@ -114,6 +114,15 @@ abstract class ProtocolV2NativeBridge {
     required int targetCount,
   });
   Future<void> markPrekeysPublished({required BigInt handleId});
+  Future<bool> needsFallbackRotation({required BigInt handleId});
+  Future<String> rotateFallbackKeyJson({
+    required BigInt handleId,
+    required String deviceId,
+  });
+  Future<bool> resetPeerSession({
+    required BigInt handleId,
+    required String peerUserId,
+  });
   Future<String> computeSafetyNumber({
     required BigInt handleId,
     required List<int> peerX25519,
@@ -229,6 +238,30 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
   @override
   Future<void> markPrekeysPublished({required BigInt handleId}) =>
       rust_v2.v2MarkPrekeysPublished(handleId: handleId);
+
+  @override
+  Future<bool> needsFallbackRotation({required BigInt handleId}) =>
+      rust_v2.v2NeedsFallbackRotation(handleId: handleId);
+
+  @override
+  Future<String> rotateFallbackKeyJson({
+    required BigInt handleId,
+    required String deviceId,
+  }) =>
+      rust_v2.v2RotateFallbackKeyJson(
+        handleId: handleId,
+        deviceId: deviceId,
+      );
+
+  @override
+  Future<bool> resetPeerSession({
+    required BigInt handleId,
+    required String peerUserId,
+  }) =>
+      rust_v2.v2ResetPeerSession(
+        handleId: handleId,
+        peerUserId: peerUserId,
+      );
 
   @override
   Future<String> computeSafetyNumber({
@@ -525,6 +558,8 @@ class ProtocolV2Service {
   BigInt? _handleId;
   String? _activeUserId;
   String? _lastBootstrapUserId;
+  String? _lastDeviceId;
+  int? _lastDeviceEpoch;
   ({
     String userId,
     String dbPath,
@@ -723,12 +758,20 @@ class ProtocolV2Service {
     int targetCount = 50,
   }) async {
     final h = _requireHandle;
+    _lastDeviceId = deviceId;
+    _lastDeviceEpoch = deviceEpoch;
     final counts = await _transport.getMyPrekeyCounts();
     final olmCount = (counts['olm_otk_count'] as int?) ?? 0;
     final hasBundle = counts['bundle_serial'] != null;
+    final needsFbRotation = await _bridge.needsFallbackRotation(handleId: h);
+    final poolEmpty = hasBundle && olmCount == 0;
 
-    if (hasBundle && olmCount >= minThreshold) {
+    if (hasBundle && olmCount >= minThreshold && !needsFbRotation) {
       return false;
+    }
+
+    if (needsFbRotation || poolEmpty) {
+      await _bridge.rotateFallbackKeyJson(handleId: h, deviceId: deviceId);
     }
 
     final batchJson = await _bridge.refillPrekeysJson(
@@ -802,6 +845,33 @@ class ProtocolV2Service {
     return true;
   }
 
+  /// Memicu rotasi *last-resort fallback key* & refill di latar belakang bila
+  /// fallback sebelumnya telah dipakai atau kedaluwarsa (>= 7 hari).
+  Future<bool> rotateFallbackPrekeyIfNeeded({
+    String? deviceId,
+    int? deviceEpoch,
+  }) async {
+    final h = _handleId;
+    if (h == null) return false;
+    try {
+      final needed = await _bridge.needsFallbackRotation(handleId: h);
+      if (!needed) return false;
+      final devId = deviceId ??
+          _lastDeviceId ??
+          await DeviceIdentityService.getDeviceId();
+      final epoch = deviceEpoch ??
+          _lastDeviceEpoch ??
+          await _transport.fetchActiveDeviceEpoch(devId);
+      return await publishAndRefillPrekeys(
+        deviceId: devId,
+        deviceEpoch: epoch,
+      );
+    } catch (e) {
+      _logger.w('Gagal merotasi fallback key Protokol v2: $e');
+      return false;
+    }
+  }
+
   /// Mengevaluasi & mencatat sidik jari kunci identitas v2 lawan di
   /// [E2eeKeyTrustService] (F-8).
   Future<PeerKeyEvaluation?> _evaluatePeerV2IdentityTrust(
@@ -820,6 +890,7 @@ class ProtocolV2Service {
           peerUserId: peerUserId,
           currentFingerprint: xFp,
           currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+          namespace: KeyTrustNamespace.v2,
         );
         if (eval.hasKeyChanged) {
           _logger.w(
@@ -850,11 +921,18 @@ class ProtocolV2Service {
           peerUserId: peerUserId,
           currentFingerprint: xFp,
           currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+          namespace: KeyTrustNamespace.v2,
         );
       }
     }
     _setPeerFrozen(peerUserId, false);
     if (_handleId != null) {
+      // 3A: hapus sesi perangkat lama agar PreKey masuk berikutnya dari identitas
+      // baru dapat langsung diterima bersih tanpa tertahan PEER_IDENTITY_CHANGED.
+      await _bridge.resetPeerSession(
+        handleId: _handleId!,
+        peerUserId: peerUserId,
+      );
       try {
         await ensurePeerSession(
           peerUserId: peerUserId,

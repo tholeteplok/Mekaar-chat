@@ -233,6 +233,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   late Set<String> _hiddenCallIds;
   String? _reactionAnchorMessageId;
   PeerKeyEvaluation? _peerKeyTrust;
+  bool _isUsingV2KeyTrust = false;
   List<({String userId, String displayName, PeerKeyEvaluation evaluation})>
   _changedGroupMemberKeys = const [];
   final GlobalKey _liveBannerKey = GlobalKey();
@@ -956,6 +957,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     try {
       String? peerPub;
       String? peerEdPub;
+      var usedV2Identity = false;
       if (ProtocolV2Service.instance.isEnabled &&
           ProtocolV2Service.instance.isEngineReady) {
         final v2Id =
@@ -963,6 +965,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         if (v2Id != null) {
           peerPub = base64Encode(v2Id.x25519);
           peerEdPub = base64Encode(v2Id.ed25519);
+          usedV2Identity = true;
         }
       }
       if (peerPub == null || peerPub.isEmpty) {
@@ -970,6 +973,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         peerPub = peerKeys.x25519PublicKey;
         peerEdPub = peerKeys.ed25519IdentityKey;
       }
+      _isUsingV2KeyTrust = usedV2Identity;
       if (!mounted || peerPub == null || peerPub.isEmpty) return;
       final fp = E2eeService.getPublicKeyFingerprint(peerPub);
       if (fp.isEmpty) return;
@@ -981,8 +985,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         peerUserId: peerId,
         currentFingerprint: fp,
         currentEd25519Fingerprint: edFp,
+        namespace:
+            usedV2Identity ? KeyTrustNamespace.v2 : KeyTrustNamespace.v1,
       );
-      if (ProtocolV2Service.instance.isEnabled) {
+      if (usedV2Identity) {
         ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
       }
       if (mounted) {
@@ -1002,8 +1008,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       peerUserId: peerId,
       currentFingerprint: eval.currentFingerprint,
       currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
+      namespace:
+          _isUsingV2KeyTrust ? KeyTrustNamespace.v2 : KeyTrustNamespace.v1,
     );
-    if (ProtocolV2Service.instance.isEnabled) {
+    if (_isUsingV2KeyTrust && ProtocolV2Service.instance.isEnabled) {
       await ProtocolV2Service.instance.acceptVerifiedPeerIdentityChange(peerId);
     }
     if (mounted) {
@@ -1386,6 +1394,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   peerUserId: peerId,
                   currentFingerprint: xFp,
                   currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+                  namespace: KeyTrustNamespace.v2,
                 );
                 await ProtocolV2Service.instance
                     .acceptVerifiedPeerIdentityChange(peerId);

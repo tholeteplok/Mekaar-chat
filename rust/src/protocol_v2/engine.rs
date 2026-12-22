@@ -7,6 +7,7 @@
 //! - Sesi diindeks per `peer_user_id`, `room_id` hanya di AAD (D-16 B).
 
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::SigningKey;
 use libcrux_ml_kem::mlkem768::{
@@ -23,8 +24,8 @@ use zeroize::Zeroize;
 use crate::protocol_v2::{
     pq_layer::{
         compute_safety_number, compute_transcript_hash, derive_pq_outer_key, open_outer,
-        seal_outer, sign_olm_otk, sign_pq_rekey, sign_sdp_fingerprint, verify_pq_rekey,
-        verify_sdp_fingerprint, IdentityPubKeyPair, PendingPqRekey, PqEpochState,
+        seal_outer, sign_olm_fallback_otk, sign_olm_otk, sign_pq_rekey, sign_sdp_fingerprint,
+        verify_pq_rekey, verify_sdp_fingerprint, IdentityPubKeyPair, PendingPqRekey, PqEpochState,
         SignedPrekeyBundle, V2EnvelopeHeader, V2WireEnvelope, MLKEM768_CT_LEN, MLKEM768_PK_LEN,
     },
     store::{
@@ -85,7 +86,16 @@ pub(crate) struct VodozemacPqEngine {
     store: Arc<CryptoStore>,
 }
 
+const FALLBACK_MAX_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 impl VodozemacPqEngine {
+    fn now_unix_ms() -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0)
+    }
+
     fn ensure_active_fallback(
         account: &mut Account,
         active_fallback: &mut Option<StoredFallbackPrekeyMeta>,
@@ -132,6 +142,8 @@ impl VodozemacPqEngine {
                 pq_pk: kp.public_key().as_slice().to_vec(),
                 bundle_serial: 1,
                 active_fallback,
+                fallback_used: false,
+                fallback_rotated_at_ms: Self::now_unix_ms(),
             };
             store.save_account(&user_id, &state)?;
         }
@@ -182,8 +194,16 @@ impl VodozemacPqEngine {
                 }
             })
             .collect();
+        let should_rotate_fb = acc_state.fallback_used
+            || (acc_state.fallback_rotated_at_ms > 0
+                && Self::now_unix_ms().saturating_sub(acc_state.fallback_rotated_at_ms)
+                    >= FALLBACK_MAX_AGE_MS);
+        if should_rotate_fb && account.fallback_key().is_empty() {
+            account.generate_fallback_key();
+            acc_state.active_fallback = None;
+        }
         let fb_meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
-        let fb_sig = sign_olm_otk(
+        let fb_sig = sign_olm_fallback_otk(
             &ed_sk,
             &self.user_id,
             device_id,
@@ -207,17 +227,30 @@ impl VodozemacPqEngine {
         })
     }
 
+    /// Mengembalikan `true` jika *last-resort fallback key* belum ada, sudah
+    /// terpakai pada `PreKeyMessage` masuk, atau berusia >= 7 hari.
+    pub fn needs_fallback_rotation(&self) -> Result<bool, String> {
+        let acc_state = self.load_account_state()?;
+        let expired = acc_state.fallback_rotated_at_ms > 0
+            && Self::now_unix_ms().saturating_sub(acc_state.fallback_rotated_at_ms)
+                >= FALLBACK_MAX_AGE_MS;
+        Ok(acc_state.active_fallback.is_none() || acc_state.fallback_used || expired)
+    }
+
     /// Merotasi *last-resort fallback key* Olm (vodozemac menyimpan fallback sebelumnya
     /// agar pesan *in-flight* tetap dapat didekripsi).
-    #[allow(dead_code)]
+    /// Tidak melakukan rotasi ganda selama masih ada fallback baru *unpublished*
+    /// agar `previous_fallback_key` tidak tergeser saat retry jaringan.
     pub fn rotate_fallback_key(&self, device_id: &str) -> Result<SignedOlmOtk, String> {
         let mut acc_state = self.load_account_state()?;
         let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
         let mut account = Account::from_pickle(acc_state.account_pickle);
-        account.generate_fallback_key();
-        acc_state.active_fallback = None;
+        if account.fallback_key().is_empty() {
+            account.generate_fallback_key();
+            acc_state.active_fallback = None;
+        }
         let fb_meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
-        let signature = sign_olm_otk(
+        let signature = sign_olm_fallback_otk(
             &ed_sk,
             &self.user_id,
             device_id,
@@ -233,6 +266,11 @@ impl VodozemacPqEngine {
         })
     }
 
+    /// Menghapus sesi 1:1 peer lama sesudah pengguna menyetujui perubahan identitas (F-8 3A).
+    pub fn reset_peer_session(&self, peer_user_id: &str) -> Result<bool, String> {
+        self.store.delete_session(peer_user_id)
+    }
+
     /// Menandai seluruh one-time key Olm yang belum dipublikasikan sebagai sudah
     /// terbit ke server — WAJIB dipanggil hanya sesudah RPC publish sukses (F-2).
     pub fn mark_prekeys_published(&self) -> Result<(), String> {
@@ -240,6 +278,8 @@ impl VodozemacPqEngine {
         let mut account = Account::from_pickle(acc_state.account_pickle);
         account.mark_keys_as_published();
         acc_state.account_pickle = account.pickle();
+        acc_state.fallback_used = false;
+        acc_state.fallback_rotated_at_ms = Self::now_unix_ms();
         self.store.save_account(&self.user_id, &acc_state)
     }
 
@@ -537,6 +577,11 @@ impl ProtocolEngine for VodozemacPqEngine {
             };
             let (session, plaintext) =
                 Self::decrypt_prekey_message(&mut account, peer_identity.x25519, &prekey_msg)?;
+            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
+                == Some(prekey_msg.one_time_key().to_bytes())
+            {
+                acc_state.fallback_used = true;
+            }
             let mut new_sess = StoredPeerSession {
                 session_pickle: session.pickle(),
                 peer_identity: peer_identity.clone(),
@@ -643,6 +688,11 @@ impl ProtocolEngine for VodozemacPqEngine {
                                 peer_identity.x25519,
                                 &prekey_msg,
                             )?;
+                            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
+                                == Some(prekey_msg.one_time_key().to_bytes())
+                            {
+                                acc_state.fallback_used = true;
+                            }
                             acc_state.account_pickle = account.pickle();
 
                             // Tie-breaker deterministik: byte IK_X25519 lebih kecil menang.

@@ -7,10 +7,10 @@ void main() {
     String read(String relativePath) =>
         File(relativePath).readAsStringSync();
 
-    test('Migrasi 166: prekey bundle, RLS ketat, SKIP LOCKED, rate limit 10/10m',
+    test('Migrasi 172: prekey bundle, RLS ketat, SKIP LOCKED, rate limit 10/10m',
         () {
       final sql = read(
-        'supabase/migrations/166_protocol_v2_prekey_bundles_and_rate_limit.sql',
+        'supabase/migrations/172_protocol_v2_prekey_bundles_and_rate_limit.sql',
       );
       expect(sql, contains('public.v2_identity_bundles'));
       expect(sql, contains('public.v2_one_time_prekeys'));
@@ -34,10 +34,10 @@ void main() {
       expect(sql, contains('REVOKE ALL ON FUNCTION public.get_my_v2_prekey_counts'));
     });
 
-    test('Migrasi 167: single-active-device epoch & kompatibilitas register_device',
+    test('Migrasi 173: single-active-device epoch & kompatibilitas register_device',
         () {
       final sql = read(
-        'supabase/migrations/167_protocol_v2_single_device_epoch.sql',
+        'supabase/migrations/173_protocol_v2_single_device_epoch.sql',
       );
       expect(sql, contains('ADD COLUMN IF NOT EXISTS device_epoch BIGINT'));
       expect(sql, contains('ADD COLUMN IF NOT EXISTS is_active BOOLEAN'));
@@ -57,10 +57,10 @@ void main() {
       );
     });
 
-    test('Migrasi 168: group_epoch, is_control_event, & trigger anti-downgrade v2',
+    test('Migrasi 174: group_epoch, is_control_event, & trigger anti-downgrade v2',
         () {
       final sql = read(
-        'supabase/migrations/168_protocol_v2_room_encryption_and_group_epoch.sql',
+        'supabase/migrations/174_protocol_v2_room_encryption_and_group_epoch.sql',
       );
       expect(sql, contains('ADD COLUMN IF NOT EXISTS group_epoch BIGINT'));
       expect(
@@ -84,10 +84,10 @@ void main() {
       );
     });
 
-    test('Migrasi 169: get_user_inbox memfilter is_control_event & menjaga guard auth',
+    test('Migrasi 175: get_user_inbox memfilter is_control_event & menjaga guard auth',
         () {
       final sql = read(
-        'supabase/migrations/169_protocol_v2_inbox_and_push_control_filter.sql',
+        'supabase/migrations/175_protocol_v2_inbox_and_push_control_filter.sql',
       );
       expect(sql, contains("IF v_user_id IS NULL THEN"));
       expect(

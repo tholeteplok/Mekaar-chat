@@ -63,6 +63,23 @@ class _FakeBridge implements ProtocolV2NativeBridge {
   Future<void> markPrekeysPublished({required BigInt handleId}) async {}
 
   @override
+  Future<bool> needsFallbackRotation({required BigInt handleId}) async => false;
+
+  @override
+  Future<String> rotateFallbackKeyJson({
+    required BigInt handleId,
+    required String deviceId,
+  }) async =>
+      '{}';
+
+  @override
+  Future<bool> resetPeerSession({
+    required BigInt handleId,
+    required String peerUserId,
+  }) async =>
+      true;
+
+  @override
   Future<String> computeSafetyNumber({
     required BigInt handleId,
     required List<int> peerX25519,

@@ -158,6 +158,31 @@ pub fn v2_mark_prekeys_published(handle_id: u64) -> Result<(), String> {
     guard.engine.mark_prekeys_published()
 }
 
+pub fn v2_needs_fallback_rotation(handle_id: u64) -> Result<bool, String> {
+    let handle = get_handle(handle_id)?;
+    let guard = handle
+        .lock()
+        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    guard.engine.needs_fallback_rotation()
+}
+
+pub fn v2_rotate_fallback_key_json(handle_id: u64, device_id: String) -> Result<String, String> {
+    let handle = get_handle(handle_id)?;
+    let guard = handle
+        .lock()
+        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let fb = guard.engine.rotate_fallback_key(&device_id)?;
+    serde_json::to_string(&fb).map_err(|e| format!("Serialisasi fallback key v2 gagal: {e}"))
+}
+
+pub fn v2_reset_peer_session(handle_id: u64, peer_user_id: String) -> Result<bool, String> {
+    let handle = get_handle(handle_id)?;
+    let guard = handle
+        .lock()
+        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    guard.engine.reset_peer_session(&peer_user_id)
+}
+
 pub fn v2_compute_safety_number(
     handle_id: u64,
     peer_x25519: Vec<u8>,
