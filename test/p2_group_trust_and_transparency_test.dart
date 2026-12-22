@@ -157,7 +157,7 @@ void main() {
         );
         expect(
           find.text(
-            'Pesan terenkripsi lama tidak dapat didekripsi di perangkat ini',
+            'Pesan terenkripsi lama tidak dapat dipulihkan di perangkat ini',
           ),
           findsOneWidget,
         );
