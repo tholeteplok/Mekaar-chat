@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
@@ -19,6 +21,7 @@ import '../../../data/models/chat_request_model.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../providers/chat_provider.dart';
 
 /// Data gabungan bagian Masuk dan Terkirim pada layar Permintaan Chat.
 class ChatRequestsOverview {
@@ -397,7 +400,14 @@ class _RequestCardState extends ConsumerState<_RequestCard> {
           .read(chatRequestRepositoryProvider)
           .acceptRequest(widget.request.id);
       _refreshChatRequests(ref);
-      ref.read(userContactsProvider.notifier).refreshContacts(forceLoading: false);
+      unawaited(
+        ref.read(userContactsProvider.notifier).refreshContacts(
+              forceLoading: false,
+            ),
+      );
+      unawaited(
+        ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false),
+      );
       if (!mounted) return;
       MekaarSnackbar.success(context, 'Undangan chat disetujui!');
     } catch (e) {

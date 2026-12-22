@@ -122,6 +122,11 @@ class ChatRepository {
   /// agar pembaruan pesan (edit / live location) otomatis membatalkan cache basi.
   final Map<String, DateTime> _decryptedUpdatedAtCache = {};
 
+  /// Mencatat waktu injeksi pesan terbaru per room (dari `ingestIncomingMessage`
+  /// atau `sendMessage`) agar snapshot Realtime/REST yang lebih tua tidak
+  /// mengeviksi pesan baru sebelum server mengembalikan baris tersebut.
+  final Map<String, Map<String, DateTime>> _recentlyIngestedAtByRoom = {};
+
   /// Cooldown throttle pemeriksaan penyusutan anggota grup (KG-02).
   final Map<String, DateTime> _lastGroupShrinkCheckAt = {};
 
@@ -198,6 +203,7 @@ class ChatRepository {
   void clearSessionCaches() {
     _decryptedContentCache.clear();
     _decryptedUpdatedAtCache.clear();
+    _recentlyIngestedAtByRoom.clear();
     _lastGroupShrinkCheckAt.clear();
     _processedControlMessageIds.clear();
     _inFlightControlMessageIds.clear();
@@ -427,8 +433,30 @@ class ChatRepository {
         );
       }
       // Pesan keluar milik sendiri sudah disimpan plaintext di DB lokal (kecuali kontrol);
-      // jangan memajukan ratchet penerima menggunakan amplop keluar sendiri.
+      // cek cache RAM/SQLite dulu agar echo Realtime tidak mengembalikan undecryptable.
       if (myId != null && msg.senderId == myId) {
+        final cachedOwn = _decryptedContentCache[msg.id];
+        final cachedOwnAt = _decryptedUpdatedAtCache[msg.id];
+        if (cachedOwn != null &&
+            cachedOwn.isNotEmpty &&
+            !E2eeService.isUndecryptable(cachedOwn) &&
+            !GroupE2eeService.isPendingKey(cachedOwn) &&
+            (cachedOwnAt == null ||
+                !msg.updatedAt.toUtc().isAfter(cachedOwnAt))) {
+          return DirectMessageDecryptResult(content: cachedOwn);
+        }
+        try {
+          final localOwn = await LocalMessageDatabase.instance.getMessage(msg.id);
+          if (localOwn != null &&
+              localOwn.content.isNotEmpty &&
+              !E2eeService.isUndecryptable(localOwn.content) &&
+              !GroupE2eeService.isPendingKey(localOwn.content) &&
+              !msg.updatedAt.toUtc().isAfter(localOwn.updatedAt.toUtc())) {
+            _decryptedContentCache[msg.id] = localOwn.content;
+            _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+            return DirectMessageDecryptResult(content: localOwn.content);
+          }
+        } catch (_) {}
         return const DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
@@ -450,6 +478,32 @@ class ChatRepository {
           peerX25519: peerIdentity.x25519,
           peerEd25519: peerIdentity.ed25519,
           envelopeJson: content,
+          tryLoadCachedPlaintext: () async {
+            final cached = _decryptedContentCache[msg.id];
+            final cachedAt = _decryptedUpdatedAtCache[msg.id];
+            if (cached != null &&
+                cached.isNotEmpty &&
+                !E2eeService.isUndecryptable(cached) &&
+                !GroupE2eeService.isPendingKey(cached) &&
+                (cachedAt == null ||
+                    !msg.updatedAt.toUtc().isAfter(cachedAt))) {
+              return utf8.encode(cached);
+            }
+            try {
+              final localMsg =
+                  await LocalMessageDatabase.instance.getMessage(msg.id);
+              if (localMsg != null &&
+                  localMsg.content.isNotEmpty &&
+                  !E2eeService.isUndecryptable(localMsg.content) &&
+                  !GroupE2eeService.isPendingKey(localMsg.content) &&
+                  !msg.updatedAt.toUtc().isAfter(localMsg.updatedAt.toUtc())) {
+                _decryptedContentCache[msg.id] = localMsg.content;
+                _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+                return utf8.encode(localMsg.content);
+              }
+            } catch (_) {}
+            return null;
+          },
           persistLocal: (decryptedBytes) async {
             final decoded = utf8.decode(decryptedBytes);
             final detectedControl =
@@ -855,6 +909,10 @@ class ChatRepository {
         _decryptedUpdatedAtCache[message.id] = incomingAt;
       }
     }
+
+    _recentlyIngestedAtByRoom
+        .putIfAbsent(message.roomId, () => {})[message.id] =
+        DateTime.now().toUtc();
 
     final pool = _activeRoomMessagePools[message.roomId];
     final controller = _activeRoomControllers[message.roomId];
@@ -1997,6 +2055,7 @@ class ChatRepository {
     StreamSubscription? streamSubscription;
     Timer? retryTimer;
     Timer? reconnectDebounceTimer;
+    Timer? adaptivePollTimer;
     var retryAttempt = 0;
     bool hasEmittedData = false;
     final Map<String, Message> messagePool = {};
@@ -2086,6 +2145,8 @@ class ChatRepository {
       bool isProcessing = false;
 
       Future<void> processBatch(List<Map<String, dynamic>> maps) async {
+        final batchSw = Stopwatch()..start();
+        final decryptSw = Stopwatch();
         try {
           final now = DateTime.now().toUtc();
           final rawMsgs = maps.map((map) => Message.fromJson(map)).toList();
@@ -2093,19 +2154,33 @@ class ChatRepository {
 
           // 1. Rekonsiliasi pesan yang terhapus di backend (misal scheduled wipe atau remote delete):
           // Jika backend mengirim daftar pesan (terutama jika kosong atau kurang dari batas window 100),
-          // eviksi pesan di messagePool yang tidak ada di server (kecuali pesan pending lokal temp_).
+          // eviksi pesan di messagePool yang tidak ada di server (kecuali pesan pending lokal temp_
+          // atau pesan baru yang disuntik via ingestIncomingMessage/sendMessage).
           DateTime? oldestServerCreatedAt;
+          DateTime? newestServerCreatedAt;
           if (rawMsgs.isNotEmpty) {
             oldestServerCreatedAt = rawMsgs
                 .map((m) => m.createdAt)
                 .reduce((a, b) => a.isBefore(b) ? a : b);
+            newestServerCreatedAt = rawMsgs
+                .map((m) => m.createdAt)
+                .reduce((a, b) => a.isAfter(b) ? a : b);
           }
 
+          final recentlyIngested = _recentlyIngestedAtByRoom[roomId];
           final poolIds = messagePool.keys.toList();
           for (final pId in poolIds) {
             if (!serverMsgIds.contains(pId) && !pId.startsWith('temp_')) {
               final poolMsg = messagePool[pId];
               if (poolMsg != null && !poolMsg.isSending) {
+                final ingestedAt = recentlyIngested?[pId];
+                final isFreshlyIngested = ingestedAt != null &&
+                    now.difference(ingestedAt) < const Duration(seconds: 15);
+                final isNewerThanSnapshot = newestServerCreatedAt != null &&
+                    poolMsg.createdAt.isAfter(newestServerCreatedAt);
+                if (isFreshlyIngested || isNewerThanSnapshot) {
+                  continue;
+                }
                 if (rawMsgs.isEmpty ||
                     rawMsgs.length < 100 ||
                     (oldestServerCreatedAt != null &&
@@ -2181,6 +2256,7 @@ class ChatRepository {
           // A5: Bersihkan permanen payload kontrol legacy yang terlanjur tersimpan plaintext lokal.
           unawaited(LocalMessageDatabase.instance.purgeLegacyControlMessages());
 
+          decryptSw.start();
           final decryptedMsgs = await Future.wait(
             msgs.map((m) async {
               if (m.isControlEvent) {
@@ -2374,11 +2450,25 @@ class ChatRepository {
             }),
           );
 
+          decryptSw.stop();
           final List<Message> toPersist = [];
           for (final dm in decryptedMsgs) {
             if (dm == null) continue;
             if (E2eeService.isUndecryptable(dm.content) &&
                 !GroupE2eeService.isPendingKey(dm.content)) {
+              final existing = messagePool[dm.id];
+              final cachedPlain = _decryptedContentCache[dm.id];
+              final hasValidExisting = existing != null &&
+                  existing.content.isNotEmpty &&
+                  !E2eeService.isUndecryptable(existing.content) &&
+                  !GroupE2eeService.isPendingKey(existing.content);
+              final hasValidCached = cachedPlain != null &&
+                  cachedPlain.isNotEmpty &&
+                  !E2eeService.isUndecryptable(cachedPlain) &&
+                  !GroupE2eeService.isPendingKey(cachedPlain);
+              if (hasValidExisting || hasValidCached) {
+                continue;
+              }
               messagePool.remove(dm.id);
             } else {
               final existing = messagePool[dm.id];
@@ -2400,13 +2490,21 @@ class ChatRepository {
               ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
             controller.add(sorted);
           }
+          batchSw.stop();
+          if (batchSw.elapsedMilliseconds >= 250) {
+            debugPrint(
+              '[ChatTiming] room=$roomId count=${rawMsgs.length} '
+              'decrypt=${decryptSw.elapsedMilliseconds}ms '
+              'total=${batchSw.elapsedMilliseconds}ms',
+            );
+          }
         } finally {
           isProcessing = false;
           if (pendingBatch != null) {
             final nextBatch = pendingBatch!;
             pendingBatch = null;
             isProcessing = true;
-            processBatch(nextBatch);
+            unawaited(processBatch(nextBatch));
           }
         }
       }
@@ -2525,7 +2623,7 @@ class ChatRepository {
               .select()
               .eq('room_id', roomId)
               .order('created_at', ascending: false)
-              .limit(50)
+              .limit(100)
               .timeout(const Duration(seconds: 8));
           if (controller.isClosed) return false;
           final maps = List<Map<String, dynamic>>.from(rows);
@@ -2635,15 +2733,26 @@ class ChatRepository {
       unawaited(loadMetadataAndApplyFilters());
       unawaited(fetchLatestViaRest());
       await subscribe();
+      // Jaring pengaman silent WebSocket untuk ruang aktif yang sedang terbuka.
+      adaptivePollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
+        if (controller.isClosed ||
+            isProcessing ||
+            LocalMessageDatabase.instance.isDecoy) {
+          return;
+        }
+        unawaited(fetchLatestViaRest());
+      });
     }
 
     controller.onCancel = () {
+      adaptivePollTimer?.cancel();
       reconnectDebounceTimer?.cancel();
       retryTimer?.cancel();
       streamSubscription?.cancel();
       if (_activeRoomControllers[roomId] == controller) {
         _activeRoomControllers.remove(roomId);
         _activeRoomMessagePools.remove(roomId);
+        _recentlyIngestedAtByRoom.remove(roomId);
         _activeRoomSyncCallbacks.remove(roomId);
         _inFlightRoomSyncs.remove(roomId);
         _roomHasMoreOlderMessages.remove(roomId);
@@ -3023,6 +3132,8 @@ class ChatRepository {
 
     _decryptedContentCache[sentMsg.id] = content;
     _decryptedUpdatedAtCache[sentMsg.id] = sentMsg.updatedAt.toUtc();
+    _recentlyIngestedAtByRoom
+        .putIfAbsent(roomId, () => {})[sentMsg.id] = DateTime.now().toUtc();
     unawaited(LocalMessageDatabase.instance.saveMessage(plaintextMsg));
 
     // 0ms Instant Local Emit: mutasi RAM dan pancarkan ke UI stream seketika

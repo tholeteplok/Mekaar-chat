@@ -74,53 +74,99 @@ class ContactRepository {
     );
   }
 
-  /// Mengambil daftar kontak milik pengguna saat ini (dengan fallback toleran-error untuk UI).
+  /// Mengambil daftar kontak langsung dari `user_contacts_view` skema terkini
+  /// (pasca migrasi 161, tanpa kolom `is_vaulted` / `vault_slot`).
+  Future<List<ContactItem>> fetchContactsFromCurrentView() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) {
+      throw StateError('Pengguna belum masuk.');
+    }
+
+    final response = await _supabaseService.client
+        .from('user_contacts_view')
+        .select(
+          'id, user_id, contact_user_id, alias_name, '
+          'created_at, username, full_name, display_name, avatar_url, bio, is_guardian',
+        )
+        .eq('user_id', userId)
+        .order('created_at', ascending: false);
+
+    final List<dynamic> data = response as List<dynamic>;
+    return data
+        .map(
+          (item) => ContactItem.fromJson(
+            item as Map<String, dynamic>,
+            isGuardian: item['is_guardian'] as bool? ?? false,
+          ),
+        )
+        .toList();
+  }
+
+  /// Mengambil daftar kontak milik pengguna saat ini (1 query view terkini,
+  /// fallback batch tanpa N+1; melempar error bila keduanya gagal agar state
+  /// lama tidak tertimpa daftar kosong).
   Future<List<ContactItem>> getContacts() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return [];
 
     try {
-      final strict = await fetchContactsStrictForHarvest();
-      return strict.items;
+      return await fetchContactsFromCurrentView();
     } catch (_) {
-      // Fallback: Jika view belum termigrasi di database, query langsung dari user_contacts & public_profiles
-      try {
-        final fallback = await _supabaseService.client
-            .from('user_contacts')
-            .select('id, contact_user_id, alias_name, created_at')
-            .eq('user_id', userId)
-            .order('created_at', ascending: false);
+      // Fallback: jika view bermasalah, query user_contacts + 1 query batch public_profiles.
+      final fallback = await _supabaseService.client
+          .from('user_contacts')
+          .select('id, contact_user_id, alias_name, created_at')
+          .eq('user_id', userId)
+          .order('created_at', ascending: false);
 
-        final items = <ContactItem>[];
-        for (final row in fallback as List) {
-          final contactId = row['contact_user_id'] as String;
-          final profile = await _supabaseService.client
-              .from('public_profiles')
-              .select('id, username, full_name, display_name, avatar_url, bio')
-              .eq('id', contactId)
-              .maybeSingle();
+      final rows = fallback as List<dynamic>;
+      if (rows.isEmpty) return [];
 
-          if (profile != null) {
-            items.add(ContactItem(
-              id: row['id'] as String? ?? '',
-              contactUserId: contactId,
-              username: profile['username'] as String? ?? '',
-              fullName: profile['full_name'] as String?,
-              displayName: profile['display_name'] as String?,
-              avatarUrl: profile['avatar_url'] as String?,
-              bio: profile['bio'] as String?,
-              aliasName: row['alias_name'] as String?,
-              isVaulted: false,
-              createdAt: row['created_at'] != null
-                  ? DateTime.parse(row['created_at'] as String)
-                  : DateTime.now(),
-            ));
+      final contactIds = rows
+          .map((r) => r['contact_user_id'] as String?)
+          .whereType<String>()
+          .toSet()
+          .toList(growable: false);
+
+      final profilesById = <String, Map<String, dynamic>>{};
+      if (contactIds.isNotEmpty) {
+        final profiles = await _supabaseService.client
+            .from('public_profiles')
+            .select('id, username, full_name, display_name, avatar_url, bio')
+            .inFilter('id', contactIds);
+        for (final p in profiles as List<dynamic>) {
+          final map = p as Map<String, dynamic>;
+          final pid = map['id'] as String?;
+          if (pid != null) {
+            profilesById[pid] = map;
           }
         }
-        return items;
-      } catch (_) {
-        return [];
       }
+
+      final items = <ContactItem>[];
+      for (final row in rows) {
+        final map = row as Map<String, dynamic>;
+        final contactId = map['contact_user_id'] as String?;
+        if (contactId == null) continue;
+        final profile = profilesById[contactId];
+        if (profile != null) {
+          items.add(ContactItem(
+            id: map['id'] as String? ?? '',
+            contactUserId: contactId,
+            username: profile['username'] as String? ?? '',
+            fullName: profile['full_name'] as String?,
+            displayName: profile['display_name'] as String?,
+            avatarUrl: profile['avatar_url'] as String?,
+            bio: profile['bio'] as String?,
+            aliasName: map['alias_name'] as String?,
+            isVaulted: false,
+            createdAt: map['created_at'] != null
+                ? DateTime.parse(map['created_at'] as String)
+                : DateTime.now(),
+          ));
+        }
+      }
+      return items;
     }
   }
 
@@ -248,8 +294,22 @@ class ContactsNotifier extends StateNotifier<AsyncValue<List<ContactItem>>> {
               }
             }
           }
-        } catch (_) {
-          // Jaringan/view gagal -> fallback ke getContacts() untuk UI tanpa menandai panen selesai.
+        } catch (e) {
+          // Pasca migrasi 161, kolom `is_vaulted`/`vault_slot` sudah pensiun (42703).
+          // Tandai panen selesai secara lokal agar refresh berikutnya langsung memakai
+          // query view bersih tanpa mengulang query gagal.
+          final msg = e.toString();
+          if (msg.contains('42703') ||
+              msg.contains('is_vaulted') ||
+              msg.contains('vault_slot')) {
+            try {
+              await privateRepo.harvestCloudVaultFlags(
+                userId: userId,
+                cloudEntries: const [],
+              );
+            } catch (_) {}
+          }
+          // Jaringan/view gagal -> fallback ke getContacts() untuk UI.
           serverItems = await _repo.getContacts();
         }
       } else {

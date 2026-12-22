@@ -283,9 +283,25 @@ class ChatRequestRepository {
     }
   }
 
-  /// Setujui Permintaan Chat
+  /// Setujui Permintaan Chat secara bilateral via RPC SECURITY DEFINER.
+  /// Fallback aman bila migrasi 178 belum diterapkan di server (hanya menulis
+  /// baris milik receiver agar tidak ditolak RLS).
   Future<void> acceptRequest(String requestId) async {
     try {
+      try {
+        await _client.rpc(
+          'accept_chat_request_bilateral',
+          params: {'p_request_id': requestId},
+        );
+        return;
+      } catch (e) {
+        final msg = e.toString();
+        final isMissingRpc = msg.contains('42883') ||
+            msg.contains('PGRST202') ||
+            msg.contains('Could not find the function');
+        if (!isMissingRpc) rethrow;
+      }
+
       final response = await _client
           .from('chat_requests')
           .update({
@@ -299,23 +315,26 @@ class ChatRequestRepository {
       if (response != null) {
         final senderId = response['sender_id'] as String?;
         final receiverId = response['receiver_id'] as String?;
-        if (senderId != null && receiverId != null) {
+        if (senderId != null &&
+            receiverId != null &&
+            senderId != receiverId) {
           final now = DateTime.now().toUtc().toIso8601String();
-          // Daftarkan relasi kontak secara bilateral ke user_contacts
+          // Fallback pra-migrasi 178: hanya tulis baris milik receiver agar
+          // patuh RLS `auth.uid() = user_id` dan log jika tetap gagal.
           try {
-            await _client.from('user_contacts').upsert([
+            await _client.from('user_contacts').upsert(
               {
                 'user_id': receiverId,
                 'contact_user_id': senderId,
                 'updated_at': now,
               },
-              {
-                'user_id': senderId,
-                'contact_user_id': receiverId,
-                'updated_at': now,
-              },
-            ]);
-          } catch (_) {}
+              onConflict: 'user_id,contact_user_id',
+            );
+          } catch (e) {
+            _log.w(
+              'ChatRequestRepository: fallback upsert user_contacts gagal: $e',
+            );
+          }
         }
       }
     } catch (e) {

@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../data/repositories/contact_repository.dart';
+import '../../../data/services/local_message_database.dart';
 import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/password_change_alert_listener.dart';
 import '../../guardian/providers/guardian_provider.dart';
@@ -254,12 +256,30 @@ class AppRealtimeListener {
             }
           },
         )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'chat_requests',
+          callback: handleChatRequestUpdate,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.all,
+          schema: 'public',
+          table: 'user_contacts',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'user_id',
+            value: userId,
+          ),
+          callback: handleUserContactsChange,
+        )
         .subscribe((status, [error]) {
           if (status == RealtimeSubscribeStatus.subscribed) {
             _reconnectAttempts = 0;
             _log.i(
               '[REALTIME][app_events_$userId] Status: SUBSCRIBED '
-              '(messages, calls, sos_sessions, profiles, guardians, room_participants aktif).',
+              '(messages, calls, sos_sessions, profiles, guardians, room_participants, '
+              'chat_requests, user_contacts aktif).',
             );
           } else if (status == RealtimeSubscribeStatus.channelError) {
             _log.e(
@@ -284,6 +304,54 @@ class AppRealtimeListener {
     _log.i(
       'AppRealtimeListener: mendaftarkan subscription channel global public:app_events_$userId '
       '(menunggu konfirmasi websocket)...',
+    );
+  }
+
+  /// Handler realtime `chat_requests` UPDATE agar pengirim & penerima langsung
+  /// menyegarkan daftar kontak dan daftar obrolan saat permintaan disetujui.
+  void handleChatRequestUpdate(PostgresChangePayload payload) {
+    final userId = _ref.read(supabaseServiceProvider).currentUserId;
+    if (userId == null || LocalMessageDatabase.instance.isDecoy) return;
+    final record = payload.newRecord;
+    final status = record['status'] as String?;
+    final senderId = record['sender_id'] as String?;
+    final receiverId = record['receiver_id'] as String?;
+    if (status != 'accepted') return;
+    if (senderId != userId && receiverId != userId) return;
+    _log.i(
+      '[REALTIME] chat_requests disetujui terdeteksi, menyegarkan kontak & daftar obrolan...',
+    );
+    unawaited(
+      _ref.read(userContactsProvider.notifier).refreshContacts(
+            forceLoading: false,
+          ),
+    );
+    unawaited(
+      _ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false),
+    );
+  }
+
+  /// Handler realtime `user_contacts` agar perubahan daftar kontak langsung
+  /// tercermin tanpa keluar-masuk layar atau restart aplikasi.
+  void handleUserContactsChange(PostgresChangePayload payload) {
+    final userId = _ref.read(supabaseServiceProvider).currentUserId;
+    if (userId == null || LocalMessageDatabase.instance.isDecoy) return;
+    final record = payload.newRecord.isNotEmpty
+        ? payload.newRecord
+        : payload.oldRecord;
+    final ownerId = record['user_id'] as String?;
+    if (ownerId != userId) return;
+    _log.i(
+      '[REALTIME] Perubahan user_contacts terdeteksi '
+      '(event: ${payload.eventType.name}), menyegarkan kontak & daftar obrolan...',
+    );
+    unawaited(
+      _ref.read(userContactsProvider.notifier).refreshContacts(
+            forceLoading: false,
+          ),
+    );
+    unawaited(
+      _ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false),
     );
   }
 

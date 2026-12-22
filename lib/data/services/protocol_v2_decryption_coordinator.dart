@@ -39,6 +39,11 @@ class ProtocolV2DecryptionCoordinator {
   }
 
   /// Menjalankan siklus *Two-Phase Staging* 1:1 secara serial per `peerUserId`.
+  ///
+  /// Bila [tryLoadCachedPlaintext] disediakan, cache RAM/SQLite dicek ulang
+  /// DI DALAM lock serial sebelum menyentuh Rust agar dua listener konkuren
+  /// (`MessageNotificationListener` & `streamMessages`) tidak mendekripsi
+  /// amplop yang sama dua kali.
   Future<List<int>> decryptAndPersistDirect({
     required String messageId,
     required String peerUserId,
@@ -46,9 +51,17 @@ class ProtocolV2DecryptionCoordinator {
     required List<int> peerEd25519,
     required String envelopeJson,
     required Future<void> Function(List<int> plaintext) persistLocal,
-  }) {
-    return _runSerialized('peer:$peerUserId', () async {
-      final plaintext = await _service.decryptDirectEnvelope(
+    Future<List<int>?> Function()? tryLoadCachedPlaintext,
+  }) async {
+    var didDecrypt = false;
+    final plaintext = await _runSerialized('peer:$peerUserId', () async {
+      if (tryLoadCachedPlaintext != null) {
+        final cached = await tryLoadCachedPlaintext();
+        if (cached != null) {
+          return cached;
+        }
+      }
+      final decrypted = await _service.decryptDirectEnvelope(
         messageId: messageId,
         peerUserId: peerUserId,
         peerX25519: peerX25519,
@@ -57,13 +70,20 @@ class ProtocolV2DecryptionCoordinator {
       );
       // Bila persistLocal melempar error, ack TIDAK dipanggil agar
       // staging Rust tetap utuh untuk retry idempoten.
-      await persistLocal(plaintext);
+      await persistLocal(decrypted);
       await _service.ackMessagePersisted(messageId);
-      // 2A: bila pesan PreKey masuk memakai *last-resort fallback*, putar &
-      // unggah fallback baru segera sesudah ack lokal sukses.
-      await _service.rotateFallbackPrekeyIfNeeded();
-      return plaintext;
+      didDecrypt = true;
+      return decrypted;
     });
+    // 2A: bila pesan PreKey masuk memakai *last-resort fallback*, putar &
+    // unggah fallback baru di luar lock serial agar RPC jaringan tidak
+    // menahan dekripsi pesan berikutnya dari peer yang sama.
+    if (didDecrypt) {
+      unawaited(
+        _service.rotateFallbackPrekeyIfNeeded().catchError((_) => false),
+      );
+    }
+    return plaintext;
   }
 
   /// Menjalankan aksi grup secara serial per `groupId`.
