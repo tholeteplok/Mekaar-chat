@@ -428,29 +428,75 @@ class ChatRepository {
     }
   }
 
+  /// Fast-path nol network untuk memastikan sender key aktif telah terdistribusi
+  /// sebelum enkripsi pesan grup.
+  ///
+  /// - Bila `ourKey != null`, `lastKnownMemberIds != null`, dan seluruh anggota
+  ///   selain [currentUserId] sudah tercatat terdistribusi untuk `ourKey.keyId`,
+  ///   fungsi langsung mengembalikan `false` **tanpa** memanggil [fetchActiveMemberIds]
+  ///   maupun [distributeToMembers] (0 network pada pesan ke-2 dst.).
+  /// - Mengembalikan `true` bila slow path (query anggota + distribusi) dijalankan.
+  @visibleForTesting
+  static Future<bool> ensureSenderKeyDistributedBeforeEncrypt({
+    required String roomId,
+    required String currentUserId,
+    required SenderKeyStore store,
+    required Future<List<String>> Function() fetchActiveMemberIds,
+    required Future<void> Function(List<String> memberIds) distributeToMembers,
+  }) async {
+    final ourKey = await store.getOurSenderKey(roomId);
+    if (ourKey != null) {
+      final knownMembers = await store.getLastKnownMemberIds(roomId);
+      if (knownMembers != null) {
+        final expectedPeers =
+            knownMembers.where((id) => id != currentUserId).toSet();
+        if (expectedPeers.isNotEmpty) {
+          final distributed =
+              await store.getDistributedMemberIds(roomId, ourKey.keyId);
+          if (expectedPeers.every(distributed.contains)) {
+            return false;
+          }
+        }
+      }
+    }
+
+    final memberIds = await fetchActiveMemberIds();
+    await store.saveLastKnownMemberIds(roomId, memberIds);
+    final peers = memberIds.where((id) => id != currentUserId).toList();
+    if (peers.isNotEmpty) {
+      await distributeToMembers(peers);
+    }
+    return true;
+  }
+
   /// Memastikan sender key kita telah didistribusikan ke anggota grup aktif
   Future<void> _ensureSenderKeyDistributedToGroupMembers(
     String roomId,
     String currentUserId,
   ) async {
     try {
-      final membersResp = await _supabaseService.client
-          .from('room_participants')
-          .select('profile_id')
-          .eq('room_id', roomId)
-          .isFilter('deleted_at', null);
-      final memberIds = (membersResp as List)
-          .map((r) => r['profile_id'] as String)
-          .where((id) => id != currentUserId)
-          .toList();
-      if (memberIds.isNotEmpty) {
-        await GroupKeyDistributionService.instance
-            .distributeSenderKeyToGroupMembers(
+      await ensureSenderKeyDistributedBeforeEncrypt(
+        roomId: roomId,
+        currentUserId: currentUserId,
+        store: SqlCipherSenderKeyStore.instance,
+        fetchActiveMemberIds: () async {
+          final membersResp = await _supabaseService.client
+              .from('room_participants')
+              .select('profile_id')
+              .eq('room_id', roomId)
+              .isFilter('deleted_at', null);
+          return (membersResp as List)
+              .map((r) => r['profile_id'] as String)
+              .toList();
+        },
+        distributeToMembers: (memberIds) =>
+            GroupKeyDistributionService.instance
+                .distributeSenderKeyToGroupMembers(
           groupId: roomId,
           currentUserId: currentUserId,
           memberUserIds: memberIds,
-        );
-      }
+        ),
+      );
     } catch (_) {}
   }
 
@@ -500,6 +546,13 @@ class ChatRepository {
         final updatedMsg = msg.copyWith(content: plain);
         pool[msg.id] = updatedMsg;
         updatedMsgs.add(updatedMsg);
+        hasUpdated = true;
+      } on GroupE2eeReplayOrMissingKeyException {
+        // Counter sudah dilewati oleh rantai pengirim; tandai jujur sebagai
+        // tidak dapat dipulihkan (jangan terjebak pending tanpa akhir).
+        pool[msg.id] = msg.copyWith(
+          content: GroupE2eeService.unrecoverableCounterSentinel,
+        );
         hasUpdated = true;
       } catch (_) {}
     }
@@ -669,9 +722,6 @@ class ChatRepository {
 
     if (row['is_deleted'] == true || row['is_deleted'] == 1) return false;
     if (row['is_silent_deleted'] == true || row['is_silent_deleted'] == 1) {
-      return false;
-    }
-    if (row['is_control_event'] == true || row['is_control_event'] == 1) {
       return false;
     }
 
@@ -1963,6 +2013,11 @@ class ChatRepository {
                           return m.copyWith(
                             content: GroupE2eeService.pendingKeySentinel,
                           );
+                        } on GroupE2eeReplayOrMissingKeyException {
+                          return m.copyWith(
+                            content:
+                                GroupE2eeService.unrecoverableCounterSentinel,
+                          );
                         } catch (_) {
                           return m.copyWith(
                             content: GroupE2eeService.undecryptableSentinel,
@@ -2565,6 +2620,10 @@ class ChatRepository {
             } catch (_) {}
           }
 
+          // Wajib distribusikan sender key SEBELUM enkripsi pesan grup pertama
+          // untuk keyId aktif agar SKDM membawa counter sebelum pesan dienkripsi.
+          await _ensureSenderKeyDistributedToGroupMembers(roomId, userId);
+
           final groupEnvelope =
               await GroupE2eeService.instance.encryptGroupMessage(
             groupId: roomId,
@@ -2573,11 +2632,6 @@ class ChatRepository {
           );
           finalContent = groupEnvelope.toJsonString();
           isEncrypted = true;
-
-          // Background auto-distribute: pastikan seluruh anggota menerima sender key kita
-          unawaited(
-            _ensureSenderKeyDistributedToGroupMembers(roomId, userId),
-          );
         } catch (e) {
           throw Exception(
             'Gagal mengenkripsi pesan grup (Sender Keys): $e',
@@ -3878,6 +3932,19 @@ class ChatRepository {
         },
       );
       if (response is String && response.isNotEmpty) {
+        // Grup baru otomatis terdaftar sebagai enkripsi v1 (Signal Sender Keys)
+        _roomEncryptionVersions[response] = 1;
+        _roomTypeCache[response] = 'group';
+
+        // Distribusikan Sender Key ke anggota awal grup pada jalur RPC
+        unawaited(
+          GroupKeyDistributionService.instance.distributeSenderKeyToGroupMembers(
+            groupId: response,
+            currentUserId: userId,
+            memberUserIds: participantIds,
+          ),
+        );
+
         if (defaultDisappearingHours != null && defaultDisappearingHours > 0) {
           try {
             await updateRoomDisappearingDuration(
@@ -4080,11 +4147,19 @@ class ChatRepository {
     // Distribusikan Sender Key ke anggota baru jika grup adalah E2EE (v1+)
     final encVersion = await getRoomEncryptionVersion(roomId);
     if (encVersion >= 1) {
+      try {
+        final known =
+            await SqlCipherSenderKeyStore.instance.getLastKnownMemberIds(roomId);
+        final updated = <String>{...?known, userId, ...profileIds}.toList();
+        await SqlCipherSenderKeyStore.instance
+            .saveLastKnownMemberIds(roomId, updated);
+      } catch (_) {}
       unawaited(
         GroupKeyDistributionService.instance.distributeSenderKeyToGroupMembers(
           groupId: roomId,
           currentUserId: userId,
           memberUserIds: profileIds,
+          forceResend: true,
         ),
       );
     }

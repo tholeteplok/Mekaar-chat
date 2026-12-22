@@ -75,15 +75,31 @@ class GroupE2eeService {
   /// Sentinel penanda bahwa pesan grup terenkripsi sedang menunggu distribusi Sender Key (SKDM).
   static const String pendingKeySentinel = '[mekaar_group_pending_key]';
 
+  /// Sentinel penanda bahwa counter pesan grup sudah dilewati oleh rantai pengirim
+  /// sehingga tidak dapat dipulihkan lagi secara jujur (riwayat chain key tidak disimpan).
+  static const String unrecoverableCounterSentinel =
+      '[mekaar_group_unrecoverable_counter]';
+
   /// Sentinel penanda bahwa pesan grup terenkripsi gagal didekripsi (rusak/kunci musnah).
   static const String undecryptableSentinel = '[mekaar_group_undecryptable]';
+
+  /// Teks balasan kanonis di grup untuk meminta pengirim mengirim ulang pesan
+  /// lama yang counter-nya sudah terlewati (tanpa payload kontrol JSON baru).
+  static const String groupResendRequestText =
+      'Mohon kirim ulang pesan ini — kunci enkripsi perangkat sempat terlewat.';
 
   /// Memeriksa apakah teks pesan merupakan penanda sedang menunggu kunci.
   static bool isPendingKey(String? text) => text == pendingKeySentinel;
 
+  /// Memeriksa apakah pesan terenkripsi lama tidak dapat dipulihkan karena counter terlewati.
+  static bool isUnrecoverableCounter(String? text) =>
+      text == unrecoverableCounterSentinel;
+
   /// Memeriksa apakah teks pesan gagal didekripsi secara permanen.
   static bool isUndecryptable(String? text) =>
-      text == undecryptableSentinel || text == pendingKeySentinel;
+      text == undecryptableSentinel ||
+      text == pendingKeySentinel ||
+      text == unrecoverableCounterSentinel;
   static final Logger _logger = Logger();
 
   final SenderKeyStore _store;

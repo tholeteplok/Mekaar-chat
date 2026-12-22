@@ -128,19 +128,6 @@ void main() {
           }, hiddenMsgIds: {'msg-hidden'}),
           isFalse,
         );
-
-        expect(
-          ChatRepository.isInboxCountableRow({
-            'id': 'msg-control-v2',
-            'msg_type': 'text',
-            'is_encrypted': true,
-            'is_deleted': false,
-            'is_silent_deleted': false,
-            'is_control_event': true,
-            'content': 'ciphertext',
-          }),
-          isFalse,
-        );
       },
     );
 

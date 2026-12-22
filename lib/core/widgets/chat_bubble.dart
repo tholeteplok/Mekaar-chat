@@ -5,6 +5,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../data/models/chat_theme_model.dart';
 import '../../data/models/location_payload.dart';
 import '../../data/models/message_model.dart';
+import '../../data/services/group_e2ee_service.dart';
 import '../../features/settings/providers/chat_theme_provider.dart';
 import '../constants/candy_theme_tokens.dart';
 import '../constants/colors.dart';
@@ -104,6 +105,9 @@ class ChatBubble extends ConsumerWidget {
   final bool animateEntrance;
   final VoidCallback? onStopLiveLocation;
   final bool showUnencryptedWarning;
+  final Function(Message)? onRequestResend;
+  final Function(Message originalMessage)? onApproveResend;
+  final bool isReplyToMyMessage;
 
   const ChatBubble({
     super.key,
@@ -138,6 +142,9 @@ class ChatBubble extends ConsumerWidget {
     this.animateEntrance = false,
     this.onStopLiveLocation,
     this.showUnencryptedWarning = false,
+    this.onRequestResend,
+    this.onApproveResend,
+    this.isReplyToMyMessage = false,
   });
 
   ReadReceiptStatus _getReceiptStatus() {
@@ -1167,33 +1174,81 @@ class ChatBubble extends ConsumerWidget {
     switch (message.type) {
       case MessageType.text:
         if (!message.isDeleted &&
-            message.content == '[mekaar_group_pending_key]') {
-          final isStalePending = DateTime.now()
-                  .toUtc()
-                  .difference(message.createdAt.toUtc()) >
-              const Duration(minutes: 5);
-          return Row(
+            (message.content == GroupE2eeService.pendingKeySentinel ||
+                message.content ==
+                    GroupE2eeService.unrecoverableCounterSentinel)) {
+          final isUnrecoverable =
+              message.content == GroupE2eeService.unrecoverableCounterSentinel;
+          final isStalePending = isUnrecoverable ||
+              DateTime.now()
+                      .toUtc()
+                      .difference(message.createdAt.toUtc()) >
+                  const Duration(minutes: 5);
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                SolarIconsOutline.lockKeyholeMinimalisticUnlocked,
-                size: 16,
-                color: MekaarColors.textMutedOf(context),
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  isStalePending
-                      ? 'Pesan terenkripsi lama tidak dapat didekripsi di perangkat ini'
-                      : 'Pesan terenkripsi sedang memulihkan kunci...',
-                  style: resolveBubbleTextStyle(
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    SolarIconsOutline.lockKeyholeMinimalisticUnlocked,
+                    size: 16,
                     color: MekaarColors.textMutedOf(context),
-                    fontSize: 13,
-                    fontStyle: FontStyle.italic,
-                    fontFamily: fontFamily,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      isStalePending
+                          ? 'Pesan terenkripsi lama tidak dapat dipulihkan di perangkat ini'
+                          : 'Pesan terenkripsi sedang memulihkan kunci...',
+                      style: resolveBubbleTextStyle(
+                        color: MekaarColors.textMutedOf(context),
+                        fontSize: 13,
+                        fontStyle: FontStyle.italic,
+                        fontFamily: fontFamily,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (isStalePending && !isMe && onRequestResend != null) ...[
+                const SizedBox(height: MekaarSpacing.xs),
+                Semantics(
+                  button: true,
+                  label: 'Minta kirim ulang pesan',
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(MekaarRadius.sm),
+                    onTap: () => onRequestResend!(message),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 2,
+                        horizontal: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            SolarIconsOutline.restart,
+                            size: 14,
+                            color: MekaarColors.primary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Minta kirim ulang',
+                            style: resolveBubbleTextStyle(
+                              color: MekaarColors.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              fontFamily: fontFamily,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
           );
         }
@@ -1217,6 +1272,64 @@ class ChatBubble extends ConsumerWidget {
                     fontSize: 13,
                     fontStyle: FontStyle.italic,
                     fontFamily: fontFamily,
+                  ),
+                ),
+              ),
+            ],
+          );
+        }
+        if (!message.isDeleted &&
+            !isMe &&
+            message.content == GroupE2eeService.groupResendRequestText &&
+            isReplyToMyMessage &&
+            replyToMessage != null &&
+            replyToMessage!.type == MessageType.text &&
+            !GroupE2eeService.isUndecryptable(replyToMessage!.content) &&
+            onApproveResend != null) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                message.content,
+                style: resolveBubbleTextStyle(
+                  color: MekaarColors.textPrimaryOf(context),
+                  fontSize: 14,
+                  fontFamily: fontFamily,
+                ),
+              ),
+              const SizedBox(height: MekaarSpacing.xs),
+              Semantics(
+                button: true,
+                label: 'Kirim ulang pesan asli sebagai pesan baru',
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(MekaarRadius.sm),
+                  onTap: () => onApproveResend!(replyToMessage!),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 2,
+                      horizontal: 4,
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          SolarIconsOutline.restart,
+                          size: 14,
+                          color: MekaarColors.primary,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          'Kirim ulang pesan',
+                          style: resolveBubbleTextStyle(
+                            color: MekaarColors.primary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            fontFamily: fontFamily,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
