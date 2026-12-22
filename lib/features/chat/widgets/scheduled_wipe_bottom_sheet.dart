@@ -157,7 +157,7 @@ class _ScheduledWipeBottomSheetState extends State<ScheduledWipeBottomSheet> {
     final targetLocal = _calculateTargetDateTime(_selectedTime);
     final isToday = targetLocal.day == DateTime.now().day;
 
-    return MekaarBottomSheet(
+    return SingleChildScrollView(
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
