@@ -9,9 +9,11 @@ import '../../../core/constants/icons.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_camera_off_icon.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
+import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_toggle_controls.dart';
@@ -23,8 +25,8 @@ import '../providers/chat_provider.dart';
 import '../providers/forwarding_protection_provider.dart';
 import '../providers/screen_protection_provider.dart';
 
-/// Modal Bottom Sheet terpusat untuk kontrol privasi ruang obrolan.
-/// Dapat dipanggil dari menu 3-titik di ChatRoom maupun dari Info Kontak (ContactSettingsScreen).
+/// Layar full-screen terpusat untuk kontrol privasi ruang obrolan.
+/// Dapat dipanggil dari menu 3-titik di ChatRoom, Info Kontak, maupun Detail Grup.
 class ChatRoomPrivacySheet extends ConsumerStatefulWidget {
   final String roomId;
   final bool isGroup;
@@ -44,13 +46,13 @@ class ChatRoomPrivacySheet extends ConsumerStatefulWidget {
     VoidCallback? onSettingsChanged,
   }) {
     HapticService.trigger(MekaarHapticIntent.selection);
-    return MekaarBottomSheet.show(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => ChatRoomPrivacySheet(
-        roomId: roomId,
-        isGroup: isGroup,
-        onSettingsChanged: onSettingsChanged,
+    return Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (ctx) => ChatRoomPrivacySheet(
+          roomId: roomId,
+          isGroup: isGroup,
+          onSettingsChanged: onSettingsChanged,
+        ),
       ),
     );
   }
@@ -210,6 +212,7 @@ class _ChatRoomPrivacySheetState extends ConsumerState<ChatRoomPrivacySheet> {
 
     final choice = await MekaarBottomSheet.show<int>(
       context: context,
+      title: 'Pesan Menghilang',
       showDragHandle: true,
       builder: (ctx) {
         final options = [
@@ -224,41 +227,37 @@ class _ChatRoomPrivacySheetState extends ConsumerState<ChatRoomPrivacySheet> {
                 : 'Atur durasi menit, jam, atau hari',
           ),
         ];
-        return MekaarBottomSheet(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Text(
-                'Pesan Menghilang',
-                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-              ),
-              const SizedBox(height: 8),
-              ...options.map((opt) {
-                final bool selected;
-                if (opt.$1 == -1) {
-                  selected = isCustomActive;
-                } else {
-                  selected = opt.$1 == _autoDeleteMinutes;
-                }
-                return ListTile(
-                  leading: Icon(
-                    selected
-                        ? SolarIconsBold.hourglass
-                        : SolarIconsOutline.hourglass,
-                    color: selected ? MekaarColors.primaryOf(context) : null,
-                  ),
-                  title: Text(opt.$2),
-                  subtitle: Text(opt.$3),
-                  trailing: selected
-                      ? Icon(MekaarIcons.check,
-                          color: MekaarColors.primaryOf(context))
-                      : null,
-                  onTap: () => Navigator.pop(ctx, opt.$1),
-                );
-              }),
-              const SizedBox(height: 12),
-            ],
-          ),
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const SizedBox(height: MekaarSpacing.xs),
+            ...options.map((opt) {
+              final bool selected;
+              if (opt.$1 == -1) {
+                selected = isCustomActive;
+              } else {
+                selected = opt.$1 == _autoDeleteMinutes;
+              }
+              return ListTile(
+                leading: Icon(
+                  selected
+                      ? SolarIconsBold.hourglass
+                      : SolarIconsOutline.hourglass,
+                  color: selected ? MekaarColors.primaryOf(context) : null,
+                ),
+                title: Text(opt.$2),
+                subtitle: Text(opt.$3),
+                trailing: selected
+                    ? Icon(
+                        MekaarIcons.check,
+                        color: MekaarColors.primaryOf(context),
+                      )
+                    : null,
+                onTap: () => Navigator.pop(ctx, opt.$1),
+              );
+            }),
+            const SizedBox(height: MekaarSpacing.md),
+          ],
         );
       },
     );
@@ -422,59 +421,52 @@ class _ChatRoomPrivacySheetState extends ConsumerState<ChatRoomPrivacySheet> {
     final forwardingProtectionAsync = ref.watch(roomForwardingProtectionProvider(widget.roomId));
     final isFwdProtOn = forwardingProtectionAsync.valueOrNull?.callerEnabled ?? false;
 
-    return Container(
-      constraints: BoxConstraints(
-        maxHeight: MediaQuery.of(context).size.height * 0.85,
+    return MekaarScaffold(
+      appBar: const CustomAppBar(
+        title: 'Pengaturan Privasi Obrolan',
       ),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.only(bottom: 24),
-        physics: const BouncingScrollPhysics(),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            // Header
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-              child: Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(8),
-                    decoration: BoxDecoration(
-                      color: primaryColor.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(MekaarRadius.sm),
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.only(bottom: MekaarSpacing.xxl),
+          physics: const BouncingScrollPhysics(),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  MekaarSpacing.xl,
+                  MekaarSpacing.md,
+                  MekaarSpacing.xl,
+                  MekaarSpacing.sm,
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: primaryColor.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(MekaarRadius.sm),
+                      ),
+                      child: Icon(
+                        SolarIconsBold.incognito,
+                        color: primaryColor,
+                        size: 20,
+                      ),
                     ),
-                    child: Icon(
-                      SolarIconsBold.incognito,
-                      color: primaryColor,
-                      size: 22,
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Pengaturan Privasi Obrolan',
-                          style: MekaarTypography.headingSM.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
+                    const SizedBox(width: MekaarSpacing.md),
+                    Expanded(
+                      child: Text(
+                        'Kontrol keamanan khusus ruang obrolan ini',
+                        style: MekaarTypography.bodySM.copyWith(
+                          color: MekaarColors.textMutedOf(context),
                         ),
-                        Text(
-                          'Kontrol keamanan khusus ruang obrolan ini',
-                          style: MekaarTypography.bodySM.copyWith(
-                            color: MekaarColors.textMutedOf(context),
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
-            const Divider(height: 1),
+              const Divider(height: 1),
 
             if (_isLoading)
               const Padding(
@@ -594,6 +586,7 @@ class _ChatRoomPrivacySheetState extends ConsumerState<ChatRoomPrivacySheet> {
 
             ],
           ],
+        ),
         ),
       ),
     );

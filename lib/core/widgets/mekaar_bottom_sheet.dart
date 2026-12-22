@@ -9,6 +9,8 @@ import '../constants/icons.dart';
 /// [MekaarBottomSheet.show] agar tampilan drag-handle, radius, padding, dan
 /// warna permukaan selalu konsisten.
 class MekaarBottomSheet extends StatelessWidget {
+  static const Key dragHandleKey = Key('mekaar_bottom_sheet_drag_handle');
+
   final Widget child;
   final String? title;
   final Widget? leading;
@@ -54,16 +56,20 @@ class MekaarBottomSheet extends StatelessWidget {
       isDismissible: isDismissible,
       enableDrag: enableDrag,
       backgroundColor: Colors.transparent,
-      builder: (ctx) => MekaarBottomSheet(
-        title: title,
-        leading: leading,
-        showDragHandle: showDragHandle,
-        showCloseButton: showCloseButton ?? isDismissible,
-        isScrollControlled: isScrollControlled,
-        padding: padding,
-        backgroundColor: backgroundColor,
-        child: builder(ctx),
-      ),
+      builder: (ctx) {
+        final built = builder(ctx);
+        if (built is MekaarBottomSheet) return built;
+        return MekaarBottomSheet(
+          title: title,
+          leading: leading,
+          showDragHandle: showDragHandle,
+          showCloseButton: showCloseButton ?? isDismissible,
+          isScrollControlled: isScrollControlled,
+          padding: padding,
+          backgroundColor: backgroundColor,
+          child: built,
+        );
+      },
     );
   }
 
@@ -101,6 +107,7 @@ class MekaarBottomSheet extends StatelessWidget {
                 if (showDragHandle) ...[
                   Center(
                     child: Container(
+                      key: dragHandleKey,
                       width: 36,
                       height: 4,
                       decoration: BoxDecoration(
