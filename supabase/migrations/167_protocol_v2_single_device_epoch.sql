@@ -17,6 +17,7 @@ BEGIN;
 ALTER TABLE public.user_devices
   ADD COLUMN IF NOT EXISTS device_epoch BIGINT NOT NULL DEFAULT 1,
   ADD COLUMN IF NOT EXISTS is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  ADD COLUMN IF NOT EXISTS protocol_v2_active BOOLEAN NOT NULL DEFAULT FALSE,
   ADD COLUMN IF NOT EXISTS revoked_at TIMESTAMPTZ;
 
 CREATE INDEX IF NOT EXISTS idx_user_devices_profile_active
@@ -103,6 +104,7 @@ BEGIN
     -- Auto-revoke seluruh perangkat lama milik pengguna ini
     UPDATE public.user_devices
     SET is_active = FALSE,
+        protocol_v2_active = FALSE,
         revoked_at = NOW(),
         fcm_token = NULL
     WHERE profile_id = v_user_id
@@ -110,6 +112,12 @@ BEGIN
       AND is_active = TRUE;
 
     GET DIAGNOSTICS v_revoked_count = ROW_COUNT;
+
+    -- Bersihkan OTK tak terpakai milik perangkat lama (Blind Spot #2)
+    DELETE FROM public.v2_one_time_prekeys
+    WHERE profile_id = v_user_id
+      AND device_id <> p_device_id
+      AND consumed_at IS NULL;
 
     UPDATE public.profiles
     SET active_device_id = p_device_id,
@@ -184,6 +192,12 @@ BEGIN
   v_res := public.register_device_v2(
     p_device_id, p_fcm_token, p_device_label, p_platform, p_app_version
   );
+  -- Klien v1 memanggil register_device (wrapper lama): tandai protocol_v2_active = FALSE
+  -- agar downgrade APK v2->v1 tidak meninggalkan bundle v2 aktif palsu (Blind Spot #3).
+  UPDATE public.user_devices
+  SET protocol_v2_active = FALSE
+  WHERE profile_id = auth.uid()
+    AND device_id = p_device_id;
   RETURN (v_res->>'id')::UUID;
 END;
 $$;
@@ -210,6 +224,7 @@ SET search_path = public, auth, pg_temp
 AS $$
 DECLARE
   v_user_id UUID := auth.uid();
+  v_existing_epoch BIGINT;
   v_existing_serial BIGINT;
   v_item JSONB;
   v_olm_count INT;
@@ -241,15 +256,27 @@ BEGIN
     RAISE EXCEPTION 'Field kunci identitas, pq_pk, dan signature wajib diisi' USING ERRCODE = '22023';
   END IF;
 
-  SELECT bundle_serial INTO v_existing_serial
+  -- Anti-rollback pasangan leksikografis (device_epoch, bundle_serial) (Blind Spot #1)
+  SELECT device_epoch, bundle_serial
+  INTO v_existing_epoch, v_existing_serial
   FROM public.v2_identity_bundles
   WHERE profile_id = v_user_id
   FOR UPDATE;
 
-  IF v_existing_serial IS NOT NULL AND p_bundle_serial < v_existing_serial THEN
-    RAISE EXCEPTION 'Rollback bundle_serial ditolak (% < %)', p_bundle_serial, v_existing_serial
-      USING ERRCODE = '42501';
+  IF v_existing_serial IS NOT NULL THEN
+    IF p_device_epoch < v_existing_epoch
+       OR (p_device_epoch = v_existing_epoch AND p_bundle_serial < v_existing_serial) THEN
+      RAISE EXCEPTION 'Rollback bundle ditolak (epoch=%, serial=%) < (%, %)',
+        p_device_epoch, p_bundle_serial, v_existing_epoch, v_existing_serial
+        USING ERRCODE = '42501';
+    END IF;
   END IF;
+
+  -- Bersihkan OTK tak terpakai milik perangkat lama bila berganti device_id (Blind Spot #2)
+  DELETE FROM public.v2_one_time_prekeys
+  WHERE profile_id = v_user_id
+    AND device_id <> p_device_id
+    AND consumed_at IS NULL;
 
   INSERT INTO public.v2_identity_bundles (
     profile_id, device_id, device_epoch, bundle_version, bundle_serial,
@@ -273,12 +300,14 @@ BEGIN
   IF p_olm_otks IS NOT NULL AND jsonb_typeof(p_olm_otks) = 'array' THEN
     FOR v_item IN SELECT * FROM jsonb_array_elements(p_olm_otks) LOOP
       IF COALESCE(btrim(v_item->>'key_id'), '') <> ''
-         AND COALESCE(btrim(v_item->>'public_key'), '') <> '' THEN
+         AND COALESCE(btrim(v_item->>'public_key'), '') <> ''
+         AND COALESCE(btrim(v_item->>'signature'), '') <> '' THEN
         INSERT INTO public.v2_one_time_prekeys (
-          profile_id, device_id, key_kind, key_id, public_key
+          profile_id, device_id, key_kind, key_id, public_key, signature
         )
         VALUES (
-          v_user_id, p_device_id, 'olm_otk', v_item->>'key_id', v_item->>'public_key'
+          v_user_id, p_device_id, 'olm_otk',
+          v_item->>'key_id', v_item->>'public_key', v_item->>'signature'
         )
         ON CONFLICT (profile_id, device_id, key_kind, key_id) DO NOTHING;
       END IF;
@@ -290,10 +319,12 @@ BEGIN
       IF COALESCE(btrim(v_item->>'key_id'), '') <> ''
          AND COALESCE(btrim(v_item->>'public_key'), '') <> '' THEN
         INSERT INTO public.v2_one_time_prekeys (
-          profile_id, device_id, key_kind, key_id, public_key
+          profile_id, device_id, key_kind, key_id, public_key, signature
         )
         VALUES (
-          v_user_id, p_device_id, 'pq_opk', v_item->>'key_id', v_item->>'public_key'
+          v_user_id, p_device_id, 'pq_opk',
+          v_item->>'key_id', v_item->>'public_key',
+          COALESCE(v_item->>'signature', '')
         )
         ON CONFLICT (profile_id, device_id, key_kind, key_id) DO NOTHING;
       END IF;
@@ -302,17 +333,30 @@ BEGIN
 
   SELECT COUNT(*)::INT INTO v_olm_count
   FROM public.v2_one_time_prekeys
-  WHERE profile_id = v_user_id AND key_kind = 'olm_otk' AND consumed_at IS NULL;
+  WHERE profile_id = v_user_id
+    AND device_id = p_device_id
+    AND key_kind = 'olm_otk'
+    AND consumed_at IS NULL;
 
   SELECT COUNT(*)::INT INTO v_pq_count
   FROM public.v2_one_time_prekeys
-  WHERE profile_id = v_user_id AND key_kind = 'pq_opk' AND consumed_at IS NULL;
+  WHERE profile_id = v_user_id
+    AND device_id = p_device_id
+    AND key_kind = 'pq_opk'
+    AND consumed_at IS NULL;
 
   IF v_olm_count > 100 OR v_pq_count > 100 THEN
     RAISE EXCEPTION 'Batas maksimal 100 one-time prekey aktif per jenis terlampaui (olm=%, pq=%)',
       v_olm_count, v_pq_count
       USING ERRCODE = '22023';
   END IF;
+
+  -- Tandai perangkat aktif ini mendukung Protokol v2 (Blind Spot #3)
+  UPDATE public.user_devices
+  SET protocol_v2_active = TRUE
+  WHERE profile_id = v_user_id
+    AND device_id = p_device_id
+    AND is_active = TRUE;
 
   RETURN jsonb_build_object(
     'success', true,

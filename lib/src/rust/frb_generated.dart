@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -2070813329;
+  int get rustContentHash => -223301664;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -167,6 +167,7 @@ abstract class RustLibApi extends BaseApi {
   Future<String> crateApiProtocolV2ApiV2ExportSignedBundleJson({
     required BigInt handleId,
     required String deviceId,
+    required BigInt deviceEpoch,
   });
 
   Future<void> crateApiProtocolV2ApiV2GroupClear({
@@ -227,7 +228,7 @@ abstract class RustLibApi extends BaseApi {
     required BigInt masterKeySlotId,
   });
 
-  Future<void> crateApiProtocolV2ApiV2InitOutboundSession({
+  Future<bool> crateApiProtocolV2ApiV2InitOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
   });
@@ -245,6 +246,10 @@ abstract class RustLibApi extends BaseApi {
     required BigInt handleId,
   });
 
+  Future<void> crateApiProtocolV2ApiV2MarkPrekeysPublished({
+    required BigInt handleId,
+  });
+
   Future<Uint8List> crateApiProtocolV2ApiV2OpenSelfMessage({
     required BigInt handleId,
     required String roomId,
@@ -253,6 +258,7 @@ abstract class RustLibApi extends BaseApi {
 
   Future<String> crateApiProtocolV2ApiV2RefillPrekeysJson({
     required BigInt handleId,
+    required String deviceId,
     required int targetCount,
   });
 
@@ -935,6 +941,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<String> crateApiProtocolV2ApiV2ExportSignedBundleJson({
     required BigInt handleId,
     required String deviceId,
+    required BigInt deviceEpoch,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -942,6 +949,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(handleId, serializer);
           sse_encode_String(deviceId, serializer);
+          sse_encode_u_64(deviceEpoch, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -954,7 +962,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiProtocolV2ApiV2ExportSignedBundleJsonConstMeta,
-        argValues: [handleId, deviceId],
+        argValues: [handleId, deviceId, deviceEpoch],
         apiImpl: this,
       ),
     );
@@ -963,7 +971,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProtocolV2ApiV2ExportSignedBundleJsonConstMeta =>
       const TaskConstMeta(
         debugName: "v2_export_signed_bundle_json",
-        argNames: ["handleId", "deviceId"],
+        argNames: ["handleId", "deviceId", "deviceEpoch"],
       );
 
   @override
@@ -1309,7 +1317,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<void> crateApiProtocolV2ApiV2InitOutboundSession({
+  Future<bool> crateApiProtocolV2ApiV2InitOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
   }) {
@@ -1327,7 +1335,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           );
         },
         codec: SseCodec(
-          decodeSuccessData: sse_decode_unit,
+          decodeSuccessData: sse_decode_bool,
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiProtocolV2ApiV2InitOutboundSessionConstMeta,
@@ -1445,6 +1453,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
+  Future<void> crateApiProtocolV2ApiV2MarkPrekeysPublished({
+    required BigInt handleId,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_u_64(handleId, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 33,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_unit,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiProtocolV2ApiV2MarkPrekeysPublishedConstMeta,
+        argValues: [handleId],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta get kCrateApiProtocolV2ApiV2MarkPrekeysPublishedConstMeta =>
+      const TaskConstMeta(
+        debugName: "v2_mark_prekeys_published",
+        argNames: ["handleId"],
+      );
+
+  @override
   Future<Uint8List> crateApiProtocolV2ApiV2OpenSelfMessage({
     required BigInt handleId,
     required String roomId,
@@ -1460,7 +1501,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 33,
+            funcId: 34,
             port: port_,
           );
         },
@@ -1484,6 +1525,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   @override
   Future<String> crateApiProtocolV2ApiV2RefillPrekeysJson({
     required BigInt handleId,
+    required String deviceId,
     required int targetCount,
   }) {
     return handler.executeNormal(
@@ -1491,11 +1533,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(handleId, serializer);
+          sse_encode_String(deviceId, serializer);
           sse_encode_u_32(targetCount, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 34,
+            funcId: 35,
             port: port_,
           );
         },
@@ -1504,7 +1547,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiProtocolV2ApiV2RefillPrekeysJsonConstMeta,
-        argValues: [handleId, targetCount],
+        argValues: [handleId, deviceId, targetCount],
         apiImpl: this,
       ),
     );
@@ -1513,7 +1556,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProtocolV2ApiV2RefillPrekeysJsonConstMeta =>
       const TaskConstMeta(
         debugName: "v2_refill_prekeys_json",
-        argNames: ["handleId", "targetCount"],
+        argNames: ["handleId", "deviceId", "targetCount"],
       );
 
   @override
@@ -1532,7 +1575,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 35,
+            funcId: 36,
             port: port_,
           );
         },
@@ -1569,7 +1612,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 36,
+            funcId: 37,
             port: port_,
           );
         },
@@ -1608,7 +1651,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 37,
+            funcId: 38,
             port: port_,
           );
         },
@@ -1645,7 +1688,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 38,
+            funcId: 39,
             port: port_,
           );
         },
@@ -1675,7 +1718,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 39,
+            funcId: 40,
             port: port_,
           );
         },
@@ -1703,7 +1746,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 40,
+            funcId: 41,
             port: port_,
           );
         },

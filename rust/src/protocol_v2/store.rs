@@ -57,6 +57,10 @@ pub(crate) struct StoredAccountState {
     pub bundle_serial: u64,
 }
 
+fn default_epoch_one() -> u64 {
+    1
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct StoredPeerSession {
     pub session_pickle: SessionPickle,
@@ -64,6 +68,8 @@ pub(crate) struct StoredPeerSession {
     pub initiator: IdentityPubKeyPair,
     pub responder: IdentityPubKeyPair,
     pub pq_state: PqEpochState,
+    #[serde(default = "default_epoch_one")]
+    pub last_bundle_epoch: u64,
     pub last_bundle_serial: u64,
 }
 

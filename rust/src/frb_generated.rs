@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -2070813329;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -223301664;
 
 // Section: executor
 
@@ -734,12 +734,14 @@ fn wire__crate__api__protocol_v2_api__v2_export_signed_bundle_json_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_handle_id = <u64>::sse_decode(&mut deserializer);
             let api_device_id = <String>::sse_decode(&mut deserializer);
+            let api_device_epoch = <u64>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::protocol_v2_api::v2_export_signed_bundle_json(
                         api_handle_id,
                         api_device_id,
+                        api_device_epoch,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1245,6 +1247,40 @@ fn wire__crate__api__protocol_v2_api__v2_local_identity_impl(
         },
     )
 }
+fn wire__crate__api__protocol_v2_api__v2_mark_prekeys_published_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "v2_mark_prekeys_published",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_handle_id = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok =
+                        crate::api::protocol_v2_api::v2_mark_prekeys_published(api_handle_id)?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
 fn wire__crate__api__protocol_v2_api__v2_open_self_message_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
@@ -1307,12 +1343,14 @@ fn wire__crate__api__protocol_v2_api__v2_refill_prekeys_json_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_handle_id = <u64>::sse_decode(&mut deserializer);
+            let api_device_id = <String>::sse_decode(&mut deserializer);
             let api_target_count = <u32>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::protocol_v2_api::v2_refill_prekeys_json(
                         api_handle_id,
+                        api_device_id,
                         api_target_count,
                     )?;
                     std::result::Result::Ok(output_ok)
@@ -1881,46 +1919,52 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        33 => wire__crate__api__protocol_v2_api__v2_open_self_message_impl(
+        33 => wire__crate__api__protocol_v2_api__v2_mark_prekeys_published_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        34 => wire__crate__api__protocol_v2_api__v2_refill_prekeys_json_impl(
+        34 => wire__crate__api__protocol_v2_api__v2_open_self_message_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        35 => wire__crate__api__protocol_v2_api__v2_seal_self_message_impl(
+        35 => wire__crate__api__protocol_v2_api__v2_refill_prekeys_json_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        36 => wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
+        36 => wire__crate__api__protocol_v2_api__v2_seal_self_message_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        37 => wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
+        37 => wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        38 => wire__crate__api__safety_signature__verify_sos_packet_impl(
+        38 => wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        39 => {
+        39 => wire__crate__api__safety_signature__verify_sos_packet_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        40 => {
             wire__crate__api__memory_guard__zeroize_all_keys_impl(port, ptr, rust_vec_len, data_len)
         }
-        40 => wire__crate__api__memory_guard__zeroize_key_impl(port, ptr, rust_vec_len, data_len),
+        41 => wire__crate__api__memory_guard__zeroize_key_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }

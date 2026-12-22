@@ -106,6 +106,7 @@ DECLARE
   v_room_type TEXT;
   v_current_ver INT;
   v_role TEXT;
+  v_missing_count INT;
 BEGIN
   IF v_user_id IS NULL THEN
     RAISE EXCEPTION 'Tidak terotentikasi' USING ERRCODE = '42501';
@@ -142,6 +143,35 @@ BEGIN
       'encryption_version', v_current_ver,
       'already_v2', true
     );
+  END IF;
+
+  -- Penegakan server F-13 + Blind Spot #3: seluruh peserta aktif WAJIB memiliki
+  -- bundle v2 yang cocok dengan active_device_id & active_device_epoch serta
+  -- user_devices.protocol_v2_active = TRUE (anti bundle basi/downgrade APK).
+  SELECT COUNT(*)::INT INTO v_missing_count
+  FROM public.room_participants rp
+  WHERE rp.room_id = p_room_id
+    AND rp.deleted_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.profiles p
+      JOIN public.v2_identity_bundles b
+        ON b.profile_id = p.id
+      JOIN public.user_devices ud
+        ON ud.profile_id = p.id
+       AND ud.device_id = b.device_id
+      WHERE p.id = rp.profile_id
+        AND p.active_device_id IS NOT NULL
+        AND b.device_id = p.active_device_id
+        AND b.device_epoch = COALESCE(p.active_device_epoch, 1)
+        AND ud.is_active = TRUE
+        AND ud.protocol_v2_active = TRUE
+    );
+
+  IF v_missing_count > 0 THEN
+    RAISE EXCEPTION 'Upgrade ke Protokol v2 ditolak: masih ada % peserta tanpa bundle v2 aktif',
+      v_missing_count
+      USING ERRCODE = '42501';
   END IF;
 
   UPDATE public.chat_rooms

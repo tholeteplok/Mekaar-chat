@@ -180,7 +180,7 @@ mod tests {
         let (alice_path, alice_store, alice) = new_peer("alice", 0x11);
         let (bob_path, _bob_store, bob) = new_peer("bob", 0x22);
 
-        let bob_bundle = bob.export_signed_bundle("bob-dev-1").unwrap();
+        let bob_bundle = bob.export_signed_bundle("bob-dev-1", 1).unwrap();
         alice.init_outbound_session(&bob_bundle).unwrap();
 
         let original_acc = alice_store.load_account("alice").unwrap().unwrap();
@@ -224,8 +224,8 @@ mod tests {
 
         let a_id = alice.local_identity().unwrap();
         let b_id = bob.local_identity().unwrap();
-        let a_bundle = alice.export_signed_bundle("a-dev-1").unwrap();
-        let b_bundle = bob.export_signed_bundle("b-dev-1").unwrap();
+        let a_bundle = alice.export_signed_bundle("a-dev-1", 1).unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
 
         // Glare: keduanya menginisiasi outbound & mengirim PreKey sebelum pesan lawan tiba.
         alice.init_outbound_session(&b_bundle).unwrap();
@@ -285,7 +285,7 @@ mod tests {
 
         let a_id = alice.local_identity().unwrap();
         let b_id = bob.local_identity().unwrap();
-        let mut b_bundle = bob.export_signed_bundle("b-dev-1").unwrap();
+        let mut b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
 
         // 1. Cross-binding: mutasi X25519 tanpa tanda tangan ulang -> wajib ditolak.
         let orig_x = b_bundle.identity.x25519;
@@ -294,7 +294,7 @@ mod tests {
         b_bundle.identity.x25519 = orig_x;
 
         // 2. Rollback serial bundle -> wajib ditolak sesudah serial lebih tinggi tersimpan.
-        let mut b_bundle_v2 = bob.export_signed_bundle("b-dev-1").unwrap();
+        let mut b_bundle_v2 = bob.export_signed_bundle("b-dev-1", 1).unwrap();
         assert!(b_bundle_v2.serial > b_bundle.serial);
         alice.init_outbound_session(&b_bundle_v2).unwrap();
         assert!(alice.init_outbound_session(&b_bundle).is_err());
@@ -391,7 +391,7 @@ mod tests {
         let (b_path, b_store, bob) = new_peer("bob-g4", 0x52);
 
         let a_id = alice.local_identity().unwrap();
-        let b_bundle = bob.export_signed_bundle("b-dev-1").unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
         alice.init_outbound_session(&b_bundle).unwrap();
 
         let env = alice
@@ -572,7 +572,7 @@ mod tests {
         let (a_path, a_store, alice) = new_peer("g7-alice", 0x81);
         let (b_path, b_store, bob) = new_peer("g7-bob", 0x82);
         let a_id = alice.local_identity().unwrap();
-        let b_bundle = bob.export_signed_bundle("bob-dev-1").unwrap();
+        let b_bundle = bob.export_signed_bundle("bob-dev-1", 1).unwrap();
         alice.init_outbound_session(&b_bundle).unwrap();
 
         let events = vec![
@@ -705,7 +705,7 @@ mod tests {
         let (a_path, a_store, alice) = new_peer("bench-a", 0xD1);
         let (b_path, b_store, bob) = new_peer("bench-b", 0xD2);
         let a_id = alice.local_identity().unwrap();
-        let b_bundle = bob.export_signed_bundle("bench-dev").unwrap();
+        let b_bundle = bob.export_signed_bundle("bench-dev", 1).unwrap();
         alice.init_outbound_session(&b_bundle).unwrap();
         let payload = vec![0x42u8; 256];
         let t3 = Instant::now();
@@ -805,13 +805,13 @@ mod tests {
         assert_ne!(sn_ab, alice.compute_safety_number_with(&modified_b).unwrap());
 
         // Prekey refill batch 50 kunci Olm.
-        let refill = bob.refill_prekeys(50).unwrap();
+        let refill = bob.refill_prekeys("bob-dev", 50).unwrap();
         assert_eq!(refill.total_unpublished_olm_otks, 50);
         assert_eq!(refill.olm_one_time_keys.len(), 50);
         assert_eq!(refill.pq_pk.len(), 1184);
 
         // Daftar pesan tertunda di staging.
-        let b_bundle = bob.export_signed_bundle("bob-dev").unwrap();
+        let b_bundle = bob.export_signed_bundle("bob-dev", 1).unwrap();
         alice.init_outbound_session(&b_bundle).unwrap();
         let env = alice.encrypt_message("p1b-bob", "room-normal", b"halo").unwrap();
         bob.decrypt_envelope("staged-1b-1", "p1b-alice", &a_id, &env)
@@ -1204,7 +1204,7 @@ mod tests {
             let (b_path, b_store, bob) = new_peer("p-bob", 0x62);
             let a_id = alice.local_identity().unwrap();
             let b_id = bob.local_identity().unwrap();
-            let b_bundle = bob.export_signed_bundle("b-dev").unwrap();
+            let b_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
             alice.init_outbound_session(&b_bundle).unwrap();
 
             for (idx, (from_alice, use_guardian, payload)) in ops.into_iter().enumerate() {
@@ -1267,5 +1267,152 @@ mod tests {
             }
             prop_assert!(open_outer(&key, &env).is_err());
         }
+    }
+
+    // ── Gelombang 1 Audit Protokol v2 (F-1, F-2, F-8, Blind Spot #1) ──────
+
+    #[test]
+    fn test_f1_bundle_verifies_any_claimed_otk_from_pool_50() {
+        let (a_path, a_store, alice) = new_peer("alice-f1", 0x61);
+        let (b_path, b_store, bob) = new_peer("bob-f1", 0x62);
+        let b_id = bob.local_identity().unwrap();
+
+        let refill = bob.refill_prekeys("bob-dev-1", 50).unwrap();
+        assert_eq!(refill.olm_one_time_keys.len(), 50);
+
+        let base_bundle = bob.export_signed_bundle("bob-dev-1", 1).unwrap();
+
+        // Simulasikan claim acak OTK ke-1, ke-25, dan ke-50 dari pool SQL:
+        // semua wajib lolos verify_bundle, init_outbound_session, & encrypt/decrypt.
+        for idx in [0usize, 24, 49] {
+            let claimed = &refill.olm_one_time_keys[idx];
+            let mut bundle = base_bundle.clone();
+            bundle.olm_otk_key_id = claimed.key_id.clone();
+            bundle.olm_otk = claimed.public_key;
+            bundle.olm_otk_signature = claimed.signature.clone();
+
+            bundle.verify_bundle(1, 0).expect("OTK pool harus valid");
+            alice
+                .init_outbound_session(&bundle)
+                .expect("init_outbound_session harus berhasil untuk setiap OTK pool");
+
+            let env = alice
+                .encrypt_message("bob-f1", "room-f1", format!("halo-{idx}").as_bytes())
+                .unwrap();
+            let a_id = alice.local_identity().unwrap();
+            let pt = bob
+                .decrypt_envelope(&format!("msg-f1-{idx}"), "alice-f1", &a_id, &env)
+                .unwrap();
+            assert_eq!(pt, format!("halo-{idx}").as_bytes());
+        }
+
+        // Pastikan identitas Bob tetap cocok.
+        assert_eq!(
+            alice.load_peer_session("bob-f1").unwrap().unwrap().peer_identity,
+            b_id
+        );
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_f1_tampered_otk_signature_rejected() {
+        let (b_path, b_store, bob) = new_peer("bob-f1-tamper", 0x63);
+        let refill = bob.refill_prekeys("bob-dev-1", 5).unwrap();
+        let mut bundle = bob.export_signed_bundle("bob-dev-1", 1).unwrap();
+
+        let claimed = &refill.olm_one_time_keys[0];
+        bundle.olm_otk_key_id = claimed.key_id.clone();
+        bundle.olm_otk = claimed.public_key;
+        bundle.olm_otk_signature = claimed.signature.clone();
+        assert!(bundle.verify_bundle(1, 0).is_ok());
+
+        let mut bad_sig = bundle.clone();
+        bad_sig.olm_otk_signature[0] ^= 0x01;
+        assert!(bad_sig.verify_bundle(1, 0).is_err());
+
+        let mut bad_otk = bundle.clone();
+        bad_otk.olm_otk[0] ^= 0xFF;
+        assert!(bad_otk.verify_bundle(1, 0).is_err());
+
+        drop(bob);
+        drop(b_store);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_f2_mark_prekeys_published_allows_fresh_unique_refill() {
+        let (b_path, b_store, bob) = new_peer("bob-f2", 0x64);
+
+        let batch1 = bob.refill_prekeys("bob-dev-1", 10).unwrap();
+        let ids1: std::collections::HashSet<String> = batch1
+            .olm_one_time_keys
+            .iter()
+            .map(|k| k.key_id.clone())
+            .collect();
+        assert_eq!(ids1.len(), 10);
+
+        bob.mark_prekeys_published().unwrap();
+
+        let batch2 = bob.refill_prekeys("bob-dev-1", 10).unwrap();
+        let ids2: std::collections::HashSet<String> = batch2
+            .olm_one_time_keys
+            .iter()
+            .map(|k| k.key_id.clone())
+            .collect();
+        assert_eq!(ids2.len(), 10);
+        assert!(ids1.is_disjoint(&ids2), "Batch refill kedua wajib punya key_id baru");
+
+        drop(bob);
+        drop(b_store);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_blindspot1_epoch_bump_allows_serial_reset_and_blocks_rollback() {
+        let (a_path, a_store, alice) = new_peer("alice-ep", 0x65);
+        let (b1_path, b1_store, bob_dev1) = new_peer("bob-ep", 0x66);
+        let (b2_path, b2_store, bob_dev2) = new_peer("bob-ep", 0x67);
+
+        // Naikkan serial perangkat 1 hingga >= 5
+        let mut b1_bundle = bob_dev1.export_signed_bundle("dev-1", 1).unwrap();
+        for _ in 0..4 {
+            b1_bundle = bob_dev1.export_signed_bundle("dev-1", 1).unwrap();
+        }
+        assert!(b1_bundle.serial >= 5);
+        let changed1 = alice.init_outbound_session(&b1_bundle).unwrap();
+        assert!(!changed1);
+
+        // Rollback pada epoch yang sama (serial=1 < 5) wajib ditolak
+        let mut stale_same_epoch = b1_bundle.clone();
+        stale_same_epoch.serial = 1;
+        assert!(alice.init_outbound_session(&stale_same_epoch).is_err());
+
+        // Perangkat baru (epoch=2) dengan serial=1 wajib diterima dan mendeteksi identity_changed=true
+        let b2_bundle = bob_dev2.export_signed_bundle("dev-2", 2).unwrap();
+        assert_eq!(b2_bundle.device_epoch, 2);
+        assert_eq!(b2_bundle.serial, 1);
+        let changed2 = alice.init_outbound_session(&b2_bundle).unwrap();
+        assert!(changed2, "Ganti perangkat baru wajib menandai identity_changed=true");
+
+        // Rollback ke epoch=1 serial tinggi (99) wajib ditolak setelah sesi berada di epoch=2
+        let mut stale_old_epoch = b1_bundle.clone();
+        stale_old_epoch.serial = 99;
+        assert!(alice.init_outbound_session(&stale_old_epoch).is_err());
+
+        drop(alice);
+        drop(bob_dev1);
+        drop(bob_dev2);
+        drop(a_store);
+        drop(b1_store);
+        drop(b2_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b1_path);
+        cleanup_db(&b2_path);
     }
 }

@@ -22,23 +22,37 @@ use vodozemac::{
 use crate::protocol_v2::{
     pq_layer::{
         compute_safety_number, compute_transcript_hash, derive_pq_outer_key, open_outer,
-        seal_outer, sign_pq_rekey, sign_sdp_fingerprint, verify_pq_rekey, verify_sdp_fingerprint,
-        IdentityPubKeyPair, PendingPqRekey, PqEpochState, SignedPrekeyBundle, V2EnvelopeHeader,
-        V2WireEnvelope, MLKEM768_CT_LEN, MLKEM768_PK_LEN,
+        seal_outer, sign_olm_otk, sign_pq_rekey, sign_sdp_fingerprint, verify_pq_rekey,
+        verify_sdp_fingerprint, IdentityPubKeyPair, PendingPqRekey, PqEpochState,
+        SignedPrekeyBundle, V2EnvelopeHeader, V2WireEnvelope, MLKEM768_CT_LEN, MLKEM768_PK_LEN,
     },
     store::{CryptoStore, StoredAccountSecrets, StoredAccountState, StoredPeerSession},
 };
 
+/// Satu one-time key Olm yang membawa `key_id` unik dari `vodozemac`
+/// beserta tanda tangan `IK_Ed25519` (F-1 & F-2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignedOlmOtk {
+    pub key_id: String,
+    pub public_key: [u8; 32],
+    pub signature: Vec<u8>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PrekeyRefillBatch {
-    pub olm_one_time_keys: Vec<[u8; 32]>,
+    pub olm_one_time_keys: Vec<SignedOlmOtk>,
     pub pq_pk: Vec<u8>,
     pub total_unpublished_olm_otks: usize,
 }
 
 pub(crate) trait ProtocolEngine {
-    fn export_signed_bundle(&self, device_id: &str) -> Result<SignedPrekeyBundle, String>;
-    fn init_outbound_session(&self, peer_bundle: &SignedPrekeyBundle) -> Result<(), String>;
+    fn export_signed_bundle(
+        &self,
+        device_id: &str,
+        device_epoch: u64,
+    ) -> Result<SignedPrekeyBundle, String>;
+    /// Mengembalikan `Ok(true)` jika identitas lawan berubah dibanding sesi sebelumnya (F-8).
+    fn init_outbound_session(&self, peer_bundle: &SignedPrekeyBundle) -> Result<bool, String>;
     fn encrypt_message(
         &self,
         peer_user_id: &str,
@@ -102,9 +116,14 @@ impl VodozemacPqEngine {
         self.store.load_session(peer_user_id)
     }
 
-    pub fn refill_prekeys(&self, target_count: usize) -> Result<PrekeyRefillBatch, String> {
+    pub fn refill_prekeys(
+        &self,
+        device_id: &str,
+        target_count: usize,
+    ) -> Result<PrekeyRefillBatch, String> {
         let clamped = target_count.clamp(1, 100);
         let mut acc_state = self.load_account_state()?;
+        let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
         let mut account = Account::from_pickle(acc_state.account_pickle);
         let max_otks = account.max_number_of_one_time_keys();
         let target = clamped.min(max_otks);
@@ -112,10 +131,20 @@ impl VodozemacPqEngine {
         if current < target {
             account.generate_one_time_keys(target - current);
         }
-        let olm_one_time_keys: Vec<[u8; 32]> = account
+        let olm_one_time_keys: Vec<SignedOlmOtk> = account
             .one_time_keys()
-            .values()
-            .map(|k| k.to_bytes())
+            .iter()
+            .map(|(key_id, pub_key)| {
+                let key_id_str = key_id.to_base64();
+                let public_key = pub_key.to_bytes();
+                let signature =
+                    sign_olm_otk(&ed_sk, &self.user_id, device_id, &key_id_str, &public_key);
+                SignedOlmOtk {
+                    key_id: key_id_str,
+                    public_key,
+                    signature,
+                }
+            })
             .collect();
         let total_unpublished_olm_otks = olm_one_time_keys.len();
         let pq_pk = acc_state.pq_pk.clone();
@@ -126,6 +155,16 @@ impl VodozemacPqEngine {
             pq_pk,
             total_unpublished_olm_otks,
         })
+    }
+
+    /// Menandai seluruh one-time key Olm yang belum dipublikasikan sebagai sudah
+    /// terbit ke server — WAJIB dipanggil hanya sesudah RPC publish sukses (F-2).
+    pub fn mark_prekeys_published(&self) -> Result<(), String> {
+        let mut acc_state = self.load_account_state()?;
+        let mut account = Account::from_pickle(acc_state.account_pickle);
+        account.mark_keys_as_published();
+        acc_state.account_pickle = account.pickle();
+        self.store.save_account(&self.user_id, &acc_state)
     }
 
     pub fn sign_sdp_fingerprint(
@@ -239,7 +278,11 @@ impl VodozemacPqEngine {
 }
 
 impl ProtocolEngine for VodozemacPqEngine {
-    fn export_signed_bundle(&self, device_id: &str) -> Result<SignedPrekeyBundle, String> {
+    fn export_signed_bundle(
+        &self,
+        device_id: &str,
+        device_epoch: u64,
+    ) -> Result<SignedPrekeyBundle, String> {
         let mut acc_state = self.load_account_state()?;
         let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
         let pq_pk = acc_state.pq_pk.clone();
@@ -248,18 +291,21 @@ impl ProtocolEngine for VodozemacPqEngine {
         if account.one_time_keys().is_empty() {
             account.generate_one_time_keys(10);
         }
-        let otk = *account
+        let (otk_key_id, otk) = account
             .one_time_keys()
-            .values()
+            .iter()
             .next()
+            .map(|(k, v)| (k.to_base64(), *v))
             .ok_or_else(|| "Gagal mengambil one-time key Olm".to_string())?;
         let bundle = SignedPrekeyBundle::sign_bundle(
             self.user_id.clone(),
             device_id.to_string(),
+            device_epoch,
             2,
             bundle_serial,
             account.curve25519_key().to_bytes(),
             &ed_sk,
+            otk_key_id,
             otk.to_bytes(),
             pq_pk,
         )?;
@@ -269,13 +315,20 @@ impl ProtocolEngine for VodozemacPqEngine {
         Ok(bundle)
     }
 
-    fn init_outbound_session(&self, peer_bundle: &SignedPrekeyBundle) -> Result<(), String> {
-        let existing_min_serial = self
-            .store
-            .load_session(&peer_bundle.user_id)?
-            .map(|s| s.last_bundle_serial)
-            .unwrap_or(0);
-        peer_bundle.verify_bundle(existing_min_serial)?;
+    fn init_outbound_session(&self, peer_bundle: &SignedPrekeyBundle) -> Result<bool, String> {
+        let existing_sess = self.store.load_session(&peer_bundle.user_id)?;
+        let (min_epoch, min_serial, existing_identity) = match &existing_sess {
+            Some(s) => (
+                s.last_bundle_epoch,
+                s.last_bundle_serial,
+                Some(s.peer_identity.clone()),
+            ),
+            None => (1, 0, None),
+        };
+        peer_bundle.verify_bundle(min_epoch, min_serial)?;
+        let identity_changed = existing_identity
+            .map(|old| old != peer_bundle.identity)
+            .unwrap_or(false);
 
         let mut acc_state = self.load_account_state()?;
         let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
@@ -302,11 +355,13 @@ impl ProtocolEngine for VodozemacPqEngine {
             initiator: local_id,
             responder: peer_bundle.identity.clone(),
             pq_state: PqEpochState::new(initial_epoch, *pq_key, Some(pq_ct)),
+            last_bundle_epoch: peer_bundle.device_epoch,
             last_bundle_serial: peer_bundle.serial,
         };
         acc_state.account_pickle = account.pickle();
         self.store
-            .save_account_and_session(&self.user_id, &acc_state, &peer_bundle.user_id, &sess_state)
+            .save_account_and_session(&self.user_id, &acc_state, &peer_bundle.user_id, &sess_state)?;
+        Ok(identity_changed)
     }
 
     fn encrypt_message(
@@ -401,6 +456,7 @@ impl ProtocolEngine for VodozemacPqEngine {
                 initiator: peer_identity.clone(),
                 responder: local_id.clone(),
                 pq_state: PqEpochState::new(env.header.pq_epoch, *pq_key, None),
+                last_bundle_epoch: 1,
                 last_bundle_serial: 0,
             };
             Self::handle_incoming_pq_rekey_if_any(&mut new_sess, env, &local_id)?;
@@ -492,6 +548,7 @@ impl ProtocolEngine for VodozemacPqEngine {
                                     initiator: peer_identity.clone(),
                                     responder: local_id.clone(),
                                     pq_state: PqEpochState::new(env.header.pq_epoch, *key_glare, None),
+                                    last_bundle_epoch: sess_state.last_bundle_epoch,
                                     last_bundle_serial: sess_state.last_bundle_serial,
                                 };
                                 Self::handle_incoming_pq_rekey_if_any(

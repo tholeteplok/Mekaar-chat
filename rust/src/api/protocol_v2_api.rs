@@ -122,22 +122,40 @@ pub fn v2_local_identity(handle_id: u64) -> Result<V2IdentityDto, String> {
     })
 }
 
-pub fn v2_export_signed_bundle_json(handle_id: u64, device_id: String) -> Result<String, String> {
+pub fn v2_export_signed_bundle_json(
+    handle_id: u64,
+    device_id: String,
+    device_epoch: u64,
+) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
     let guard = handle
         .lock()
         .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
-    let bundle = guard.engine.export_signed_bundle(&device_id)?;
+    let bundle = guard.engine.export_signed_bundle(&device_id, device_epoch)?;
     serde_json::to_string(&bundle).map_err(|e| format!("Serialisasi bundle v2 gagal: {e}"))
 }
 
-pub fn v2_refill_prekeys_json(handle_id: u64, target_count: u32) -> Result<String, String> {
+pub fn v2_refill_prekeys_json(
+    handle_id: u64,
+    device_id: String,
+    target_count: u32,
+) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
     let guard = handle
         .lock()
         .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
-    let batch = guard.engine.refill_prekeys(target_count as usize)?;
+    let batch = guard
+        .engine
+        .refill_prekeys(&device_id, target_count as usize)?;
     serde_json::to_string(&batch).map_err(|e| format!("Serialisasi batch prekey v2 gagal: {e}"))
+}
+
+pub fn v2_mark_prekeys_published(handle_id: u64) -> Result<(), String> {
+    let handle = get_handle(handle_id)?;
+    let guard = handle
+        .lock()
+        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    guard.engine.mark_prekeys_published()
 }
 
 pub fn v2_compute_safety_number(
@@ -158,7 +176,9 @@ pub fn v2_compute_safety_number(
 
 // ── 1:1 Olm + PQ ───────────────────────────────────────────────────────────
 
-pub fn v2_init_outbound_session(handle_id: u64, peer_bundle_json: String) -> Result<(), String> {
+/// Menginisialisasi sesi outbound dari bundle peer bertanda tangan.
+/// Mengembalikan `true` bila identitas lawan berubah dibanding sesi sebelumnya (F-8).
+pub fn v2_init_outbound_session(handle_id: u64, peer_bundle_json: String) -> Result<bool, String> {
     let bundle: SignedPrekeyBundle = serde_json::from_str(&peer_bundle_json)
         .map_err(|e| format!("Deserialisasi SignedPrekeyBundle gagal: {e}"))?;
     let handle = get_handle(handle_id)?;
@@ -481,7 +501,7 @@ mod tests {
 
         // 1:1 roundtrip.
         let a_id = v2_local_identity(a_h).unwrap();
-        let b_bundle = v2_export_signed_bundle_json(b_h, "bob-dev".to_string()).unwrap();
+        let b_bundle = v2_export_signed_bundle_json(b_h, "bob-dev".to_string(), 1).unwrap();
         v2_init_outbound_session(a_h, b_bundle).unwrap();
         let env = v2_encrypt_message_json(
             a_h,

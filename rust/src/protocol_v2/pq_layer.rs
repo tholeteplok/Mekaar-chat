@@ -13,6 +13,7 @@ use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 pub(crate) const BUNDLE_DOMAIN: &[u8] = b"mekaar-v2-bundle-v1";
+pub(crate) const OTK_DOMAIN: &[u8] = b"mekaar-v2-otk-sig-v1";
 pub(crate) const TRANSCRIPT_DOMAIN: &[u8] = b"mekaar-v2-transcript-v1";
 pub(crate) const PQ_OUTER_INFO: &[u8] = b"mekaar-v2-pq-outer";
 pub(crate) const PQ_REKEY_SIG_DOMAIN: &[u8] = b"mekaar-v2-pq-rekey-v1";
@@ -29,50 +30,130 @@ pub(crate) struct IdentityPubKeyPair {
     pub ed25519: [u8; 32],
 }
 
+fn default_device_epoch() -> u64 {
+    1
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct SignedPrekeyBundle {
     pub user_id: String,
     pub device_id: String,
+    #[serde(default = "default_device_epoch")]
+    pub device_epoch: u64,
     pub bundle_version: u32,
     pub serial: u64,
     pub identity: IdentityPubKeyPair,
+    #[serde(default)]
+    pub olm_otk_key_id: String,
     pub olm_otk: [u8; 32],
+    #[serde(default)]
+    pub olm_otk_signature: Vec<u8>,
     pub pq_pk: Vec<u8>,
     pub signature: Vec<u8>,
 }
 
+pub(crate) fn canonical_otk_sign_bytes(
+    user_id: &str,
+    device_id: &str,
+    key_id: &str,
+    olm_otk: &[u8; 32],
+) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(
+        OTK_DOMAIN.len() + user_id.len() + device_id.len() + key_id.len() + 32 + 12,
+    );
+    buf.extend_from_slice(OTK_DOMAIN);
+    push_len_prefixed(&mut buf, user_id.as_bytes());
+    push_len_prefixed(&mut buf, device_id.as_bytes());
+    push_len_prefixed(&mut buf, key_id.as_bytes());
+    buf.extend_from_slice(olm_otk);
+    buf
+}
+
+pub(crate) fn sign_olm_otk(
+    ed_signing_key: &SigningKey,
+    user_id: &str,
+    device_id: &str,
+    key_id: &str,
+    olm_otk: &[u8; 32],
+) -> Vec<u8> {
+    let msg = canonical_otk_sign_bytes(user_id, device_id, key_id, olm_otk);
+    ed_signing_key.sign(&msg).to_bytes().to_vec()
+}
+
+pub(crate) fn verify_olm_otk(
+    ed_pub: &[u8; 32],
+    user_id: &str,
+    device_id: &str,
+    key_id: &str,
+    olm_otk: &[u8; 32],
+    signature: &[u8],
+) -> Result<(), String> {
+    if key_id.trim().is_empty() {
+        return Err("key_id OTK Olm kosong".to_string());
+    }
+    if signature.len() != 64 {
+        return Err("Panjang tanda tangan OTK Olm tidak valid".to_string());
+    }
+    let verifying_key = VerifyingKey::from_bytes(ed_pub)
+        .map_err(|e| format!("Kunci Ed25519 verifikasi OTK tidak valid: {e}"))?;
+    let sig_bytes: [u8; 64] = signature
+        .try_into()
+        .map_err(|_| "Konversi tanda tangan OTK Olm gagal".to_string())?;
+    let sig = Signature::from_bytes(&sig_bytes);
+    let msg = canonical_otk_sign_bytes(user_id, device_id, key_id, olm_otk);
+    verifying_key
+        .verify_strict(&msg, &sig)
+        .map_err(|_| "Tanda tangan OTK Olm tidak valid".to_string())
+}
+
 impl SignedPrekeyBundle {
+    /// Bytes kanonis tanda tangan identitas bundle jangka panjang (F-1).
+    /// Sengaja TIDAK memasukkan `olm_otk` agar pool OTK sekali pakai dapat
+    /// diklaim atomik tanpa mematahkan `bundle_signature`. Setiap OTK
+    /// ditandatangani terpisah via [sign_olm_otk] / [verify_olm_otk].
     pub fn canonical_sign_bytes(
         user_id: &str,
         device_id: &str,
+        device_epoch: u64,
         bundle_version: u32,
         serial: u64,
         identity: &IdentityPubKeyPair,
-        olm_otk: &[u8; 32],
         pq_pk: &[u8],
     ) -> Vec<u8> {
         let mut buf = Vec::with_capacity(
-            BUNDLE_DOMAIN.len() + 32 + 32 + user_id.len() + device_id.len() + 4 + 8 + 32 + pq_pk.len() + 16,
+            BUNDLE_DOMAIN.len()
+                + 32
+                + 32
+                + user_id.len()
+                + device_id.len()
+                + 8
+                + 4
+                + 8
+                + pq_pk.len()
+                + 16,
         );
         buf.extend_from_slice(BUNDLE_DOMAIN);
         buf.extend_from_slice(&identity.x25519);
         buf.extend_from_slice(&identity.ed25519);
         push_len_prefixed(&mut buf, user_id.as_bytes());
         push_len_prefixed(&mut buf, device_id.as_bytes());
+        buf.extend_from_slice(&device_epoch.to_be_bytes());
         buf.extend_from_slice(&bundle_version.to_be_bytes());
         buf.extend_from_slice(&serial.to_be_bytes());
-        buf.extend_from_slice(olm_otk);
         push_len_prefixed(&mut buf, pq_pk);
         buf
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn sign_bundle(
         user_id: String,
         device_id: String,
+        device_epoch: u64,
         bundle_version: u32,
         serial: u64,
         x25519_pub: [u8; 32],
         ed_signing_key: &SigningKey,
+        olm_otk_key_id: String,
         olm_otk: [u8; 32],
         pq_pk: Vec<u8>,
     ) -> Result<Self, String> {
@@ -86,32 +167,42 @@ impl SignedPrekeyBundle {
         let msg = Self::canonical_sign_bytes(
             &user_id,
             &device_id,
+            device_epoch,
             bundle_version,
             serial,
             &identity,
-            &olm_otk,
             &pq_pk,
         );
         let sig = ed_signing_key.sign(&msg);
+        let olm_otk_signature =
+            sign_olm_otk(ed_signing_key, &user_id, &device_id, &olm_otk_key_id, &olm_otk);
         Ok(Self {
             user_id,
             device_id,
+            device_epoch,
             bundle_version,
             serial,
             identity,
+            olm_otk_key_id,
             olm_otk,
+            olm_otk_signature,
             pq_pk,
             signature: sig.to_bytes().to_vec(),
         })
     }
 
-    /// Memverifikasi *cross-binding* `IK_Ed25519` atas seluruh bundle serta
-    /// menolak *rollback* serial (`serial < min_expected_serial`).
-    pub fn verify_bundle(&self, min_expected_serial: u64) -> Result<(), String> {
-        if self.serial < min_expected_serial {
+    /// Memverifikasi *cross-binding* `IK_Ed25519` atas bundle jangka panjang,
+    /// tanda tangan per-OTK (`olm_otk_signature`), serta menolak *rollback*
+    /// pasangan leksikografis `(device_epoch, serial)` (F-1 & Blind Spot #1).
+    pub fn verify_bundle(
+        &self,
+        min_expected_epoch: u64,
+        min_expected_serial: u64,
+    ) -> Result<(), String> {
+        if (self.device_epoch, self.serial) < (min_expected_epoch, min_expected_serial) {
             return Err(format!(
-                "Rollback serial bundle ditolak: {} < {}",
-                self.serial, min_expected_serial
+                "Rollback bundle ditolak: (epoch={}, serial={}) < ({}, {})",
+                self.device_epoch, self.serial, min_expected_epoch, min_expected_serial
             ));
         }
         if self.pq_pk.len() != MLKEM768_PK_LEN {
@@ -131,15 +222,23 @@ impl SignedPrekeyBundle {
         let msg = Self::canonical_sign_bytes(
             &self.user_id,
             &self.device_id,
+            self.device_epoch,
             self.bundle_version,
             self.serial,
             &self.identity,
-            &self.olm_otk,
             &self.pq_pk,
         );
         verifying_key
             .verify_strict(&msg, &signature)
-            .map_err(|_| "Tanda tangan cross-binding bundle tidak valid".to_string())
+            .map_err(|_| "Tanda tangan cross-binding bundle tidak valid".to_string())?;
+        verify_olm_otk(
+            &self.identity.ed25519,
+            &self.user_id,
+            &self.device_id,
+            &self.olm_otk_key_id,
+            &self.olm_otk,
+            &self.olm_otk_signature,
+        )
     }
 }
 

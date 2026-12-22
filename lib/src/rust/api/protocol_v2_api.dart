@@ -31,18 +31,27 @@ Future<V2IdentityDto> v2LocalIdentity({required BigInt handleId}) => RustLib
 Future<String> v2ExportSignedBundleJson({
   required BigInt handleId,
   required String deviceId,
+  required BigInt deviceEpoch,
 }) => RustLib.instance.api.crateApiProtocolV2ApiV2ExportSignedBundleJson(
   handleId: handleId,
   deviceId: deviceId,
+  deviceEpoch: deviceEpoch,
 );
 
 Future<String> v2RefillPrekeysJson({
   required BigInt handleId,
+  required String deviceId,
   required int targetCount,
 }) => RustLib.instance.api.crateApiProtocolV2ApiV2RefillPrekeysJson(
   handleId: handleId,
+  deviceId: deviceId,
   targetCount: targetCount,
 );
+
+Future<void> v2MarkPrekeysPublished({required BigInt handleId}) => RustLib
+    .instance
+    .api
+    .crateApiProtocolV2ApiV2MarkPrekeysPublished(handleId: handleId);
 
 Future<String> v2ComputeSafetyNumber({
   required BigInt handleId,
@@ -54,7 +63,9 @@ Future<String> v2ComputeSafetyNumber({
   peerEd25519: peerEd25519,
 );
 
-Future<void> v2InitOutboundSession({
+/// Menginisialisasi sesi outbound dari bundle peer bertanda tangan.
+/// Mengembalikan `true` bila identitas lawan berubah dibanding sesi sebelumnya (F-8).
+Future<bool> v2InitOutboundSession({
   required BigInt handleId,
   required String peerBundleJson,
 }) => RustLib.instance.api.crateApiProtocolV2ApiV2InitOutboundSession(
