@@ -845,5 +845,16 @@ void main() {
       expect(m176, contains('ADD COLUMN IF NOT EXISTS device_epoch'));
       expect(m176, contains('CREATE INDEX idx_v2_otk_available'));
     });
+
+    test('Migrasi 177: upgrade_room_encryption_v2 & bump_group_epoch tanpa chat_rooms.updated_at',
+        () {
+      final m177 = File(
+        'supabase/migrations/177_protocol_v2_fix_chat_rooms_rpc_updated_at.sql',
+      ).readAsStringSync();
+      expect(m177, contains('public.upgrade_room_encryption_v2'));
+      expect(m177, contains('public.bump_group_epoch'));
+      expect(m177, contains('ud.protocol_v2_active = TRUE'));
+      expect(m177.contains('updated_at = NOW()'), isFalse);
+    });
   });
 }
