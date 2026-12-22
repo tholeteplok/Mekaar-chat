@@ -23,6 +23,17 @@ void main() {
                 status: E2eeRoomStatus.v2DowngradeBlocked,
                 onRetry: () => retryTapped = true,
               ),
+              const E2eeSecurityChip(
+                status: E2eeRoomStatus.v2ReadyFallback,
+              ),
+              E2eeSecurityChip(
+                status: E2eeRoomStatus.v2BootstrapFailed,
+                onRetry: () => retryTapped = true,
+              ),
+              E2eeSecurityChip(
+                status: E2eeRoomStatus.v2IdentityFrozen,
+                onShowSafetyNumber: () => safetyTapped = true,
+              ),
             ],
           ),
         ),
@@ -32,12 +43,26 @@ void main() {
 
     expect(find.text('Terenkripsi PQC + Ratchet (v2)'), findsOneWidget);
     expect(find.text('Enkripsi v2 terkunci (tidak turun ke v1)'), findsOneWidget);
+    expect(
+      find.text('Terenkripsi PQC + Ratchet (v2 • Kunci Cadangan)'),
+      findsOneWidget,
+    );
+    expect(find.text('Inisialisasi enkripsi v2 gagal'), findsOneWidget);
+    expect(
+      find.text('Kunci terverifikasi berubah (Pengiriman dibekukan)'),
+      findsOneWidget,
+    );
 
     await tester.tap(find.text('Terenkripsi PQC + Ratchet (v2)'));
     await tester.pump();
     expect(safetyTapped, isTrue);
 
-    await tester.tap(find.text('Coba Lagi'));
+    safetyTapped = false;
+    await tester.tap(find.text('Tinjau'));
+    await tester.pump();
+    expect(safetyTapped, isTrue);
+
+    await tester.tap(find.text('Coba Lagi').first);
     await tester.pump();
     expect(retryTapped, isTrue);
   });

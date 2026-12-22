@@ -38,6 +38,7 @@ import '../providers/private_vault_provider.dart';
 import '../providers/whats_new_feed_provider.dart';
 import '../utils/chat_list_whats_new_ordering.dart';
 import '../../../data/services/database_key_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
 import '../../../data/models/contact_model.dart';
 import '../../../data/repositories/contact_repository.dart';
@@ -1146,6 +1147,55 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                 const EmergencyActiveBanner(),
                 // Banner Darurat SOS untuk Guardian (jika orang yang dijaga dalam bahaya)
                 const GuardianSOSAlertBanner(),
+                // Banner kegagalan bootstrap Protokol v2 (addendum Gelombang 1)
+                ValueListenableBuilder<ProtocolV2BootstrapState>(
+                  valueListenable:
+                      ProtocolV2Service.instance.bootstrapStateNotifier,
+                  builder: (context, bootState, _) {
+                    if (!ProtocolV2Service.instance.isEnabled ||
+                        !bootState.hasFailed) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: MekaarSpacing.xl,
+                        vertical: MekaarSpacing.xs,
+                      ),
+                      child: MekaarBanner(
+                        key: const ValueKey(
+                          'protocol_v2_bootstrap_failed_banner',
+                        ),
+                        color: MekaarColors.warnAmber,
+                        margin: EdgeInsets.zero,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: MekaarSpacing.lg,
+                          vertical: MekaarSpacing.sm,
+                        ),
+                        icon: SolarIconsOutline.shieldWarning,
+                        content: Text(
+                          'Inisialisasi enkripsi v2 gagal. Ketuk Coba Lagi.',
+                          style: MekaarTypography.labelLG.copyWith(
+                            color: MekaarColors.textPrimaryOf(context),
+                          ),
+                        ),
+                        action: TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(
+                              MekaarSizes.touchTargetMin,
+                              MekaarSizes.touchTargetMin,
+                            ),
+                          ),
+                          onPressed: () {
+                            unawaited(
+                              ProtocolV2Service.instance.retryBootstrap(),
+                            );
+                          },
+                          child: const Text('Coba Lagi'),
+                        ),
+                      ),
+                    );
+                  },
+                ),
                 // Chat Requests Banner (jika ada permintaan pending)
                 Consumer(
                   builder: (context, ref, _) {

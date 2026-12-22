@@ -65,12 +65,15 @@ Future<String> v2ComputeSafetyNumber({
 
 /// Menginisialisasi sesi outbound dari bundle peer bertanda tangan.
 /// Mengembalikan `true` bila identitas lawan berubah dibanding sesi sebelumnya (F-8).
+/// Bila `allow_identity_change == false`, perubahan identitas ditolak dengan `PEER_IDENTITY_CHANGED`.
 Future<bool> v2InitOutboundSession({
   required BigInt handleId,
   required String peerBundleJson,
+  required bool allowIdentityChange,
 }) => RustLib.instance.api.crateApiProtocolV2ApiV2InitOutboundSession(
   handleId: handleId,
   peerBundleJson: peerBundleJson,
+  allowIdentityChange: allowIdentityChange,
 );
 
 Future<String> v2EncryptMessageJson({

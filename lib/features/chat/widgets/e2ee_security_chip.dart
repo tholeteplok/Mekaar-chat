@@ -162,6 +162,51 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         chipTapAction = widget.onShowSafetyNumber;
         break;
 
+      case E2eeRoomStatus.v2ReadyFallback:
+        iconData = SolarIconsBold.shieldCheck;
+        accentColor = MekaarColors.frostedSafeOf(context);
+        message = 'Terenkripsi PQC + Ratchet (v2 • Kunci Cadangan)';
+        showSpinner = false;
+        chipTapAction = widget.onShowSafetyNumber;
+        break;
+
+      case E2eeRoomStatus.v2BootstrapFailed:
+        iconData = SolarIconsOutline.dangerTriangle;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Inisialisasi enkripsi v2 gagal';
+        showSpinner = false;
+        if (widget.onRetry != null) {
+          actionWidget = _buildActionButton(
+            label: 'Coba Lagi',
+            icon: SolarIconsOutline.restart,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              widget.onRetry!();
+            },
+          );
+        }
+        break;
+
+      case E2eeRoomStatus.v2IdentityFrozen:
+        iconData = SolarIconsBold.shieldWarning;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Kunci terverifikasi berubah (Pengiriman dibekukan)';
+        showSpinner = false;
+        final reviewCb = widget.onShowSafetyNumber ?? widget.onRetry;
+        if (reviewCb != null) {
+          actionWidget = _buildActionButton(
+            label: 'Tinjau',
+            icon: SolarIconsOutline.shieldCheck,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              reviewCb();
+            },
+          );
+        }
+        break;
+
       case E2eeRoomStatus.v2DowngradeBlocked:
         iconData = SolarIconsOutline.dangerTriangle;
         accentColor = MekaarColors.frostedWarnOf(context);

@@ -14,6 +14,7 @@ class _Wave1Bridge implements ProtocolV2NativeBridge {
   bool nextInitIdentityChanged = false;
   List<int>? capturedMasterKeyRef;
   Map<String, dynamic>? lastPeerBundleJson;
+  int initOutboundCalls = 0;
 
   @override
   Future<BigInt> initEngine({
@@ -70,6 +71,11 @@ class _Wave1Bridge implements ProtocolV2NativeBridge {
           'signature': List<int>.filled(64, 11),
         },
       ],
+      'olm_fallback_key': {
+        'key_id': 'fb:real-1',
+        'public_key': List<int>.filled(32, 12),
+        'signature': List<int>.filled(64, 13),
+      },
     });
   }
 
@@ -90,7 +96,9 @@ class _Wave1Bridge implements ProtocolV2NativeBridge {
   Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
+    bool allowIdentityChange = false,
   }) async {
+    initOutboundCalls++;
     lastPeerBundleJson = jsonDecode(peerBundleJson) as Map<String, dynamic>;
     return nextInitIdentityChanged;
   }
@@ -166,6 +174,7 @@ class _Wave1Transport implements ProtocolV2RemoteTransport {
   int activeEpoch = 1;
   bool shouldFailPublish = false;
   List<Map<String, String>>? lastPublishedOtks;
+  Map<String, String>? lastPublishedFallback;
   int? lastPublishedEpoch;
   int fetchPeerIdentityCalls = 0;
   ({List<int> x25519, List<int> ed25519}) peerIdentity = (
@@ -192,12 +201,14 @@ class _Wave1Transport implements ProtocolV2RemoteTransport {
     required String bundleSignature,
     required List<Map<String, String>> olmOtks,
     required List<Map<String, String>> pqOpks,
+    Map<String, String>? olmFallback,
   }) async {
     if (shouldFailPublish) {
       throw StateError('RPC publish gagal (simulasi)');
     }
     lastPublishedEpoch = deviceEpoch;
     lastPublishedOtks = olmOtks;
+    lastPublishedFallback = olmFallback;
   }
 
   @override
@@ -240,6 +251,8 @@ class _FakeKeyTrustService extends E2eeKeyTrustService {
       : super.forTesting(secureStorage: const FlutterSecureStorage());
 
   final Map<String, String> lastSeenByPeer = {};
+  final Set<String> verifiedPeers = {};
+  final Set<String> acknowledgedPeers = {};
   final List<({String peer, String fp, String? edFp, bool changed})> events =
       [];
 
@@ -251,23 +264,44 @@ class _FakeKeyTrustService extends E2eeKeyTrustService {
     String? currentEd25519Fingerprint,
   }) async {
     final prev = lastSeenByPeer[peerUserId];
+    final isVerified = verifiedPeers.contains(peerUserId);
     final changed = prev != null && prev != currentFingerprint;
-    lastSeenByPeer[peerUserId] = currentFingerprint;
+    final acked = acknowledgedPeers.contains(peerUserId);
+    if (!changed) {
+      lastSeenByPeer[peerUserId] = currentFingerprint;
+    }
     events.add((
       peer: peerUserId,
       fp: currentFingerprint,
       edFp: currentEd25519Fingerprint,
       changed: changed,
     ));
+    final status = changed
+        ? (isVerified
+            ? PeerKeyTrustStatus.changedFromVerified
+            : PeerKeyTrustStatus.changedFromUnverified)
+        : (isVerified
+            ? PeerKeyTrustStatus.verified
+            : PeerKeyTrustStatus.unverified);
     return PeerKeyEvaluation(
-      status: changed
-          ? PeerKeyTrustStatus.changedFromUnverified
-          : PeerKeyTrustStatus.unverified,
+      status: status,
       currentFingerprint: currentFingerprint,
       previousFingerprint: prev,
-      shouldShowBanner: changed,
+      shouldShowBanner: changed && !acked,
       currentEd25519Fingerprint: currentEd25519Fingerprint,
     );
+  }
+
+  @override
+  Future<void> acknowledgeKeyChange({
+    required String ownerUserId,
+    required String peerUserId,
+    required String currentFingerprint,
+    String? currentEd25519Fingerprint,
+  }) async {
+    acknowledgedPeers.add(peerUserId);
+    lastSeenByPeer[peerUserId] = currentFingerprint;
+    verifiedPeers.remove(peerUserId);
   }
 }
 
@@ -474,6 +508,148 @@ void main() {
       expect(m168, contains('b.device_epoch = COALESCE(p.active_device_epoch, 1)'));
       expect(m168, contains('ud.is_active = TRUE'));
       expect(m168, contains('ud.protocol_v2_active = TRUE'));
+
+      // 2A: last-resort Olm fallback key pada migrasi 166 & 167
+      expect(m166, contains('olm_fallback_key_id'));
+      expect(m166, contains('olm_fallback_public_key'));
+      expect(m166, contains('olm_fallback_signature'));
+      expect(m166, contains('p_olm_fallback'));
+      expect(m166, contains("'used_fallback'"));
+      expect(m167, contains('p_olm_fallback'));
+    });
+
+    test('Addendum F-8 (1B): kontak verified berubah identitas dibekukan penuh, sedangkan TOFU tidak membekukan kirim',
+        () async {
+      final bridge = _Wave1Bridge();
+      final transport = _Wave1Transport();
+      final trust = _FakeKeyTrustService();
+      final service = ProtocolV2Service(
+        bridge: bridge,
+        transport: transport,
+        keyTrustService: trust,
+      );
+      await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/w1_1b.redb');
+
+      // 1. Kontak TOFU (unverified): perubahan tidak membekukan kirim.
+      await service.ensurePeerSession(peerUserId: 'peer-tofu');
+      transport.peerIdentity = (
+        x25519: List<int>.filled(32, 42),
+        ed25519: List<int>.filled(32, 43),
+      );
+      await service.ensurePeerSession(peerUserId: 'peer-tofu');
+      expect(service.isPeerFrozen('peer-tofu'), isFalse);
+
+      // 2. Kontak verified: perubahan wajib membekukan kirim & menahan initOutboundSession.
+      transport.peerIdentity = (
+        x25519: List<int>.filled(32, 10),
+        ed25519: List<int>.filled(32, 11),
+      );
+      await service.ensurePeerSession(peerUserId: 'peer-ver');
+      trust.verifiedPeers.add('peer-ver');
+      final initBefore = bridge.initOutboundCalls;
+
+      transport.peerIdentity = (
+        x25519: List<int>.filled(32, 77),
+        ed25519: List<int>.filled(32, 78),
+      );
+      await expectLater(
+        () => service.ensurePeerSession(peerUserId: 'peer-ver'),
+        throwsA(isA<ProtocolV2IdentityFreezeException>()),
+      );
+      expect(bridge.initOutboundCalls, initBefore);
+      expect(service.isPeerFrozen('peer-ver'), isTrue);
+      await expectLater(
+        () => service.encryptDirectMessage(
+          peerUserId: 'peer-ver',
+          roomId: 'room-1',
+          plaintext: utf8.encode('blocked'),
+        ),
+        throwsA(isA<ProtocolV2IdentityFreezeException>()),
+      );
+
+      // Setelah pengguna menyetujui perubahan, pembekuan dicabut & sesi baru jalan.
+      await service.acceptVerifiedPeerIdentityChange('peer-ver');
+      expect(service.isPeerFrozen('peer-ver'), isFalse);
+      final ct = await service.encryptDirectMessage(
+        peerUserId: 'peer-ver',
+        roomId: 'room-1',
+        plaintext: utf8.encode('allowed'),
+      );
+      expect(ct, '{"v":2}');
+    });
+
+    test('Addendum 2A: publishAndRefillPrekeys mengirim olmFallback dan ensurePeerSession mencatat used_fallback',
+        () async {
+      final bridge = _Wave1Bridge();
+      final transport = _Wave1Transport();
+      final service = ProtocolV2Service(bridge: bridge, transport: transport);
+      await service.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/w1_2a.redb');
+
+      await service.publishAndRefillPrekeys(deviceId: 'dev-a', deviceEpoch: 1);
+      expect(transport.lastPublishedFallback, isNotNull);
+      expect(transport.lastPublishedFallback!['key_id'], 'fb:real-1');
+      expect(transport.lastPublishedFallback!['signature'], isNotEmpty);
+
+      transport.nextClaimResponse = {
+        'profile_id': 'peer-fb',
+        'device_id': 'dev-fb',
+        'device_epoch': 1,
+        'bundle_version': 2,
+        'bundle_serial': 1,
+        'identity_x25519': base64Encode(List<int>.filled(32, 1)),
+        'identity_ed25519': base64Encode(List<int>.filled(32, 2)),
+        'used_fallback': true,
+        'olm_otk': {
+          'key_id': 'fb:peer-1',
+          'public_key': base64Encode(List<int>.filled(32, 20)),
+          'signature': base64Encode(List<int>.filled(64, 21)),
+          'is_fallback': true,
+        },
+        'pq_pk': base64Encode(List<int>.filled(1184, 22)),
+        'bundle_signature': base64Encode(List<int>.filled(64, 23)),
+      };
+      await service.ensurePeerSession(peerUserId: 'peer-fb');
+      expect(service.didPeerUseFallbackPrekey('peer-fb'), isTrue);
+
+      transport.nextClaimResponse = null;
+      await service.ensurePeerSession(peerUserId: 'peer-fb');
+      expect(service.didPeerUseFallbackPrekey('peer-fb'), isFalse);
+    });
+
+    test('Addendum bootstrap UI: kegagalan bootstrapSession masuk state failed dan pulih lewat retryBootstrap',
+        () async {
+      final bridge = _Wave1Bridge();
+      final transport = _Wave1Transport()..shouldFailPublish = true;
+      final service = ProtocolV2Service(bridge: bridge, transport: transport)
+        ..protocolV2EnabledOverride = true;
+
+      await expectLater(
+        () => service.bootstrapSession(
+          userId: 'u-alice',
+          dbPath: '/tmp/w1_boot.redb',
+          deviceId: 'dev-a',
+          deviceEpoch: 1,
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(service.bootstrapStateNotifier.value.hasFailed, isTrue);
+
+      transport.shouldFailPublish = false;
+      final recovered = await service.retryBootstrap();
+      expect(recovered, isTrue);
+      expect(service.bootstrapStateNotifier.value.isReady, isTrue);
+    });
+
+    test('Addendum F-5A & 9A: dokumen desain memuat koreksi jujur epoch 1/2 dan batas at-rest master key',
+        () {
+      final design = File('docs/PROTOCOL_V2_PQC_RATCHET_DESIGN.md')
+          .readAsStringSync();
+      expect(design, contains('5A'));
+      expect(design, contains('9A'));
+      expect(design, contains('epoch ≥ 2'));
+      expect(design, contains('flutter_secure_storage'));
+      expect(design, contains('last-resort Olm fallback key'));
+      expect(design, contains('Catatan pembaruan rev6'));
     });
   });
 }

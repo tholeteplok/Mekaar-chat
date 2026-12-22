@@ -30,8 +30,16 @@ CREATE TABLE IF NOT EXISTS public.v2_identity_bundles (
   identity_ed25519 TEXT NOT NULL,
   pq_pk TEXT NOT NULL,
   bundle_signature TEXT NOT NULL,
+  olm_fallback_key_id TEXT NOT NULL DEFAULT '',
+  olm_fallback_public_key TEXT NOT NULL DEFAULT '',
+  olm_fallback_signature TEXT NOT NULL DEFAULT '',
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.v2_identity_bundles
+  ADD COLUMN IF NOT EXISTS olm_fallback_key_id TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS olm_fallback_public_key TEXT NOT NULL DEFAULT '',
+  ADD COLUMN IF NOT EXISTS olm_fallback_signature TEXT NOT NULL DEFAULT '';
 
 -- Helper relasi F-4: hanya diri sendiri, kontak non-blokir, sesama peserta aktif
 -- room, atau permintaan obrolan aktif (pending/accepted) yang boleh membaca atau
@@ -154,6 +162,7 @@ ALTER TABLE public.v2_prekey_claim_rate_limits ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.v2_prekey_claim_rate_limits FROM PUBLIC, anon, authenticated;
 
 -- ── 4. RPC publish_v2_prekey_bundle ────────────────────────────────────────
+DROP FUNCTION IF EXISTS public.publish_v2_prekey_bundle(TEXT, BIGINT, BIGINT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB);
 CREATE OR REPLACE FUNCTION public.publish_v2_prekey_bundle(
   p_device_id TEXT,
   p_device_epoch BIGINT,
@@ -163,7 +172,8 @@ CREATE OR REPLACE FUNCTION public.publish_v2_prekey_bundle(
   p_pq_pk TEXT,
   p_bundle_signature TEXT,
   p_olm_otks JSONB DEFAULT '[]'::jsonb,
-  p_pq_opks JSONB DEFAULT '[]'::jsonb
+  p_pq_opks JSONB DEFAULT '[]'::jsonb,
+  p_olm_fallback JSONB DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -175,6 +185,9 @@ DECLARE
   v_existing_epoch BIGINT;
   v_existing_serial BIGINT;
   v_item JSONB;
+  v_fb_key_id TEXT := '';
+  v_fb_pub TEXT := '';
+  v_fb_sig TEXT := '';
   v_olm_count INT;
   v_pq_count INT;
 BEGIN
@@ -223,6 +236,17 @@ BEGIN
     AND device_id <> p_device_id
     AND consumed_at IS NULL;
 
+  -- Ekstrak *last-resort fallback key* Olm bila disediakan dan bertanda tangan (2A)
+  IF p_olm_fallback IS NOT NULL
+     AND jsonb_typeof(p_olm_fallback) = 'object'
+     AND COALESCE(btrim(p_olm_fallback->>'key_id'), '') <> ''
+     AND COALESCE(btrim(p_olm_fallback->>'public_key'), '') <> ''
+     AND COALESCE(btrim(p_olm_fallback->>'signature'), '') <> '' THEN
+    v_fb_key_id := btrim(p_olm_fallback->>'key_id');
+    v_fb_pub := btrim(p_olm_fallback->>'public_key');
+    v_fb_sig := btrim(p_olm_fallback->>'signature');
+  END IF;
+
   INSERT INTO public.v2_identity_bundles (
     profile_id,
     device_id,
@@ -233,6 +257,9 @@ BEGIN
     identity_ed25519,
     pq_pk,
     bundle_signature,
+    olm_fallback_key_id,
+    olm_fallback_public_key,
+    olm_fallback_signature,
     updated_at
   )
   VALUES (
@@ -245,6 +272,9 @@ BEGIN
     p_identity_ed25519,
     p_pq_pk,
     p_bundle_signature,
+    v_fb_key_id,
+    v_fb_pub,
+    v_fb_sig,
     NOW()
   )
   ON CONFLICT (profile_id) DO UPDATE SET
@@ -256,6 +286,21 @@ BEGIN
     identity_ed25519 = EXCLUDED.identity_ed25519,
     pq_pk = EXCLUDED.pq_pk,
     bundle_signature = EXCLUDED.bundle_signature,
+    olm_fallback_key_id = CASE
+      WHEN v_fb_key_id <> '' THEN v_fb_key_id
+      WHEN v2_identity_bundles.device_id <> EXCLUDED.device_id THEN ''
+      ELSE v2_identity_bundles.olm_fallback_key_id
+    END,
+    olm_fallback_public_key = CASE
+      WHEN v_fb_pub <> '' THEN v_fb_pub
+      WHEN v2_identity_bundles.device_id <> EXCLUDED.device_id THEN ''
+      ELSE v2_identity_bundles.olm_fallback_public_key
+    END,
+    olm_fallback_signature = CASE
+      WHEN v_fb_sig <> '' THEN v_fb_sig
+      WHEN v2_identity_bundles.device_id <> EXCLUDED.device_id THEN ''
+      ELSE v2_identity_bundles.olm_fallback_signature
+    END,
     updated_at = NOW();
 
   -- Masukkan Olm OTKs (maks 100 aktif per device_id, wajib signature F-1)
@@ -323,8 +368,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.publish_v2_prekey_bundle(TEXT, BIGINT, BIGINT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.publish_v2_prekey_bundle(TEXT, BIGINT, BIGINT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB) TO authenticated;
+REVOKE ALL ON FUNCTION public.publish_v2_prekey_bundle(TEXT, BIGINT, BIGINT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB, JSONB) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.publish_v2_prekey_bundle(TEXT, BIGINT, BIGINT, TEXT, TEXT, TEXT, TEXT, JSONB, JSONB, JSONB) TO authenticated;
 
 -- ── 5. RPC claim_v2_prekey_bundle (maks 10 klaim per 10 menit) ─────────────
 CREATE OR REPLACE FUNCTION public.claim_v2_prekey_bundle(p_target_profile_id UUID)
@@ -457,7 +502,29 @@ BEGIN
     'identity_ed25519', v_bundle.identity_ed25519,
     'pq_pk', v_bundle.pq_pk,
     'bundle_signature', v_bundle.bundle_signature,
-    'olm_otk', CASE WHEN v_olm_id IS NOT NULL THEN jsonb_build_object('key_id', v_olm_key_id, 'public_key', v_olm_pub, 'signature', v_olm_sig) ELSE NULL END,
+    'olm_otk', CASE
+      WHEN v_olm_id IS NOT NULL THEN jsonb_build_object(
+        'key_id', v_olm_key_id,
+        'public_key', v_olm_pub,
+        'signature', v_olm_sig,
+        'is_fallback', false
+      )
+      WHEN COALESCE(v_bundle.olm_fallback_key_id, '') <> ''
+       AND COALESCE(v_bundle.olm_fallback_public_key, '') <> ''
+       AND COALESCE(v_bundle.olm_fallback_signature, '') <> '' THEN jsonb_build_object(
+        'key_id', v_bundle.olm_fallback_key_id,
+        'public_key', v_bundle.olm_fallback_public_key,
+        'signature', v_bundle.olm_fallback_signature,
+        'is_fallback', true
+      )
+      ELSE NULL
+    END,
+    'used_fallback', (
+      v_olm_id IS NULL
+      AND COALESCE(v_bundle.olm_fallback_key_id, '') <> ''
+      AND COALESCE(v_bundle.olm_fallback_public_key, '') <> ''
+      AND COALESCE(v_bundle.olm_fallback_signature, '') <> ''
+    ),
     'pq_opk', CASE WHEN v_pq_id IS NOT NULL THEN jsonb_build_object('key_id', v_pq_key_id, 'public_key', v_pq_pub, 'signature', v_pq_sig) ELSE NULL END,
     'remaining_olm_otk_count', v_rem_olm,
     'remaining_pq_opk_count', v_rem_pq
@@ -508,7 +575,8 @@ BEGIN
     'pq_opk_count', v_pq_count,
     'bundle_serial', v_bundle.bundle_serial,
     'device_id', v_bundle.device_id,
-    'device_epoch', v_bundle.device_epoch
+    'device_epoch', v_bundle.device_epoch,
+    'has_olm_fallback', (COALESCE(v_bundle.olm_fallback_public_key, '') <> '')
   );
 END;
 $$;

@@ -49,6 +49,7 @@ class _FakeV2Bridge implements ProtocolV2NativeBridge {
   Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
+    bool allowIdentityChange = false,
   }) async =>
       false;
   @override
@@ -130,6 +131,7 @@ class _FakeV2Transport implements ProtocolV2RemoteTransport {
     required String bundleSignature,
     required List<Map<String, String>> olmOtks,
     required List<Map<String, String>> pqOpks,
+    Map<String, String>? olmFallback,
   }) async {}
   @override
   Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId) async =>

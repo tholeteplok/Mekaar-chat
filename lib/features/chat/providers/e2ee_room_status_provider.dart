@@ -11,23 +11,82 @@ enum E2eeRoomStatus {
   groupServerEncrypted,
   groupE2eeReady,
   v2Ready,
+  v2ReadyFallback,
+  v2BootstrapFailed,
+  v2IdentityFrozen,
   v2DowngradeBlocked;
 
   bool get isE2ee =>
       this == E2eeRoomStatus.ready ||
       this == E2eeRoomStatus.groupE2eeReady ||
-      this == E2eeRoomStatus.v2Ready;
+      this == E2eeRoomStatus.v2Ready ||
+      this == E2eeRoomStatus.v2ReadyFallback;
 }
 
 class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
   final String _roomId;
+  bool _isGroup = false;
+  int _encryptionVersion = 0;
+  String? _peerUserId;
 
   E2eeRoomStatusNotifier(this._roomId) : super(E2eeRoomStatus.preparing) {
+    ProtocolV2Service.instance.bootstrapStateNotifier
+        .addListener(_onProtocolV2StateChanged);
+    ProtocolV2Service.instance.frozenVerifiedPeersNotifier
+        .addListener(_onProtocolV2StateChanged);
+    ProtocolV2Service.instance.fallbackPrekeyPeersNotifier
+        .addListener(_onProtocolV2StateChanged);
     initializeRoomSecurity();
   }
 
-  void configureForRoom({required bool isGroup, int encryptionVersion = 0}) {
+  @override
+  void dispose() {
+    ProtocolV2Service.instance.bootstrapStateNotifier
+        .removeListener(_onProtocolV2StateChanged);
+    ProtocolV2Service.instance.frozenVerifiedPeersNotifier
+        .removeListener(_onProtocolV2StateChanged);
+    ProtocolV2Service.instance.fallbackPrekeyPeersNotifier
+        .removeListener(_onProtocolV2StateChanged);
+    super.dispose();
+  }
+
+  void _onProtocolV2StateChanged() {
     if (!mounted) return;
+    if (!_isGroup &&
+        ProtocolV2Service.instance.isEnabled &&
+        _encryptionVersion >= 2) {
+      state = _resolveDirectV2Status(_peerUserId);
+    }
+  }
+
+  E2eeRoomStatus _resolveDirectV2Status(String? peerUserId) {
+    final v2 = ProtocolV2Service.instance;
+    if (v2.bootstrapStateNotifier.value.hasFailed) {
+      return E2eeRoomStatus.v2BootstrapFailed;
+    }
+    if (!v2.isEngineReady) {
+      return E2eeRoomStatus.v2DowngradeBlocked;
+    }
+    if (peerUserId != null && v2.isPeerFrozen(peerUserId)) {
+      return E2eeRoomStatus.v2IdentityFrozen;
+    }
+    if (peerUserId != null && v2.didPeerUseFallbackPrekey(peerUserId)) {
+      return E2eeRoomStatus.v2ReadyFallback;
+    }
+    return E2eeRoomStatus.v2Ready;
+  }
+
+  void configureForRoom({
+    required bool isGroup,
+    int encryptionVersion = 0,
+    String? peerUserId,
+  }) {
+    if (!mounted) return;
+    _isGroup = isGroup;
+    _encryptionVersion = encryptionVersion;
+    if (peerUserId != null && peerUserId.isNotEmpty) {
+      _peerUserId = peerUserId;
+    }
     if (isGroup) {
       if (encryptionVersion >= 1) {
         state = E2eeRoomStatus.groupE2eeReady;
@@ -35,20 +94,33 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
     } else if (ProtocolV2Service.instance.isEnabled && encryptionVersion >= 2) {
-      state = ProtocolV2Service.instance.isEngineReady
-          ? E2eeRoomStatus.v2Ready
-          : E2eeRoomStatus.v2DowngradeBlocked;
+      state = _resolveDirectV2Status(_peerUserId);
     } else if (state == E2eeRoomStatus.groupServerEncrypted ||
         state == E2eeRoomStatus.groupE2eeReady ||
         state == E2eeRoomStatus.v2Ready ||
+        state == E2eeRoomStatus.v2ReadyFallback ||
+        state == E2eeRoomStatus.v2BootstrapFailed ||
+        state == E2eeRoomStatus.v2IdentityFrozen ||
         state == E2eeRoomStatus.v2DowngradeBlocked ||
         state == E2eeRoomStatus.preparing) {
-      initializeRoomSecurity(encryptionVersion: encryptionVersion);
+      initializeRoomSecurity(
+        encryptionVersion: encryptionVersion,
+        peerUserId: _peerUserId,
+      );
     }
   }
 
-  Future<void> initializeRoomSecurity({bool isGroup = false, int encryptionVersion = 0}) async {
+  Future<void> initializeRoomSecurity({
+    bool isGroup = false,
+    int encryptionVersion = 0,
+    String? peerUserId,
+  }) async {
     if (!mounted) return;
+    _isGroup = isGroup;
+    _encryptionVersion = encryptionVersion;
+    if (peerUserId != null && peerUserId.isNotEmpty) {
+      _peerUserId = peerUserId;
+    }
     if (isGroup) {
       if (encryptionVersion >= 1) {
         state = E2eeRoomStatus.groupE2eeReady;
@@ -61,9 +133,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
 
     // Protokol v2 (D-8 A): bila room sudah v2, jangan pernah downgrade diam-diam ke v1.
     if (ProtocolV2Service.instance.isEnabled && encryptionVersion >= 2) {
-      state = ProtocolV2Service.instance.isEngineReady
-          ? E2eeRoomStatus.v2Ready
-          : E2eeRoomStatus.v2DowngradeBlocked;
+      state = _resolveDirectV2Status(_peerUserId);
       return;
     }
 
@@ -101,8 +171,23 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     state = E2eeRoomStatus.ready;
   }
 
-  void retry({bool isGroup = false}) {
-    initializeRoomSecurity(isGroup: isGroup);
+  Future<void> retry({bool isGroup = false}) async {
+    if (!isGroup &&
+        (state == E2eeRoomStatus.v2BootstrapFailed ||
+            (ProtocolV2Service.instance.isEnabled &&
+                _encryptionVersion >= 2 &&
+                !ProtocolV2Service.instance.isEngineReady))) {
+      await ProtocolV2Service.instance.retryBootstrap();
+      if (mounted) {
+        state = _resolveDirectV2Status(_peerUserId);
+      }
+      return;
+    }
+    await initializeRoomSecurity(
+      isGroup: isGroup,
+      encryptionVersion: _encryptionVersion,
+      peerUserId: _peerUserId,
+    );
   }
 }
 

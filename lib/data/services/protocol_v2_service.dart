@@ -56,6 +56,42 @@ class ProtocolV2SessionMissingException implements Exception {
       'ProtocolV2SessionMissingException($peerUserId): $message';
 }
 
+/// Exception khusus ketika identitas lawan terverifikasi berubah (F-8 kebijakan 1B).
+/// Pengiriman dibekukan sampai pengguna meninjau dan menyetujui perubahan kunci.
+class ProtocolV2IdentityFreezeException implements Exception {
+  final String peerUserId;
+  final String message;
+
+  const ProtocolV2IdentityFreezeException({
+    required this.peerUserId,
+    required this.message,
+  });
+
+  @override
+  String toString() =>
+      'ProtocolV2IdentityFreezeException($peerUserId): $message';
+}
+
+enum ProtocolV2BootstrapPhase { idle, running, ready, failed }
+
+class ProtocolV2BootstrapState {
+  final ProtocolV2BootstrapPhase phase;
+  final String? errorMessage;
+
+  const ProtocolV2BootstrapState._(this.phase, [this.errorMessage]);
+  const ProtocolV2BootstrapState.idle() : this._(ProtocolV2BootstrapPhase.idle);
+  const ProtocolV2BootstrapState.running()
+      : this._(ProtocolV2BootstrapPhase.running);
+  const ProtocolV2BootstrapState.ready()
+      : this._(ProtocolV2BootstrapPhase.ready);
+  const ProtocolV2BootstrapState.failed(String msg)
+      : this._(ProtocolV2BootstrapPhase.failed, msg);
+
+  bool get hasFailed => phase == ProtocolV2BootstrapPhase.failed;
+  bool get isRunning => phase == ProtocolV2BootstrapPhase.running;
+  bool get isReady => phase == ProtocolV2BootstrapPhase.ready;
+}
+
 /// Kontrak bridge native Rust agar logika orkestrasi Dart dapat diuji deterministik.
 abstract class ProtocolV2NativeBridge {
   Future<BigInt> initEngine({
@@ -88,6 +124,7 @@ abstract class ProtocolV2NativeBridge {
   Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
+    bool allowIdentityChange = false,
   });
   Future<String> encryptMessageJson({
     required BigInt handleId,
@@ -209,10 +246,12 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
   Future<bool> initOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
+    bool allowIdentityChange = false,
   }) =>
       rust_v2.v2InitOutboundSession(
         handleId: handleId,
         peerBundleJson: peerBundleJson,
+        allowIdentityChange: allowIdentityChange,
       );
 
   @override
@@ -327,6 +366,7 @@ abstract class ProtocolV2RemoteTransport {
     required String bundleSignature,
     required List<Map<String, String>> olmOtks,
     required List<Map<String, String>> pqOpks,
+    Map<String, String>? olmFallback,
   });
   Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId);
   Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
@@ -387,6 +427,7 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
     required String bundleSignature,
     required List<Map<String, String>> olmOtks,
     required List<Map<String, String>> pqOpks,
+    Map<String, String>? olmFallback,
   }) async {
     await _client.rpc('publish_v2_prekey_bundle', params: {
       'p_device_id': deviceId,
@@ -398,6 +439,7 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
       'p_bundle_signature': bundleSignature,
       'p_olm_otks': olmOtks,
       'p_pq_opks': pqOpks,
+      'p_olm_fallback': olmFallback,
     });
   }
 
@@ -482,8 +524,54 @@ class ProtocolV2Service {
 
   BigInt? _handleId;
   String? _activeUserId;
+  String? _lastBootstrapUserId;
+  ({
+    String userId,
+    String dbPath,
+    String deviceId,
+    int deviceEpoch,
+    Future<void> Function(String messageId)? onPendingStaged,
+  })? _lastBootstrapArgs;
   final Map<String, ({List<int> x25519, List<int> ed25519})>
       _peerIdentityCache = {};
+
+  /// Status bootstrap reaktif untuk banner kegagalan & tombol "Coba Lagi".
+  final ValueNotifier<ProtocolV2BootstrapState> bootstrapStateNotifier =
+      ValueNotifier(const ProtocolV2BootstrapState.idle());
+
+  /// Himpunan `peerUserId` terverifikasi yang sedang dibekukan pengirimannya (F-8 1B).
+  final ValueNotifier<Set<String>> frozenVerifiedPeersNotifier =
+      ValueNotifier(const <String>{});
+
+  /// Himpunan `peerUserId` yang sesi outbound terakhirnya memakai kunci cadangan (2A).
+  final ValueNotifier<Set<String>> fallbackPrekeyPeersNotifier =
+      ValueNotifier(const <String>{});
+
+  bool isPeerFrozen(String peerUserId) =>
+      frozenVerifiedPeersNotifier.value.contains(peerUserId);
+
+  bool didPeerUseFallbackPrekey(String peerUserId) =>
+      fallbackPrekeyPeersNotifier.value.contains(peerUserId);
+
+  void _setPeerFrozen(String peerUserId, bool frozen) {
+    final current = frozenVerifiedPeersNotifier.value;
+    if (frozen && !current.contains(peerUserId)) {
+      frozenVerifiedPeersNotifier.value = {...current, peerUserId};
+    } else if (!frozen && current.contains(peerUserId)) {
+      final next = Set<String>.from(current)..remove(peerUserId);
+      frozenVerifiedPeersNotifier.value = next;
+    }
+  }
+
+  void _setPeerFallbackUsed(String peerUserId, bool usedFallback) {
+    final current = fallbackPrekeyPeersNotifier.value;
+    if (usedFallback && !current.contains(peerUserId)) {
+      fallbackPrekeyPeersNotifier.value = {...current, peerUserId};
+    } else if (!usedFallback && current.contains(peerUserId)) {
+      final next = Set<String>.from(current)..remove(peerUserId);
+      fallbackPrekeyPeersNotifier.value = next;
+    }
+  }
 
   /// Deteksi cepat apakah string `content` merupakan amplop JSON Protokol v2.
   static bool isV2WireEnvelope(String content) {
@@ -526,6 +614,8 @@ class ProtocolV2Service {
     if (olmSigB64 == null || olmSigB64.isEmpty) {
       throw StateError('Tanda tangan one-time key Olm pada bundle peer kosong.');
     }
+    final isFallback = (claimed['used_fallback'] == true) ||
+        (olmObj is Map && olmObj['is_fallback'] == true);
     return {
       'user_id': claimed['profile_id'],
       'device_id': claimed['device_id'] ?? '',
@@ -539,6 +629,7 @@ class ProtocolV2Service {
       'olm_otk_key_id': olmKeyId,
       'olm_otk': base64Decode(olmPubB64),
       'olm_otk_signature': base64Decode(olmSigB64),
+      'olm_otk_is_fallback': isFallback,
       'pq_pk': base64Decode(claimed['pq_pk'] as String),
       'signature': base64Decode(claimed['bundle_signature'] as String),
     };
@@ -608,6 +699,9 @@ class ProtocolV2Service {
     _handleId = null;
     _activeUserId = null;
     _peerIdentityCache.clear();
+    frozenVerifiedPeersNotifier.value = const <String>{};
+    fallbackPrekeyPeersNotifier.value = const <String>{};
+    bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
     if (h != null) {
       try {
         final slotId = _bridge is FrbProtocolV2Bridge
@@ -663,6 +757,24 @@ class ProtocolV2Service {
       });
     }
 
+    Map<String, String>? olmFallback;
+    final rawFb = batch['olm_fallback_key'];
+    if (rawFb is Map) {
+      final fbKeyId = rawFb['key_id'] as String?;
+      final fbPubBytes = (rawFb['public_key'] as List<dynamic>?)?.cast<int>();
+      final fbSigBytes = (rawFb['signature'] as List<dynamic>?)?.cast<int>();
+      if (fbKeyId != null &&
+          fbKeyId.isNotEmpty &&
+          fbPubBytes != null &&
+          fbSigBytes != null) {
+        olmFallback = {
+          'key_id': fbKeyId,
+          'public_key': base64Encode(fbPubBytes),
+          'signature': base64Encode(fbSigBytes),
+        };
+      }
+    }
+
     final bundleJson = await _bridge.exportSignedBundleJson(
       handleId: h,
       deviceId: deviceId,
@@ -682,6 +794,7 @@ class ProtocolV2Service {
       bundleSignature: base64Encode((bundle['signature'] as List).cast<int>()),
       olmOtks: olmOtks,
       pqOpks: const [],
+      olmFallback: olmFallback,
     );
 
     // F-2: tandai OTK sebagai terbit HANYA sesudah RPC server sukses.
@@ -691,13 +804,13 @@ class ProtocolV2Service {
 
   /// Mengevaluasi & mencatat sidik jari kunci identitas v2 lawan di
   /// [E2eeKeyTrustService] (F-8).
-  Future<void> _evaluatePeerV2IdentityTrust(
+  Future<PeerKeyEvaluation?> _evaluatePeerV2IdentityTrust(
     String peerUserId, {
     required List<int> x25519,
     required List<int> ed25519,
   }) async {
     final ownerId = _activeUserId;
-    if (ownerId == null || ownerId.isEmpty) return;
+    if (ownerId == null || ownerId.isEmpty) return null;
     try {
       final xFp = E2eeService.getPublicKeyFingerprint(base64Encode(x25519));
       final edFp = E2eeService.getPublicKeyFingerprint(base64Encode(ed25519));
@@ -713,27 +826,88 @@ class ProtocolV2Service {
             'Peringatan F-8: identitas Protokol v2 peer $peerUserId berubah.',
           );
         }
+        return eval;
       }
     } catch (_) {}
+    return null;
   }
 
-  Future<bool> ensurePeerSession({required String peerUserId}) async {
+  /// Menyetujui perubahan identitas pada kontak terverifikasi (F-8 kebijakan 1B)
+  /// sehingga pembekuan pengiriman dicabut dan sesi baru dapat dibangun.
+  Future<void> acceptVerifiedPeerIdentityChange(String peerUserId) async {
+    final ownerId = _activeUserId;
+    final latest = await refreshPeerIdentity(peerUserId);
+    if (ownerId != null && ownerId.isNotEmpty && latest != null) {
+      final xFp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(latest.x25519),
+      );
+      final edFp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(latest.ed25519),
+      );
+      if (xFp.isNotEmpty) {
+        await _keyTrustService.acknowledgeKeyChange(
+          ownerUserId: ownerId,
+          peerUserId: peerUserId,
+          currentFingerprint: xFp,
+          currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+        );
+      }
+    }
+    _setPeerFrozen(peerUserId, false);
+    if (_handleId != null) {
+      try {
+        await ensurePeerSession(
+          peerUserId: peerUserId,
+          forceAcceptVerifiedChange: true,
+        );
+      } catch (_) {}
+    }
+  }
+
+  /// Sinkronisasi status pembekuan F-8 dari UI bila evaluasi lokal mendeteksi
+  /// perubahan kunci pada kontak terverifikasi.
+  void syncPeerIdentityFreezeState(String peerUserId, PeerKeyEvaluation eval) {
+    final shouldFreeze =
+        eval.status == PeerKeyTrustStatus.changedFromVerified &&
+            eval.shouldShowBanner;
+    _setPeerFrozen(peerUserId, shouldFreeze);
+  }
+
+  Future<bool> ensurePeerSession({
+    required String peerUserId,
+    bool forceAcceptVerifiedChange = false,
+  }) async {
     final h = _requireHandle;
     final claimed = await _transport.claimPrekeyBundle(peerUserId);
     final normalized = normalizeClaimedBundleForRust(claimed);
-    final identityChanged = await _bridge.initOutboundSession(
-      handleId: h,
-      peerBundleJson: jsonEncode(normalized),
-    );
     final identity = normalized['identity'] as Map<String, dynamic>;
     final xBytes = (identity['x25519'] as List).cast<int>();
     final edBytes = (identity['ed25519'] as List).cast<int>();
-    _peerIdentityCache[peerUserId] = (x25519: xBytes, ed25519: edBytes);
-    await _evaluatePeerV2IdentityTrust(
+    final eval = await _evaluatePeerV2IdentityTrust(
       peerUserId,
       x25519: xBytes,
       ed25519: edBytes,
     );
+    // Kebijakan 1B: bekukan penuh HANYA untuk kontak terverifikasi yang berubah kuncinya.
+    if (!forceAcceptVerifiedChange &&
+        eval != null &&
+        eval.status == PeerKeyTrustStatus.changedFromVerified &&
+        eval.shouldShowBanner) {
+      _setPeerFrozen(peerUserId, true);
+      throw ProtocolV2IdentityFreezeException(
+        peerUserId: peerUserId,
+        message:
+            'Kunci keamanan terverifikasi berubah; pengiriman dibekukan sampai ditinjau.',
+      );
+    }
+    final identityChanged = await _bridge.initOutboundSession(
+      handleId: h,
+      peerBundleJson: jsonEncode(normalized),
+      allowIdentityChange: true,
+    );
+    _peerIdentityCache[peerUserId] = (x25519: xBytes, ed25519: edBytes);
+    _setPeerFrozen(peerUserId, false);
+    _setPeerFallbackUsed(peerUserId, normalized['olm_otk_is_fallback'] == true);
     return identityChanged;
   }
 
@@ -766,6 +940,7 @@ class ProtocolV2Service {
   /// Bootstrap aman non-throwing untuk lifecycle login / startup aplikasi.
   Future<void> tryBootstrapForCurrentUser(String userId) async {
     if (!isEnabled) return;
+    _lastBootstrapUserId = userId;
     try {
       final dir = await getApplicationSupportDirectory();
       final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
@@ -779,8 +954,34 @@ class ProtocolV2Service {
         deviceEpoch: deviceEpoch,
       );
     } catch (e) {
+      bootstrapStateNotifier.value =
+          ProtocolV2BootstrapState.failed(e.toString());
       _logger.w('ProtocolV2Service.tryBootstrapForCurrentUser gagal: $e');
     }
+  }
+
+  /// Mengulangi proses bootstrap Protokol v2 terakhir (tombol "Coba Lagi").
+  Future<bool> retryBootstrap() async {
+    if (!isEnabled) return false;
+    final args = _lastBootstrapArgs;
+    if (args != null) {
+      try {
+        await bootstrapSession(
+          userId: args.userId,
+          dbPath: args.dbPath,
+          deviceId: args.deviceId,
+          deviceEpoch: args.deviceEpoch,
+          onPendingStaged: args.onPendingStaged,
+        );
+        return bootstrapStateNotifier.value.isReady;
+      } catch (_) {
+        return false;
+      }
+    }
+    final uid = _lastBootstrapUserId ?? _activeUserId;
+    if (uid == null || uid.isEmpty) return false;
+    await tryBootstrapForCurrentUser(uid);
+    return bootstrapStateNotifier.value.isReady;
   }
 
   /// Mengidentifikasi apakah error berasal dari belum adanya sesi v2 di store Rust (W-3).
@@ -797,6 +998,13 @@ class ProtocolV2Service {
     required String roomId,
     required List<int> plaintext,
   }) async {
+    if (isPeerFrozen(peerUserId)) {
+      throw ProtocolV2IdentityFreezeException(
+        peerUserId: peerUserId,
+        message:
+            'Kunci keamanan terverifikasi berubah; pengiriman dibekukan sampai ditinjau.',
+      );
+    }
     try {
       return await _bridge.encryptMessageJson(
         handleId: _requireHandle,
@@ -821,8 +1029,19 @@ class ProtocolV2Service {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
-  }) =>
-      _bridge.decryptEnvelopeJson(
+  }) async {
+    final eval = await _evaluatePeerV2IdentityTrust(
+      peerUserId,
+      x25519: peerX25519,
+      ed25519: peerEd25519,
+    );
+    if (eval != null &&
+        eval.status == PeerKeyTrustStatus.changedFromVerified &&
+        eval.shouldShowBanner) {
+      _setPeerFrozen(peerUserId, true);
+    }
+    try {
+      return await _bridge.decryptEnvelopeJson(
         handleId: _requireHandle,
         messageId: messageId,
         peerUserId: peerUserId,
@@ -830,6 +1049,16 @@ class ProtocolV2Service {
         peerEd25519: peerEd25519,
         envelopeJson: envelopeJson,
       );
+    } catch (e) {
+      if (e.toString().contains('PEER_IDENTITY_CHANGED') &&
+          eval != null &&
+          eval.status == PeerKeyTrustStatus.changedFromVerified &&
+          eval.shouldShowBanner) {
+        _setPeerFrozen(peerUserId, true);
+      }
+      rethrow;
+    }
+  }
 
   Future<bool> ackMessagePersisted(String messageId) =>
       _bridge.ackMessagePersisted(
@@ -929,23 +1158,39 @@ class ProtocolV2Service {
         pendingStagedDrained: 0,
       );
     }
-    await ensureInitialized(userId: userId, dbPath: dbPath);
-    final refilled = await publishAndRefillPrekeys(
+    _lastBootstrapUserId = userId;
+    _lastBootstrapArgs = (
+      userId: userId,
+      dbPath: dbPath,
       deviceId: deviceId,
       deviceEpoch: deviceEpoch,
+      onPendingStaged: onPendingStaged,
     );
-    var drained = 0;
-    if (onPendingStaged != null) {
-      final pending = await listPendingStaged();
-      for (final msgId in pending) {
-        await onPendingStaged(msgId);
-        drained++;
+    bootstrapStateNotifier.value = const ProtocolV2BootstrapState.running();
+    try {
+      await ensureInitialized(userId: userId, dbPath: dbPath);
+      final refilled = await publishAndRefillPrekeys(
+        deviceId: deviceId,
+        deviceEpoch: deviceEpoch,
+      );
+      var drained = 0;
+      if (onPendingStaged != null) {
+        final pending = await listPendingStaged();
+        for (final msgId in pending) {
+          await onPendingStaged(msgId);
+          drained++;
+        }
       }
+      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+      return (
+        enabled: true,
+        refilledPrekeys: refilled,
+        pendingStagedDrained: drained,
+      );
+    } catch (e) {
+      bootstrapStateNotifier.value =
+          ProtocolV2BootstrapState.failed(e.toString());
+      rethrow;
     }
-    return (
-      enabled: true,
-      refilledPrekeys: refilled,
-      pendingStagedDrained: drained,
-    );
   }
 }

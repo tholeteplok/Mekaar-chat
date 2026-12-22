@@ -16,7 +16,8 @@
   ```bash
   supabase functions deploy send-push-notification
   ```
-- [ ] Jalankan 4 query *probe live* (cek RLS tabel v2, kolom baru, trigger `trg_enforce_room_encryption_v2`, dan fungsi `SECURITY DEFINER`).
+- [ ] Jalankan probe SQL live [probe_protocol_v2_wave1.sql](../supabase/probes/probe_protocol_v2_wave1.sql) di SQL Editor Supabase (**8 skenario wajib `PASS`** dalam `BEGIN ... ROLLBACK`, mencakup `01` s.d. `08_120_claims_pool_exhaustion_and_fallback`).
+- [ ] Catatan batas jujur (**5A + 9A**): ML-KEM-768 statis di epoch 1 (HNDL aktif sejak pesan pertama; FS PQ mulai epoch ≥ 2), dan master key `redb` dilindungi *at-rest* via `flutter_secure_storage` + `AegisMemoryGuardService` + zeroize `Uint8List` Dart sesudah FFI.
 - [ ] Build & pasang APK uji pada 2 perangkat Android nyata (A & B):
   ```bash
   flutter build apk --split-per-abi --dart-define-from-file=.env --dart-define=ENABLE_PROTOCOL_V2=true
@@ -58,6 +59,8 @@
 | 8 | Event *append-only* tanpa push palsu | Kirim `edit`, `reaction`, dan `live_location_update` dengan `is_control_event = true` (**D-7 A**) | UI memperbarui pesan lokal secara idempoten; `unreadCount` inbox & notifikasi push tidak bertambah | [ ] |
 | 9 | Media streaming `MKST` v2 | Unggah & unduh foto/berkas 10 MB melalui `uploadEncryptedChatMediaMkstV2` | RAM stabil, path storage `blobs/<uuid>.bin`, RLS `chat-media` lolos, berkas temp ter-shred | [ ] |
 | 10 | Panggilan SDP D-10 & auto-rekey brankas | Mulai panggilan suara/video + buka brankas lama 19 MiB | Tanda tangan SDP `IK_Ed25519` terverifikasi; brankas sukses `PRAGMA rekey` ke 64 MiB dan tetap terbuka di restart berikutnya | [ ] |
+| 11 | *Last-resort Olm fallback* (**2A**) | Habiskan pool OTK target lalu mulai sesi baru dari pengirim lain | Chip menampilkan `Terenkripsi PQC + Ratchet (v2 • Kunci Cadangan)` dan pesan dua arah tetap terdekripsi | [ ] |
+| 12 | Pembekuan F-8 kontak `verified` (**1B**) | Verifikasi *Safety Number* B, lalu B ganti perangkat / identitas baru | Komposer A terkunci (`v2IdentityFrozen`) & kirim ditolak sampai A meninjau & menyetujui perubahan kunci; kontak `unverified` hanya menampilkan banner peringatan | [ ] |
 
 ---
 

@@ -13,6 +13,7 @@
 -- 05_blindspot1_epoch_bump_serial_reset : BS#1 epoch naik mengizinkan serial=1; rollback ditolak
 -- 06_blindspot2_old_device_otk_purged   : BS#2 ganti device menghapus OTK tak terpakai dev lama
 -- 07_f13_and_blindspot3_upgrade_gate    : F-13 + BS#3 upgrade ditolak bila ada peserta non-v2 / downgrade v1
+-- 08_120_claims_pool_exhaustion_and_fallback : 2A 100 OTK habis -> 20 klaim jatuh ke last-resort fallback key
 -- ==============================================================================
 
 BEGIN;
@@ -25,15 +26,21 @@ CREATE TEMP TABLE _probe_results (
 
 DO $$
 DECLARE
-  v_alice    UUID := gen_random_uuid();
-  v_bob      UUID := gen_random_uuid();
-  v_stranger UUID := gen_random_uuid();
-  v_blocked  UUID := gen_random_uuid();
-  v_room_id  UUID := gen_random_uuid();
+  v_alice     UUID := gen_random_uuid();
+  v_bob       UUID := gen_random_uuid();
+  v_stranger  UUID := gen_random_uuid();
+  v_blocked   UUID := gen_random_uuid();
+  v_target120 UUID := gen_random_uuid();
+  v_caller120 UUID;
+  v_room_id   UUID := gen_random_uuid();
   v_res            JSONB;
   v_sqlstate       TEXT;
   v_first_sqlstate TEXT;
   v_count          INT;
+  v_otks_100       JSONB := '[]'::jsonb;
+  v_regular_120    INT := 0;
+  v_fallback_120   INT := 0;
+  v_i              INT;
   v_dummy_pk TEXT := encode(convert_to(repeat('A', 32), 'UTF8'), 'base64');
   v_dummy_pq TEXT := encode(convert_to(repeat('B', 64), 'UTF8'), 'base64');
   v_dummy_sg TEXT := encode(convert_to(repeat('C', 64), 'UTF8'), 'base64');
@@ -65,7 +72,8 @@ BEGIN
       jsonb_build_object('key_id', 'otk-b1', 'public_key', v_dummy_pk, 'signature', v_dummy_sg),
       jsonb_build_object('key_id', 'otk-b2', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
     ),
-    '[]'::jsonb
+    '[]'::jsonb,
+    jsonb_build_object('key_id', 'fb:bob-1', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
   );
 
   -- ── 01: Alice & Bob kontak -> publish & claim mengembalikan key_id + signature
@@ -231,6 +239,75 @@ BEGIN
       INSERT INTO _probe_results VALUES ('07_f13_and_blindspot3_upgrade_gate', 'FAIL', 'no_bundle=' || v_first_sqlstate || ' downgraded=' || v_sqlstate);
     END IF;
   END;
+
+  -- ── 08: 2A 120 klaim (100 OTK habis -> 20 klaim jatuh ke last-resort fallback)
+  INSERT INTO auth.users (
+    id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at
+  ) VALUES (
+    v_target120, 'authenticated', 'authenticated', 'w1_t120_' || v_target120::TEXT || '@example.test', '', NOW(), NOW(), NOW()
+  ) ON CONFLICT (id) DO NOTHING;
+
+  INSERT INTO public.profiles (id, username, email, pin_hash)
+  VALUES (
+    v_target120, 'w1_t_' || left(v_target120::TEXT, 8), 'w1_t120_' || v_target120::TEXT || '@example.test', repeat('0', 64)
+  ) ON CONFLICT (id) DO NOTHING;
+
+  FOR v_i IN 1..100 LOOP
+    v_otks_100 := v_otks_100 || jsonb_build_array(
+      jsonb_build_object(
+        'key_id', 'otk-' || lpad(v_i::TEXT, 3, '0'),
+        'public_key', v_dummy_pk,
+        'signature', v_dummy_sg
+      )
+    );
+  END LOOP;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_target120, 'role', 'authenticated')::TEXT, true);
+  PERFORM public.register_device_v2('dev-target-120', NULL, 'Target 120', 'android', '2.16.6');
+  PERFORM public.publish_v2_prekey_bundle(
+    'dev-target-120', 1, 1,
+    v_dummy_pk, v_dummy_pk, v_dummy_pq, v_dummy_sg,
+    v_otks_100,
+    '[]'::jsonb,
+    jsonb_build_object('key_id', 'fb:target120', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
+  );
+
+  FOR v_i IN 1..120 LOOP
+    v_caller120 := gen_random_uuid();
+    INSERT INTO auth.users (
+      id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at
+    ) VALUES (
+      v_caller120, 'authenticated', 'authenticated', 'w1_c_' || v_caller120::TEXT || '@example.test', '', NOW(), NOW(), NOW()
+    ) ON CONFLICT (id) DO NOTHING;
+    INSERT INTO public.profiles (id, username, email, pin_hash)
+    VALUES (
+      v_caller120, 'w1_c_' || left(v_caller120::TEXT, 8), 'w1_c_' || v_caller120::TEXT || '@example.test', repeat('0', 64)
+    ) ON CONFLICT (id) DO NOTHING;
+    INSERT INTO public.user_contacts (user_id, contact_user_id)
+    VALUES (v_caller120, v_target120);
+
+    PERFORM set_config('request.jwt.claims', json_build_object('sub', v_caller120, 'role', 'authenticated')::TEXT, true);
+    v_res := public.claim_v2_prekey_bundle(v_target120);
+
+    IF v_i <= 100 THEN
+      IF COALESCE((v_res->>'used_fallback')::BOOLEAN, FALSE) = FALSE
+         AND COALESCE(v_res->'olm_otk'->>'key_id', '') <> '' THEN
+        v_regular_120 := v_regular_120 + 1;
+      END IF;
+    ELSE
+      IF COALESCE((v_res->>'used_fallback')::BOOLEAN, FALSE) = TRUE
+         AND (v_res->'olm_otk'->>'key_id') = 'fb:target120'
+         AND COALESCE(v_res->'olm_otk'->>'signature', '') <> '' THEN
+        v_fallback_120 := v_fallback_120 + 1;
+      END IF;
+    END IF;
+  END LOOP;
+
+  INSERT INTO _probe_results VALUES (
+    '08_120_claims_pool_exhaustion_and_fallback',
+    CASE WHEN v_regular_120 = 100 AND v_fallback_120 = 20 THEN 'PASS' ELSE 'FAIL' END,
+    'regular=' || v_regular_120 || ' fallback=' || v_fallback_120
+  );
 END $$;
 
 SELECT scenario, status, detail

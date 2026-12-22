@@ -178,14 +178,21 @@ pub fn v2_compute_safety_number(
 
 /// Menginisialisasi sesi outbound dari bundle peer bertanda tangan.
 /// Mengembalikan `true` bila identitas lawan berubah dibanding sesi sebelumnya (F-8).
-pub fn v2_init_outbound_session(handle_id: u64, peer_bundle_json: String) -> Result<bool, String> {
+/// Bila `allow_identity_change == false`, perubahan identitas ditolak dengan `PEER_IDENTITY_CHANGED`.
+pub fn v2_init_outbound_session(
+    handle_id: u64,
+    peer_bundle_json: String,
+    allow_identity_change: bool,
+) -> Result<bool, String> {
     let bundle: SignedPrekeyBundle = serde_json::from_str(&peer_bundle_json)
         .map_err(|e| format!("Deserialisasi SignedPrekeyBundle gagal: {e}"))?;
     let handle = get_handle(handle_id)?;
     let guard = handle
         .lock()
         .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
-    guard.engine.init_outbound_session(&bundle)
+    guard
+        .engine
+        .init_outbound_session(&bundle, allow_identity_change)
 }
 
 pub fn v2_encrypt_message_json(
@@ -502,7 +509,7 @@ mod tests {
         // 1:1 roundtrip.
         let a_id = v2_local_identity(a_h).unwrap();
         let b_bundle = v2_export_signed_bundle_json(b_h, "bob-dev".to_string(), 1).unwrap();
-        v2_init_outbound_session(a_h, b_bundle).unwrap();
+        v2_init_outbound_session(a_h, b_bundle, true).unwrap();
         let env = v2_encrypt_message_json(
             a_h,
             "ffi-bob".to_string(),

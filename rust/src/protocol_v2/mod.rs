@@ -181,7 +181,7 @@ mod tests {
         let (bob_path, _bob_store, bob) = new_peer("bob", 0x22);
 
         let bob_bundle = bob.export_signed_bundle("bob-dev-1", 1).unwrap();
-        alice.init_outbound_session(&bob_bundle).unwrap();
+        alice.init_outbound_session(&bob_bundle, false).unwrap();
 
         let original_acc = alice_store.load_account("alice").unwrap().unwrap();
         let original_sess = alice_store.load_session("bob").unwrap().unwrap();
@@ -228,8 +228,8 @@ mod tests {
         let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
 
         // Glare: keduanya menginisiasi outbound & mengirim PreKey sebelum pesan lawan tiba.
-        alice.init_outbound_session(&b_bundle).unwrap();
-        bob.init_outbound_session(&a_bundle).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+        bob.init_outbound_session(&a_bundle, false).unwrap();
 
         let a_open = alice
             .encrypt_message("bob-glare", "room-normal", b"halo dari alice (glare)")
@@ -290,16 +290,16 @@ mod tests {
         // 1. Cross-binding: mutasi X25519 tanpa tanda tangan ulang -> wajib ditolak.
         let orig_x = b_bundle.identity.x25519;
         b_bundle.identity.x25519[0] ^= 0xFF;
-        assert!(alice.init_outbound_session(&b_bundle).is_err());
+        assert!(alice.init_outbound_session(&b_bundle, false).is_err());
         b_bundle.identity.x25519 = orig_x;
 
         // 2. Rollback serial bundle -> wajib ditolak sesudah serial lebih tinggi tersimpan.
         let mut b_bundle_v2 = bob.export_signed_bundle("b-dev-1", 1).unwrap();
         assert!(b_bundle_v2.serial > b_bundle.serial);
-        alice.init_outbound_session(&b_bundle_v2).unwrap();
-        assert!(alice.init_outbound_session(&b_bundle).is_err());
+        alice.init_outbound_session(&b_bundle_v2, false).unwrap();
+        assert!(alice.init_outbound_session(&b_bundle, false).is_err());
         b_bundle_v2.signature[0] ^= 0x01;
-        assert!(alice.init_outbound_session(&b_bundle_v2).is_err());
+        assert!(alice.init_outbound_session(&b_bundle_v2, false).is_err());
 
         // 3. Dual-room D-16 B: room 'normal' & 'guardian' berbagi 1 sesi peer_user_id.
         let m_normal = alice
@@ -392,7 +392,7 @@ mod tests {
 
         let a_id = alice.local_identity().unwrap();
         let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
-        alice.init_outbound_session(&b_bundle).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
 
         let env = alice
             .encrypt_message("bob-g4", "room-normal", b"jangan sampai hilang saat crash")
@@ -573,7 +573,7 @@ mod tests {
         let (b_path, b_store, bob) = new_peer("g7-bob", 0x82);
         let a_id = alice.local_identity().unwrap();
         let b_bundle = bob.export_signed_bundle("bob-dev-1", 1).unwrap();
-        alice.init_outbound_session(&b_bundle).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
 
         let events = vec![
             V2Payload::Text {
@@ -706,7 +706,7 @@ mod tests {
         let (b_path, b_store, bob) = new_peer("bench-b", 0xD2);
         let a_id = alice.local_identity().unwrap();
         let b_bundle = bob.export_signed_bundle("bench-dev", 1).unwrap();
-        alice.init_outbound_session(&b_bundle).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
         let payload = vec![0x42u8; 256];
         let t3 = Instant::now();
         for i in 0..iters {
@@ -812,7 +812,7 @@ mod tests {
 
         // Daftar pesan tertunda di staging.
         let b_bundle = bob.export_signed_bundle("bob-dev", 1).unwrap();
-        alice.init_outbound_session(&b_bundle).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
         let env = alice.encrypt_message("p1b-bob", "room-normal", b"halo").unwrap();
         bob.decrypt_envelope("staged-1b-1", "p1b-alice", &a_id, &env)
             .unwrap();
@@ -1205,7 +1205,7 @@ mod tests {
             let a_id = alice.local_identity().unwrap();
             let b_id = bob.local_identity().unwrap();
             let b_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
-            alice.init_outbound_session(&b_bundle).unwrap();
+            alice.init_outbound_session(&b_bundle, false).unwrap();
 
             for (idx, (from_alice, use_guardian, payload)) in ops.into_iter().enumerate() {
                 let room = if use_guardian { "room-guardian" } else { "room-normal" };
@@ -1293,7 +1293,7 @@ mod tests {
 
             bundle.verify_bundle(1, 0).expect("OTK pool harus valid");
             alice
-                .init_outbound_session(&bundle)
+                .init_outbound_session(&bundle, true)
                 .expect("init_outbound_session harus berhasil untuk setiap OTK pool");
 
             let env = alice
@@ -1385,25 +1385,28 @@ mod tests {
             b1_bundle = bob_dev1.export_signed_bundle("dev-1", 1).unwrap();
         }
         assert!(b1_bundle.serial >= 5);
-        let changed1 = alice.init_outbound_session(&b1_bundle).unwrap();
+        let changed1 = alice.init_outbound_session(&b1_bundle, false).unwrap();
         assert!(!changed1);
 
         // Rollback pada epoch yang sama (serial=1 < 5) wajib ditolak
         let mut stale_same_epoch = b1_bundle.clone();
         stale_same_epoch.serial = 1;
-        assert!(alice.init_outbound_session(&stale_same_epoch).is_err());
+        assert!(alice.init_outbound_session(&stale_same_epoch, false).is_err());
 
-        // Perangkat baru (epoch=2) dengan serial=1 wajib diterima dan mendeteksi identity_changed=true
+        // Perangkat baru (epoch=2) dengan serial=1: ditolak bila allow_identity_change=false,
+        // diterima & lapor identity_changed=true bila allow_identity_change=true.
         let b2_bundle = bob_dev2.export_signed_bundle("dev-2", 2).unwrap();
         assert_eq!(b2_bundle.device_epoch, 2);
         assert_eq!(b2_bundle.serial, 1);
-        let changed2 = alice.init_outbound_session(&b2_bundle).unwrap();
+        let freeze_err = alice.init_outbound_session(&b2_bundle, false).unwrap_err();
+        assert!(freeze_err.contains("PEER_IDENTITY_CHANGED"));
+        let changed2 = alice.init_outbound_session(&b2_bundle, true).unwrap();
         assert!(changed2, "Ganti perangkat baru wajib menandai identity_changed=true");
 
         // Rollback ke epoch=1 serial tinggi (99) wajib ditolak setelah sesi berada di epoch=2
         let mut stale_old_epoch = b1_bundle.clone();
         stale_old_epoch.serial = 99;
-        assert!(alice.init_outbound_session(&stale_old_epoch).is_err());
+        assert!(alice.init_outbound_session(&stale_old_epoch, true).is_err());
 
         drop(alice);
         drop(bob_dev1);
@@ -1414,5 +1417,242 @@ mod tests {
         cleanup_db(&a_path);
         cleanup_db(&b1_path);
         cleanup_db(&b2_path);
+    }
+
+    #[test]
+    fn test_120_claims_exhaust_pool_refill_and_fallback_last_resort() {
+        let (b_path, b_store, bob) = new_peer("bob-120", 0x70);
+        let b_id = bob.local_identity().unwrap();
+
+        let batch1 = bob.refill_prekeys("dev-bob", 50).unwrap();
+        assert_eq!(batch1.olm_one_time_keys.len(), 50);
+        let ids1: std::collections::HashSet<String> = batch1
+            .olm_one_time_keys
+            .iter()
+            .map(|k| k.key_id.clone())
+            .collect();
+        assert_eq!(ids1.len(), 50);
+        bob.mark_prekeys_published().unwrap();
+
+        let base_bundle = bob.export_signed_bundle("dev-bob", 1).unwrap();
+
+        // 1. Klaim 1..50 memakai pool OTK reguler.
+        for i in 0..50usize {
+            let sender_id = format!("alice-r1-{i}");
+            let (a_path, a_store, alice) = new_peer(&sender_id, (i as u8).wrapping_add(1));
+            let a_id = alice.local_identity().unwrap();
+            let otk = &batch1.olm_one_time_keys[i];
+            let mut bundle = base_bundle.clone();
+            bundle.olm_otk_key_id = otk.key_id.clone();
+            bundle.olm_otk = otk.public_key;
+            bundle.olm_otk_signature = otk.signature.clone();
+            bundle.olm_otk_is_fallback = false;
+
+            bundle.verify_bundle(1, 0).expect("OTK reguler valid");
+            alice.init_outbound_session(&bundle, false).unwrap();
+            let env = alice
+                .encrypt_message("bob-120", "room-120", format!("otk-{i}").as_bytes())
+                .unwrap();
+            let pt = bob
+                .decrypt_envelope(&format!("m-otk-{i}"), &sender_id, &a_id, &env)
+                .unwrap();
+            assert_eq!(pt, format!("otk-{i}").as_bytes());
+            assert!(bob.ack_message_persisted(&format!("m-otk-{i}")).unwrap());
+
+            drop(alice);
+            drop(a_store);
+            cleanup_db(&a_path);
+        }
+
+        // 2. Klaim 51..70 (20 pengirim saat OTK habis) memakai *last-resort* fallback key.
+        for i in 0..20usize {
+            let sender_id = format!("alice-fb-{i}");
+            let (a_path, a_store, alice) = new_peer(&sender_id, (i as u8).wrapping_add(101));
+            let a_id = alice.local_identity().unwrap();
+            let fb = &batch1.olm_fallback_key;
+            let mut bundle = base_bundle.clone();
+            bundle.olm_otk_key_id = fb.key_id.clone();
+            bundle.olm_otk = fb.public_key;
+            bundle.olm_otk_signature = fb.signature.clone();
+            bundle.olm_otk_is_fallback = true;
+
+            bundle.verify_bundle(1, 0).expect("Fallback key valid");
+            alice.init_outbound_session(&bundle, false).unwrap();
+            let env = alice
+                .encrypt_message("bob-120", "room-120", format!("fb-{i}").as_bytes())
+                .unwrap();
+            let pt = bob
+                .decrypt_envelope(&format!("m-fb-{i}"), &sender_id, &a_id, &env)
+                .unwrap();
+            assert_eq!(pt, format!("fb-{i}").as_bytes());
+            assert!(bob.ack_message_persisted(&format!("m-fb-{i}")).unwrap());
+
+            // Bob membalas pengirim fallback untuk memastikan sesi dua arah penuh.
+            let reply_env = bob
+                .encrypt_message(&sender_id, "room-120", format!("re-fb-{i}").as_bytes())
+                .unwrap();
+            let reply_pt = alice
+                .decrypt_envelope(&format!("r-fb-{i}"), "bob-120", &b_id, &reply_env)
+                .unwrap();
+            assert_eq!(reply_pt, format!("re-fb-{i}").as_bytes());
+
+            drop(alice);
+            drop(a_store);
+            cleanup_db(&a_path);
+        }
+
+        // 3. Refill 50 OTK baru: seluruh key_id wajib unik terhadap batch 1.
+        let batch2 = bob.refill_prekeys("dev-bob", 50).unwrap();
+        assert_eq!(batch2.olm_one_time_keys.len(), 50);
+        let ids2: std::collections::HashSet<String> = batch2
+            .olm_one_time_keys
+            .iter()
+            .map(|k| k.key_id.clone())
+            .collect();
+        assert_eq!(ids2.len(), 50);
+        assert!(ids1.is_disjoint(&ids2), "Batch 2 wajib punya key_id unik");
+        bob.mark_prekeys_published().unwrap();
+
+        // 4. Klaim 71..120 memakai 50 OTK baru hasil refill.
+        for i in 0..50usize {
+            let sender_id = format!("alice-r2-{i}");
+            let (a_path, a_store, alice) = new_peer(&sender_id, (i as u8).wrapping_add(151));
+            let a_id = alice.local_identity().unwrap();
+            let otk = &batch2.olm_one_time_keys[i];
+            let mut bundle = base_bundle.clone();
+            bundle.olm_otk_key_id = otk.key_id.clone();
+            bundle.olm_otk = otk.public_key;
+            bundle.olm_otk_signature = otk.signature.clone();
+            bundle.olm_otk_is_fallback = false;
+
+            bundle.verify_bundle(1, 0).expect("OTK refill valid");
+            alice.init_outbound_session(&bundle, false).unwrap();
+            let env = alice
+                .encrypt_message("bob-120", "room-120", format!("r2-{i}").as_bytes())
+                .unwrap();
+            let pt = bob
+                .decrypt_envelope(&format!("m-r2-{i}"), &sender_id, &a_id, &env)
+                .unwrap();
+            assert_eq!(pt, format!("r2-{i}").as_bytes());
+
+            drop(alice);
+            drop(a_store);
+            cleanup_db(&a_path);
+        }
+
+        drop(bob);
+        drop(b_store);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_interleaving_glare_refill_epoch_change_and_identity_freeze() {
+        // (a) Glare dua arah + pesan PreKey tiba out-of-order.
+        let (a_path, a_store, alice) = new_peer("il-alice", 0x81);
+        let (b_path, b_store, bob) = new_peer("il-bob", 0x82);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+
+        let b_refill = bob.refill_prekeys("bob-dev-1", 5).unwrap();
+        let a_bundle = alice.export_signed_bundle("alice-dev-1", 1).unwrap();
+        let b_bundle = bob.export_signed_bundle("bob-dev-1", 1).unwrap();
+        bob.mark_prekeys_published().unwrap();
+
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+        bob.init_outbound_session(&a_bundle, false).unwrap();
+
+        let a1 = alice.encrypt_message("il-bob", "room-il", b"a1").unwrap();
+        let a2 = alice.encrypt_message("il-bob", "room-il", b"a2").unwrap();
+        let b1 = bob.encrypt_message("il-alice", "room-il", b"b1").unwrap();
+        let b2 = bob.encrypt_message("il-alice", "room-il", b"b2").unwrap();
+
+        assert_eq!(bob.decrypt_envelope("il-a2", "il-alice", &a_id, &a2).unwrap(), b"a2");
+        assert_eq!(bob.decrypt_envelope("il-a1", "il-alice", &a_id, &a1).unwrap(), b"a1");
+        assert_eq!(alice.decrypt_envelope("il-b2", "il-bob", &b_id, &b2).unwrap(), b"b2");
+        assert_eq!(alice.decrypt_envelope("il-b1", "il-bob", &b_id, &b1).unwrap(), b"b1");
+
+        // Konvergensi sesudah glare out-of-order.
+        let a3 = alice.encrypt_message("il-bob", "room-il", b"a3-after").unwrap();
+        assert_eq!(bob.decrypt_envelope("il-a3", "il-alice", &a_id, &a3).unwrap(), b"a3-after");
+        let b3 = bob.encrypt_message("il-alice", "room-il", b"b3-after").unwrap();
+        assert_eq!(alice.decrypt_envelope("il-b3", "il-bob", &b_id, &b3).unwrap(), b"b3-after");
+
+        // (b) Refill + rotasi fallback key saat pesan PreKey Charlie (OTK) & Dave (fallback lama) in-flight.
+        let (c_path, c_store, charlie) = new_peer("il-charlie", 0x83);
+        let (d_path, d_store, dave) = new_peer("il-dave", 0x84);
+        let c_id = charlie.local_identity().unwrap();
+        let d_id = dave.local_identity().unwrap();
+
+        let c_otk = b_refill
+            .olm_one_time_keys
+            .iter()
+            .find(|k| k.key_id != b_bundle.olm_otk_key_id)
+            .expect("Harus ada OTK unik selain milik Alice");
+        let mut c_bundle = b_bundle.clone();
+        c_bundle.olm_otk_key_id = c_otk.key_id.clone();
+        c_bundle.olm_otk = c_otk.public_key;
+        c_bundle.olm_otk_signature = c_otk.signature.clone();
+        charlie.init_outbound_session(&c_bundle, false).unwrap();
+        let c_msg = charlie.encrypt_message("il-bob", "room-c", b"charlie-inflight").unwrap();
+
+        let mut d_bundle = b_bundle.clone();
+        d_bundle.olm_otk_key_id = b_refill.olm_fallback_key.key_id.clone();
+        d_bundle.olm_otk = b_refill.olm_fallback_key.public_key;
+        d_bundle.olm_otk_signature = b_refill.olm_fallback_key.signature.clone();
+        d_bundle.olm_otk_is_fallback = true;
+        dave.init_outbound_session(&d_bundle, false).unwrap();
+        let d_msg = dave.encrypt_message("il-bob", "room-d", b"dave-inflight").unwrap();
+
+        // Bob refill + rotasi fallback sebelum pesan Charlie & Dave mendarat.
+        let _ = bob.refill_prekeys("bob-dev-1", 10).unwrap();
+        let _ = bob.rotate_fallback_key("bob-dev-1").unwrap();
+        bob.mark_prekeys_published().unwrap();
+
+        assert_eq!(
+            bob.decrypt_envelope("il-c1", "il-charlie", &c_id, &c_msg).unwrap(),
+            b"charlie-inflight"
+        );
+        assert_eq!(
+            bob.decrypt_envelope("il-d1", "il-dave", &d_id, &d_msg).unwrap(),
+            b"dave-inflight"
+        );
+
+        // (c) Ganti perangkat (epoch naik) -> ditolak bila allow_identity_change=false dan sesi lama utuh.
+        let (b2_path, b2_store, bob_new) = new_peer("il-bob", 0x85);
+        let b2_bundle = bob_new.export_signed_bundle("bob-dev-2", 2).unwrap();
+        let err = alice.init_outbound_session(&b2_bundle, false).unwrap_err();
+        assert!(err.contains("PEER_IDENTITY_CHANGED"));
+        assert_eq!(
+            alice.load_peer_session("il-bob").unwrap().unwrap().peer_identity,
+            b_id,
+            "Sesi lama tidak boleh tertimpa saat frozen"
+        );
+        assert!(alice.init_outbound_session(&b2_bundle, true).unwrap());
+        let b2_id = bob_new.local_identity().unwrap();
+        let env_after_accept = alice.encrypt_message("il-bob", "room-il", b"new-dev").unwrap();
+        assert_eq!(
+            bob_new.decrypt_envelope("il-after-accept", "il-alice", &a_id, &env_after_accept).unwrap(),
+            b"new-dev"
+        );
+        assert_eq!(
+            alice.load_peer_session("il-bob").unwrap().unwrap().peer_identity,
+            b2_id
+        );
+
+        drop(alice);
+        drop(bob);
+        drop(bob_new);
+        drop(charlie);
+        drop(dave);
+        drop(a_store);
+        drop(b_store);
+        drop(b2_store);
+        drop(c_store);
+        drop(d_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+        cleanup_db(&b2_path);
+        cleanup_db(&c_path);
+        cleanup_db(&d_path);
     }
 }

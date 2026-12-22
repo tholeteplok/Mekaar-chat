@@ -48,6 +48,8 @@ pub(crate) struct SignedPrekeyBundle {
     pub olm_otk: [u8; 32],
     #[serde(default)]
     pub olm_otk_signature: Vec<u8>,
+    #[serde(default)]
+    pub olm_otk_is_fallback: bool,
     pub pq_pk: Vec<u8>,
     pub signature: Vec<u8>,
 }
@@ -186,6 +188,7 @@ impl SignedPrekeyBundle {
             olm_otk_key_id,
             olm_otk,
             olm_otk_signature,
+            olm_otk_is_fallback: false,
             pq_pk,
             signature: sig.to_bytes().to_vec(),
         })

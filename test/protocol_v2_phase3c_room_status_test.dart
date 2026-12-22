@@ -7,10 +7,13 @@ void main() {
     ProtocolV2Service.instance.protocolV2EnabledOverride = null;
   });
 
-  test('E2eeRoomStatus.isE2ee mengenali v2Ready dan menolak v2DowngradeBlocked',
+  test('E2eeRoomStatus.isE2ee mengenali v2Ready/v2ReadyFallback dan menolak status beku/gagal',
       () {
     expect(E2eeRoomStatus.v2Ready.isE2ee, isTrue);
+    expect(E2eeRoomStatus.v2ReadyFallback.isE2ee, isTrue);
     expect(E2eeRoomStatus.v2DowngradeBlocked.isE2ee, isFalse);
+    expect(E2eeRoomStatus.v2BootstrapFailed.isE2ee, isFalse);
+    expect(E2eeRoomStatus.v2IdentityFrozen.isE2ee, isFalse);
   });
 
   test('configureForRoom v2 tidak downgrade diam-diam saat engine belum siap',
@@ -21,6 +24,12 @@ void main() {
 
     notifier.configureForRoom(isGroup: false, encryptionVersion: 2);
     expect(notifier.state, E2eeRoomStatus.v2DowngradeBlocked);
+
+    ProtocolV2Service.instance.bootstrapStateNotifier.value =
+        const ProtocolV2BootstrapState.failed('simulasi gagal');
+    expect(notifier.state, E2eeRoomStatus.v2BootstrapFailed);
+    ProtocolV2Service.instance.bootstrapStateNotifier.value =
+        const ProtocolV2BootstrapState.idle();
   });
 
   test('configureForRoom grup tetap memakai path v1/standar', () {

@@ -49,16 +49,30 @@ pub(crate) struct StoredAccountSecrets {
     pub pq_sk: Vec<u8>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StoredFallbackPrekeyMeta {
+    pub key_id: String,
+    pub public_key: [u8; 32],
+}
+
 #[derive(Serialize, Deserialize)]
 pub(crate) struct StoredAccountState {
     pub account_pickle: AccountPickle,
     pub secrets: StoredAccountSecrets,
     pub pq_pk: Vec<u8>,
     pub bundle_serial: u64,
+    #[serde(default)]
+    pub active_fallback: Option<StoredFallbackPrekeyMeta>,
 }
 
 fn default_epoch_one() -> u64 {
     1
+}
+
+#[derive(Serialize, Deserialize)]
+pub(crate) struct RetiredGlareSession {
+    pub session_pickle: SessionPickle,
+    pub pq_outer_key: [u8; 32],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,6 +85,8 @@ pub(crate) struct StoredPeerSession {
     #[serde(default = "default_epoch_one")]
     pub last_bundle_epoch: u64,
     pub last_bundle_serial: u64,
+    #[serde(default)]
+    pub retired_glare_session: Option<RetiredGlareSession>,
 }
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]

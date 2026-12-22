@@ -18,6 +18,7 @@ use vodozemac::{
     olm::{Account, OlmMessage, PreKeyMessage, Session, SessionConfig},
     Curve25519PublicKey,
 };
+use zeroize::Zeroize;
 
 use crate::protocol_v2::{
     pq_layer::{
@@ -26,7 +27,10 @@ use crate::protocol_v2::{
         verify_sdp_fingerprint, IdentityPubKeyPair, PendingPqRekey, PqEpochState,
         SignedPrekeyBundle, V2EnvelopeHeader, V2WireEnvelope, MLKEM768_CT_LEN, MLKEM768_PK_LEN,
     },
-    store::{CryptoStore, StoredAccountSecrets, StoredAccountState, StoredPeerSession},
+    store::{
+        CryptoStore, RetiredGlareSession, StoredAccountSecrets, StoredAccountState,
+        StoredFallbackPrekeyMeta, StoredPeerSession,
+    },
 };
 
 /// Satu one-time key Olm yang membawa `key_id` unik dari `vodozemac`
@@ -41,6 +45,7 @@ pub(crate) struct SignedOlmOtk {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PrekeyRefillBatch {
     pub olm_one_time_keys: Vec<SignedOlmOtk>,
+    pub olm_fallback_key: SignedOlmOtk,
     pub pq_pk: Vec<u8>,
     pub total_unpublished_olm_otks: usize,
 }
@@ -52,7 +57,12 @@ pub(crate) trait ProtocolEngine {
         device_epoch: u64,
     ) -> Result<SignedPrekeyBundle, String>;
     /// Mengembalikan `Ok(true)` jika identitas lawan berubah dibanding sesi sebelumnya (F-8).
-    fn init_outbound_session(&self, peer_bundle: &SignedPrekeyBundle) -> Result<bool, String>;
+    /// Bila `allow_identity_change == false` dan identitas berubah, menolak dengan `PEER_IDENTITY_CHANGED`.
+    fn init_outbound_session(
+        &self,
+        peer_bundle: &SignedPrekeyBundle,
+        allow_identity_change: bool,
+    ) -> Result<bool, String>;
     fn encrypt_message(
         &self,
         peer_user_id: &str,
@@ -76,11 +86,36 @@ pub(crate) struct VodozemacPqEngine {
 }
 
 impl VodozemacPqEngine {
+    fn ensure_active_fallback(
+        account: &mut Account,
+        active_fallback: &mut Option<StoredFallbackPrekeyMeta>,
+    ) -> Result<StoredFallbackPrekeyMeta, String> {
+        if let Some(meta) = active_fallback.as_ref() {
+            return Ok(meta.clone());
+        }
+        if account.fallback_key().is_empty() {
+            account.generate_fallback_key();
+        }
+        let (key_id, pub_key) = account
+            .fallback_key()
+            .into_iter()
+            .next()
+            .ok_or_else(|| "Gagal menghasilkan fallback key Olm".to_string())?;
+        let meta = StoredFallbackPrekeyMeta {
+            key_id: format!("fb:{}", key_id.to_base64()),
+            public_key: pub_key.to_bytes(),
+        };
+        *active_fallback = Some(meta.clone());
+        Ok(meta)
+    }
+
     pub fn open_or_create(user_id: impl Into<String>, store: Arc<CryptoStore>) -> Result<Self, String> {
         let user_id = user_id.into();
         if store.load_account(&user_id)?.is_none() {
             let mut account = Account::new();
             account.generate_one_time_keys(10);
+            let mut active_fallback = None;
+            let _ = Self::ensure_active_fallback(&mut account, &mut active_fallback)?;
             let mut ed_seed = [0u8; 32];
             let mut kg_rand = [0u8; 64];
             let mut rng = rand::thread_rng();
@@ -96,6 +131,7 @@ impl VodozemacPqEngine {
                 },
                 pq_pk: kp.public_key().as_slice().to_vec(),
                 bundle_serial: 1,
+                active_fallback,
             };
             store.save_account(&user_id, &state)?;
         }
@@ -146,14 +182,54 @@ impl VodozemacPqEngine {
                 }
             })
             .collect();
+        let fb_meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
+        let fb_sig = sign_olm_otk(
+            &ed_sk,
+            &self.user_id,
+            device_id,
+            &fb_meta.key_id,
+            &fb_meta.public_key,
+        );
+        let olm_fallback_key = SignedOlmOtk {
+            key_id: fb_meta.key_id,
+            public_key: fb_meta.public_key,
+            signature: fb_sig,
+        };
         let total_unpublished_olm_otks = olm_one_time_keys.len();
         let pq_pk = acc_state.pq_pk.clone();
         acc_state.account_pickle = account.pickle();
         self.store.save_account(&self.user_id, &acc_state)?;
         Ok(PrekeyRefillBatch {
             olm_one_time_keys,
+            olm_fallback_key,
             pq_pk,
             total_unpublished_olm_otks,
+        })
+    }
+
+    /// Merotasi *last-resort fallback key* Olm (vodozemac menyimpan fallback sebelumnya
+    /// agar pesan *in-flight* tetap dapat didekripsi).
+    #[allow(dead_code)]
+    pub fn rotate_fallback_key(&self, device_id: &str) -> Result<SignedOlmOtk, String> {
+        let mut acc_state = self.load_account_state()?;
+        let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
+        let mut account = Account::from_pickle(acc_state.account_pickle);
+        account.generate_fallback_key();
+        acc_state.active_fallback = None;
+        let fb_meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
+        let signature = sign_olm_otk(
+            &ed_sk,
+            &self.user_id,
+            device_id,
+            &fb_meta.key_id,
+            &fb_meta.public_key,
+        );
+        acc_state.account_pickle = account.pickle();
+        self.store.save_account(&self.user_id, &acc_state)?;
+        Ok(SignedOlmOtk {
+            key_id: fb_meta.key_id,
+            public_key: fb_meta.public_key,
+            signature,
         })
     }
 
@@ -315,7 +391,11 @@ impl ProtocolEngine for VodozemacPqEngine {
         Ok(bundle)
     }
 
-    fn init_outbound_session(&self, peer_bundle: &SignedPrekeyBundle) -> Result<bool, String> {
+    fn init_outbound_session(
+        &self,
+        peer_bundle: &SignedPrekeyBundle,
+        allow_identity_change: bool,
+    ) -> Result<bool, String> {
         let existing_sess = self.store.load_session(&peer_bundle.user_id)?;
         let (min_epoch, min_serial, existing_identity) = match &existing_sess {
             Some(s) => (
@@ -329,6 +409,12 @@ impl ProtocolEngine for VodozemacPqEngine {
         let identity_changed = existing_identity
             .map(|old| old != peer_bundle.identity)
             .unwrap_or(false);
+        if identity_changed && !allow_identity_change {
+            return Err(format!(
+                "PEER_IDENTITY_CHANGED: Identitas peer {} berubah dan membutuhkan konfirmasi eksplisit",
+                peer_bundle.user_id
+            ));
+        }
 
         let mut acc_state = self.load_account_state()?;
         let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
@@ -357,6 +443,7 @@ impl ProtocolEngine for VodozemacPqEngine {
             pq_state: PqEpochState::new(initial_epoch, *pq_key, Some(pq_ct)),
             last_bundle_epoch: peer_bundle.device_epoch,
             last_bundle_serial: peer_bundle.serial,
+            retired_glare_session: None,
         };
         acc_state.account_pickle = account.pickle();
         self.store
@@ -458,6 +545,7 @@ impl ProtocolEngine for VodozemacPqEngine {
                 pq_state: PqEpochState::new(env.header.pq_epoch, *pq_key, None),
                 last_bundle_epoch: 1,
                 last_bundle_serial: 0,
+                retired_glare_session: None,
             };
             Self::handle_incoming_pq_rekey_if_any(&mut new_sess, env, &local_id)?;
             acc_state.account_pickle = account.pickle();
@@ -474,7 +562,9 @@ impl ProtocolEngine for VodozemacPqEngine {
 
         let mut sess_state = existing_session.unwrap();
         if &sess_state.peer_identity != peer_identity {
-            return Err("Identitas lawan tidak cocok dengan sesi aktif".to_string());
+            return Err(
+                "PEER_IDENTITY_CHANGED: Identitas lawan tidak cocok dengan sesi aktif".to_string(),
+            );
         }
 
         // Kasus B: Pesan PreKey masuk saat sesi lokal sudah ada.
@@ -512,6 +602,33 @@ impl ProtocolEngine for VodozemacPqEngine {
                 }
             }
 
+            // Langkah 1b: coba cabang *retired glare session* (untuk pesan PreKey out-of-order
+            // dari burst glare pihak yang kalah tie-breaker setelah OTK terpakai).
+            if let Some(mut retired) = sess_state.retired_glare_session.take() {
+                let mut r_sess = Session::from_pickle(retired.session_pickle);
+                let mut decrypted_retired = None;
+                if let Ok(olm_bytes) = open_outer(&retired.pq_outer_key, env) {
+                    if let Ok(olm_msg) = Self::deserialize_olm_message(&olm_bytes) {
+                        if let Ok(pt) = r_sess.decrypt(&olm_msg) {
+                            decrypted_retired = Some(pt);
+                        }
+                    }
+                }
+                retired.session_pickle = r_sess.pickle();
+                sess_state.retired_glare_session = Some(retired);
+                if let Some(plaintext) = decrypted_retired {
+                    self.store.commit_decrypt_and_stage(
+                        &self.user_id,
+                        None,
+                        peer_user_id,
+                        Some(&sess_state),
+                        message_id,
+                        &plaintext,
+                    )?;
+                    return Ok(plaintext);
+                }
+            }
+
             if let Some(pq_ct) = env.header.pq_ct.as_deref() {
                 if let Ok(ss_glare) = Self::decapsulate_with_bytes(&acc_state.secrets.pq_sk, pq_ct) {
                     let tx_glare =
@@ -531,12 +648,22 @@ impl ProtocolEngine for VodozemacPqEngine {
                             // Tie-breaker deterministik: byte IK_X25519 lebih kecil menang.
                             let local_wins = local_id.x25519 < peer_identity.x25519;
                             if local_wins {
-                                // Pertahankan sesi aktif lokal; simpan update account + staging.
+                                // Pertahankan sesi aktif lokal; simpan sementara inbound_sess agar
+                                // pesan PreKey out-of-order dari burst glare sama tetap terdekripsi.
+                                if let Some(mut old_retired) =
+                                    sess_state.retired_glare_session.take()
+                                {
+                                    old_retired.pq_outer_key.zeroize();
+                                }
+                                sess_state.retired_glare_session = Some(RetiredGlareSession {
+                                    session_pickle: inbound_sess.pickle(),
+                                    pq_outer_key: *key_glare,
+                                });
                                 self.store.commit_decrypt_and_stage(
                                     &self.user_id,
                                     Some(&acc_state),
                                     peer_user_id,
-                                    None,
+                                    Some(&sess_state),
                                     message_id,
                                     &plaintext,
                                 )?;
@@ -550,6 +677,7 @@ impl ProtocolEngine for VodozemacPqEngine {
                                     pq_state: PqEpochState::new(env.header.pq_epoch, *key_glare, None),
                                     last_bundle_epoch: sess_state.last_bundle_epoch,
                                     last_bundle_serial: sess_state.last_bundle_serial,
+                                    retired_glare_session: None,
                                 };
                                 Self::handle_incoming_pq_rekey_if_any(
                                     &mut converged,
@@ -607,6 +735,12 @@ impl ProtocolEngine for VodozemacPqEngine {
             .decrypt(&olm_msg)
             .map_err(|e| format!("Dekripsi Olm gagal: {e}"))?;
         sess_state.session_pickle = session.pickle();
+        // Lawan telah mengirim pesan normal pada sesi pemenang -> bersihkan retired glare session.
+        if !env.header.olm_is_prekey {
+            if let Some(mut r) = sess_state.retired_glare_session.take() {
+                r.pq_outer_key.zeroize();
+            }
+        }
 
         if let Some((new_ep, new_key)) = promoted_epoch {
             sess_state.pq_state.advance_epoch(new_ep, new_key, None);

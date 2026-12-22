@@ -1130,12 +1130,14 @@ fn wire__crate__api__protocol_v2_api__v2_init_outbound_session_impl(
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_handle_id = <u64>::sse_decode(&mut deserializer);
             let api_peer_bundle_json = <String>::sse_decode(&mut deserializer);
+            let api_allow_identity_change = <bool>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
                     let output_ok = crate::api::protocol_v2_api::v2_init_outbound_session(
                         api_handle_id,
                         api_peer_bundle_json,
+                        api_allow_identity_change,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())

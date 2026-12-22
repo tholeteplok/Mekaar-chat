@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
@@ -846,6 +847,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   .configureForRoom(
                     isGroup: false,
                     encryptionVersion: effectiveVer,
+                    peerUserId: peerId ?? _effectiveOtherUserId,
                   );
             }
           });
@@ -952,9 +954,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (peerId == null || peerId.isEmpty || ownerId.isEmpty) return;
 
     try {
-      final peerKeys = await E2eeService.instance.getPeerPublicKeys(peerId);
-      final peerPub = peerKeys.x25519PublicKey;
-      final peerEdPub = peerKeys.ed25519IdentityKey;
+      String? peerPub;
+      String? peerEdPub;
+      if (ProtocolV2Service.instance.isEnabled &&
+          ProtocolV2Service.instance.isEngineReady) {
+        final v2Id =
+            await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
+        if (v2Id != null) {
+          peerPub = base64Encode(v2Id.x25519);
+          peerEdPub = base64Encode(v2Id.ed25519);
+        }
+      }
+      if (peerPub == null || peerPub.isEmpty) {
+        final peerKeys = await E2eeService.instance.getPeerPublicKeys(peerId);
+        peerPub = peerKeys.x25519PublicKey;
+        peerEdPub = peerKeys.ed25519IdentityKey;
+      }
       if (!mounted || peerPub == null || peerPub.isEmpty) return;
       final fp = E2eeService.getPublicKeyFingerprint(peerPub);
       if (fp.isEmpty) return;
@@ -967,6 +982,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         currentFingerprint: fp,
         currentEd25519Fingerprint: edFp,
       );
+      if (ProtocolV2Service.instance.isEnabled) {
+        ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
+      }
       if (mounted) {
         setState(() => _peerKeyTrust = eval);
       }
@@ -985,6 +1003,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       currentFingerprint: eval.currentFingerprint,
       currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
     );
+    if (ProtocolV2Service.instance.isEnabled) {
+      await ProtocolV2Service.instance.acceptVerifiedPeerIdentityChange(peerId);
+    }
     if (mounted) {
       setState(() {
         _peerKeyTrust = PeerKeyEvaluation(
@@ -1345,10 +1366,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         peerEd25519: peerIdentity.ed25519,
       );
       if (!mounted) return;
+      final ownerId = ref.read(authProvider).user?.id ?? '';
       await SafetyNumberSheet.show(
         context,
         peerDisplayName: _resolvedChatName ?? widget.chatName,
         safetyNumber: safetyNumber,
+        isVerified: _peerKeyTrust?.isVerified ?? false,
+        onMarkVerified: ownerId.isEmpty
+            ? null
+            : () async {
+                final xFp = E2eeService.getPublicKeyFingerprint(
+                  base64Encode(peerIdentity.x25519),
+                );
+                final edFp = E2eeService.getPublicKeyFingerprint(
+                  base64Encode(peerIdentity.ed25519),
+                );
+                await E2eeKeyTrustService.instance.markVerified(
+                  ownerUserId: ownerId,
+                  peerUserId: peerId,
+                  currentFingerprint: xFp,
+                  currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+                );
+                await ProtocolV2Service.instance
+                    .acceptVerifiedPeerIdentityChange(peerId);
+                if (mounted) {
+                  Navigator.of(context).pop();
+                  unawaited(_checkPeerKeyTrust());
+                }
+              },
       );
     } catch (e) {
       if (mounted) {

@@ -231,6 +231,7 @@ abstract class RustLibApi extends BaseApi {
   Future<bool> crateApiProtocolV2ApiV2InitOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
+    required bool allowIdentityChange,
   });
 
   Future<void> crateApiProtocolV2ApiV2InitiatePqRekey({
@@ -1320,6 +1321,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   Future<bool> crateApiProtocolV2ApiV2InitOutboundSession({
     required BigInt handleId,
     required String peerBundleJson,
+    required bool allowIdentityChange,
   }) {
     return handler.executeNormal(
       NormalTask(
@@ -1327,6 +1329,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(handleId, serializer);
           sse_encode_String(peerBundleJson, serializer);
+          sse_encode_bool(allowIdentityChange, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1339,7 +1342,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeErrorData: sse_decode_String,
         ),
         constMeta: kCrateApiProtocolV2ApiV2InitOutboundSessionConstMeta,
-        argValues: [handleId, peerBundleJson],
+        argValues: [handleId, peerBundleJson, allowIdentityChange],
         apiImpl: this,
       ),
     );
@@ -1348,7 +1351,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   TaskConstMeta get kCrateApiProtocolV2ApiV2InitOutboundSessionConstMeta =>
       const TaskConstMeta(
         debugName: "v2_init_outbound_session",
-        argNames: ["handleId", "peerBundleJson"],
+        argNames: ["handleId", "peerBundleJson", "allowIdentityChange"],
       );
 
   @override

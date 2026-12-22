@@ -651,6 +651,8 @@ class ChatRepository {
         roomId: roomId,
         plaintext: plaintext,
       );
+    } on ProtocolV2IdentityFreezeException {
+      rethrow;
     } on ProtocolV2SessionMissingException {
       // W-3: Biarkan exception sesi hilang diteruskan agar pemanggil dapat
       // melakukan retry `ensurePeerSession` tepat satu kali.
@@ -2890,6 +2892,8 @@ class ChatRepository {
               plaintext: utf8.encode(content),
               knownRoomEncryptionVersion: roomVer,
             );
+          } on ProtocolV2IdentityFreezeException {
+            rethrow;
           } on ProtocolV2SessionMissingException {
             // W-3: Retry ensurePeerSession maksimal 1x HANYA untuk sesi belum ada.
             await ProtocolV2Service.instance.ensurePeerSession(
@@ -2902,6 +2906,8 @@ class ChatRepository {
                 plaintext: utf8.encode(content),
                 knownRoomEncryptionVersion: roomVer,
               );
+            } on ProtocolV2IdentityFreezeException {
+              rethrow;
             } catch (retryErr) {
               throw ProtocolV2DowngradeBlockedException(
                 roomId: roomId,

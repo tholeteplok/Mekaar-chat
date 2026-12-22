@@ -1353,9 +1353,15 @@ void main() {
             E2eeRoomStatus.preparing || E2eeRoomStatus.negotiating =>
               MekaarColors.frostedAccentOf(chipContext),
             E2eeRoomStatus.peerMissingKey ||
-            E2eeRoomStatus.groupServerEncrypted =>
+            E2eeRoomStatus.groupServerEncrypted ||
+            E2eeRoomStatus.v2BootstrapFailed ||
+            E2eeRoomStatus.v2IdentityFrozen ||
+            E2eeRoomStatus.v2DowngradeBlocked =>
               MekaarColors.frostedWarnOf(chipContext),
-            E2eeRoomStatus.ready || E2eeRoomStatus.groupE2eeReady =>
+            E2eeRoomStatus.ready ||
+            E2eeRoomStatus.groupE2eeReady ||
+            E2eeRoomStatus.v2Ready ||
+            E2eeRoomStatus.v2ReadyFallback =>
               MekaarColors.frostedSafeOf(chipContext),
           };
 
