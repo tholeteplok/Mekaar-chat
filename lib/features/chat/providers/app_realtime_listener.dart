@@ -4,6 +4,7 @@ import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../data/repositories/contact_repository.dart';
+import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
 import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/local_message_database.dart';
@@ -142,6 +143,15 @@ class AppRealtimeListener {
       _channel = null;
     }
     _subscribedUserId = userId;
+
+    // Pastikan identitas E2EE lokal (termasuk publikasi ed25519_identity_key
+    // ke profil) langsung berjalan saat sesi aktif, termasuk bila pengguna
+    // hanya memakai ruang 1:1 Protokol v2 tanpa membuka ruang v1.
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      unawaited(
+        E2eeService.instance.ensureIdentity().catchError((_) {}),
+      );
+    }
 
     // Setup non-channel (auth state lokal & prefetch owner IDs)
     _ref.read(passwordChangeAlertListenerProvider).startAuthListener();

@@ -98,6 +98,7 @@ class GroupKeyDistributionService {
   final Map<String, DateTime> _skRequestCooldown = {};
   final Map<String, DateTime> _skReplyCooldown = {};
   final Map<SkdmFailureReason, int> _diagnosticsCounters = {};
+  final Set<String> _undecryptableControlIds = {};
   SkdmFailureReason? _lastFailureReason;
   bool _isSyncingControlMessages = false;
 
@@ -127,6 +128,7 @@ class GroupKeyDistributionService {
     _skRequestCooldown.clear();
     _skReplyCooldown.clear();
     _diagnosticsCounters.clear();
+    _undecryptableControlIds.clear();
     _lastFailureReason = null;
     _isSyncingControlMessages = false;
   }
@@ -1027,7 +1029,8 @@ class GroupKeyDistributionService {
             senderId == null ||
             rawContent == null ||
             rawContent.isEmpty ||
-            hiddenIds.contains(msgId)) {
+            hiddenIds.contains(msgId) ||
+            _undecryptableControlIds.contains(msgId)) {
           continue;
         }
         // Gerbang pra-dekripsi Guest: jangan memicu dekripsi/ack pada room tertutup mode tamu.
@@ -1055,7 +1058,15 @@ class GroupKeyDistributionService {
             msg: msg,
             currentUserId: currentUserId,
           );
-          if (res.isUndecryptable) continue;
+          if (res.isUndecryptable) {
+            // Hindari retry berulang (Pass 1 + Pass 2 auto-rekey) terhadap
+            // pesan sistem lama yang permanen MAC mismatch dalam sesi ini.
+            if (_undecryptableControlIds.length >= 500) {
+              _undecryptableControlIds.clear();
+            }
+            _undecryptableControlIds.add(msgId);
+            continue;
+          }
           if (res.isControl) {
             if (res.handledByControl) processedCount++;
             if (res.shouldHidePermanently) {

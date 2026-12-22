@@ -140,6 +140,21 @@ void main() {
           e2eeCode,
           contains("update({'ed25519_identity_key': ed25519PubB64})"),
         );
+
+        final listenerCode = File(
+          'lib/features/chat/providers/app_realtime_listener.dart',
+        ).readAsStringSync();
+        expect(
+          listenerCode,
+          contains('E2eeService.instance.ensureIdentity()'),
+        );
+
+        final distCode = File(
+          'lib/data/services/group_key_distribution_service.dart',
+        ).readAsStringSync();
+        expect(distCode, contains('_undecryptableControlIds'));
+        expect(distCode, contains('_undecryptableControlIds.clear()'));
+        expect(distCode, contains('_undecryptableControlIds.add(msgId)'));
       },
     );
   });
