@@ -29,6 +29,33 @@ enum SystemControlProcessOutcome {
   transientFailure,
 }
 
+/// Kategori alasan hasil pemrosesan SKDM / SK Request yang aman dicatat
+/// (tanpa materi kunci atau payload).
+enum SkdmFailureReason {
+  none,
+  unsupportedVersion,
+  senderMismatch,
+  expiredOrFutureSkew,
+  membershipDenied,
+  membershipCheckTransient,
+  identityKeyMissing,
+  signatureInvalidFreshKey,
+  parseFailed,
+  sendFailed,
+  unexpectedError,
+}
+
+/// Hasil terstruktur pemrosesan pesan kontrol sistem E2EE beserta alasan aman.
+class SystemControlProcessResult {
+  const SystemControlProcessResult({
+    required this.outcome,
+    required this.reason,
+  });
+
+  final SystemControlProcessOutcome outcome;
+  final SkdmFailureReason reason;
+}
+
 /// Service untuk orkestrasi distribusi Sender Key Distribution Message (SKDM),
 /// penanganan rekeying otomatis saat perubahan keanggotaan grup, serta mekanisme
 /// self-healing request key antar-anggota grup.
@@ -68,7 +95,27 @@ class GroupKeyDistributionService {
   final Map<String, String> _publishedIdentityKeyCache = {};
   final Map<String, DateTime> _skRequestCooldown = {};
   final Map<String, DateTime> _skReplyCooldown = {};
+  final Map<SkdmFailureReason, int> _diagnosticsCounters = {};
+  SkdmFailureReason? _lastFailureReason;
   bool _isSyncingControlMessages = false;
+
+  /// Kategori alasan kegagalan SKDM / SK Request terakhir (tanpa materi kunci).
+  SkdmFailureReason? get lastFailureReason => _lastFailureReason;
+
+  /// Penghitung diagnostik aman per kategori alasan (tanpa payload/kunci).
+  Map<SkdmFailureReason, int> get diagnosticsCounters =>
+      Map<SkdmFailureReason, int>.unmodifiable(_diagnosticsCounters);
+
+  SystemControlProcessResult _recordResult(
+    SystemControlProcessOutcome outcome,
+    SkdmFailureReason reason,
+  ) {
+    _diagnosticsCounters[reason] = (_diagnosticsCounters[reason] ?? 0) + 1;
+    if (reason != SkdmFailureReason.none) {
+      _lastFailureReason = reason;
+    }
+    return SystemControlProcessResult(outcome: outcome, reason: reason);
+  }
 
   /// Membersihkan seluruh cache in-memory saat pengguna logout.
   void clearSession() {
@@ -77,6 +124,8 @@ class GroupKeyDistributionService {
     _publishedIdentityKeyCache.clear();
     _skRequestCooldown.clear();
     _skReplyCooldown.clear();
+    _diagnosticsCounters.clear();
+    _lastFailureReason = null;
     _isSyncingControlMessages = false;
   }
 
@@ -224,9 +273,9 @@ class GroupKeyDistributionService {
     );
   }
 
-  /// Versi terstruktur dari [verifyAndProcessSkdm] yang membedakan penolakan
-  /// permanen dari kegagalan sementara agar SKDM tidak hilang karena gangguan sesaat (T1).
-  Future<SystemControlProcessOutcome> verifyAndProcessSkdmWithOutcome(
+  /// Versi diagnostik terstruktur dari [verifyAndProcessSkdmWithOutcome] yang
+  /// menyertakan [SkdmFailureReason] aman tanpa mencatat materi kunci atau payload.
+  Future<SystemControlProcessResult> verifyAndProcessSkdmDetailed(
     SenderKeyDistributionMessage skdm, {
     required String expectedSenderId,
     String? expectedSenderIdentityKeyB64,
@@ -238,11 +287,17 @@ class GroupKeyDistributionService {
         'Menolak SKDM versi v=${skdm.version} dari ${skdm.senderId}: '
         'protokol mewajibkan SKDM v${SenderKeyDistributionMessage.currentVersion} (MEKAAR_SKDM_V2).',
       );
-      return SystemControlProcessOutcome.permanentReject;
+      return _recordResult(
+        SystemControlProcessOutcome.permanentReject,
+        SkdmFailureReason.unsupportedVersion,
+      );
     }
     if (skdm.senderId != expectedSenderId) {
       _logger.w('SKDM senderId (${skdm.senderId}) tidak cocok dengan pengirim 1:1 ($expectedSenderId)');
-      return SystemControlProcessOutcome.permanentReject;
+      return _recordResult(
+        SystemControlProcessOutcome.permanentReject,
+        SkdmFailureReason.senderMismatch,
+      );
     }
 
     // Validasi kesegaran SKDM (anti-replay paket lama / clock-skew ekstrem) (K-07)
@@ -253,14 +308,20 @@ class GroupKeyDistributionService {
         'Menolak SKDM kedaluwarsa dari ${skdm.senderId} untuk grup ${skdm.groupId} '
         '(createdAt=${skdmTime.toIso8601String()})',
       );
-      return SystemControlProcessOutcome.permanentReject;
+      return _recordResult(
+        SystemControlProcessOutcome.permanentReject,
+        SkdmFailureReason.expiredOrFutureSkew,
+      );
     }
     if (skdmTime.difference(referenceNow) > maxSkdmFutureSkew) {
       _logger.w(
         'Menolak SKDM dengan stempel waktu masa depan dari ${skdm.senderId} '
         '(createdAt=${skdmTime.toIso8601String()})',
       );
-      return SystemControlProcessOutcome.permanentReject;
+      return _recordResult(
+        SystemControlProcessOutcome.permanentReject,
+        SkdmFailureReason.expiredOrFutureSkew,
+      );
     }
 
     // PCS / Group-Membership Enforcement: pastikan pengirim & penerima anggota aktif grup (K-07)
@@ -271,14 +332,20 @@ class GroupKeyDistributionService {
         currentUserId,
       );
       if (isMember == null) {
-        return SystemControlProcessOutcome.transientFailure;
+        return _recordResult(
+          SystemControlProcessOutcome.transientFailure,
+          SkdmFailureReason.membershipCheckTransient,
+        );
       }
       if (!isMember) {
         _logger.w(
           'PCS BLOCK: Menolak SKDM dari ${skdm.senderId} untuk grup ${skdm.groupId} '
           'karena pengirim atau penerima bukan anggota aktif grup.',
         );
-        return SystemControlProcessOutcome.permanentReject;
+        return _recordResult(
+          SystemControlProcessOutcome.permanentReject,
+          SkdmFailureReason.membershipDenied,
+        );
       }
     }
 
@@ -296,7 +363,10 @@ class GroupKeyDistributionService {
       final sigBytes = base64Decode(skdm.signatureB64);
       if (sigBytes.length != 64) {
         _logger.w('Panjang tanda tangan SKDM tidak valid');
-        return SystemControlProcessOutcome.permanentReject;
+        return _recordResult(
+          SystemControlProcessOutcome.permanentReject,
+          SkdmFailureReason.parseFailed,
+        );
       }
 
       bool isValid = false;
@@ -346,10 +416,16 @@ class GroupKeyDistributionService {
         if (!hadValidFreshKey) {
           // Kunci identitas belum tersedia / gagal diambil karena jaringan -> transient (retry lagi nanti).
           _logger.w('Kunci identitas profil untuk ${skdm.senderId} belum tersedia; tunda percobaan ulang SKDM.');
-          return SystemControlProcessOutcome.transientFailure;
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.identityKeyMissing,
+          );
         }
         _logger.w('Tanda tangan digital identitas SKDM dari ${skdm.senderId} tetap tidak valid dengan kunci segar / ditolak permanen.');
-        return SystemControlProcessOutcome.permanentReject;
+        return _recordResult(
+          SystemControlProcessOutcome.permanentReject,
+          SkdmFailureReason.signatureInvalidFreshKey,
+        );
       }
 
       // K-10: Evaluasi & catat sidik jari kunci identitas Ed25519 pengirim secara lokal (non-fatal di test)
@@ -385,11 +461,36 @@ class GroupKeyDistributionService {
       );
 
       _logger.i('SKDM dari ${skdm.senderId} berhasil diverifikasi dengan identity key & didaftarkan untuk grup ${skdm.groupId}');
-      return SystemControlProcessOutcome.processed;
+      return _recordResult(
+        SystemControlProcessOutcome.processed,
+        SkdmFailureReason.none,
+      );
     } catch (e) {
       _logger.e('Gagal memproses SKDM (transient): ${e.runtimeType}');
-      return SystemControlProcessOutcome.transientFailure;
+      return _recordResult(
+        SystemControlProcessOutcome.transientFailure,
+        SkdmFailureReason.unexpectedError,
+      );
     }
+  }
+
+  /// Versi terstruktur dari [verifyAndProcessSkdm] yang membedakan penolakan
+  /// permanen dari kegagalan sementara agar SKDM tidak hilang karena gangguan sesaat (T1).
+  Future<SystemControlProcessOutcome> verifyAndProcessSkdmWithOutcome(
+    SenderKeyDistributionMessage skdm, {
+    required String expectedSenderId,
+    String? expectedSenderIdentityKeyB64,
+    String? currentUserId,
+    DateTime? now,
+  }) async {
+    return (await verifyAndProcessSkdmDetailed(
+      skdm,
+      expectedSenderId: expectedSenderId,
+      expectedSenderIdentityKeyB64: expectedSenderIdentityKeyB64,
+      currentUserId: currentUserId,
+      now: now,
+    ))
+        .outcome;
   }
 
   /// Memverifikasi tanda tangan digital Ed25519 terhadap kunci identitas pengirim
@@ -623,9 +724,8 @@ class GroupKeyDistributionService {
     }
   }
 
-  /// Versi terstruktur dari [handleIncomingSystemControlMessage] yang membedakan
-  /// hasil berhasil, penolakan permanen, dan kegagalan sementara (T1).
-  Future<SystemControlProcessOutcome> handleIncomingSystemControlMessageWithOutcome({
+  /// Versi diagnostik terstruktur dari [handleIncomingSystemControlMessageWithOutcome].
+  Future<SystemControlProcessResult> handleIncomingSystemControlMessageDetailed({
     required String senderId,
     required String currentUserId,
     required String rawContent,
@@ -633,7 +733,10 @@ class GroupKeyDistributionService {
     try {
       final map = jsonDecode(rawContent);
       if (map is! Map<String, dynamic>) {
-        return SystemControlProcessOutcome.permanentReject;
+        return _recordResult(
+          SystemControlProcessOutcome.permanentReject,
+          SkdmFailureReason.parseFailed,
+        );
       }
 
       final type = map['type'] as String?;
@@ -646,23 +749,41 @@ class GroupKeyDistributionService {
               SenderKeyDistributionMessage.detectUnsupportedVersionError(payload);
           if (versionErr != null) {
             _logger.w(versionErr);
+            return _recordResult(
+              SystemControlProcessOutcome.permanentReject,
+              SkdmFailureReason.unsupportedVersion,
+            );
           }
-          return SystemControlProcessOutcome.permanentReject;
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.parseFailed,
+          );
         }
-        return await verifyAndProcessSkdmWithOutcome(
+        return await verifyAndProcessSkdmDetailed(
           skdm,
           expectedSenderId: senderId,
           currentUserId: currentUserId,
         );
       } else if (type == controlTypeSkRequest) {
         final req = SenderKeyRequest.tryParse(payload);
-        if (req == null) return SystemControlProcessOutcome.permanentReject;
+        if (req == null) {
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.parseFailed,
+          );
+        }
         if (req.targetSenderId != currentUserId) {
-          return SystemControlProcessOutcome.processed;
+          return _recordResult(
+            SystemControlProcessOutcome.processed,
+            SkdmFailureReason.none,
+          );
         }
         if (req.requesterId != senderId || senderId == currentUserId) {
           _logger.w('Menolak sender_key_request palsu: requesterId (${req.requesterId}) != senderId ($senderId)');
-          return SystemControlProcessOutcome.permanentReject;
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.senderMismatch,
+          );
         }
 
         // PCS Enforcement: Verifikasi bahwa peminta dan kita masih anggota aktif grup!
@@ -672,14 +793,20 @@ class GroupKeyDistributionService {
           currentUserId,
         );
         if (isAuthorized == null) {
-          return SystemControlProcessOutcome.transientFailure;
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.membershipCheckTransient,
+          );
         }
         if (!isAuthorized) {
           _logger.w(
             'PCS BLOCK: Menolak sender_key_request dari $senderId untuk grup ${req.groupId} '
             'karena bukan anggota aktif.',
           );
-          return SystemControlProcessOutcome.permanentReject;
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.membershipDenied,
+          );
         }
 
         // Rate-limit balasan SKDM agar tidak terjadi badai loop
@@ -687,7 +814,10 @@ class GroupKeyDistributionService {
         final now = DateTime.now().toUtc();
         final lastReply = _skReplyCooldown[replyCooldownKey];
         if (lastReply != null && now.difference(lastReply) < _controlCooldown) {
-          return SystemControlProcessOutcome.processed;
+          return _recordResult(
+            SystemControlProcessOutcome.processed,
+            SkdmFailureReason.none,
+          );
         }
 
         // Requester meminta kunci aktif kita untuk grup tersebut
@@ -698,13 +828,21 @@ class GroupKeyDistributionService {
           'payload': skdmReply.toJson(),
         });
 
-        final directRoomId = await _chatRepository.createRoom(senderId, 'normal');
-        await _chatRepository.sendMessage(
-          directRoomId,
-          replyPayload,
-          type: MessageType.system,
-          isGroup: false,
-        );
+        try {
+          final directRoomId = await _chatRepository.createRoom(senderId, 'normal');
+          await _chatRepository.sendMessage(
+            directRoomId,
+            replyPayload,
+            type: MessageType.system,
+            isGroup: false,
+          );
+        } catch (e) {
+          _logger.w('Gagal mengirim balasan SKDM ke $senderId: ${e.runtimeType}');
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.sendFailed,
+          );
+        }
         _skReplyCooldown[replyCooldownKey] = now;
         await _senderKeyStore.markMembersDistributed(
           req.groupId,
@@ -712,14 +850,43 @@ class GroupKeyDistributionService {
           [senderId],
         );
         _logger.i('Auto-reply SKDM dikirimkan balik ke $senderId untuk grup ${req.groupId}');
-        return SystemControlProcessOutcome.processed;
+        return _recordResult(
+          SystemControlProcessOutcome.processed,
+          SkdmFailureReason.none,
+        );
       }
 
-      return SystemControlProcessOutcome.permanentReject;
+      return _recordResult(
+        SystemControlProcessOutcome.permanentReject,
+        SkdmFailureReason.parseFailed,
+      );
+    } on FormatException {
+      return _recordResult(
+        SystemControlProcessOutcome.permanentReject,
+        SkdmFailureReason.parseFailed,
+      );
     } catch (e) {
       _logger.w('Gagal menangani pesan kontrol sistem (transient): ${e.runtimeType}');
-      return SystemControlProcessOutcome.transientFailure;
+      return _recordResult(
+        SystemControlProcessOutcome.transientFailure,
+        SkdmFailureReason.unexpectedError,
+      );
     }
+  }
+
+  /// Versi terstruktur dari [handleIncomingSystemControlMessage] yang membedakan
+  /// hasil berhasil, penolakan permanen, dan kegagalan sementara (T1).
+  Future<SystemControlProcessOutcome> handleIncomingSystemControlMessageWithOutcome({
+    required String senderId,
+    required String currentUserId,
+    required String rawContent,
+  }) async {
+    return (await handleIncomingSystemControlMessageDetailed(
+      senderId: senderId,
+      currentUserId: currentUserId,
+      rawContent: rawContent,
+    ))
+        .outcome;
   }
 
   /// Menangani pesan sistem kontrol 1:1 masuk (SKDM atau sender_key_request) secara otomatis.
