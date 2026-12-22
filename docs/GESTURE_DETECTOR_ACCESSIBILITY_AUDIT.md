@@ -29,10 +29,10 @@ Dokumen ini mencatat seluruh **69** kemunculan `GestureDetector(` di direktori `
 | `lib/core/widgets/bubbles/reactions_strip.dart` | 255 | Ketuk/tahan chip reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/bubbles/video_bubble.dart` | 493 | Putar pesan video | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/bubbles/voice_bubble_player.dart` | 367 | `onTapUp` seek waveform pesan suara | Gestur Khusus Non-Tap + Alternatif | `Semantics(slider: true, increasedValue, decreasedValue, onIncrease, onDecrease)`. |
-| `lib/core/widgets/chat_bubble.dart` | 550 | Ketuk nama pengirim (gelembung standar) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/chat_bubble.dart` | 824 | Ketuk nama pengirim (gelembung komik/preset) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
-| `lib/core/widgets/chat_bubble.dart` | 960 | Menu konteks/seleksi gelembung pesan | Fokusabel Interaktif | `MekaarFocusable` mengaktifkan menu konteks atau seleksi via `Enter`/`Space`. |
-| `lib/core/widgets/chat_bubble.dart` | 1639 | Lompat ke pesan yang dibalas (*quoted reply*) | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
+| `lib/core/widgets/chat_bubble.dart` | 557 | Ketuk nama pengirim (gelembung standar) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/chat_bubble.dart` | 831 | Ketuk nama pengirim (gelembung komik/preset) | Fokusabel Interaktif | `Semantics(button: ..., onTap: ...)` + `MekaarFocusable` + hit target >= 48dp. |
+| `lib/core/widgets/chat_bubble.dart` | 967 | Menu konteks/seleksi gelembung pesan | Fokusabel Interaktif | `MekaarFocusable` mengaktifkan menu konteks atau seleksi via `Enter`/`Space`. |
+| `lib/core/widgets/chat_bubble.dart` | 1756 | Lompat ke pesan yang dibalas (*quoted reply*) | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 109 | `ComicPortraitFrame` ketuk profil | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 301 | `ComicFlashbackBox` lompat ke balasan | Fokusabel Interaktif | `Semantics(button: true, onTap: ...)` + `MekaarFocusable`. |
 | `lib/core/widgets/comic_theme_widgets.dart` | 413 | `ComicStarburstBadge` reaksi emoji | Fokusabel Interaktif | `Semantics(button: true, onTap: ..., onLongPress: ...)` + `MekaarFocusable` + hit target >= 48x48dp. |

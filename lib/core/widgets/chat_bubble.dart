@@ -1216,7 +1216,9 @@ class ChatBubble extends ConsumerWidget {
                 const SizedBox(height: MekaarSpacing.xs),
                 Semantics(
                   button: true,
+                  excludeSemantics: true,
                   label: 'Minta kirim ulang pesan',
+                  onTap: () => onRequestResend!(message),
                   child: InkWell(
                     borderRadius: BorderRadius.circular(MekaarRadius.sm),
                     onTap: () => onRequestResend!(message),
@@ -1301,7 +1303,9 @@ class ChatBubble extends ConsumerWidget {
               const SizedBox(height: MekaarSpacing.xs),
               Semantics(
                 button: true,
+                excludeSemantics: true,
                 label: 'Kirim ulang pesan asli sebagai pesan baru',
+                onTap: () => onApproveResend!(replyToMessage!),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(MekaarRadius.sm),
                   onTap: () => onApproveResend!(replyToMessage!),
