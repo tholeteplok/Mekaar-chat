@@ -30,6 +30,7 @@ import '../../../data/repositories/contact_repository.dart';
 import '../../../data/repositories/forwarding_protection_repository.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../widgets/safety_number_sheet.dart';
 import '../providers/chat_provider.dart';
@@ -1835,6 +1836,51 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
   }
 
+  Future<void> _handleRequestResendMessage(Message msg) async {
+    try {
+      await ref.read(chatActionsProvider).sendMessage(
+            widget.chatId,
+            GroupE2eeService.groupResendRequestText,
+            type: MessageType.text,
+            replyToId: msg.id,
+          );
+    } catch (_) {
+      if (!mounted) return;
+      MekaarSnackbar.error(context, 'Gagal mengirim permintaan kirim ulang.');
+    }
+  }
+
+  Future<void> _handleApproveResendMessage(Message originalMsg) async {
+    final confirmed = await MekaarDialog.showConfirmation<bool>(
+      context: context,
+      barrierDismissible: true,
+      title: 'Kirim Ulang Pesan?',
+      message:
+          'Kirim ulang isi pesan ini sebagai pesan baru agar anggota yang sempat kehilangan kunci dapat membacanya?',
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Kirim Ulang'),
+        ),
+      ],
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(chatActionsProvider).sendMessage(
+            widget.chatId,
+            originalMsg.content,
+            type: MessageType.text,
+          );
+    } catch (_) {
+      if (!mounted) return;
+      MekaarSnackbar.error(context, 'Gagal mengirim ulang pesan.');
+    }
+  }
+
   void _handleReactToMessage(Message msg, String emoji) {
     ref.read(chatActionsProvider).reactToMessage(msg.id, emoji);
   }
@@ -2329,6 +2375,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 },
                 onSaveToVault: _handleSaveToVault,
                 onSenderTap: _effectiveIsGroup ? _handleGroupSenderTap : null,
+                onRequestResend:
+                    _effectiveIsGroup ? _handleRequestResendMessage : null,
+                onApproveResend:
+                    _effectiveIsGroup ? _handleApproveResendMessage : null,
                 getSenderDisplayName: _getSenderDisplayName,
                 flashIdListenable: _flashId,
                 onReplyTap: (id) => _jumpToMessage(id),

@@ -167,6 +167,8 @@ class ChatMessageListView extends ConsumerStatefulWidget {
   final bool isFilterMode;
   final bool isLoadingOlderMessages;
   final void Function(String senderId)? onSenderTap;
+  final Function(Message)? onRequestResend;
+  final Function(Message originalMessage)? onApproveResend;
 
   const ChatMessageListView({
     super.key,
@@ -209,6 +211,8 @@ class ChatMessageListView extends ConsumerStatefulWidget {
     this.isFilterMode = false,
     this.isLoadingOlderMessages = false,
     this.onSenderTap,
+    this.onRequestResend,
+    this.onApproveResend,
   });
 
   /// Buat daftar data entri secara cepat (O(N) data pointer tanpa alokasi widget eager).
@@ -1110,6 +1114,11 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       onUnsend: () => widget.onUnsendMessage(msg),
       onReply: (replyMsg) => widget.onReplyMessage(replyMsg),
       onReplyTap: widget.onReplyTap,
+      onRequestResend: widget.onRequestResend,
+      onApproveResend: widget.onApproveResend,
+      isReplyToMyMessage: replyToMsg != null &&
+          widget.currentUserId != null &&
+          replyToMsg.senderId == widget.currentUserId,
       highlightQuery: widget.searchQuery.isNotEmpty ? widget.searchQuery : null,
       animateEntrance: animateEntrance,
       showUnencryptedWarning: showUnencryptedWarning,
