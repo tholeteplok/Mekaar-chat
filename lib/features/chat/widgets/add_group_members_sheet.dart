@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
@@ -28,6 +30,34 @@ class AddGroupMembersSheet extends ConsumerStatefulWidget {
     required this.roomId,
     required this.existingMemberUserIds,
   });
+
+  /// Pemetaan error penambahan anggota grup ke pesan pengguna yang jujur
+  /// (membedakan izin, tidak ditemukan/bukan peserta, dan gangguan jaringan).
+  @visibleForTesting
+  static String mapErrorMessage(Object error) {
+    final code = error is PostgrestException ? error.code : null;
+    final text = error.toString().toLowerCase();
+    if (code == '42501' ||
+        text.contains('42501') ||
+        text.contains('akses ditolak') ||
+        text.contains('permission denied')) {
+      return 'Anda tidak memiliki izin untuk menambahkan anggota ke grup ini.';
+    }
+    if (code == 'P0002' ||
+        text.contains('p0002') ||
+        text.contains('tidak ditemukan')) {
+      return 'Grup tidak ditemukan atau Anda bukan lagi anggota aktif.';
+    }
+    if (error is SocketException ||
+        error is TimeoutException ||
+        text.contains('socketexception') ||
+        text.contains('clientexception') ||
+        text.contains('failed host lookup') ||
+        text.contains('timeout')) {
+      return 'Koneksi bermasalah. Periksa internet lalu coba lagi.';
+    }
+    return 'Gagal menambahkan anggota ke grup. Silakan coba lagi.';
+  }
 
   static Future<bool?> show(
     BuildContext context, {
@@ -94,20 +124,35 @@ class _AddGroupMembersSheetState extends ConsumerState<AddGroupMembersSheet> {
 
     try {
       final chatRepo = ref.read(chatRepositoryProvider);
-      await chatRepo.addGroupParticipants(
+      final addedIds = await chatRepo.addGroupParticipants(
         widget.roomId,
         _selectedUserIds.toList(),
       );
       if (mounted) {
-        MekaarSnackbar.success(
-          context,
-          '${_selectedUserIds.length} anggota berhasil ditambahkan.',
-        );
-        Navigator.pop(context, true);
+        if (addedIds.isEmpty) {
+          MekaarSnackbar.info(
+            context,
+            'Anggota terpilih sudah aktif atau tidak dapat ditambahkan.',
+          );
+        } else {
+          MekaarSnackbar.success(
+            context,
+            '${addedIds.length} anggota berhasil ditambahkan.',
+          );
+        }
+        Navigator.pop(context, addedIds.isNotEmpty);
       }
     } catch (e) {
+      final code = e is PostgrestException ? e.code : null;
+      debugPrint(
+        '[AddGroupMembersSheet] addGroupParticipants gagal '
+        '(room=${widget.roomId}, code=${code ?? 'none'}): ${e.runtimeType}',
+      );
       if (mounted) {
-        MekaarSnackbar.error(context, 'Gagal menambahkan anggota ke grup.');
+        MekaarSnackbar.error(
+          context,
+          AddGroupMembersSheet.mapErrorMessage(e),
+        );
       }
     } finally {
       if (mounted) setState(() => _isSubmitting = false);

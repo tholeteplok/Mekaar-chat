@@ -4570,9 +4570,10 @@ class ChatRepository {
         };
       }
 
-      // Deteksi penyusutan anggota untuk pengamat pasif (Temuan 2, Brief §4.2)
+      // Deteksi penyusutan maupun penambahan anggota untuk pengamat pasif
+      // (Temuan 2, Brief §4.2 & distribusi SKDM semua anggota aktif).
       final currentUserId = _supabaseService.currentUserId;
-      if (currentUserId != null && encVer == 1 && profileIds.isNotEmpty) {
+      if (currentUserId != null && encVer >= 1 && profileIds.isNotEmpty) {
         unawaited(
           GroupKeyDistributionService.instance.checkAndRekeyIfMembershipShrunk(
             groupId: roomId,
@@ -4588,48 +4589,61 @@ class ChatRepository {
     }
   }
 
-  /// Menambahkan anggota baru ke grup.
-  Future<void> addGroupParticipants(
+  /// Menambahkan anggota baru (atau menghidupkan kembali mantan anggota) ke
+  /// grup yang sudah ada via RPC `add_group_members` SECURITY DEFINER.
+  ///
+  /// Mengembalikan daftar `profile_id` yang benar-benar menjadi aktif
+  /// (kompatibel dengan alur undangan grup pending / T3 di masa depan).
+  Future<List<String>> addGroupParticipants(
     String roomId,
     List<String> profileIds,
   ) async {
     final userId = _supabaseService.currentUserId;
-    if (userId == null) return;
+    if (userId == null || profileIds.isEmpty) return const <String>[];
 
-    final toInsert = profileIds
-        .map(
-          (pid) => {
-            'room_id': roomId,
-            'profile_id': pid,
-            'role': 'member',
-            'invited_by': userId,
-            'deleted_at': null,
-            'screenshot_protection_enabled': true,
-          },
-        )
-        .toList();
+    final response = await _supabaseService.client.rpc(
+      'add_group_members',
+      params: {
+        'p_room_id': roomId,
+        'p_profile_ids': profileIds,
+      },
+    );
 
-    await _supabaseService.client.from('room_participants').upsert(toInsert);
+    final addedIds = response is List
+        ? response.whereType<String>().toList(growable: false)
+        : const <String>[];
 
-    // Distribusikan Sender Key ke anggota baru jika grup adalah E2EE (v1+)
+    if (addedIds.isEmpty) return addedIds;
+
+    // Distribusikan Sender Key pengundang ke anggota yang benar-benar aktif jika grup E2EE (v1+)
     final encVersion = await getRoomEncryptionVersion(roomId);
     if (encVersion >= 1) {
       try {
         final known =
             await SqlCipherSenderKeyStore.instance.getLastKnownMemberIds(roomId);
-        final updated = <String>{...?known, userId, ...profileIds}.toList();
+        final updated = <String>{...?known, userId, ...addedIds}.toList();
         await SqlCipherSenderKeyStore.instance
             .saveLastKnownMemberIds(roomId, updated);
       } catch (_) {}
       unawaited(
-        GroupKeyDistributionService.instance.distributeSenderKeyToGroupMembers(
+        GroupKeyDistributionService.instance
+            .distributeSenderKeyToGroupMembers(
           groupId: roomId,
           currentUserId: userId,
-          memberUserIds: profileIds,
+          memberUserIds: addedIds,
           forceResend: true,
-        ),
+        )
+            .catchError((Object e) {
+          debugPrint(
+            '[ChatRepository] Gagal distribusi SKDM ke anggota baru '
+            '(room=$roomId): ${e.runtimeType}',
+          );
+          return 0;
+        }),
       );
     }
+
+    return addedIds;
   }
 
   /// Mengeluarkan anggota dari grup via RPC (Owner/Admin).

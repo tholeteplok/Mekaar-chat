@@ -4,6 +4,8 @@ import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../data/repositories/contact_repository.dart';
+import '../../../data/services/group_key_distribution_service.dart';
+import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/password_change_alert_listener.dart';
@@ -228,11 +230,20 @@ class AppRealtimeListener {
           },
         )
         .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'room_participants',
+          callback: handleRoomParticipantMembershipChange,
+        )
+        .onPostgresChanges(
           event: PostgresChangeEvent.update,
           schema: 'public',
           table: 'room_participants',
           callback: (payload) {
             final record = payload.newRecord;
+            if (record['deleted_at'] == null) {
+              handleRoomParticipantMembershipChange(payload);
+            }
             final roomId = record['room_id'] as String?;
             final profileId = record['profile_id'] as String?;
             final lastReadRaw = record['last_read_at'] as String?;
@@ -305,6 +316,52 @@ class AppRealtimeListener {
       'AppRealtimeListener: mendaftarkan subscription channel global public:app_events_$userId '
       '(menunggu konfirmasi websocket)...',
     );
+  }
+
+  /// Handler realtime `room_participants` INSERT / rejoin agar anggota lama
+  /// non-pengundang memperbarui `lastKnownMemberIds` dan mendistribusikan
+  /// sender key aktifnya ke anggota baru secara realtime tanpa pending key.
+  void handleRoomParticipantMembershipChange(PostgresChangePayload payload) {
+    final userId = _ref.read(supabaseServiceProvider).currentUserId;
+    if (userId == null || LocalMessageDatabase.instance.isDecoy) return;
+    final record = payload.newRecord;
+    final roomId = record['room_id'] as String?;
+    final profileId = record['profile_id'] as String?;
+    if (roomId == null ||
+        profileId == null ||
+        profileId == userId ||
+        record['deleted_at'] != null) {
+      return;
+    }
+
+    unawaited(() async {
+      try {
+        final chatRepo = _ref.read(chatRepositoryProvider);
+        final isGroup = await chatRepo.isGroupRoom(roomId);
+        if (!isGroup) return;
+        final encVersion = await chatRepo.getRoomEncryptionVersion(roomId);
+        if (encVersion < 1) return;
+
+        final store = SqlCipherSenderKeyStore.instance;
+        final known = await store.getLastKnownMemberIds(roomId);
+        if (known != null && known.contains(profileId)) return;
+
+        final updated = <String>{...?known, userId, profileId}.toList();
+        await store.saveLastKnownMemberIds(roomId, updated);
+        await GroupKeyDistributionService.instance
+            .distributeSenderKeyToGroupMembers(
+          groupId: roomId,
+          currentUserId: userId,
+          memberUserIds: [profileId],
+          forceResend: true,
+        );
+      } catch (e) {
+        _log.w(
+          '[REALTIME] Gagal sinkron SKDM anggota baru '
+          '(room=$roomId, profile=$profileId): ${e.runtimeType}',
+        );
+      }
+    }());
   }
 
   /// Handler realtime `chat_requests` UPDATE agar pengirim & penerima langsung

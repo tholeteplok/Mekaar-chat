@@ -601,8 +601,25 @@ class GroupKeyDistributionService {
         return false;
       }
     } else {
+      final addedMembers = sortedCurrent
+          .where((id) => !previous!.contains(id) && id != currentUserId)
+          .toList();
       _lastKnownMemberIdsCache[groupId] = sortedCurrent;
       await _senderKeyStore.saveLastKnownMemberIds(groupId, sortedCurrent);
+      if (addedMembers.isNotEmpty) {
+        try {
+          await distributeSenderKeyToGroupMembers(
+            groupId: groupId,
+            currentUserId: currentUserId,
+            memberUserIds: addedMembers,
+            forceResend: true,
+          );
+        } catch (e) {
+          _logger.w(
+            'Gagal mendistribusikan SKDM ke anggota baru $addedMembers di grup $groupId: $e',
+          );
+        }
+      }
       return false;
     }
   }
