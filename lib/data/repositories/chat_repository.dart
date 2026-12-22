@@ -724,9 +724,6 @@ class ChatRepository {
     if (row['is_silent_deleted'] == true || row['is_silent_deleted'] == 1) {
       return false;
     }
-    if (row['is_control_event'] == true || row['is_control_event'] == 1) {
-      return false;
-    }
 
     final msgType =
         (row['msg_type'] ?? row['msgType'] ?? row['type'] ?? 'text') as String;
