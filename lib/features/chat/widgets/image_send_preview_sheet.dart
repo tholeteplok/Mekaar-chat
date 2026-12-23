@@ -13,6 +13,7 @@ import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/themes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
+import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/comic_theme_widgets.dart';
 import '../../../data/models/message_model.dart';
@@ -343,7 +344,10 @@ class _ImageSendPreviewSheetState extends State<ImageSendPreviewSheet> {
                           ),
                           const SizedBox(height: 1),
                           Text(
-                            _currentReplyMessage!.content,
+                            E2eeSentinelPresenter.sanitizeContent(
+                              _currentReplyMessage!.content,
+                              createdAt: _currentReplyMessage!.createdAt,
+                            ),
                             style: TextStyle(
                               color: isComic
                                   ? MekaarComicPalette.of(context).incomingText

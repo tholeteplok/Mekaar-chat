@@ -11,6 +11,7 @@ import '../../../core/constants/icons.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
@@ -333,7 +334,11 @@ class _MessageSearchScreenState extends ConsumerState<MessageSearchScreen> {
           ...group.messages.map((message) {
             final isMe = message.senderId == myUserId;
             final senderLabel = isMe ? 'Anda' : group.roomName;
-            final displayContent = message.searchableText ?? message.content;
+            final displayContent = message.searchableText ??
+                E2eeSentinelPresenter.sanitizeContent(
+                  message.content,
+                  createdAt: message.createdAt,
+                );
 
             final normalStyle = MekaarTypography.bodySM.copyWith(
               color: MekaarColors.textSecondaryOf(context),

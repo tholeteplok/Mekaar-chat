@@ -9,6 +9,7 @@ import '../../constants/shadows.dart';
 import '../../constants/typography.dart';
 import '../../services/haptic_service.dart';
 import '../../services/mekaar_clipboard_service.dart';
+import '../../utils/e2ee_sentinel_presenter.dart';
 import '../animations.dart';
 import '../mekaar_snackbar.dart';
 import 'bubble_media_helper.dart';
@@ -112,11 +113,12 @@ class MessageContextMenu extends StatelessWidget {
               height: 1,
             ),
           ],
-          // Action buttons (salin pesan diblokir pada media sekali-lihat)
+          // Action buttons (salin pesan diblokir pada media sekali-lihat & sentinel E2EE)
           if (message.type == MessageType.text &&
               !message.isDeleted &&
               !message.isViewOnce &&
-              message.content.isNotEmpty)
+              message.content.isNotEmpty &&
+              !E2eeSentinelPresenter.isSentinel(message.content))
             _menuItem(
               context,
               icon: MekaarIcons.copy,

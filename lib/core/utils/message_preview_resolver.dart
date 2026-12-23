@@ -1,5 +1,6 @@
 import 'dart:convert';
 import '../../data/models/message_model.dart';
+import 'e2ee_sentinel_presenter.dart';
 import 'emoji_shortcode_parser.dart';
 import 'mekaar_text_encoding.dart';
 
@@ -91,6 +92,10 @@ class MessagePreviewResolver {
     }
 
     final trimmed = content.trim();
+    final sentinelLabel = E2eeSentinelPresenter.humanTextFor(trimmed);
+    if (sentinelLabel != null) {
+      return sentinelLabel;
+    }
 
     // 1. Deteksi dan sanitasi payload media/berkas berbentuk JSON (misal {"key":"...", "file_name":"..."})
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
@@ -179,6 +184,10 @@ class MessagePreviewResolver {
     if (isStealth) return '••••••••';
     if (rawLastMsg == null || rawLastMsg.isEmpty) return 'Mulai percakapan...';
     final trimmed = rawLastMsg.trim();
+    final sentinelLabel = E2eeSentinelPresenter.humanTextFor(trimmed);
+    if (sentinelLabel != null) {
+      return sentinelLabel;
+    }
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {
         final decoded = jsonDecode(trimmed);

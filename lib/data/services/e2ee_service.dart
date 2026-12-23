@@ -77,7 +77,6 @@ class E2eeService {
   static bool isUndecryptable(String? text) {
     if (text == null || text.isEmpty) return false;
     return text == undecryptableSentinel ||
-        text == '[mekaar_undecryptable_payload]' ||
         text == MekaarCopy.hiddenPreviewFallback;
   }
 

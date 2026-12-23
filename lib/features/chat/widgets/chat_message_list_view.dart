@@ -9,6 +9,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/utils/call_history_presenter.dart';
+import '../../../core/utils/group_resend_marker_resolver.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -169,6 +170,7 @@ class ChatMessageListView extends ConsumerStatefulWidget {
   final void Function(String senderId)? onSenderTap;
   final Function(Message)? onRequestResend;
   final Function(Message originalMessage)? onApproveResend;
+  final Set<String> inFlightResendRequestIds;
 
   const ChatMessageListView({
     super.key,
@@ -213,6 +215,7 @@ class ChatMessageListView extends ConsumerStatefulWidget {
     this.onSenderTap,
     this.onRequestResend,
     this.onApproveResend,
+    this.inFlightResendRequestIds = const {},
   });
 
   /// Buat daftar data entri secara cepat (O(N) data pointer tanpa alokasi widget eager).
@@ -221,9 +224,16 @@ class ChatMessageListView extends ConsumerStatefulWidget {
     List<CallModel> calls, {
     DateTime? entryLastReadAt,
     String? currentUserId,
+    bool isGroup = false,
   }) {
+    final visibleMessages = isGroup
+        ? messages
+              .where((m) => !GroupResendMarkerResolver.isResendRequestMessage(m))
+              .toList()
+        : messages;
+
     final combinedRaw = <ChatItemEntry>[];
-    for (final m in messages) {
+    for (final m in visibleMessages) {
       combinedRaw.add(ChatItemEntry.message(m));
     }
     for (final c in calls) {
@@ -326,7 +336,7 @@ class ChatMessageListView extends ConsumerStatefulWidget {
       }
     }
     if (entryLastReadAt != null && currentUserId != null) {
-      final unreadIncoming = messages
+      final unreadIncoming = visibleMessages
           .where(
             (m) =>
                 m.senderId != currentUserId &&
@@ -376,6 +386,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   int? _cachedEntriesSignature;
   List<ChatItemEntry> _cachedItemEntries = const [];
   Map<String, Message> _cachedMessageMap = const {};
+  Map<String, GroupResendMarkerState> _cachedResendMarkers = const {};
 
   int _computeEntriesSignature({
     required List<Message> messages,
@@ -383,12 +394,16 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     required List<Message> rawMessages,
     required String searchQuery,
     required bool isFilterMode,
+    required bool isGroup,
+    required Set<String> inFlightResendRequestIds,
     required DateTime? entryLastReadAt,
     required String? currentUserId,
   }) {
     return Object.hash(
       searchQuery,
       isFilterMode,
+      isGroup,
+      Object.hashAllUnordered(inFlightResendRequestIds),
       entryLastReadAt?.toUtc().millisecondsSinceEpoch,
       currentUserId,
       messages.length,
@@ -399,6 +414,18 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       calls.isEmpty ? null : calls.last.id,
       calls.isEmpty ? null : calls.last.status,
       rawMessages.length,
+      Object.hashAll(
+        rawMessages.map(
+          (m) => Object.hash(
+            m.id,
+            m.content.hashCode,
+            m.replyToId,
+            m.isDeleted,
+            m.isSilentDeleted,
+            m.isSending,
+          ),
+        ),
+      ),
       Object.hashAll(
         messages.map(
           (m) => Object.hash(
@@ -532,13 +559,24 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                               _hasRecordedInitialBatch = true;
                             }
 
+                            final visibleRawMessages = widget.isGroup
+                                ? rawMessages
+                                      .where(
+                                        (m) =>
+                                            !GroupResendMarkerResolver
+                                                .isResendRequestMessage(m),
+                                      )
+                                      .toList()
+                                : rawMessages;
+
                             // Clean Slate: Jika tidak ada pesan aktif yang terbaca di room (misal setelah instal ulang),
                             // jangan tampilkan log panggilan lama sebagai orphan bubble agar kanvas obrolan benar-benar bersih murni.
-                            final effectiveCalls = rawMessages.isEmpty
+                            final effectiveCalls = visibleRawMessages.isEmpty
                                 ? const <CallModel>[]
                                 : rawCalls;
 
-                            if (rawMessages.isEmpty && effectiveCalls.isEmpty) {
+                            if (visibleRawMessages.isEmpty &&
+                                effectiveCalls.isEmpty) {
                               return const MekaarStateView(
                                 pose: MikaPose.sleep,
                                 title: 'Belum Ada Pesan',
@@ -598,6 +636,9 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                               rawMessages: rawMessages,
                               searchQuery: searchQuery,
                               isFilterMode: isFilterMode,
+                              isGroup: widget.isGroup,
+                              inFlightResendRequestIds:
+                                  widget.inFlightResendRequestIds,
                               entryLastReadAt: entryLastReadAt,
                               currentUserId: currentUserId,
                             );
@@ -609,15 +650,25 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                                     calls,
                                     entryLastReadAt: entryLastReadAt,
                                     currentUserId: currentUserId,
+                                    isGroup: widget.isGroup,
                                   );
                               _cachedMessageMap = {
                                 for (var m in rawMessages) m.id: m,
                               };
+                              _cachedResendMarkers =
+                                  GroupResendMarkerResolver.resolve(
+                                    messages: rawMessages,
+                                    currentUserId: currentUserId,
+                                    isGroup: widget.isGroup,
+                                    inFlightRequestedMessageIds:
+                                        widget.inFlightResendRequestIds,
+                                  );
                               _cachedEntriesSignature = sig;
                             }
 
                             final itemEntries = _cachedItemEntries;
                             final messageMap = _cachedMessageMap;
+                            final resendMarkers = _cachedResendMarkers;
 
                             return ValueListenableBuilder<double>(
                               valueListenable: bottomHeightListenable,
@@ -676,6 +727,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                                       currentUserId: currentUserId,
                                       actions: actions,
                                       messageMap: messageMap,
+                                      resendMarkers: resendMarkers,
                                       forwardingProtection:
                                           forwardingProtection,
                                       roomThemeSpec: roomThemeSpec,
@@ -925,6 +977,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     required String? currentUserId,
     required ChatActionsNotifier actions,
     required Map<String, Message> messageMap,
+    required Map<String, GroupResendMarkerState> resendMarkers,
     RoomForwardingProtection? forwardingProtection,
     ChatRoomThemeSpec? roomThemeSpec,
     bool showReadReceipts = true,
@@ -1116,6 +1169,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       onReplyTap: widget.onReplyTap,
       onRequestResend: widget.onRequestResend,
       onApproveResend: widget.onApproveResend,
+      resendMarker: widget.isGroup ? resendMarkers[msg.id] : null,
       isReplyToMyMessage: replyToMsg != null &&
           widget.currentUserId != null &&
           replyToMsg.senderId == widget.currentUserId,

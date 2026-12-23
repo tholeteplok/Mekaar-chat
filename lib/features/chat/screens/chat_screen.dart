@@ -16,7 +16,9 @@ import '../../../core/services/haptic_service.dart';
 import '../../../core/services/mekaar_clipboard_service.dart';
 import '../../../core/utils/chat_text_formatter.dart';
 import '../../../core/utils/call_history_presenter.dart';
+import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../core/utils/group_resend_marker_resolver.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -229,6 +231,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _isLoadingOlderMessages = false;
   final Set<String> _selectedMessageIds = <String>{};
   final Set<String> _selectedCallIds = <String>{};
+  final Set<String> _inFlightResendRequestIds = <String>{};
   static final Map<String, Set<String>> _hiddenCallsMemoryCache = {};
   late Set<String> _hiddenCallIds;
   String? _reactionAnchorMessageId;
@@ -241,6 +244,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   double _measuredLiveBannerHeight = 0.0;
   double _measuredKeyBannerHeight = 0.0;
   bool _bannerMeasureScheduled = false;
+
+  @override
+  void didUpdateWidget(covariant ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.chatId != widget.chatId) {
+      _inFlightResendRequestIds.clear();
+    }
+  }
 
   void _scheduleBannerHeightMeasurement({
     required bool hasLiveBanner,
@@ -1891,6 +1902,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _handleRequestResendMessage(Message msg) async {
+    if (_inFlightResendRequestIds.contains(msg.id)) return;
+    final currentUserId = ref.read(authProvider).user?.id;
+    final dbMessages =
+        ref.read(chatMessagesProvider(widget.chatId)).valueOrNull ??
+        const <Message>[];
+    final pendingMessages = ref.read(pendingMessagesProvider(widget.chatId));
+    final markers = GroupResendMarkerResolver.resolve(
+      messages: [...dbMessages, ...pendingMessages],
+      currentUserId: currentUserId,
+      isGroup: _effectiveIsGroup,
+      inFlightRequestedMessageIds: _inFlightResendRequestIds,
+    );
+    if (markers[msg.id]?.requestedByMe == true) return;
+
+    setState(() {
+      _inFlightResendRequestIds.add(msg.id);
+    });
     try {
       await ref.read(chatActionsProvider).sendMessage(
             widget.chatId,
@@ -1901,6 +1929,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     } catch (_) {
       if (!mounted) return;
       MekaarSnackbar.error(context, 'Gagal mengirim permintaan kirim ulang.');
+    } finally {
+      if (mounted) {
+        setState(() {
+          _inFlightResendRequestIds.remove(msg.id);
+        });
+      }
     }
   }
 
@@ -1928,6 +1962,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             widget.chatId,
             originalMsg.content,
             type: MessageType.text,
+            replyToId: originalMsg.id,
           );
     } catch (_) {
       if (!mounted) return;
@@ -2007,6 +2042,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               m.type == MessageType.text &&
               !m.isDeleted &&
               !m.isViewOnce &&
+              !E2eeSentinelPresenter.isSentinel(m.content) &&
               m.content.trim().isNotEmpty,
         )
         .map((m) => m.content)
@@ -2433,6 +2469,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     _effectiveIsGroup ? _handleRequestResendMessage : null,
                 onApproveResend:
                     _effectiveIsGroup ? _handleApproveResendMessage : null,
+                inFlightResendRequestIds: _inFlightResendRequestIds,
                 getSenderDisplayName: _getSenderDisplayName,
                 flashIdListenable: _flashId,
                 onReplyTap: (id) => _jumpToMessage(id),

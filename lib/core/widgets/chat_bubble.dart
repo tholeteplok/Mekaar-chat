@@ -5,7 +5,6 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../data/models/chat_theme_model.dart';
 import '../../data/models/location_payload.dart';
 import '../../data/models/message_model.dart';
-import '../../data/services/group_e2ee_service.dart';
 import '../../features/settings/providers/chat_theme_provider.dart';
 import '../constants/candy_theme_tokens.dart';
 import '../constants/colors.dart';
@@ -19,7 +18,9 @@ import '../constants/pixel_theme_tokens.dart';
 import '../routes/app_routes.dart';
 import '../services/haptic_service.dart';
 import '../theme/chat_preset_resolver.dart';
+import '../utils/e2ee_sentinel_presenter.dart';
 import '../utils/emoji_shortcode_parser.dart';
+import '../utils/group_resend_marker_resolver.dart';
 import 'avatar.dart';
 import 'animations.dart';
 import 'comic_theme_widgets.dart';
@@ -27,6 +28,7 @@ import 'bubbles/animated_preset_bubble_entrance.dart';
 import 'bubbles/bubble_media_helper.dart';
 import 'bubbles/custom_emoji_glyph.dart';
 import 'bubbles/file_bubble_card.dart';
+import 'bubbles/group_resend_indicator.dart';
 import 'bubbles/image_bubble.dart';
 import 'bubbles/location_bubble_card.dart';
 import 'bubbles/video_bubble.dart';
@@ -108,6 +110,7 @@ class ChatBubble extends ConsumerWidget {
   final Function(Message)? onRequestResend;
   final Function(Message originalMessage)? onApproveResend;
   final bool isReplyToMyMessage;
+  final GroupResendMarkerState? resendMarker;
 
   const ChatBubble({
     super.key,
@@ -145,6 +148,7 @@ class ChatBubble extends ConsumerWidget {
     this.onRequestResend,
     this.onApproveResend,
     this.isReplyToMyMessage = false,
+    this.resendMarker,
   });
 
   ReadReceiptStatus _getReceiptStatus() {
@@ -1074,6 +1078,16 @@ class ChatBubble extends ConsumerWidget {
                     ? (emoji) => onReactionLongPress!(message, emoji)
                     : null,
               ),
+            if (resendMarker != null && !isDeleted)
+              GroupResendIndicator(
+                state: resendMarker!,
+                isMe: isMe,
+                leftIndent: (showSenderAvatar && !isMe) ? 50.0 : 0.0,
+                onApproveResend: onApproveResend != null
+                    ? () => onApproveResend!(message)
+                    : null,
+                fontFamily: fontFamily,
+              ),
           ],
         ),
       ),
@@ -1173,17 +1187,24 @@ class ChatBubble extends ConsumerWidget {
 
     switch (message.type) {
       case MessageType.text:
-        if (!message.isDeleted &&
-            (message.content == GroupE2eeService.pendingKeySentinel ||
-                message.content ==
-                    GroupE2eeService.unrecoverableCounterSentinel)) {
-          final isUnrecoverable =
-              message.content == GroupE2eeService.unrecoverableCounterSentinel;
-          final isStalePending = isUnrecoverable ||
-              DateTime.now()
-                      .toUtc()
-                      .difference(message.createdAt.toUtc()) >
-                  const Duration(minutes: 5);
+        final sentinelKind = !message.isDeleted
+            ? E2eeSentinelPresenter.classify(
+                message.content,
+                createdAt: message.createdAt,
+              )
+            : null;
+        if (sentinelKind == E2eeSentinelKind.pendingFresh ||
+            sentinelKind == E2eeSentinelKind.pendingStale ||
+            sentinelKind == E2eeSentinelKind.unrecoverableCounter) {
+          final isStalePending = E2eeSentinelPresenter.isStaleOrUnrecoverable(
+            message.content,
+            createdAt: message.createdAt,
+          );
+          final labelText = E2eeSentinelPresenter.humanTextFor(
+            message.content,
+            createdAt: message.createdAt,
+          )!;
+          final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
@@ -1199,9 +1220,7 @@ class ChatBubble extends ConsumerWidget {
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      isStalePending
-                          ? 'Pesan terenkripsi lama tidak dapat dipulihkan di perangkat ini'
-                          : 'Pesan terenkripsi sedang memulihkan kunci...',
+                      labelText,
                       style: resolveBubbleTextStyle(
                         color: MekaarColors.textMutedOf(context),
                         fontSize: 13,
@@ -1212,7 +1231,10 @@ class ChatBubble extends ConsumerWidget {
                   ),
                 ],
               ),
-              if (isStalePending && !isMe && onRequestResend != null) ...[
+              if (isStalePending &&
+                  !isMe &&
+                  !alreadyRequestedByMe &&
+                  onRequestResend != null) ...[
                 const SizedBox(height: MekaarSpacing.xs),
                 Semantics(
                   button: true,
@@ -1231,7 +1253,7 @@ class ChatBubble extends ConsumerWidget {
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Icon(
-                            SolarIconsOutline.restart,
+                            MekaarIcons.restart,
                             size: 14,
                             color: MekaarColors.primary,
                           ),
@@ -1254,9 +1276,7 @@ class ChatBubble extends ConsumerWidget {
             ],
           );
         }
-        if (!message.isDeleted &&
-            (message.content == '[mekaar_group_undecryptable]' ||
-                message.content == '[mekaar_undecryptable_payload]')) {
+        if (sentinelKind == E2eeSentinelKind.undecryptable) {
           return Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -1268,72 +1288,12 @@ class ChatBubble extends ConsumerWidget {
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
-                  'Pesan tidak dapat didekripsi',
+                  E2eeSentinelPresenter.undecryptableText,
                   style: resolveBubbleTextStyle(
                     color: MekaarColors.sosCoral,
                     fontSize: 13,
                     fontStyle: FontStyle.italic,
                     fontFamily: fontFamily,
-                  ),
-                ),
-              ),
-            ],
-          );
-        }
-        if (!message.isDeleted &&
-            !isMe &&
-            message.content == GroupE2eeService.groupResendRequestText &&
-            isReplyToMyMessage &&
-            replyToMessage != null &&
-            replyToMessage!.type == MessageType.text &&
-            !GroupE2eeService.isUndecryptable(replyToMessage!.content) &&
-            onApproveResend != null) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                message.content,
-                style: resolveBubbleTextStyle(
-                  color: MekaarColors.textPrimaryOf(context),
-                  fontSize: 14,
-                  fontFamily: fontFamily,
-                ),
-              ),
-              const SizedBox(height: MekaarSpacing.xs),
-              Semantics(
-                button: true,
-                excludeSemantics: true,
-                label: 'Kirim ulang pesan asli sebagai pesan baru',
-                onTap: () => onApproveResend!(replyToMessage!),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(MekaarRadius.sm),
-                  onTap: () => onApproveResend!(replyToMessage!),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      vertical: 2,
-                      horizontal: 4,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          SolarIconsOutline.restart,
-                          size: 14,
-                          color: MekaarColors.primary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          'Kirim ulang pesan',
-                          style: resolveBubbleTextStyle(
-                            color: MekaarColors.primary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            fontFamily: fontFamily,
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
                 ),
               ),
@@ -1603,7 +1563,12 @@ class ChatBubble extends ConsumerWidget {
             previewText = '📄 $fName';
             break;
           case MessageType.text:
-            previewText = target.content.isNotEmpty ? target.content : 'Pesan';
+            previewText =
+                E2eeSentinelPresenter.humanTextFor(
+                  target.content,
+                  createdAt: target.createdAt,
+                ) ??
+                (target.content.isNotEmpty ? target.content : 'Pesan');
             break;
         }
       }

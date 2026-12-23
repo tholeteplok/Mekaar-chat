@@ -26,6 +26,7 @@ import '../../../core/constants/neuro_theme_tokens.dart';
 import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../data/services/media_compressor.dart';
 import '../../../data/services/media_metadata_stripper.dart';
 import '../../../core/services/haptic_service.dart';
@@ -3642,7 +3643,11 @@ class _ReplyPreview extends StatelessWidget {
       case MessageType.system:
         return '🛡️ Informasi Sistem';
       case MessageType.text:
-        return message.content.isNotEmpty ? message.content : 'Pesan';
+        return E2eeSentinelPresenter.humanTextFor(
+              message.content,
+              createdAt: message.createdAt,
+            ) ??
+            (message.content.isNotEmpty ? message.content : 'Pesan');
     }
   }
 

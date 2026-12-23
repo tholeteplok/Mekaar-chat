@@ -359,6 +359,9 @@ class MekaarIcons {
   /// Timer outlined
   static const timerOutlined = SolarIconsOutline.clockCircle;
 
+  /// Restart / kirim ulang outlined
+  static const restart = SolarIconsOutline.restart;
+
   /// Delete outlined
   static const deleteOutlined = SolarIconsOutline.trashBinMinimalistic;
 

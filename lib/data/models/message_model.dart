@@ -1,5 +1,7 @@
 import 'dart:convert';
+import '../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../core/utils/mekaar_text_encoding.dart';
+import '../services/group_e2ee_service.dart';
 
 enum MessageType { text, image, voice, video, system, location, file }
 
@@ -288,7 +290,14 @@ extension MessageSearchText on Message {
     switch (type) {
       case MessageType.text:
         final trimmed = content.trim();
-        return trimmed.isEmpty ? null : content;
+        if (trimmed.isEmpty) return null;
+        if (E2eeSentinelPresenter.isSentinel(trimmed)) return null;
+        if (trimmed == GroupE2eeService.groupResendRequestText &&
+            replyToId != null &&
+            replyToId!.isNotEmpty) {
+          return null;
+        }
+        return content;
 
       case MessageType.file:
         final m = fileMeta;

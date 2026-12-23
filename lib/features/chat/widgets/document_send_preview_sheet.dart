@@ -14,6 +14,7 @@ import '../../../core/constants/pixel_theme_tokens.dart';
 import '../../../core/constants/themes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
+import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/comic_theme_widgets.dart';
 import '../../../core/widgets/mekaar_banner.dart';
@@ -578,7 +579,10 @@ class _DocumentSendPreviewSheetState extends State<DocumentSendPreviewSheet> {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  _currentReplyMessage!.content,
+                                  E2eeSentinelPresenter.sanitizeContent(
+                                    _currentReplyMessage!.content,
+                                    createdAt: _currentReplyMessage!.createdAt,
+                                  ),
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(

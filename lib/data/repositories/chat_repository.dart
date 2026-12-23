@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/utils/call_history_presenter.dart';
+import '../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../core/utils/error_resolver.dart';
 import '../../core/utils/message_preview_resolver.dart';
 import '../../core/widgets/bubbles/bubble_media_helper.dart';
@@ -252,6 +253,7 @@ class ChatRepository {
     _roomLoadingOlderMessages.clear();
     _roomOldestCursor.clear();
     _roomHistoryClearedAt.clear();
+    _lastKnownHistoryClearedAt.clear();
     _roomHiddenMessageIds.clear();
     for (final controller in _activeRoomControllers.values) {
       if (!controller.isClosed) {
@@ -259,6 +261,28 @@ class ChatRepository {
       }
     }
     _activeRoomControllers.clear();
+  }
+
+  /// Parsing timestamp `history_cleared_at` dari server ke UTC tanpa memotong
+  /// (clamp) ke jam lokal perangkat, agar clock-skew ponsel tidak meloloskan
+  /// pesan pra-bergabung.
+  static DateTime? parseHistoryClearedAt(Object? raw) {
+    if (raw == null) return null;
+    if (raw is DateTime) return raw.toUtc();
+    if (raw is String && raw.trim().isNotEmpty) {
+      return DateTime.tryParse(raw.trim())?.toUtc();
+    }
+    return null;
+  }
+
+  /// Mengembalikan true bila pesan dibuat sesudah batas [historyClearedAt]
+  /// (atau bila tidak ada batas riwayat).
+  static bool isAllowedByHistoryClearedAt(
+    DateTime messageCreatedAt,
+    DateTime? historyClearedAt,
+  ) {
+    if (historyClearedAt == null) return true;
+    return messageCreatedAt.toUtc().isAfter(historyClearedAt.toUtc());
   }
 
   /// Registry stream controller, message pool, dan callback sync per room yang sedang aktif di layar.
@@ -273,6 +297,7 @@ class ChatRepository {
   final Map<String, bool> _roomLoadingOlderMessages = {};
   final Map<String, DateTime> _roomOldestCursor = {};
   final Map<String, DateTime?> _roomHistoryClearedAt = {};
+  final Map<String, DateTime> _lastKnownHistoryClearedAt = {};
   final Map<String, Set<String>> _roomHiddenMessageIds = {};
 
   /// Cache versi enkripsi room (0 = legacy TLS+RLS, 1 = Signal Sender Keys E2EE)
@@ -1034,6 +1059,12 @@ class ChatRepository {
       return;
     }
 
+    final cleared = _roomHistoryClearedAt[message.roomId] ??
+        _lastKnownHistoryClearedAt[message.roomId];
+    if (!isAllowedByHistoryClearedAt(message.createdAt, cleared)) {
+      return;
+    }
+
     final isPlainValid = message.content.isNotEmpty &&
         !E2eeService.isUndecryptable(message.content) &&
         !GroupE2eeService.isUndecryptable(message.content) &&
@@ -1649,15 +1680,9 @@ class ChatRepository {
             .eq('profile_id', userId)
             .maybeSingle();
 
-        final myHistoryCleared =
-            myParticipant?['history_cleared_at'] as String?;
-        if (myHistoryCleared != null) {
-          historyClearedAt = DateTime.parse(myHistoryCleared);
-          final now = DateTime.now().toUtc();
-          if (historyClearedAt.isAfter(now)) {
-            historyClearedAt = now;
-          }
-        }
+        historyClearedAt = parseHistoryClearedAt(
+          myParticipant?['history_cleared_at'],
+        );
 
         final myLastRead = myParticipant?['last_read_at'] as String?;
         final serverLastReadTime =
@@ -1681,8 +1706,11 @@ class ChatRepository {
               .eq('is_silent_deleted', false)
               .or(legacyInboxNonControlOrFilter);
 
-          if (myHistoryCleared != null) {
-            unreadQuery = unreadQuery.gt('created_at', myHistoryCleared);
+          if (historyClearedAt != null) {
+            unreadQuery = unreadQuery.gt(
+              'created_at',
+              historyClearedAt.toIso8601String(),
+            );
           }
 
           if (hiddenMsgIds.isNotEmpty && hiddenMsgIds.length <= 50) {
@@ -2222,7 +2250,8 @@ class ChatRepository {
             _roomOldestCursor[roomId] = oldestFetched;
           }
           final reachedClearBoundary =
-              historyCleared != null && !oldestFetched.isAfter(historyCleared);
+              historyCleared != null &&
+              !isAllowedByHistoryClearedAt(oldestFetched, historyCleared);
           _roomHasMoreOlderMessages[roomId] =
               !reachedClearBoundary && localMsgs.length >= defaultRoomPageSize;
         } else {
@@ -2231,8 +2260,8 @@ class ChatRepository {
         if (localMsgs.isNotEmpty && !controller.isClosed) {
           final now = DateTime.now().toUtc();
           final validLocal = localMsgs.where((m) {
-            if (historyCleared != null &&
-                !m.createdAt.isAfter(historyCleared)) {
+            if (!isAllowedByHistoryClearedAt(m.createdAt, historyCleared)) {
+              unawaited(LocalMessageDatabase.instance.deleteMessage(m.id));
               return false;
             }
             if (m.isSilentDeleted ||
@@ -2266,18 +2295,16 @@ class ChatRepository {
     }
 
     Future<void> initStream() async {
-      // 0ms Offline-First: Render riwayat dari SQLite lokal seketika tanpa menunggu query jaringan
-      await emitLocalCache();
-
-      // Zero-Leak Decoy: Jangan jalankan query jaringan atau streaming Supabase
+      // Zero-Leak Decoy: Render hanya SQLite lokal decoy dan jangan sentuh jaringan
       if (LocalMessageDatabase.instance.isDecoy) {
+        await emitLocalCache();
         return;
       }
 
       // Guard: jangan lanjutkan jika stream sudah di-cancel
       if (controller.isClosed) return;
 
-      DateTime? historyClearedAt;
+      DateTime? historyClearedAt = _lastKnownHistoryClearedAt[roomId];
       Set<String> hiddenMsgIds = {};
       List<Map<String, dynamic>>? pendingBatch;
       bool isProcessing = false;
@@ -2339,7 +2366,7 @@ class ChatRepository {
                 m.autoDeleteAt != null && m.autoDeleteAt!.isBefore(now);
             final isHidden = hiddenMsgIds.contains(m.id);
             final isHistoryCleared =
-                clearedAt != null && !m.createdAt.isAfter(clearedAt);
+                !isAllowedByHistoryClearedAt(m.createdAt, clearedAt);
 
             if (m.isSilentDeleted ||
                 isHidden ||
@@ -2352,7 +2379,7 @@ class ChatRepository {
           }
 
           var msgs = rawMsgs.where((m) {
-            if (clearedAt != null && !m.createdAt.isAfter(clearedAt)) {
+            if (!isAllowedByHistoryClearedAt(m.createdAt, clearedAt)) {
               return false;
             }
             if (m.isSilentDeleted || hiddenMsgIds.contains(m.id)) return false;
@@ -2799,75 +2826,86 @@ class ChatRepository {
       };
 
       Future<void> loadMetadataAndApplyFilters() async {
-        try {
-          final results = await Future.wait([
-            _supabaseService.client
-                .from('room_participants')
-                .select('history_cleared_at')
-                .eq('room_id', roomId)
-                .eq('profile_id', userId)
-                .maybeSingle()
-                .timeout(const Duration(milliseconds: 2500))
-                .catchError((_) => null),
-            _supabaseService.client
-                .from('hidden_messages')
-                .select('message_id')
-                .eq('profile_id', userId)
-                .timeout(const Duration(milliseconds: 2500))
-                .catchError((_) => <Map<String, dynamic>>[]),
-          ]);
+        bool participantQueryOk = false;
+        bool hiddenQueryOk = false;
+        Map<String, dynamic>? participantRow;
+        List<dynamic>? hiddenRows;
 
-          if (controller.isClosed) return;
+        await Future.wait([
+          () async {
+            try {
+              participantRow = await _supabaseService.client
+                  .from('room_participants')
+                  .select('history_cleared_at')
+                  .eq('room_id', roomId)
+                  .eq('profile_id', userId)
+                  .maybeSingle()
+                  .timeout(const Duration(milliseconds: 2500));
+              participantQueryOk = true;
+            } catch (_) {}
+          }(),
+          () async {
+            try {
+              hiddenRows = await _supabaseService.client
+                  .from('hidden_messages')
+                  .select('message_id')
+                  .eq('profile_id', userId)
+                  .timeout(const Duration(milliseconds: 2500));
+              hiddenQueryOk = true;
+            } catch (_) {}
+          }(),
+        ]);
 
-          final participantRow = results[0] as Map<String, dynamic>?;
-          if (participantRow != null &&
-              participantRow['history_cleared_at'] != null) {
-            var parsed = DateTime.parse(
-              participantRow['history_cleared_at'] as String,
-            );
-            final now = DateTime.now().toUtc();
-            if (parsed.isAfter(now)) {
-              parsed = now;
-            }
-            historyClearedAt = parsed;
+        if (controller.isClosed) return;
+
+        if (participantQueryOk) {
+          final parsed = parseHistoryClearedAt(
+            participantRow?['history_cleared_at'],
+          );
+          historyClearedAt = parsed;
+          if (parsed != null) {
+            _lastKnownHistoryClearedAt[roomId] = parsed;
+          } else {
+            _lastKnownHistoryClearedAt.remove(roomId);
           }
+        } else {
+          historyClearedAt = _lastKnownHistoryClearedAt[roomId];
+        }
 
-          final hiddenRows = results[1] as List<dynamic>?;
-          if (hiddenRows != null) {
-            final nextHidden = <String>{};
-            for (final row in hiddenRows) {
-              if (row is Map<String, dynamic> && row['message_id'] is String) {
-                nextHidden.add(row['message_id'] as String);
-              }
-            }
-            hiddenMsgIds = nextHidden;
-          }
-
-          _roomHistoryClearedAt[roomId] = historyClearedAt;
-          _roomHiddenMessageIds[roomId] = hiddenMsgIds;
-
-          if (historyClearedAt != null || hiddenMsgIds.isNotEmpty) {
-            final ids = messagePool.keys.toList();
-            bool mutated = false;
-            for (final id in ids) {
-              final m = messagePool[id];
-              if (m == null) continue;
-              final isCleared = historyClearedAt != null &&
-                  !m.createdAt.isAfter(historyClearedAt!);
-              final isHidden = hiddenMsgIds.contains(id);
-              if (isCleared || isHidden) {
-                messagePool.remove(id);
-                _decryptedContentCache.remove(id);
-                mutated = true;
-              }
-            }
-            if (mutated && !controller.isClosed) {
-              final sorted = messagePool.values.toList()
-                ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-              controller.add(sorted);
+        if (hiddenQueryOk && hiddenRows != null) {
+          final nextHidden = <String>{};
+          for (final row in hiddenRows!) {
+            if (row is Map<String, dynamic> && row['message_id'] is String) {
+              nextHidden.add(row['message_id'] as String);
             }
           }
-        } catch (_) {}
+          hiddenMsgIds = nextHidden;
+        }
+
+        _roomHistoryClearedAt[roomId] = historyClearedAt;
+        _roomHiddenMessageIds[roomId] = hiddenMsgIds;
+
+        if (historyClearedAt != null || hiddenMsgIds.isNotEmpty) {
+          final ids = messagePool.keys.toList();
+          bool mutated = false;
+          for (final id in ids) {
+            final m = messagePool[id];
+            if (m == null) continue;
+            final isCleared =
+                !isAllowedByHistoryClearedAt(m.createdAt, historyClearedAt);
+            final isHidden = hiddenMsgIds.contains(id);
+            if (isCleared || isHidden) {
+              messagePool.remove(id);
+              _decryptedContentCache.remove(id);
+              mutated = true;
+            }
+          }
+          if (mutated && !controller.isClosed) {
+            final sorted = messagePool.values.toList()
+              ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+            controller.add(sorted);
+          }
+        }
       }
 
       _activeRoomSyncCallbacks[roomId] = ({bool forceResubscribe = false}) async {
@@ -2888,8 +2926,20 @@ class ChatRepository {
         }
       };
 
-      // Paralel tanpa waterfall: metadata, fast REST fetch (~150ms), dan WebSocket Realtime
-      unawaited(loadMetadataAndApplyFilters());
+      // 1. Muat metadata filter (history_cleared_at & hidden_messages) SEBELUM
+      //    memancarkan cache lokal atau fetch/subscribe pesan agar pesan pra-bergabung
+      //    tidak pernah berkedip maupun memicu SKDM request sia-sia.
+      await loadMetadataAndApplyFilters();
+      if (controller.isClosed) return;
+
+      // 2. Pancarkan cache SQLite lokal yang sudah tersaring oleh historyClearedAt
+      await emitLocalCache(
+        historyCleared: historyClearedAt,
+        hiddenIds: hiddenMsgIds,
+      );
+      if (controller.isClosed) return;
+
+      // 3. Baru jalankan REST fetch dan Realtime stream dengan historyClearedAt aktif
       unawaited(fetchLatestViaRest());
       await subscribe();
       // Jaring pengaman silent WebSocket untuk ruang aktif yang sedang terbuka.
@@ -2929,9 +2979,48 @@ class ChatRepository {
   /// Memastikan satu pesan tertentu (misalnya pesan yang dibalas atau hasil pencarian)
   /// termuat ke dalam memory pool obrolan aktif dan dipancarkan ke ListView.
   Future<Message?> ensureMessageLoaded(String roomId, String messageId) async {
+    DateTime? historyCleared =
+        _roomHistoryClearedAt[roomId] ?? _lastKnownHistoryClearedAt[roomId];
+    final hiddenIds = _roomHiddenMessageIds[roomId];
+    if (hiddenIds != null && hiddenIds.contains(messageId)) {
+      return null;
+    }
+
+    if (!_roomHistoryClearedAt.containsKey(roomId) &&
+        !LocalMessageDatabase.instance.isDecoy) {
+      final userId = _supabaseService.currentUserId;
+      if (userId != null) {
+        try {
+          final participantRow = await _supabaseService.client
+              .from('room_participants')
+              .select('history_cleared_at')
+              .eq('room_id', roomId)
+              .eq('profile_id', userId)
+              .maybeSingle()
+              .timeout(const Duration(milliseconds: 2500));
+          final parsed = parseHistoryClearedAt(
+            participantRow?['history_cleared_at'],
+          );
+          historyCleared = parsed;
+          _roomHistoryClearedAt[roomId] = parsed;
+          if (parsed != null) {
+            _lastKnownHistoryClearedAt[roomId] = parsed;
+          } else {
+            _lastKnownHistoryClearedAt.remove(roomId);
+          }
+        } catch (_) {}
+      }
+    }
+
     final activePool = _activeRoomMessagePools[roomId];
     if (activePool != null && activePool.containsKey(messageId)) {
-      return activePool[messageId];
+      final existing = activePool[messageId]!;
+      if (existing.isSilentDeleted ||
+          !isAllowedByHistoryClearedAt(existing.createdAt, historyCleared)) {
+        activePool.remove(messageId);
+        return null;
+      }
+      return existing;
     }
 
     // 0. Jika pesan lama berada di halaman pagination sebelumnya, muat halaman-halaman antara
@@ -2945,7 +3034,13 @@ class ChatRepository {
         if (fetchedOrAdded <= 0) break;
       }
       if (activePool.containsKey(messageId)) {
-        return activePool[messageId];
+        final existing = activePool[messageId]!;
+        if (existing.isSilentDeleted ||
+            !isAllowedByHistoryClearedAt(existing.createdAt, historyCleared)) {
+          activePool.remove(messageId);
+          return null;
+        }
+        return existing;
       }
     }
 
@@ -2953,6 +3048,14 @@ class ChatRepository {
     Message? resolvedMsg = await LocalMessageDatabase.instance.getMessage(
       messageId,
     );
+    if (resolvedMsg != null &&
+        (resolvedMsg.isSilentDeleted ||
+            !isAllowedByHistoryClearedAt(
+              resolvedMsg.createdAt,
+              historyCleared,
+            ))) {
+      return null;
+    }
     if (resolvedMsg != null &&
         SystemControlPayloadGuard.isSystemControlMessage(
           type: resolvedMsg.type,
@@ -2973,6 +3076,11 @@ class ChatRepository {
             .maybeSingle();
         if (row != null) {
           final raw = Message.fromJson(row);
+          if (raw.isSilentDeleted ||
+              !isAllowedByHistoryClearedAt(raw.createdAt, historyCleared) ||
+              (hiddenIds != null && hiddenIds.contains(raw.id))) {
+            return null;
+          }
           if (raw.isControlEvent &&
               (!raw.isEncrypted || raw.content.isEmpty || raw.isDeleted)) {
             unawaited(
@@ -3044,7 +3152,10 @@ class ChatRepository {
 
     // 3. Masukkan ke pool aktif dan pancarkan pembaruan ke stream controller
     if (resolvedMsg != null && activePool != null) {
-      if (E2eeService.isUndecryptable(resolvedMsg.content)) {
+      if (resolvedMsg.isSilentDeleted ||
+          !isAllowedByHistoryClearedAt(resolvedMsg.createdAt, historyCleared) ||
+          E2eeService.isUndecryptable(resolvedMsg.content) ||
+          GroupE2eeService.isUndecryptable(resolvedMsg.content)) {
         activePool.remove(resolvedMsg.id);
         return null;
       }
@@ -3581,6 +3692,9 @@ class ChatRepository {
         message.type == MessageType.system) {
       return false;
     }
+    if (E2eeSentinelPresenter.isSentinel(message.content)) {
+      return false;
+    }
     if (forwardingProtectionActive) return false;
     return true;
   }
@@ -3599,6 +3713,7 @@ class ChatRepository {
     if (isGuardianRoom) return false;
     if (message.isDeleted) return false;
     if (message.type != MessageType.text) return false;
+    if (E2eeSentinelPresenter.isSentinel(message.content)) return false;
     final currentTime = now ?? DateTime.now().toUtc();
     if (currentTime.difference(message.createdAt.toUtc()) > maxEditWindow) {
       return false;
@@ -5091,17 +5206,25 @@ extension ChatRepositoryPagination on ChatRepository {
       final oldestFetched = fetched.first.createdAt.toUtc();
       _roomOldestCursor[roomId] = oldestFetched;
 
-      final historyCleared = _roomHistoryClearedAt[roomId];
+      final historyCleared =
+          _roomHistoryClearedAt[roomId] ?? _lastKnownHistoryClearedAt[roomId];
       final hiddenIds = _roomHiddenMessageIds[roomId];
       final reachedClearBoundary =
-          historyCleared != null && !oldestFetched.isAfter(historyCleared);
+          historyCleared != null &&
+          !ChatRepository.isAllowedByHistoryClearedAt(
+            oldestFetched,
+            historyCleared,
+          );
       _roomHasMoreOlderMessages[roomId] =
           !reachedClearBoundary && fetched.length >= pageSize;
 
       final now = DateTime.now().toUtc();
       var addedCount = 0;
       for (final lm in fetched) {
-        if (historyCleared != null && !lm.createdAt.isAfter(historyCleared)) {
+        if (!ChatRepository.isAllowedByHistoryClearedAt(
+          lm.createdAt,
+          historyCleared,
+        )) {
           continue;
         }
         if (lm.isSilentDeleted ||

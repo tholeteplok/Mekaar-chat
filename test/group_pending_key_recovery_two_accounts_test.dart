@@ -5,6 +5,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/utils/group_resend_marker_resolver.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/data/models/group_skdm_models.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
@@ -557,9 +558,11 @@ void main() {
     );
 
     testWidgets(
-      'ChatBubble menampilkan tombol Kirim ulang pesan bagi pengirim asli dan menyembunyikannya bagi pihak lain',
+      'ChatBubble menampilkan penanda & tombol Kirim ulang pesan pada pesan asli bagi pengirim asli dan menyembunyikannya bagi pihak lain (Opsi A)',
       (tester) async {
         Message? approved;
+        final t0 = DateTime.parse('2026-12-23T08:58:00Z');
+        final t1 = DateTime.parse('2026-12-23T09:00:00Z');
         final original = Message(
           id: 'msg-orig-1',
           roomId: groupId,
@@ -567,8 +570,8 @@ void main() {
           content: 'Isi penting yang terlewat',
           type: MessageType.text,
           isEncrypted: true,
-          createdAt: DateTime.now().toUtc(),
-          updatedAt: DateTime.now().toUtc(),
+          createdAt: t0,
+          updatedAt: t0,
         );
         final resendReqMsg = Message(
           id: 'msg-req-1',
@@ -578,19 +581,25 @@ void main() {
           type: MessageType.text,
           replyToId: original.id,
           isEncrypted: true,
-          createdAt: DateTime.now().toUtc(),
-          updatedAt: DateTime.now().toUtc(),
+          createdAt: t1,
+          updatedAt: t1,
         );
+
+        final senderMarkers = GroupResendMarkerResolver.resolve(
+          messages: [original, resendReqMsg],
+          currentUserId: userA,
+          isGroup: true,
+        );
+        expect(senderMarkers[original.id]?.canApprove, isTrue);
 
         await tester.pumpWidget(
           ProviderScope(
             child: MaterialApp(
               home: Scaffold(
                 body: ChatBubble(
-                  message: resendReqMsg,
-                  isMe: false,
-                  replyToMessage: original,
-                  isReplyToMyMessage: true,
+                  message: original,
+                  isMe: true,
+                  resendMarker: senderMarkers[original.id],
                   onApproveResend: (m) => approved = m,
                 ),
               ),
@@ -598,21 +607,28 @@ void main() {
           ),
         );
 
+        expect(find.text('Diminta kirim ulang'), findsOneWidget);
         expect(find.text('Kirim ulang pesan'), findsOneWidget);
         await tester.tap(find.text('Kirim ulang pesan'));
         await tester.pump();
         expect(approved?.id, equals('msg-orig-1'));
 
-        // Bukan balasan ke pesan saya -> tombol tidak tampil
+        // Peminta -> tombol Kirim ulang pesan tidak tampil
+        final requesterMarkers = GroupResendMarkerResolver.resolve(
+          messages: [original, resendReqMsg],
+          currentUserId: userB,
+          isGroup: true,
+        );
+        expect(requesterMarkers[original.id]?.canApprove, isFalse);
+
         await tester.pumpWidget(
           ProviderScope(
             child: MaterialApp(
               home: Scaffold(
                 body: ChatBubble(
-                  message: resendReqMsg,
+                  message: original,
                   isMe: false,
-                  replyToMessage: original,
-                  isReplyToMyMessage: false,
+                  resendMarker: requesterMarkers[original.id],
                   onApproveResend: (m) => approved = m,
                 ),
               ),
@@ -620,6 +636,10 @@ void main() {
           ),
         );
         expect(find.text('Kirim ulang pesan'), findsNothing);
+        expect(
+          find.text('Permintaan kirim ulang sudah dikirim'),
+          findsOneWidget,
+        );
       },
     );
 
@@ -652,7 +672,7 @@ void main() {
         );
 
         // addGroupParticipants meneruskan forceResend: true
-        final addIdx = src.indexOf('Future<void> addGroupParticipants(');
+        final addIdx = src.indexOf('Future<List<String>> addGroupParticipants(');
         final removeIdx = src.indexOf(
           'Future<void> removeGroupParticipant(',
           addIdx,
