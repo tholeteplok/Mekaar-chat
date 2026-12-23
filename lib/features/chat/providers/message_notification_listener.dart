@@ -202,12 +202,36 @@ class MessageNotificationListener {
     if (isEncrypted && rawContent.isNotEmpty) {
       try {
         if (GroupMessageEnvelope.tryParse(rawContent) != null) {
-          decryptedContent =
-              await GroupE2eeService.instance.decryptGroupMessage(
-            groupId: roomId,
-            senderId: senderId,
-            envelopeJson: rawContent,
-          );
+          try {
+            decryptedContent =
+                await GroupE2eeService.instance.decryptGroupMessage(
+              groupId: roomId,
+              senderId: senderId,
+              envelopeJson: rawContent,
+            );
+          } on GroupE2eeMissingSenderStateException catch (e) {
+            final isGuestCloaked =
+                GroupKeyDistributionService.instance.guestCloakGuard
+                        ?.call(roomId, senderId) ??
+                    false;
+            if (!LocalMessageDatabase.instance.isDecoy &&
+                senderId != currentUserId &&
+                !isGuestCloaked) {
+              unawaited(
+                GroupKeyDistributionService.instance
+                    .syncPendingControlMessages(),
+              );
+              unawaited(
+                GroupKeyDistributionService.instance.requestSenderKeyFromMember(
+                  groupId: roomId,
+                  currentUserId: currentUserId,
+                  targetSenderId: senderId,
+                  keyId: e.keyId,
+                ),
+              );
+            }
+            decryptedContent = GroupE2eeService.pendingKeySentinel;
+          }
         } else if (messageObj != null) {
           final res = await _ref
               .read(chatRepositoryProvider)

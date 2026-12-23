@@ -86,6 +86,7 @@ class GroupKeyDistributionService {
   static final Logger _logger = Logger();
   static final Ed25519 _ed25519 = Ed25519();
   static const Duration _controlCooldown = Duration(seconds: 15);
+  static const Duration _publishedIdentityCacheTtl = Duration(seconds: 60);
 
   final GroupE2eeService _groupE2eeService;
   final ChatRepository _chatRepository;
@@ -98,6 +99,7 @@ class GroupKeyDistributionService {
   final Map<String, List<String>> _lastKnownMemberIdsCache = {};
   final Map<String, String> _identityKeyCache = {};
   final Map<String, String> _publishedIdentityKeyCache = {};
+  final Map<String, DateTime> _publishedIdentityKeyCacheAt = {};
   final Map<String, DateTime> _skRequestCooldown = {};
   final Map<String, DateTime> _skReplyCooldown = {};
   final Map<SkdmFailureReason, int> _diagnosticsCounters = {};
@@ -131,6 +133,7 @@ class GroupKeyDistributionService {
     _lastKnownMemberIdsCache.clear();
     _identityKeyCache.clear();
     _publishedIdentityKeyCache.clear();
+    _publishedIdentityKeyCacheAt.clear();
     _skRequestCooldown.clear();
     _skReplyCooldown.clear();
     _diagnosticsCounters.clear();
@@ -192,8 +195,9 @@ class GroupKeyDistributionService {
   /// Mengembalikan `true` bila kunci sudah terkonfirmasi terbit (atau mode resolver test).
   Future<bool> _ensureOwnIdentityKeyPublished(
     String senderId,
-    SimpleKeyPair signingIdentityKey,
-  ) async {
+    SimpleKeyPair signingIdentityKey, {
+    bool forceServerCheck = false,
+  }) async {
     try {
       final pub = await signingIdentityKey.extractPublicKey();
       final pubB64 = base64Encode(pub.bytes);
@@ -202,27 +206,55 @@ class GroupKeyDistributionService {
         final ok = await publisherOverride(senderId, pubB64);
         if (ok) {
           _publishedIdentityKeyCache[senderId] = pubB64;
+          _publishedIdentityKeyCacheAt[senderId] = DateTime.now().toUtc();
           _identityKeyCache[senderId] = pubB64;
+        } else {
+          _publishedIdentityKeyCache.remove(senderId);
+          _publishedIdentityKeyCacheAt.remove(senderId);
         }
         return ok;
       }
-      if (_publishedIdentityKeyCache[senderId] == pubB64) return true;
+      final cachedAt = _publishedIdentityKeyCacheAt[senderId];
+      final isCacheFresh = cachedAt != null &&
+          DateTime.now().toUtc().difference(cachedAt) <
+              _publishedIdentityCacheTtl;
+      if (!forceServerCheck &&
+          isCacheFresh &&
+          _publishedIdentityKeyCache[senderId] == pubB64) {
+        return true;
+      }
       final serverKey = await _fetchIdentityKeyFromProfile(senderId);
       if (serverKey == pubB64) {
         _publishedIdentityKeyCache[senderId] = pubB64;
+        _publishedIdentityKeyCacheAt[senderId] = DateTime.now().toUtc();
         return true;
       }
       if (_identityKeyResolver != null) {
         return true;
       }
-      await _supabase.client
+      final updated = await _supabase.client
           .from('profiles')
           .update({'ed25519_identity_key': pubB64})
-          .eq('id', senderId);
+          .eq('id', senderId)
+          .select('ed25519_identity_key')
+          .maybeSingle();
+      final persistedKey = updated?['ed25519_identity_key'] as String?;
+      if (persistedKey != pubB64) {
+        _publishedIdentityKeyCache.remove(senderId);
+        _publishedIdentityKeyCacheAt.remove(senderId);
+        _logger.w(
+          'Pembaruan ed25519_identity_key di profiles tidak memverifikasi baris terdampak '
+          '(matched=${updated != null}); menunda penandaan terdistribusi.',
+        );
+        return false;
+      }
       _publishedIdentityKeyCache[senderId] = pubB64;
+      _publishedIdentityKeyCacheAt[senderId] = DateTime.now().toUtc();
       _identityKeyCache[senderId] = pubB64;
       return true;
     } catch (e) {
+      _publishedIdentityKeyCache.remove(senderId);
+      _publishedIdentityKeyCacheAt.remove(senderId);
       final code = e is PostgrestException ? e.code : null;
       _logger.w(
         'Gagal sinkronisasi ed25519_identity_key sebelum tanda tangan SKDM '
@@ -289,6 +321,7 @@ class GroupKeyDistributionService {
     SenderKeyRecord record,
     String senderId, {
     SimpleKeyPair? identityKeyPair,
+    bool forceServerCheck = false,
   }) async {
     final now = DateTime.now().toUtc();
     final canonical = SenderKeyDistributionMessage.buildCanonicalPayload(
@@ -308,8 +341,11 @@ class GroupKeyDistributionService {
     // Pastikan kunci Ed25519 yang diterbitkan di profil sinkron dengan kunci penandatangan lokal.
     var identityPublished = true;
     if (identityKeyPair == null) {
-      identityPublished =
-          await _ensureOwnIdentityKeyPublished(senderId, signingIdentityKey);
+      identityPublished = await _ensureOwnIdentityKeyPublished(
+        senderId,
+        signingIdentityKey,
+        forceServerCheck: forceServerCheck,
+      );
     }
 
     final signature = await _ed25519.sign(
@@ -936,6 +972,7 @@ class GroupKeyDistributionService {
         final built = await _buildSignedSkdmWithPublishStatus(
           ourRecord,
           currentUserId,
+          forceServerCheck: true,
         );
         final replyPayload = jsonEncode({
           'type': controlTypeSkdm,
@@ -965,8 +1002,8 @@ class GroupKeyDistributionService {
             SkdmFailureReason.sendFailed,
           );
         }
-        _skReplyCooldown[replyCooldownKey] = now;
         if (built.identityPublished) {
+          _skReplyCooldown[replyCooldownKey] = now;
           await _senderKeyStore.markMembersDistributed(
             req.groupId,
             ourRecord.keyId,

@@ -28,6 +28,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
   bool _isGroup = false;
   int _encryptionVersion = 0;
   String? _peerUserId;
+  int _initGeneration = 0;
 
   E2eeRoomStatusNotifier(this._roomId) : super(E2eeRoomStatus.preparing) {
     ProtocolV2Service.instance.bootstrapStateNotifier
@@ -82,6 +83,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     String? peerUserId,
   }) {
     if (!mounted) return;
+    ++_initGeneration;
     _isGroup = isGroup;
     _encryptionVersion = encryptionVersion;
     if (peerUserId != null && peerUserId.isNotEmpty) {
@@ -116,6 +118,8 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     String? peerUserId,
   }) async {
     if (!mounted) return;
+    final int gen = ++_initGeneration;
+    bool isStale() => !mounted || gen != _initGeneration;
     _isGroup = isGroup;
     _encryptionVersion = encryptionVersion;
     if (peerUserId != null && peerUserId.isNotEmpty) {
@@ -141,20 +145,20 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
 
     // Jeda singkat tahap 1 agar banner animasi terlihat tenang oleh pengguna
     await Future.delayed(const Duration(milliseconds: 350));
-    if (!mounted) return;
+    if (isStale() || _isGroup) return;
 
     // 1. Pastikan identitas lokal E2EE sudah siap
     await E2eeService.instance.ensureIdentity();
-    if (!mounted) return;
+    if (isStale() || _isGroup) return;
 
     state = E2eeRoomStatus.negotiating;
     await Future.delayed(const Duration(milliseconds: 350));
-    if (!mounted) return;
+    if (isStale() || _isGroup) return;
 
     // 2. Tes derivasi enkripsi kamar
     try {
       final testResult = await E2eeService.instance.encryptForRoom(_roomId, 'test-handshake');
-      if (!mounted) return;
+      if (isStale() || _isGroup) return;
       if (testResult == null) {
         state = E2eeRoomStatus.peerMissingKey;
         return;
@@ -162,12 +166,13 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     } catch (_) {
       // Network error atau peer key belum tersedia — jangan crash,
       // biarkan user retry via tombol di UI.
-      if (!mounted) return;
+      if (isStale() || _isGroup) return;
       state = E2eeRoomStatus.peerMissingKey;
       return;
     }
 
     // Tahap 3: Selesai, percakapan aman sudah siap
+    if (isStale() || _isGroup) return;
     state = E2eeRoomStatus.ready;
   }
 
