@@ -2038,9 +2038,65 @@ class LocalMessageDatabase {
     return activeWipeTargetUtc;
   }
 
+  /// Mengembalikan daftar room yang pembersihan terjadwalnya sudah jatuh tempo
+  /// pada atau sebelum [nowUtc], TANPA menghapus pesan/panggilan lokal terlebih
+  /// dahulu (menghormati Legal Hold server P2-2).
+  Future<
+    List<
+      ({String roomId, String mode, String? timeString, DateTime targetAtUtc})
+    >
+  >
+  getDueScheduledWipeRooms(DateTime nowUtc) async {
+    try {
+      final db = await database;
+      final effectiveNowUtc = nowUtc.toUtc();
+      final scheduledRooms = await db.query(
+        _roomsCacheTableName,
+        columns: [
+          'room_id',
+          'scheduled_wipe_mode',
+          'scheduled_wipe_time',
+          'scheduled_wipe_target_at',
+        ],
+        where:
+            "scheduled_wipe_mode != 'off' AND scheduled_wipe_target_at IS NOT NULL",
+      );
+      final due =
+          <
+            ({
+              String roomId,
+              String mode,
+              String? timeString,
+              DateTime targetAtUtc,
+            })
+          >[];
+      for (final r in scheduledRooms) {
+        final rId = r['room_id'] as String?;
+        final mode = r['scheduled_wipe_mode'] as String? ?? 'off';
+        final timeStr = r['scheduled_wipe_time'] as String?;
+        final targetStr = r['scheduled_wipe_target_at'] as String?;
+        if (rId == null || mode == 'off' || targetStr == null) continue;
+        final targetTime = DateTime.tryParse(targetStr)?.toUtc();
+        if (targetTime == null || targetTime.isAfter(effectiveNowUtc)) continue;
+        due.add((
+          roomId: rId,
+          mode: mode,
+          timeString: timeStr,
+          targetAtUtc: targetTime,
+        ));
+      }
+      return due;
+    } catch (e) {
+      _logger.w('Gagal membaca due scheduled wipe rooms dari SQLite: $e');
+      return const [];
+    }
+  }
+
   /// Hapus pesan-pesan yang waktu autoDeleteAt atau pembersihan terjadwalnya sudah kedaluwarsa.
   /// Mengembalikan himpunan `roomId` yang terkena eksekusi pembersihan terjadwal lokal.
-  Future<Set<String>> purgeExpiredMessages() async {
+  Future<Set<String>> purgeExpiredMessages({
+    bool executeScheduledWipesLocally = true,
+  }) async {
     final Set<String> wipedRoomIds = {};
     try {
       final db = await database;
@@ -2082,53 +2138,55 @@ class LocalMessageDatabase {
       });
 
       // Evaluasi dan bersihkan pesan pada kamar yang scheduled wipe-nya sudah jatuh tempo (timezone-agnostic)
-      try {
-        final scheduledRooms = await db.query(
-          _roomsCacheTableName,
-          columns: [
-            'room_id',
-            'scheduled_wipe_mode',
-            'scheduled_wipe_time',
-            'scheduled_wipe_target_at',
-            'local_last_read_at',
-          ],
-          where:
-              "scheduled_wipe_mode != 'off' AND scheduled_wipe_target_at IS NOT NULL",
-        );
-        for (final r in scheduledRooms) {
-          final rId = r['room_id'] as String?;
-          final mode = r['scheduled_wipe_mode'] as String? ?? 'off';
-          final timeStr = r['scheduled_wipe_time'] as String?;
-          final targetStr = r['scheduled_wipe_target_at'] as String?;
-          if (rId == null || targetStr == null) continue;
+      if (executeScheduledWipesLocally) {
+        try {
+          final scheduledRooms = await db.query(
+            _roomsCacheTableName,
+            columns: [
+              'room_id',
+              'scheduled_wipe_mode',
+              'scheduled_wipe_time',
+              'scheduled_wipe_target_at',
+              'local_last_read_at',
+            ],
+            where:
+                "scheduled_wipe_mode != 'off' AND scheduled_wipe_target_at IS NOT NULL",
+          );
+          for (final r in scheduledRooms) {
+            final rId = r['room_id'] as String?;
+            final mode = r['scheduled_wipe_mode'] as String? ?? 'off';
+            final timeStr = r['scheduled_wipe_time'] as String?;
+            final targetStr = r['scheduled_wipe_target_at'] as String?;
+            if (rId == null || targetStr == null) continue;
 
-          final targetTime = DateTime.tryParse(targetStr)?.toUtc();
-          if (targetTime == null || targetTime.isAfter(nowUtc)) continue;
+            final targetTime = DateTime.tryParse(targetStr)?.toUtc();
+            if (targetTime == null || targetTime.isAfter(nowUtc)) continue;
 
-          await executeRoomScheduledWipeLocal(rId, targetTime);
-          wipedRoomIds.add(rId);
+            await executeRoomScheduledWipeLocal(rId, targetTime);
+            wipedRoomIds.add(rId);
 
-          if (mode == 'one_shot') {
-            await saveRoomScheduledWipe(
-              roomId: rId,
-              mode: 'off',
-              timeString: null,
-              targetAtUtc: null,
-            );
-          } else if (mode == 'daily') {
-            var nextTarget = targetTime.add(const Duration(days: 1));
-            while (!nextTarget.isAfter(nowUtc)) {
-              nextTarget = nextTarget.add(const Duration(days: 1));
+            if (mode == 'one_shot') {
+              await saveRoomScheduledWipe(
+                roomId: rId,
+                mode: 'off',
+                timeString: null,
+                targetAtUtc: null,
+              );
+            } else if (mode == 'daily') {
+              var nextTarget = targetTime.add(const Duration(days: 1));
+              while (!nextTarget.isAfter(nowUtc)) {
+                nextTarget = nextTarget.add(const Duration(days: 1));
+              }
+              await saveRoomScheduledWipe(
+                roomId: rId,
+                mode: 'daily',
+                timeString: timeStr,
+                targetAtUtc: nextTarget,
+              );
             }
-            await saveRoomScheduledWipe(
-              roomId: rId,
-              mode: 'daily',
-              timeString: timeStr,
-              targetAtUtc: nextTarget,
-            );
           }
-        }
-      } catch (_) {}
+        } catch (_) {}
+      }
     } catch (e) {
       _logger.w('Gagal membersihkan pesan kedaluwarsa di SQLite: $e');
     }

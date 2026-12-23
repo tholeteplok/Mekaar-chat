@@ -106,6 +106,7 @@ class ChatScreenController extends ChangeNotifier {
     _isPaused = false;
     _startPresenceHeartbeat();
     _startPurgeTimer();
+    scheduleWipeTimer();
   }
 
   /// Sinkronkan status timer purge (mis. setelah loadRoomSettings atau ada pesan baru dengan autoDeleteAt).

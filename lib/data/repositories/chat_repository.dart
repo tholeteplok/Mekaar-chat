@@ -4043,8 +4043,30 @@ class ChatRepository {
       }
     }
 
-    final wipedRoomIds = await LocalMessageDatabase.instance.purgeExpiredMessages();
-    for (final wipedRoomId in wipedRoomIds) {
+    final serverWipedRoomIds = <String>{};
+    if (!LocalMessageDatabase.instance.isDecoy &&
+        SupabaseService.isInitialized) {
+      final dueRooms = await LocalMessageDatabase.instance
+          .getDueScheduledWipeRooms(now);
+      for (final due in dueRooms) {
+        if (targetRoomId != null && due.roomId != targetRoomId) continue;
+        final res = await executeRoomScheduledWipe(
+          due.roomId,
+          mode: due.mode,
+          timeString: due.timeString,
+          targetAtUtc: due.targetAtUtc,
+        );
+        if (res.outcome == RoomDeletionOutcome.completed) {
+          serverWipedRoomIds.add(due.roomId);
+        }
+      }
+    }
+
+    final wipedRoomIds = await LocalMessageDatabase.instance.purgeExpiredMessages(
+      executeScheduledWipesLocally: !SupabaseService.isInitialized,
+    );
+    final allWipedRoomIds = <String>{...serverWipedRoomIds, ...wipedRoomIds};
+    for (final wipedRoomId in allWipedRoomIds) {
       final pool = _activeRoomMessagePools[wipedRoomId];
       final controller = _activeRoomControllers[wipedRoomId];
       if (pool != null && pool.isNotEmpty) {
@@ -4059,8 +4081,8 @@ class ChatRepository {
       }
     }
 
-    return wipedRoomIds.length > localExpiredCount
-        ? wipedRoomIds.length
+    return allWipedRoomIds.length > localExpiredCount
+        ? allWipedRoomIds.length
         : localExpiredCount;
   }
 
@@ -4633,8 +4655,29 @@ class ChatRepository {
   Future<({RoomDeletionOutcome outcome, int deletedCount})>
       executeRoomScheduledWipe(
     String roomId, {
+    String? mode,
+    String? timeString,
+    DateTime? targetAtUtc,
     @visibleForTesting Future<int> Function(String roomId)? rpcOverride,
   }) async {
+    String effectiveMode = mode ?? 'off';
+    String? effectiveTimeString = timeString;
+    DateTime? effectiveTargetAtUtc = targetAtUtc?.toUtc();
+    if (mode == null) {
+      try {
+        final cachedWipe =
+            await LocalMessageDatabase.instance.getRoomScheduledWipe(roomId);
+        if (cachedWipe != null) {
+          effectiveMode = cachedWipe['scheduled_wipe_mode'] as String? ?? 'off';
+          effectiveTimeString ??= cachedWipe['scheduled_wipe_time'] as String?;
+          final targetStr = cachedWipe['scheduled_wipe_target_at'] as String?;
+          if (effectiveTargetAtUtc == null && targetStr != null) {
+            effectiveTargetAtUtc = DateTime.tryParse(targetStr)?.toUtc();
+          }
+        }
+      } catch (_) {}
+    }
+
     final int deletedCount;
     try {
       if (rpcOverride != null) {
@@ -4656,7 +4699,7 @@ class ChatRepository {
       return (outcome: RoomDeletionOutcome.failed, deletedCount: 0);
     }
 
-    // Server sukses menghapus: bersihkan pool RAM, SQLCipher, & reset jadwal lokal
+    // Server sukses menghapus: bersihkan pool RAM, SQLCipher, & perbarui jadwal lokal
     final pool = _activeRoomMessagePools[roomId];
     final controller = _activeRoomControllers[roomId];
     if (pool != null) {
@@ -4671,14 +4714,28 @@ class ChatRepository {
 
     await LocalMessageDatabase.instance.deleteRoomMessages(roomId);
     await LocalMessageDatabase.instance.deleteRoomCalls(roomId);
-    unawaited(
-      LocalMessageDatabase.instance.saveRoomScheduledWipe(
+    if (effectiveMode == 'daily') {
+      final nowUtc = DateTime.now().toUtc();
+      var nextTarget = (effectiveTargetAtUtc ?? nowUtc).add(
+        const Duration(days: 1),
+      );
+      while (!nextTarget.isAfter(nowUtc)) {
+        nextTarget = nextTarget.add(const Duration(days: 1));
+      }
+      await LocalMessageDatabase.instance.saveRoomScheduledWipe(
+        roomId: roomId,
+        mode: 'daily',
+        timeString: effectiveTimeString,
+        targetAtUtc: nextTarget,
+      );
+    } else {
+      await LocalMessageDatabase.instance.saveRoomScheduledWipe(
         roomId: roomId,
         mode: 'off',
         timeString: null,
         targetAtUtc: null,
-      ),
-    );
+      );
+    }
     return (outcome: RoomDeletionOutcome.completed, deletedCount: deletedCount);
   }
 

@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/data/repositories/chat_repository.dart';
 import 'package:mekaar_chat/data/services/local_message_database.dart';
+import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/chat/widgets/scheduled_wipe_bottom_sheet.dart';
 
 void main() {
@@ -524,6 +526,131 @@ void main() {
       ).readAsStringSync();
       expect(src.contains("LIKE '%+%'"), isFalse);
       expect(src.contains('julianday('), isTrue);
+    });
+  });
+
+  group('Scheduled Wipe Server Sync, Daily Preservation & Migration 184', () {
+    const channel = MethodChannel('com.davidmartos96.sqflite_sqlcipher');
+
+    test('executeRoomScheduledWipe mempertahankan mode daily (+1 hari), mereset one_shot ke off, dan menahan LEGAL_HOLD_BLOCKED', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      FlutterSecureStorage.setMockInitialValues({});
+      final updates = <Map<String, dynamic>>[];
+      var deletedMessagesCount = 0;
+
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (MethodCall call) async {
+        final map = call.arguments as Map?;
+        final sql = map?['sql']?.toString() ?? '';
+        switch (call.method) {
+          case 'getDatabasesPath':
+            return '.';
+          case 'openDatabase':
+            return 1;
+          case 'update':
+            if (sql.contains('local_rooms_cache')) {
+              final args = (map?['arguments'] as List?) ?? const [];
+              updates.add({'sql': sql, 'args': args});
+            } else if (sql.contains('DELETE FROM local_messages')) {
+              deletedMessagesCount++;
+            }
+            return 1;
+          case 'delete':
+            if (sql.contains('local_messages')) {
+              deletedMessagesCount++;
+            }
+            return 1;
+          case 'query':
+          case 'rawQuery':
+            return {'columns': <String>[], 'rows': <List<dynamic>>[]};
+          default:
+            return 1;
+        }
+      });
+
+      final repo = ChatRepository(SupabaseService());
+      final pastTarget = DateTime.now().toUtc().subtract(
+        const Duration(minutes: 2),
+      );
+
+      // 1. Legal Hold menolak -> lokal TIDAK dihapus dan jadwal TIDAK diubah
+      final holdRes = await repo.executeRoomScheduledWipe(
+        'room_hold',
+        mode: 'daily',
+        timeString: '12:00:00',
+        targetAtUtc: pastTarget,
+        rpcOverride: (_) async => throw Exception(
+          'LEGAL_HOLD_BLOCKED: peserta dalam penahanan hukum',
+        ),
+      );
+      expect(holdRes.outcome, RoomDeletionOutcome.heldByLegalHold);
+      expect(deletedMessagesCount, 0);
+      expect(updates, isEmpty);
+
+      // 2. Daily sukses -> mode tetap 'daily', target maju > nowUtc
+      final dailyRes = await repo.executeRoomScheduledWipe(
+        'room_daily_ok',
+        mode: 'daily',
+        timeString: '12:00:00',
+        targetAtUtc: pastTarget,
+        rpcOverride: (_) async => 4,
+      );
+      expect(dailyRes.outcome, RoomDeletionOutcome.completed);
+      expect(dailyRes.deletedCount, 4);
+      expect(deletedMessagesCount, greaterThanOrEqualTo(1));
+      expect(updates, isNotEmpty);
+      final dailyArgs = updates.last['args'] as List;
+      expect(dailyArgs, contains('daily'));
+      expect(dailyArgs, contains('12:00:00'));
+      final nextTarget = DateTime.parse(dailyArgs[2] as String).toUtc();
+      expect(nextTarget.isAfter(DateTime.now().toUtc()), isTrue);
+
+      // 3. One-shot sukses -> mode direset ke 'off'
+      final oneShotRes = await repo.executeRoomScheduledWipe(
+        'room_oneshot_ok',
+        mode: 'one_shot',
+        timeString: '12:00:00',
+        targetAtUtc: pastTarget,
+        rpcOverride: (_) async => 2,
+      );
+      expect(oneShotRes.outcome, RoomDeletionOutcome.completed);
+      final oneShotArgs = updates.last['args'] as List;
+      expect(oneShotArgs, contains('off'));
+    });
+
+    test('struktural migrasi 184, probe cron 184, dan ChatRepository.purgeExpiredMessages', () {
+      final mig184 = File(
+        'supabase/migrations/184_speed_up_purge_expired_messages_cron.sql',
+      ).readAsStringSync();
+      expect(mig184, contains('purge_expired_messages_job'));
+      expect(mig184, contains('*/1 * * * *'));
+      expect(mig184, isNot(contains('GRANT EXECUTE ON FUNCTION public.purge_expired_messages()')));
+
+      final probe184 = File(
+        'supabase/probes/probe_purge_cron_184.sql',
+      ).readAsStringSync();
+      expect(probe184, contains('01_cron_job_every_minute'));
+      expect(probe184, contains('02_purge_rpc_still_locked_from_authenticated'));
+      expect(probe184, contains('03_execute_room_scheduled_wipe_callable_by_authenticated'));
+
+      final repoSrc = File(
+        'lib/data/repositories/chat_repository.dart',
+      ).readAsStringSync();
+      final purgeIdx = repoSrc.indexOf('Future<int> purgeExpiredMessages(');
+      final purgeSlice = repoSrc.substring(purgeIdx, purgeIdx + 2600);
+      expect(purgeSlice, contains('getDueScheduledWipeRooms(now)'));
+      expect(purgeSlice, contains('executeRoomScheduledWipe('));
+      expect(
+        purgeSlice,
+        contains('executeScheduledWipesLocally: !SupabaseService.isInitialized'),
+      );
+
+      final ctrlSrc = File(
+        'lib/features/chat/controllers/chat_screen_controller.dart',
+      ).readAsStringSync();
+      final resumeIdx = ctrlSrc.indexOf('void resumeBackgroundTimers()');
+      final resumeSlice = ctrlSrc.substring(resumeIdx, resumeIdx + 260);
+      expect(resumeSlice, contains('scheduleWipeTimer();'));
     });
   });
 }
