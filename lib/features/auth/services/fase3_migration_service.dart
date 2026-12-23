@@ -30,7 +30,7 @@ class Fase3MigrationOutcome {
 ///
 /// - Kelompok 1 (master + guest): PIN lama tetap (termasuk yang lemah),
 ///   membuka pembaruan pertama dengan PIN guest sah, duress dihapus ber-pemberitahuan,
-///   auto-lock `off`/`>900s` di-clamp ke 15 menit ber-pemberitahuan.
+///   auto-lock `off`/`>1800s` di-clamp ke 30 menit ber-pemberitahuan.
 /// - Kelompok 2 (hanya master): wajib menetapkan PIN kedua sekali di sesi master
 ///   melalui layar memblokir penuh (`GuestPinSetupGateScreen`, Keputusan #2 = A).
 /// - Kelompok 3 (tanpa PIN): masuk registrasi dua PIN wajib + auto-lock bawaan 1 menit.

@@ -259,7 +259,7 @@ void main() {
       freshNotifier.dispose();
     });
 
-    test('auto_lock_kustom_tidak_melebihi_15_menit', () async {
+    test('auto_lock_kustom_tidak_melebihi_30_menit', () async {
       SharedPreferences.setMockInitialValues({
         AutoLockTimeoutNotifier.prefKey: 'off',
         AutoLockTimeoutNotifier.customDurationSecondsKey: 86400,
@@ -268,12 +268,16 @@ void main() {
       final notifier = AutoLockTimeoutNotifier(prefs);
 
       expect(notifier.state, AutoLockTimeout.custom);
-      expect(notifier.enforcedDuration, const Duration(seconds: 900));
+      expect(notifier.enforcedDuration, const Duration(seconds: 1800));
 
-      // Penulisan > 900s di-clamp ke 900s
+      // Durasi 30 menit (1800s) diizinkan penuh
+      await notifier.setCustomDuration(const Duration(minutes: 30));
+      expect(notifier.enforcedDuration, const Duration(seconds: 1800));
+
+      // Penulisan > 1800s di-clamp ke 1800s
       await notifier.setCustomDuration(const Duration(hours: 12));
-      expect(notifier.enforcedDuration, const Duration(seconds: 900));
-      expect(prefs.getInt(AutoLockTimeoutNotifier.customDurationSecondsKey), 900);
+      expect(notifier.enforcedDuration, const Duration(seconds: 1800));
+      expect(prefs.getInt(AutoLockTimeoutNotifier.customDurationSecondsKey), 1800);
       notifier.dispose();
     });
 
