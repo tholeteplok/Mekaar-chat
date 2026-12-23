@@ -215,9 +215,42 @@ void main() {
       expect(rejoinStart, greaterThan(insertStart));
 
       final insertBranch = sql.substring(insertStart, rejoinStart);
-      expect(insertBranch, contains('joined_at'));
-      expect(insertBranch, contains('history_cleared_at'));
-      expect(RegExp(r'\bNOW\(\)').allMatches(insertBranch).length, greaterThanOrEqualTo(2));
+      final insertMatch = RegExp(
+        r'INSERT INTO public\.room_participants\s*\(([^)]+)\)\s*VALUES\s*\(([\s\S]*?)\)\s*ON CONFLICT',
+      ).firstMatch(insertBranch);
+      expect(insertMatch, isNotNull);
+
+      List<String> splitTopLevel(String raw) {
+        final parts = <String>[];
+        final buf = StringBuffer();
+        var depth = 0;
+        for (var i = 0; i < raw.length; i++) {
+          final ch = raw[i];
+          if (ch == '(') depth++;
+          if (ch == ')') depth--;
+          if (ch == ',' && depth == 0) {
+            final item = buf.toString().trim();
+            if (item.isNotEmpty) parts.add(item);
+            buf.clear();
+          } else {
+            buf.write(ch);
+          }
+        }
+        final tail = buf.toString().trim();
+        if (tail.isNotEmpty) parts.add(tail);
+        return parts;
+      }
+
+      final cols = splitTopLevel(insertMatch!.group(1)!);
+      final vals = splitTopLevel(insertMatch.group(2)!);
+      expect(cols.length, equals(vals.length));
+      final colValueMap = <String, String>{
+        for (var i = 0; i < cols.length; i++) cols[i]: vals[i],
+      };
+      expect(colValueMap['joined_at'], equals('NOW()'));
+      expect(colValueMap['history_cleared_at'], equals('NOW()'));
+      expect(colValueMap['deleted_at'], equals('NULL'));
+      expect(colValueMap['role'], equals("'member'"));
 
       final rejoinBranch = sql.substring(rejoinStart);
       expect(rejoinBranch, contains("mekaar.in_add_group_members_rpc"));
@@ -247,12 +280,15 @@ void main() {
 
       expect(sql, contains('BEGIN;'));
       expect(sql, contains('ROLLBACK;'));
+      expect(sql, contains('Prasyarat: Migrasi 179, 180, dan 183'));
       expect(sql, contains('01_rpc_present_and_secured'));
       expect(sql, contains('02_new_member_history_cleared_at_set'));
       expect(sql, contains('03_former_member_rejoin_clears_history'));
       expect(sql, contains('04_active_member_readd_preserves_history_cleared_at'));
       expect(sql, contains('05_active_founder_null_history_preserved'));
       expect(sql, contains('06_blocked_and_auth_guards_intact'));
+      expect(sql, contains('v_blocked_exists'));
+      expect(sql, contains('NOT v_blocked_exists'));
       expect(sql, contains('PASS'));
       expect(sql, contains('FAIL'));
     });
@@ -525,6 +561,220 @@ void main() {
         ),
       );
       expect(repo.activeRoomMessagePools[roomId]?.containsKey('m-pre-inject'), isFalse);
+    });
+
+    test('interleaving_sync_dan_ingest_saat_metadata_ditahan', () async {
+      final tJoin = DateTime.parse('2026-12-23T09:00:00Z');
+      final tPre = DateTime.parse('2026-12-23T08:50:00Z');
+      final tPost = DateTime.parse('2026-12-23T09:05:00Z');
+      const roomId = 'grp-interleave-meta';
+      const failRoomId = 'grp-meta-fail-closed';
+
+      fakeRows.add({
+        'id': 'local-pre',
+        'room_id': roomId,
+        'sender_id': 'alice',
+        'content': 'Lama lokal',
+        'msg_type': 'text',
+        'is_encrypted': 0,
+        'is_deleted': 0,
+        'is_silent_deleted': 0,
+        'is_view_once': 0,
+        'is_opened': 0,
+        'is_forwarded': 0,
+        'is_control_event': 0,
+        'created_at': tPre.toIso8601String(),
+        'updated_at': tPre.toIso8601String(),
+      });
+
+      final metaGate = Completer<void>();
+      final events = <String>[];
+      final client = _RecordingQuerySupabaseClient(
+        participantRowsByRoom: {
+          roomId: {'history_cleared_at': tJoin.toIso8601String()},
+        },
+        messageRowsById: const {},
+        events: events,
+        beforeParticipantReturn: () => metaGate.future,
+      );
+
+      final repo = ChatRepository(_FakeSupabaseService(client));
+      final emitted = <List<Message>>[];
+      final sub = repo.streamMessages(roomId).listen(emitted.add);
+      addTearDown(() async {
+        await sub.cancel();
+        repo.clearSessionCaches();
+      });
+
+      // Beri kesempatan initStream berhenti tepat di await loadMetadataAndApplyFilters()
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Panggil sync & ingest saat metadata masih ditahan
+      final syncFuture = repo.syncRoomMessagesNow(roomId);
+      repo.ingestIncomingMessage(
+        Message(
+          id: 'ingest-pre',
+          roomId: roomId,
+          senderId: 'alice',
+          content: 'Inject pra-bergabung',
+          type: MessageType.text,
+          createdAt: tPre,
+          updatedAt: tPre,
+        ),
+      );
+      repo.ingestIncomingMessage(
+        Message(
+          id: 'ingest-post',
+          roomId: roomId,
+          senderId: 'alice',
+          content: 'Inject pasca-bergabung',
+          type: MessageType.text,
+          createdAt: tPost,
+          updatedAt: tPost,
+        ),
+      );
+      await syncFuture;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      // Selama metadata ditahan: TIDAK boleh ada emisi atau fetch messages
+      expect(emitted, isEmpty);
+      expect(events.where((e) => e.startsWith('fetch:messages:')), isEmpty);
+
+      // Lepaskan metadata -> hanya ingest-post yang lolos; local-pre & ingest-pre tersaring
+      metaGate.complete();
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+
+      expect(emitted, isNotEmpty);
+      for (final batch in emitted) {
+        final ids = batch.map((m) => m.id).toList();
+        expect(ids, isNot(contains('local-pre')));
+        expect(ids, isNot(contains('ingest-pre')));
+      }
+      expect(
+        emitted.last.map((m) => m.id).toList(),
+        contains('ingest-post'),
+      );
+
+      // Fail-closed saat metadata query gagal tanpa cache _lastKnownHistoryClearedAt
+      fakeRows.add({
+        'id': 'fail-local-pre',
+        'room_id': failRoomId,
+        'sender_id': 'alice',
+        'content': 'Harus ditahan fail-closed',
+        'msg_type': 'text',
+        'is_encrypted': 0,
+        'is_deleted': 0,
+        'is_silent_deleted': 0,
+        'is_view_once': 0,
+        'is_opened': 0,
+        'is_forwarded': 0,
+        'is_control_event': 0,
+        'created_at': tPre.toIso8601String(),
+        'updated_at': tPre.toIso8601String(),
+      });
+      final failEvents = <String>[];
+      final failClient = _RecordingQuerySupabaseClient(
+        participantRowsByRoom: const {},
+        messageRowsById: const {},
+        events: failEvents,
+        beforeParticipantReturn: () async {
+          throw Exception('network down');
+        },
+      );
+      final failRepo = ChatRepository(_FakeSupabaseService(failClient));
+      final failEmitted = <List<Message>>[];
+      final failSub = failRepo.streamMessages(failRoomId).listen(failEmitted.add);
+      addTearDown(() async {
+        await failSub.cancel();
+        failRepo.clearSessionCaches();
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(failEmitted, isEmpty);
+      expect(failEvents.where((e) => e.startsWith('fetch:messages:')), isEmpty);
+    });
+  });
+
+  group('Hardening 6 butir: edit/copy sentinel, inbox createdAt & label resend, jump isGroup, batas 5A', () {
+    test('getEditRestrictionReason menolak sentinel & ChatAppBar mengecualikan sentinel pada canEdit/hasCopyableText', () {
+      final client = _RecordingQuerySupabaseClient(
+        participantRowsByRoom: const {},
+        messageRowsById: const {},
+        events: <String>[],
+      );
+      final repo = ChatRepository(_FakeSupabaseService(client));
+      final now = DateTime.parse('2026-12-23T10:00:00Z');
+      final sentinelMsg = Message(
+        id: 'sent-edit-1',
+        roomId: 'r1',
+        senderId: 'me',
+        content: GroupE2eeService.pendingKeySentinel,
+        type: MessageType.text,
+        createdAt: now.subtract(const Duration(minutes: 1)),
+        updatedAt: now.subtract(const Duration(minutes: 1)),
+      );
+      expect(
+        repo.getEditRestrictionReason(
+          sentinelMsg,
+          isGuardianRoom: false,
+          now: now,
+        ),
+        isNotNull,
+      );
+
+      final appBarSrc = File(
+        'lib/features/chat/widgets/chat_app_bar.dart',
+      ).readAsStringSync();
+      expect(
+        appBarSrc,
+        contains('!E2eeSentinelPresenter.isSentinel(singleSelectedMsg.content)'),
+      );
+      expect(
+        appBarSrc,
+        contains('!E2eeSentinelPresenter.isSentinel(m.content)'),
+      );
+    });
+
+    test('MessagePreviewResolver meneruskan createdAt ke sentinel & memberi label Permintaan kirim ulang', () {
+      final oldCreatedAt = DateTime.now().toUtc().subtract(
+        const Duration(minutes: 20),
+      );
+      expect(
+        MessagePreviewResolver.formatChatListPreview(
+          type: MessageType.text,
+          content: GroupE2eeService.pendingKeySentinel,
+          createdAt: oldCreatedAt,
+        ),
+        equals(E2eeSentinelPresenter.staleOrUnrecoverableText),
+      );
+      expect(
+        MessagePreviewResolver.formatChatListPreview(
+          type: MessageType.text,
+          content: GroupE2eeService.groupResendRequestText,
+        ),
+        equals('Permintaan kirim ulang'),
+      );
+      expect(
+        MessagePreviewResolver.sanitizeLastMessage(
+          GroupE2eeService.groupResendRequestText,
+        ),
+        equals('Permintaan kirim ulang'),
+      );
+    });
+
+    test('_jumpToMessage meneruskan isGroup & batas jujur 5A terdokumentasi di resolver', () {
+      final chatScreenSrc = File(
+        'lib/features/chat/screens/chat_screen.dart',
+      ).readAsStringSync();
+      final jumpIdx = chatScreenSrc.indexOf('Future<void> _jumpToMessage(');
+      expect(jumpIdx, greaterThan(-1));
+      final jumpEnd = chatScreenSrc.indexOf('final targetIndex =', jumpIdx);
+      final jumpSlice = chatScreenSrc.substring(jumpIdx, jumpEnd);
+      expect(jumpSlice, contains('isGroup: _effectiveIsGroup'));
+
+      final resolverSrc = File(
+        'lib/core/utils/group_resend_marker_resolver.dart',
+      ).readAsStringSync();
+      expect(resolverSrc, contains('Keputusan 5A'));
     });
   });
 

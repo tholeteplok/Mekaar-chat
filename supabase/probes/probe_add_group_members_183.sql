@@ -1,6 +1,7 @@
 -- ==============================================================================
 -- Probe SQL Live: Migrasi 183 (add_group_members initial history_cleared_at)
 --
+-- Prasyarat: Migrasi 179, 180, dan 183 sudah diterapkan di database target.
 -- Aman dijalankan di Supabase SQL Editor atau `psql` sesudah migrasi 183
 -- diterapkan. Seluruh mutasi uji dibungkus BEGIN ... ROLLBACK sehingga tidak
 -- meninggalkan data uji di database.
@@ -38,6 +39,7 @@ DECLARE
   v_sp_enabled      BOOLEAN;
   v_err_member      TEXT;
   v_err_out         TEXT;
+  v_blocked_exists  BOOLEAN;
 BEGIN
   -- 01: Cek RPC ada & SECURITY DEFINER
   SELECT EXISTS (
@@ -211,6 +213,13 @@ BEGIN
   -- 06: Target terblokir tersaring, member saat members_can_invite=FALSE ditolak 42501, outsider P0002
   v_added := public.add_group_members(v_room_id, ARRAY[v_blocked]);
 
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.room_participants
+    WHERE room_id = v_room_id
+      AND profile_id = v_blocked
+  ) INTO v_blocked_exists;
+
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_member_null::TEXT, 'role', 'authenticated')::TEXT, TRUE);
   BEGIN
     PERFORM public.add_group_members(v_room_id, ARRAY[v_blocked]);
@@ -231,13 +240,15 @@ BEGIN
     '06_blocked_and_auth_guards_intact',
     CASE
       WHEN COALESCE(array_length(v_added, 1), 0) = 0
+       AND NOT v_blocked_exists
        AND v_err_member = '42501'
        AND v_err_out = 'P0002'
       THEN 'PASS' ELSE 'FAIL'
     END,
     format(
-      'blocked_added_len=%s member_sqlstate=%s outsider_sqlstate=%s',
+      'blocked_added_len=%s blocked_row_absent=%s member_sqlstate=%s outsider_sqlstate=%s',
       COALESCE(array_length(v_added, 1), 0),
+      (NOT v_blocked_exists),
       v_err_member,
       v_err_out
     )

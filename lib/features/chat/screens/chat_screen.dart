@@ -1805,6 +1805,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       updatedMsgs,
       currentCalls,
       currentUserId: currentUserId,
+      isGroup: _effectiveIsGroup,
     );
     final targetIndex = entries.indexWhere(
       (e) => e.kind == ChatItemKind.message && e.message?.id == id,

@@ -10,6 +10,7 @@ import '../../../core/constants/mecha_theme_tokens.dart';
 import '../../../core/constants/themes.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
+import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_glass_blur_container.dart';
@@ -236,12 +237,14 @@ class ChatAppBar extends ConsumerWidget {
           currentUserId != null &&
           singleSelectedMsg.senderId == currentUserId &&
           singleSelectedMsg.type == MessageType.text &&
-          !singleSelectedMsg.isDeleted;
+          !singleSelectedMsg.isDeleted &&
+          !E2eeSentinelPresenter.isSentinel(singleSelectedMsg.content);
       final hasCopyableText = rawMessages.any(
         (m) =>
             selectedMessageIds.contains(m.id) &&
             m.type == MessageType.text &&
             !m.isDeleted &&
+            !E2eeSentinelPresenter.isSentinel(m.content) &&
             m.content.trim().isNotEmpty,
       );
       final canForward =

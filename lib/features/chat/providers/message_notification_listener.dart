@@ -127,6 +127,7 @@ class MessageNotificationListener {
         content: content,
         isEncrypted: isEncrypted,
         isFromOtherUser: isFromOtherUser,
+        createdAt: createdAt,
       );
 
       _ref.read(chatRoomsProvider.notifier).updateLastMessageLocally(
@@ -286,6 +287,7 @@ class MessageNotificationListener {
       content: decryptedContent,
       isEncrypted: isDecryptionFailed,
       isFromOtherUser: isFromOtherUser,
+      createdAt: createdAt,
     );
 
     // Perbarui preview teks jika berhasil didekripsi atau pesan non-encrypted.
@@ -340,6 +342,7 @@ class MessageNotificationListener {
     required String content,
     required bool isEncrypted,
     required bool isFromOtherUser,
+    DateTime? createdAt,
   }) {
     if (isEncrypted) {
       return isFromOtherUser ? 'Pesan baru' : '••••••••';
@@ -348,6 +351,7 @@ class MessageNotificationListener {
       rawMsgType: msgType,
       content: content,
       isUnreadFromOther: isFromOtherUser,
+      createdAt: createdAt,
     );
   }
 

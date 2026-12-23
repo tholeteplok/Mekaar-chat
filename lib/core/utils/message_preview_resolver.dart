@@ -1,5 +1,6 @@
 import 'dart:convert';
 import '../../data/models/message_model.dart';
+import '../../data/services/group_e2ee_service.dart';
 import 'e2ee_sentinel_presenter.dart';
 import 'emoji_shortcode_parser.dart';
 import 'mekaar_text_encoding.dart';
@@ -64,6 +65,7 @@ class MessagePreviewResolver {
     bool isUnreadFromOther = false,
     bool isStealth = false,
     bool isEncrypted = false,
+    DateTime? createdAt,
   }) {
     if (isStealth) return '••••••••';
 
@@ -92,9 +94,15 @@ class MessagePreviewResolver {
     }
 
     final trimmed = content.trim();
-    final sentinelLabel = E2eeSentinelPresenter.humanTextFor(trimmed);
+    final sentinelLabel = E2eeSentinelPresenter.humanTextFor(
+      trimmed,
+      createdAt: createdAt,
+    );
     if (sentinelLabel != null) {
       return sentinelLabel;
+    }
+    if (trimmed == GroupE2eeService.groupResendRequestText) {
+      return 'Permintaan kirim ulang';
     }
 
     // 1. Deteksi dan sanitasi payload media/berkas berbentuk JSON (misal {"key":"...", "file_name":"..."})
@@ -180,13 +188,23 @@ class MessagePreviewResolver {
   }
 
   /// Sanitasi cuplikan string yang sudah tersimpan di room['lastMessage']
-  static String sanitizeLastMessage(String? rawLastMsg, {bool isStealth = false}) {
+  static String sanitizeLastMessage(
+    String? rawLastMsg, {
+    bool isStealth = false,
+    DateTime? createdAt,
+  }) {
     if (isStealth) return '••••••••';
     if (rawLastMsg == null || rawLastMsg.isEmpty) return 'Mulai percakapan...';
     final trimmed = rawLastMsg.trim();
-    final sentinelLabel = E2eeSentinelPresenter.humanTextFor(trimmed);
+    final sentinelLabel = E2eeSentinelPresenter.humanTextFor(
+      trimmed,
+      createdAt: createdAt,
+    );
     if (sentinelLabel != null) {
       return sentinelLabel;
+    }
+    if (trimmed == GroupE2eeService.groupResendRequestText) {
+      return 'Permintaan kirim ulang';
     }
     if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
       try {

@@ -36,6 +36,13 @@ class _TransientV2ControlException implements Exception {
   const _TransientV2ControlException();
 }
 
+/// Status pemuatan metadata `history_cleared_at` untuk suatu room aktif.
+enum _RoomHistoryMetadataStatus {
+  loading,
+  known,
+  failedUnknown,
+}
+
 /// Hasil terstruktur dekripsi pesan 1:1 (v1 / v2 / v2-self).
 class DirectMessageDecryptResult {
   final String content;
@@ -254,6 +261,8 @@ class ChatRepository {
     _roomOldestCursor.clear();
     _roomHistoryClearedAt.clear();
     _lastKnownHistoryClearedAt.clear();
+    _roomMetadataStatus.clear();
+    _pendingIngestedByRoom.clear();
     _roomHiddenMessageIds.clear();
     for (final controller in _activeRoomControllers.values) {
       if (!controller.isClosed) {
@@ -298,6 +307,8 @@ class ChatRepository {
   final Map<String, DateTime> _roomOldestCursor = {};
   final Map<String, DateTime?> _roomHistoryClearedAt = {};
   final Map<String, DateTime> _lastKnownHistoryClearedAt = {};
+  final Map<String, _RoomHistoryMetadataStatus> _roomMetadataStatus = {};
+  final Map<String, List<Message>> _pendingIngestedByRoom = {};
   final Map<String, Set<String>> _roomHiddenMessageIds = {};
 
   /// Cache versi enkripsi room (0 = legacy TLS+RLS, 1 = Signal Sender Keys E2EE)
@@ -1056,6 +1067,25 @@ class ChatRepository {
           isControlEvent: message.isControlEvent,
         )) {
       evictMessageLocally(message.roomId, message.id);
+      return;
+    }
+
+    if (_activeRoomControllers.containsKey(message.roomId) &&
+        _roomMetadataStatus[message.roomId] !=
+            _RoomHistoryMetadataStatus.known) {
+      final buffer = _pendingIngestedByRoom.putIfAbsent(
+        message.roomId,
+        () => <Message>[],
+      );
+      final existingIdx = buffer.indexWhere((m) => m.id == message.id);
+      if (existingIdx != -1) {
+        buffer[existingIdx] = message;
+      } else {
+        if (buffer.length >= 200) {
+          buffer.removeAt(0);
+        }
+        buffer.add(message);
+      }
       return;
     }
 
@@ -2085,6 +2115,7 @@ class ChatRepository {
         type: contentSource.type,
         content: resolvedPlain,
         isUnreadFromOther: isUnreadFromOther,
+        createdAt: contentSource.createdAt,
       );
     }
 
@@ -2228,6 +2259,7 @@ class ChatRepository {
 
     _activeRoomControllers[roomId] = controller;
     _activeRoomMessagePools[roomId] = messagePool;
+    _roomMetadataStatus[roomId] = _RoomHistoryMetadataStatus.loading;
 
     const reconnectPolicy = ReconnectPolicy();
 
@@ -2825,7 +2857,7 @@ class ChatRepository {
         }
       };
 
-      Future<void> loadMetadataAndApplyFilters() async {
+      Future<bool> loadMetadataAndApplyFilters() async {
         bool participantQueryOk = false;
         bool hiddenQueryOk = false;
         Map<String, dynamic>? participantRow;
@@ -2856,7 +2888,7 @@ class ChatRepository {
           }(),
         ]);
 
-        if (controller.isClosed) return;
+        if (controller.isClosed) return false;
 
         if (participantQueryOk) {
           final parsed = parseHistoryClearedAt(
@@ -2868,8 +2900,14 @@ class ChatRepository {
           } else {
             _lastKnownHistoryClearedAt.remove(roomId);
           }
-        } else {
+          _roomMetadataStatus[roomId] = _RoomHistoryMetadataStatus.known;
+        } else if (_lastKnownHistoryClearedAt.containsKey(roomId)) {
           historyClearedAt = _lastKnownHistoryClearedAt[roomId];
+          _roomMetadataStatus[roomId] = _RoomHistoryMetadataStatus.known;
+        } else {
+          // Fail-closed: bedakan "metadata gagal/belum diketahui" dari "tanpa batas".
+          _roomMetadataStatus[roomId] = _RoomHistoryMetadataStatus.failedUnknown;
+          return false;
         }
 
         if (hiddenQueryOk && hiddenRows != null) {
@@ -2906,10 +2944,35 @@ class ChatRepository {
             controller.add(sorted);
           }
         }
+
+        final buffered = _pendingIngestedByRoom.remove(roomId);
+        if (buffered != null && buffered.isNotEmpty && !controller.isClosed) {
+          for (final msg in buffered) {
+            if (hiddenMsgIds.contains(msg.id)) continue;
+            ingestIncomingMessage(msg);
+          }
+        }
+
+        return true;
       }
 
-      _activeRoomSyncCallbacks[roomId] = ({bool forceResubscribe = false}) async {
+      bool metadataInitialComplete = false;
+      bool pendingSyncRequested = false;
+      bool pendingSyncForceResubscribe = false;
+
+      Future<void> runSync({bool forceResubscribe = false}) async {
         if (controller.isClosed || LocalMessageDatabase.instance.isDecoy) return;
+        if (!metadataInitialComplete) {
+          pendingSyncRequested = true;
+          if (forceResubscribe) {
+            pendingSyncForceResubscribe = true;
+          }
+          return;
+        }
+        if (_roomMetadataStatus[roomId] != _RoomHistoryMetadataStatus.known) {
+          final metaOk = await loadMetadataAndApplyFilters();
+          if (!metaOk || controller.isClosed) return;
+        }
         await emitLocalCache(
           historyCleared: historyClearedAt,
           hiddenIds: hiddenMsgIds,
@@ -2924,29 +2987,46 @@ class ChatRepository {
             await subscribe();
           }
         }
-      };
+      }
+
+      _activeRoomSyncCallbacks[roomId] = runSync;
 
       // 1. Muat metadata filter (history_cleared_at & hidden_messages) SEBELUM
       //    memancarkan cache lokal atau fetch/subscribe pesan agar pesan pra-bergabung
       //    tidak pernah berkedip maupun memicu SKDM request sia-sia.
-      await loadMetadataAndApplyFilters();
+      final metaOk = await loadMetadataAndApplyFilters();
+      metadataInitialComplete = true;
       if (controller.isClosed) return;
 
-      // 2. Pancarkan cache SQLite lokal yang sudah tersaring oleh historyClearedAt
-      await emitLocalCache(
-        historyCleared: historyClearedAt,
-        hiddenIds: hiddenMsgIds,
-      );
-      if (controller.isClosed) return;
+      if (metaOk) {
+        // 2. Pancarkan cache SQLite lokal yang sudah tersaring oleh historyClearedAt
+        await emitLocalCache(
+          historyCleared: historyClearedAt,
+          hiddenIds: hiddenMsgIds,
+        );
+        if (controller.isClosed) return;
 
-      // 3. Baru jalankan REST fetch dan Realtime stream dengan historyClearedAt aktif
-      unawaited(fetchLatestViaRest());
-      await subscribe();
+        // 3. Baru jalankan REST fetch dan Realtime stream dengan historyClearedAt aktif
+        unawaited(fetchLatestViaRest());
+        await subscribe();
+      }
+
+      if (pendingSyncRequested && !controller.isClosed) {
+        final force = pendingSyncForceResubscribe;
+        pendingSyncRequested = false;
+        pendingSyncForceResubscribe = false;
+        unawaited(runSync(forceResubscribe: force));
+      }
+
       // Jaring pengaman silent WebSocket untuk ruang aktif yang sedang terbuka.
       adaptivePollTimer = Timer.periodic(const Duration(seconds: 12), (_) {
         if (controller.isClosed ||
             isProcessing ||
             LocalMessageDatabase.instance.isDecoy) {
+          return;
+        }
+        if (_roomMetadataStatus[roomId] != _RoomHistoryMetadataStatus.known) {
+          unawaited(runSync(forceResubscribe: true));
           return;
         }
         unawaited(fetchLatestViaRest());
@@ -2968,6 +3048,8 @@ class ChatRepository {
         _roomLoadingOlderMessages.remove(roomId);
         _roomOldestCursor.remove(roomId);
         _roomHistoryClearedAt.remove(roomId);
+        _roomMetadataStatus.remove(roomId);
+        _pendingIngestedByRoom.remove(roomId);
         _roomHiddenMessageIds.remove(roomId);
       }
     };
@@ -3736,6 +3818,9 @@ class ChatRepository {
     }
     if (message.type != MessageType.text) {
       return 'Hanya pesan teks yang dapat diedit.';
+    }
+    if (E2eeSentinelPresenter.isSentinel(message.content)) {
+      return 'Pesan terenkripsi yang belum pulih tidak dapat diedit.';
     }
     final currentTime = now ?? DateTime.now().toUtc();
     if (currentTime.difference(message.createdAt.toUtc()) > maxEditWindow) {

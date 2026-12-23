@@ -157,9 +157,13 @@ class GroupResendMarkerResolver {
               // agar balasan biasa dari pengirim tidak memadamkan penanda.
               return r.content == original.content;
             }
-            // Sisi peminta (pesan asli berupa sentinel tanpa plaintext lokal):
-            // pesan teks non-sentinel terbaca dari pengirim asli yang mengutip
-            // pesan asli sesudah permintaan dianggap sebagai hasil kirim ulang.
+            // Batas jujur yang diterima (Keputusan 5A — tanpa perubahan protokol):
+            // Di sisi peminta, pesan asli masih berupa sentinel (tanpa plaintext
+            // lokal), sehingga kesamaan isi tidak dapat diverifikasi secara lokal.
+            // Setiap balasan teks non-sentinel terbaca dari pengirim asli yang
+            // mengutip pesan asli sesudah permintaan akan memadamkan penanda di
+            // sisi peminta — termasuk bila balasan tersebut hanya komentar biasa
+            // (sementara sisi pengirim asli tetap menuntut kesamaan isi identik).
             return r.type == MessageType.text && r.content.trim().isNotEmpty;
           });
 
