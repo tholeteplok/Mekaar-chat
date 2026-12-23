@@ -1,2 +1,2 @@
-- Tampilan: Pengaturan Privasi Obrolan kini tampil layar penuh — Mengatur privasi ruang obrolan dari menu obrolan, info kontak, maupun detail grup kini terbuka pada halaman layar penuh yang lebih lega, tanpa bottom sheet berlapis.
-- Perbaikan: Indikator dan tombol tutup pada menu Pesan Menghilang dan Pembersihan Terjadwal kini tunggal — Menghilangkan garis geser ganda, tombol tutup ganda, serta ruang kosong berlebih di bagian atas sheet.
+- Fitur baru: Pilihan kunci otomatis 30 menit — Kini tersedia pilihan cepat 30 menit serta batas durasi kustom hingga 30 menit di pengaturan Kunci Otomatis.
+- Perbaikan: Pembersihan terjadwal lebih tepat waktu — Pembersihan riwayat terjadwal kini langsung disinkronkan saat jatuh tempo, menjaga jadwal harian tetap aktif, serta diperkuat pengecekan rutin server tiap menit.

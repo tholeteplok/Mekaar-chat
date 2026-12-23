@@ -12,7 +12,7 @@ import '../../chat/providers/private_vault_provider.dart';
 import 'auth_provider.dart';
 
 /// Opsi batas waktu kunci otomatis aplikasi (Auto-Lock Timeout).
-/// Wajib aktif dengan batas maksimal 15 menit (900 detik); opsi Nonaktif dihapus.
+/// Wajib aktif dengan batas maksimal 30 menit (1800 detik); opsi Nonaktif dihapus.
 enum AutoLockTimeout {
   system(
     keyName: 'system',
@@ -35,11 +35,18 @@ enum AutoLockTimeout {
         'Terkunci setelah 1 menit tidak aktif atau berada di latar belakang.',
     duration: Duration(minutes: 1),
   ),
+  thirtyMinutes(
+    keyName: '30m',
+    label: '30 Menit',
+    description:
+        'Terkunci setelah 30 menit tidak aktif atau berada di latar belakang.',
+    duration: Duration(minutes: 30),
+  ),
   custom(
     keyName: 'custom',
     label: 'Kustom',
     description:
-        'Atur sendiri batas waktu kunci otomatis aplikasi (maks. 15 menit).',
+        'Atur sendiri batas waktu kunci otomatis aplikasi (maks. 30 menit).',
     duration: Duration(minutes: 5),
   );
 
@@ -86,7 +93,7 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout> {
   static const String clampedNoticePrefKey =
       'mekaar_auto_lock_clamped_notice_v1';
   static const int minCustomSeconds = 5;
-  static const int maxCustomSeconds = 900; // 15 menit
+  static const int maxCustomSeconds = 1800; // 30 menit
   static const Duration defaultCustomDuration = Duration(minutes: 5);
 
   final SharedPreferences? _prefs;
@@ -109,7 +116,7 @@ class AutoLockTimeoutNotifier extends StateNotifier<AutoLockTimeout> {
     final savedSeconds = prefs.getInt(customDurationSecondsKey);
 
     if (savedKey == 'off') {
-      // Migrasi dari Nonaktif -> 15 menit (900 detik) + catat notifikasi.
+      // Migrasi dari Nonaktif -> 30 menit (1800 detik) + catat notifikasi.
       const clamped = Duration(seconds: maxCustomSeconds);
       _customDuration = clamped;
       customDurationListenable.value = clamped;
