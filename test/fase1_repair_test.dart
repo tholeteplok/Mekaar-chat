@@ -128,6 +128,9 @@ void main() {
     testWidgets(
       'pending_semu_tampil_di_daftar_terkirim_sama_dengan_sungguhan',
       (tester) async {
+        final recentNow = DateTime.now().toUtc().subtract(
+          const Duration(hours: 3),
+        );
         final secure = _MemoryKvAdapter();
         final legacy = _MemoryKvAdapter();
         final store = PseudoPendingRequestStore(
@@ -140,7 +143,7 @@ void main() {
           receiverId: 'u-vault',
           invitationNote: 'Halo dari guest untuk kontak vault.',
           receiverUsername: 'vault_user',
-          now: now.add(const Duration(hours: 1)),
+          now: recentNow.add(const Duration(hours: 1)),
         );
         // Pending semu akun lain di perangkat sama tidak boleh tampil
         await store.createPseudoPending(
@@ -148,7 +151,7 @@ void main() {
           receiverId: 'u-vault-other',
           invitationNote: 'Milik akun lain di perangkat sama.',
           receiverUsername: 'other_account_target',
-          now: now.add(const Duration(hours: 2)),
+          now: recentNow.add(const Duration(hours: 2)),
         );
 
         final fakeRepo = _FakeChatRequestRepository(
@@ -159,8 +162,8 @@ void main() {
               receiverId: 'u-visible',
               invitationNote: 'Halo dari sungguhan.',
               status: 'pending',
-              createdAt: now,
-              updatedAt: now,
+              createdAt: recentNow,
+              updatedAt: recentNow,
               receiverUsername: 'visible_user',
             ),
           ],
@@ -211,6 +214,9 @@ void main() {
     testWidgets(
       'pending_semu_dapat_dibatalkan_dari_daftar_terkirim',
       (tester) async {
+        final recentNow = DateTime.now().toUtc().subtract(
+          const Duration(minutes: 5),
+        );
         final store = PseudoPendingRequestStore(
           secureStorage: _MemoryKvAdapter(),
           legacyStorage: _MemoryKvAdapter(),
@@ -220,7 +226,7 @@ void main() {
           receiverId: 'u-vault',
           invitationNote: 'Undangan semu yang akan dibatalkan.',
           receiverUsername: 'vault_user',
-          now: now,
+          now: recentNow,
         );
         final fakeRepo = _FakeChatRequestRepository();
 
@@ -271,7 +277,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 200));
 
         expect(find.text('Permintaan chat dibatalkan.'), findsOneWidget);
-        expect(await store.listActive(senderId: 'me', now: now), isEmpty);
+        expect(await store.listActive(senderId: 'me', now: recentNow), isEmpty);
       },
     );
 
@@ -615,6 +621,9 @@ void main() {
     testWidgets(
       'duress_kosong_dan_gagal_satu_sumber_menampilkan_error_coba_lagi',
       (tester) async {
+        final recentNow = DateTime.now().toUtc().subtract(
+          const Duration(minutes: 5),
+        );
         final store = PseudoPendingRequestStore(
           secureStorage: _MemoryKvAdapter(),
           legacyStorage: _MemoryKvAdapter(),
@@ -624,7 +633,7 @@ void main() {
           receiverId: 'u-vault',
           invitationNote: 'Pending semu tidak boleh tampil di duress.',
           receiverUsername: 'vault_user',
-          now: now,
+          now: recentNow,
         );
 
         // 1. Guest: hanya non-vault
