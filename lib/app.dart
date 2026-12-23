@@ -18,6 +18,7 @@ import 'features/sos/providers/sos_provider.dart';
 import 'features/chat/providers/screen_protection_provider.dart';
 import 'core/services/session_visibility_gate.dart';
 import 'data/services/aegis_memory_guard_service.dart';
+import 'data/services/protocol_v2_service.dart';
 import 'data/services/push_notification_service.dart';
 import 'data/services/database_key_service.dart';
 import 'data/services/local_message_database.dart';
@@ -183,7 +184,9 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       // Catat timestamp background untuk evaluasi Auto-Lock Timeout
       ref.read(autoLockControllerProvider).onAppPaused();
 
-      // Hapus seluruh kunci kriptografi dari memori fisik RAM seketika saat aplikasi di-minimize/background
+      // Opsi B: Tutup engine Protokol v2 (zeroize penuh hingga CryptoStore Rust) lalu
+      // hapus seluruh kunci kriptografi slot dari memori fisik RAM saat background/detached.
+      unawaited(ProtocolV2Service.instance.closeSession());
       unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
       unawaited(DatabaseKeyService.instance.lockVault());
     } else if (state == AppLifecycleState.resumed) {
@@ -225,6 +228,15 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
         try {
           if (!ref.read(autoLockControllerProvider).isLockScreenActive) {
             unawaited(ref.read(chatRepositoryProvider).updateLastSeen());
+            final v2 = ProtocolV2Service.instance;
+            if (v2.isEnabled &&
+                (!v2.isEngineReady ||
+                    v2.bootstrapStateNotifier.value.hasFailed)) {
+              final uid = ref.read(authProvider).user?.id;
+              if (uid != null && uid.isNotEmpty) {
+                unawaited(v2.tryBootstrapForCurrentUser(uid));
+              }
+            }
           }
         } catch (_) {}
         unawaited(() async {

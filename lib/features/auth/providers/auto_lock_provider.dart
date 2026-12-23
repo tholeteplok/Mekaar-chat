@@ -7,6 +7,7 @@ import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/push_notification_service.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import 'auth_provider.dart';
@@ -556,6 +557,7 @@ class AutoLockController {
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
     unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
+    unawaited(ProtocolV2Service.instance.closeSession());
 
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {
@@ -583,6 +585,7 @@ class AutoLockController {
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
     unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
+    unawaited(ProtocolV2Service.instance.closeSession());
 
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {

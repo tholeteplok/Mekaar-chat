@@ -575,6 +575,9 @@ class ProtocolV2Service {
   int? _lastDeviceEpoch;
   Future<void>? _inFlightInit;
   Future<void>? _inFlightBootstrap;
+  String? _inFlightBootstrapUserId;
+  Future<void>? _inFlightClose;
+  int _bootstrapGeneration = 0;
   ({
     String userId,
     String dbPath,
@@ -722,10 +725,50 @@ class ProtocolV2Service {
     return key;
   }
 
+  void _setBootstrapState(int generation, ProtocolV2BootstrapState next) {
+    if (generation == _bootstrapGeneration) {
+      bootstrapStateNotifier.value = next;
+    }
+  }
+
+  /// Mendeteksi error akibat handle engine Rust yang sudah tertutup/hilang dari registry.
+  @visibleForTesting
+  static bool isMissingHandleError(Object error) {
+    final msg = error.toString();
+    return msg.contains('Handle engine v2') ||
+        msg.contains('tidak ditemukan') ||
+        msg.contains('sudah di-zeroize');
+  }
+
+  Future<void> _closeEngineOnly({bool resetBootstrapState = false}) async {
+    final h = _handleId;
+    _handleId = null;
+    _activeUserId = null;
+    _peerIdentityCache.clear();
+    frozenVerifiedPeersNotifier.value = const <String>{};
+    fallbackPrekeyPeersNotifier.value = const <String>{};
+    if (resetBootstrapState) {
+      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
+    }
+    if (h != null) {
+      try {
+        final slotId = _bridge is FrbProtocolV2Bridge
+            ? _bridge.lastMasterKeySlotId
+            : null;
+        await _bridge.closeEngine(handleId: h, masterKeySlotId: slotId);
+      } catch (e) {
+        _logger.w('Gagal menutup handle ProtocolV2Service: $e');
+      }
+    }
+  }
+
   Future<void> ensureInitialized({
     required String userId,
     required String dbPath,
   }) async {
+    if (_inFlightClose != null) {
+      await _inFlightClose;
+    }
     if (_handleId != null && _activeUserId == userId) return;
     final existingInit = _inFlightInit;
     if (existingInit != null) {
@@ -736,7 +779,7 @@ class ProtocolV2Service {
     _inFlightInit = completer.future;
     try {
       if (_handleId != null) {
-        await closeSession();
+        await _closeEngineOnly();
       }
       final masterKey = await _loadOrCreateMasterKey(userId);
       try {
@@ -761,26 +804,42 @@ class ProtocolV2Service {
     }
   }
 
-  Future<void> closeSession() async {
-    final h = _handleId;
-    _handleId = null;
-    _activeUserId = null;
-    _inFlightInit = null;
-    _inFlightBootstrap = null;
-    _peerIdentityCache.clear();
-    frozenVerifiedPeersNotifier.value = const <String>{};
-    fallbackPrekeyPeersNotifier.value = const <String>{};
-    bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
-    if (h != null) {
+  Future<void> closeSession() {
+    final existingClose = _inFlightClose;
+    if (existingClose != null) return existingClose;
+    final closeGen = ++_bootstrapGeneration;
+    late final Future<void> closeFuture;
+    closeFuture = () async {
       try {
-        final slotId = _bridge is FrbProtocolV2Bridge
-            ? _bridge.lastMasterKeySlotId
-            : null;
-        await _bridge.closeEngine(handleId: h, masterKeySlotId: slotId);
-      } catch (e) {
-        _logger.w('Gagal menutup handle ProtocolV2Service: $e');
+        final pendingBootstrap = _inFlightBootstrap;
+        if (pendingBootstrap != null) {
+          try {
+            await pendingBootstrap.timeout(
+              const Duration(seconds: 3),
+              onTimeout: () {},
+            );
+          } catch (_) {}
+        }
+        final pendingInit = _inFlightInit;
+        if (pendingInit != null) {
+          try {
+            await pendingInit.timeout(
+              const Duration(seconds: 3),
+              onTimeout: () {},
+            );
+          } catch (_) {}
+        }
+        await _closeEngineOnly(
+          resetBootstrapState: closeGen == _bootstrapGeneration,
+        );
+      } finally {
+        if (identical(_inFlightClose, closeFuture)) {
+          _inFlightClose = null;
+        }
       }
-    }
+    }();
+    _inFlightClose = closeFuture;
+    return closeFuture;
   }
 
   /// Mengecek jumlah prekey di server; melakukan refill otomatis bila `< minThreshold`
@@ -1057,6 +1116,9 @@ class ProtocolV2Service {
     bool force = false,
   }) async {
     if (!isEnabled) return;
+    if (_inFlightClose != null) {
+      await _inFlightClose;
+    }
     if (!force &&
         _handleId != null &&
         _activeUserId == userId &&
@@ -1065,30 +1127,48 @@ class ProtocolV2Service {
     }
     final inFlight = _inFlightBootstrap;
     if (inFlight != null) {
-      return inFlight;
+      if (_inFlightBootstrapUserId == userId) {
+        return inFlight;
+      }
+      try {
+        await inFlight;
+      } catch (_) {}
+      if (_inFlightClose != null) {
+        await _inFlightClose;
+      }
+      if (!force &&
+          _handleId != null &&
+          _activeUserId == userId &&
+          bootstrapStateNotifier.value.isReady) {
+        return;
+      }
     }
     _lastBootstrapUserId = userId;
+    final gen = ++_bootstrapGeneration;
     final completer = Completer<void>();
     _inFlightBootstrap = completer.future;
+    _inFlightBootstrapUserId = userId;
     try {
       final dir = await getApplicationSupportDirectory();
       final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
       final deviceId = await DeviceIdentityService.getDeviceId();
       final deviceEpoch = await _transport.fetchActiveDeviceEpoch(deviceId);
+      if (gen != _bootstrapGeneration) return;
       await bootstrapSession(
         userId: userId,
         dbPath: dbPath,
         deviceId: deviceId,
         deviceEpoch: deviceEpoch,
+        generation: gen,
       );
     } catch (e) {
-      bootstrapStateNotifier.value =
-          ProtocolV2BootstrapState.failed(e.toString());
+      _setBootstrapState(gen, ProtocolV2BootstrapState.failed(e.toString()));
       _logger.w('ProtocolV2Service.tryBootstrapForCurrentUser gagal: $e');
     } finally {
       if (identical(_inFlightBootstrap, completer.future)) {
         _inFlightBootstrap = null;
+        _inFlightBootstrapUserId = null;
       }
       if (!completer.isCompleted) {
         completer.complete();
@@ -1100,6 +1180,9 @@ class ProtocolV2Service {
   /// selalu menyegarkan `deviceEpoch` dari server agar tidak terjebak nilai basi.
   Future<bool> retryBootstrap() async {
     if (!isEnabled) return false;
+    if (_inFlightClose != null) {
+      await _inFlightClose;
+    }
     final inFlight = _inFlightBootstrap;
     if (inFlight != null) {
       await inFlight;
@@ -1107,26 +1190,50 @@ class ProtocolV2Service {
     }
     final args = _lastBootstrapArgs;
     if (args != null) {
+      final gen = ++_bootstrapGeneration;
       final completer = Completer<void>();
       _inFlightBootstrap = completer.future;
+      _inFlightBootstrapUserId = args.userId;
       try {
         final freshEpoch = await _transport.fetchActiveDeviceEpoch(args.deviceId);
-        await bootstrapSession(
-          userId: args.userId,
-          dbPath: args.dbPath,
-          deviceId: args.deviceId,
-          deviceEpoch: freshEpoch,
-          onPendingStaged: args.onPendingStaged,
-        );
-        return bootstrapStateNotifier.value.isReady;
+        if (gen != _bootstrapGeneration) return false;
+        try {
+          await bootstrapSession(
+            userId: args.userId,
+            dbPath: args.dbPath,
+            deviceId: args.deviceId,
+            deviceEpoch: freshEpoch,
+            onPendingStaged: args.onPendingStaged,
+            generation: gen,
+          );
+        } catch (firstErr) {
+          if (!isMissingHandleError(firstErr) || gen != _bootstrapGeneration) {
+            rethrow;
+          }
+          _logger.w(
+            'ProtocolV2Service.retryBootstrap: handle Rust hilang, mencoba tutup-buka ulang 1x...',
+          );
+          await _closeEngineOnly();
+          if (gen != _bootstrapGeneration) return false;
+          await bootstrapSession(
+            userId: args.userId,
+            dbPath: args.dbPath,
+            deviceId: args.deviceId,
+            deviceEpoch: freshEpoch,
+            onPendingStaged: args.onPendingStaged,
+            generation: gen,
+          );
+        }
+        return gen == _bootstrapGeneration &&
+            bootstrapStateNotifier.value.isReady;
       } catch (e) {
-        bootstrapStateNotifier.value =
-            ProtocolV2BootstrapState.failed(e.toString());
+        _setBootstrapState(gen, ProtocolV2BootstrapState.failed(e.toString()));
         _logger.w('ProtocolV2Service.retryBootstrap gagal: $e');
         return false;
       } finally {
         if (identical(_inFlightBootstrap, completer.future)) {
           _inFlightBootstrap = null;
+          _inFlightBootstrapUserId = null;
         }
         if (!completer.isCompleted) {
           completer.complete();
@@ -1305,6 +1412,7 @@ class ProtocolV2Service {
     required String deviceId,
     required int deviceEpoch,
     Future<void> Function(String messageId)? onPendingStaged,
+    int? generation,
   }) async {
     if (!isEnabled) {
       return (
@@ -1313,6 +1421,7 @@ class ProtocolV2Service {
         pendingStagedDrained: 0,
       );
     }
+    final gen = generation ?? ++_bootstrapGeneration;
     _lastBootstrapUserId = userId;
     _lastBootstrapArgs = (
       userId: userId,
@@ -1321,30 +1430,44 @@ class ProtocolV2Service {
       deviceEpoch: deviceEpoch,
       onPendingStaged: onPendingStaged,
     );
-    bootstrapStateNotifier.value = const ProtocolV2BootstrapState.running();
+    _setBootstrapState(gen, const ProtocolV2BootstrapState.running());
     try {
       await ensureInitialized(userId: userId, dbPath: dbPath);
+      if (gen != _bootstrapGeneration) {
+        return (
+          enabled: true,
+          refilledPrekeys: false,
+          pendingStagedDrained: 0,
+        );
+      }
       final refilled = await publishAndRefillPrekeys(
         deviceId: deviceId,
         deviceEpoch: deviceEpoch,
       );
+      if (gen != _bootstrapGeneration) {
+        return (
+          enabled: true,
+          refilledPrekeys: refilled,
+          pendingStagedDrained: 0,
+        );
+      }
       var drained = 0;
       if (onPendingStaged != null) {
         final pending = await listPendingStaged();
         for (final msgId in pending) {
+          if (gen != _bootstrapGeneration) break;
           await onPendingStaged(msgId);
           drained++;
         }
       }
-      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+      _setBootstrapState(gen, const ProtocolV2BootstrapState.ready());
       return (
         enabled: true,
         refilledPrekeys: refilled,
         pendingStagedDrained: drained,
       );
     } catch (e) {
-      bootstrapStateNotifier.value =
-          ProtocolV2BootstrapState.failed(e.toString());
+      _setBootstrapState(gen, ProtocolV2BootstrapState.failed(e.toString()));
       rethrow;
     }
   }
