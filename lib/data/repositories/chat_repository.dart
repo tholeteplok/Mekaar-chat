@@ -137,6 +137,171 @@ class ChatRepository {
   /// tidak memicu re-dekripsi kriptografis yang merusak ratchet v2/Sender Keys.
   final Map<String, String> _decryptedCiphertextCache = {};
 
+  /// Single-flight dekripsi pesan grup per `messageId` agar beberapa jalur
+  /// (listener notifikasi, `processBatch`, preview inbox, pagination, retry)
+  /// tidak pernah memajukan ratchet Sender Key 2x untuk pesan yang sama.
+  final Map<String, Future<String>> _inFlightGroupDecrypts = {};
+
+  /// Hook pengujian untuk isolasi unit test `decryptGroupMessageOnce`.
+  @visibleForTesting
+  GroupE2eeService? groupE2eeServiceOverrideForTest;
+
+  @visibleForTesting
+  Future<Message?> Function(String messageId)? loadLocalMessageOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function(Message message)? saveLocalMessageOverrideForTest;
+
+  /// Satu pintu single-flight untuk dekripsi pesan grup E2EE (Sender Keys).
+  /// Urutan cek: cache RAM -> SQLite lokal -> Future in-flight -> dekripsi kripto.
+  /// Setelah berhasil, plaintext langsung di-cache di RAM & disimpan ke SQLite
+  /// sebelum Future selesai sehingga pemanggil konkuren maupun restart app tidak
+  /// pernah mengalami replay error / flip-flop sentinel.
+  Future<String> decryptGroupMessageOnce({
+    required String roomId,
+    required Message msg,
+    String? rawEnvelopeJson,
+  }) {
+    final envelope = rawEnvelopeJson ?? msg.content;
+    final cached = _decryptedContentCache[msg.id];
+    if (isDecryptedCacheUsableForMessage(
+      incoming: msg,
+      cachedPlaintext: cached,
+      cachedUpdatedAt: _decryptedUpdatedAtCache[msg.id],
+      cachedCiphertext: _decryptedCiphertextCache[msg.id],
+    )) {
+      _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+      _decryptedCiphertextCache[msg.id] = envelope;
+      return Future<String>.value(cached!);
+    }
+
+    final existing = _inFlightGroupDecrypts[msg.id];
+    if (existing != null) return existing;
+
+    late final Future<String> future;
+    future = () async {
+      try {
+        try {
+          final localMsg = loadLocalMessageOverrideForTest != null
+              ? await loadLocalMessageOverrideForTest!(msg.id)
+              : await LocalMessageDatabase.instance.getMessage(msg.id);
+          if (localMsg != null &&
+              isDecryptedCacheUsableForMessage(
+                incoming: msg,
+                cachedPlaintext: localMsg.content,
+                cachedUpdatedAt: localMsg.updatedAt.toUtc(),
+              )) {
+            _decryptedContentCache[msg.id] = localMsg.content;
+            _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+            _decryptedCiphertextCache[msg.id] = envelope;
+            return localMsg.content;
+          }
+        } catch (_) {}
+
+        final engine =
+            groupE2eeServiceOverrideForTest ?? GroupE2eeService.instance;
+        final plain = await engine.decryptGroupMessage(
+          groupId: roomId,
+          senderId: msg.senderId,
+          envelopeJson: envelope,
+        );
+
+        if (plain.isNotEmpty &&
+            !E2eeService.isUndecryptable(plain) &&
+            !GroupE2eeService.isUndecryptable(plain)) {
+          if (_decryptedContentCache.length > 2000) {
+            final keysToRemove = _decryptedContentCache.keys.take(500).toList();
+            for (final k in keysToRemove) {
+              _decryptedContentCache.remove(k);
+              _decryptedUpdatedAtCache.remove(k);
+              _decryptedCiphertextCache.remove(k);
+            }
+          }
+          _decryptedContentCache[msg.id] = plain;
+          _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+          _decryptedCiphertextCache[msg.id] = envelope;
+
+          final savedMsg = msg.copyWith(content: plain);
+          if (saveLocalMessageOverrideForTest != null) {
+            await saveLocalMessageOverrideForTest!(savedMsg);
+          } else {
+            try {
+              await LocalMessageDatabase.instance.saveMessage(savedMsg);
+            } catch (_) {}
+          }
+        }
+
+        return plain;
+      } finally {
+        if (identical(_inFlightGroupDecrypts[msg.id], future)) {
+          _inFlightGroupDecrypts.remove(msg.id);
+        }
+      }
+    }();
+    _inFlightGroupDecrypts[msg.id] = future;
+    return future;
+  }
+
+  /// Resolusi murni apakah hasil batch boleh menimpa/menghapus entri `messagePool`.
+  /// Menolak menimpa plaintext valid dengan sentinel gagal/pending (1:1 maupun grup).
+  @visibleForTesting
+  static ({Message? messageToStore, bool shouldRemove, bool shouldPersist})
+      resolvePoolMessageUpdate({
+    required Message incoming,
+    Message? existing,
+    String? cachedPlaintext,
+  }) {
+    final isGroupFailureSentinel =
+        GroupE2eeService.isUndecryptable(incoming.content);
+    final isDirectFailureSentinel =
+        E2eeService.isUndecryptable(incoming.content);
+
+    if (!isGroupFailureSentinel && !isDirectFailureSentinel) {
+      final shouldPersist =
+          existing == null || !isMessagePersistenceEqual(existing, incoming);
+      return (
+        messageToStore: incoming,
+        shouldRemove: false,
+        shouldPersist: shouldPersist,
+      );
+    }
+
+    final hasValidExisting = existing != null &&
+        existing.content.isNotEmpty &&
+        !E2eeService.isUndecryptable(existing.content) &&
+        !GroupE2eeService.isUndecryptable(existing.content);
+    if (hasValidExisting) {
+      return (
+        messageToStore: null,
+        shouldRemove: false,
+        shouldPersist: false,
+      );
+    }
+    final hasValidCached = cachedPlaintext != null &&
+        cachedPlaintext.isNotEmpty &&
+        !E2eeService.isUndecryptable(cachedPlaintext) &&
+        !GroupE2eeService.isUndecryptable(cachedPlaintext);
+    if (hasValidCached) {
+      return (
+        messageToStore: incoming.copyWith(content: cachedPlaintext),
+        shouldRemove: false,
+        shouldPersist: false,
+      );
+    }
+    if (isGroupFailureSentinel) {
+      return (
+        messageToStore: incoming,
+        shouldRemove: false,
+        shouldPersist: false,
+      );
+    }
+    return (
+      messageToStore: null,
+      shouldRemove: true,
+      shouldPersist: false,
+    );
+  }
+
   /// Menentukan secara murni apakah plaintext cache/SQLite masih sah dipakai
   /// untuk pesan masuk [incoming], tanpa memicu dekripsi ulang bila hanya
   /// metadata (seperti `reactions`) yang berubah.
@@ -247,6 +412,7 @@ class ChatRepository {
     _decryptedContentCache.clear();
     _decryptedUpdatedAtCache.clear();
     _decryptedCiphertextCache.clear();
+    _inFlightGroupDecrypts.clear();
     _recentlyIngestedAtByRoom.clear();
     _lastGroupShrinkCheckAt.clear();
     _processedControlMessageIds.clear();
@@ -1003,13 +1169,11 @@ class ChatRepository {
       final rawEnvelope = rawById[msg.id];
       if (rawEnvelope == null) continue;
       try {
-        final plain = await GroupE2eeService.instance.decryptGroupMessage(
-          groupId: roomId,
-          senderId: msg.senderId,
-          envelopeJson: rawEnvelope,
+        final plain = await decryptGroupMessageOnce(
+          roomId: roomId,
+          msg: msg,
+          rawEnvelopeJson: rawEnvelope,
         );
-        _decryptedContentCache[msg.id] = plain;
-        _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
         final updatedMsg = msg.copyWith(content: plain);
         pool[msg.id] = updatedMsg;
         updatedMsgs.add(updatedMsg);
@@ -2059,10 +2223,9 @@ class ChatRepository {
           String plain;
           if (isGroup ||
               GroupMessageEnvelope.tryParse(contentSource.content) != null) {
-            plain = await GroupE2eeService.instance.decryptGroupMessage(
-              groupId: roomId,
-              senderId: contentSource.senderId,
-              envelopeJson: contentSource.content,
+            plain = await decryptGroupMessageOnce(
+              roomId: roomId,
+              msg: contentSource,
             );
           } else {
             final res = await decryptAndHandleDirectMessage(
@@ -2528,34 +2691,50 @@ class ChatRepository {
                       String plain;
                       if (isGroup) {
                         try {
-                          plain = await GroupE2eeService.instance
-                              .decryptGroupMessage(
-                            groupId: roomId,
-                            senderId: m.senderId,
-                            envelopeJson: m.content,
+                          plain = await decryptGroupMessageOnce(
+                            roomId: roomId,
+                            msg: m,
                           );
                         } on GroupE2eeMissingSenderStateException {
                           if (m.senderId != userId) {
                             final env = GroupMessageEnvelope.tryParse(m.content);
                             final keyId = env?.keyId ?? 1;
-                            unawaited(
-                              GroupKeyDistributionService.instance
-                                  .syncPendingControlMessages(),
-                            );
-                            unawaited(
-                              GroupKeyDistributionService.instance
-                                  .requestSenderKeyFromMember(
-                                groupId: roomId,
-                                currentUserId: userId,
-                                targetSenderId: m.senderId,
-                                keyId: keyId,
-                              ),
+                            await GroupKeyDistributionService.instance
+                                .syncPendingControlMessages()
+                                .timeout(
+                                  const Duration(milliseconds: 1200),
+                                  onTimeout: () => 0,
+                                );
+                            try {
+                              plain = await decryptGroupMessageOnce(
+                                roomId: roomId,
+                                msg: m,
+                              );
+                            } on GroupE2eeMissingSenderStateException {
+                              unawaited(
+                                GroupKeyDistributionService.instance
+                                    .requestSenderKeyFromMember(
+                                  groupId: roomId,
+                                  currentUserId: userId,
+                                  targetSenderId: m.senderId,
+                                  keyId: keyId,
+                                ),
+                              );
+                              // Jangan simpan sentinel tertunda ke SQLite agar selalu dicoba ulang saat room dibuka
+                              return m.copyWith(
+                                content: GroupE2eeService.pendingKeySentinel,
+                              );
+                            } on GroupE2eeReplayOrMissingKeyException {
+                              return m.copyWith(
+                                content: GroupE2eeService
+                                    .unrecoverableCounterSentinel,
+                              );
+                            }
+                          } else {
+                            return m.copyWith(
+                              content: GroupE2eeService.pendingKeySentinel,
                             );
                           }
-                          // Jangan simpan sentinel tertunda ke SQLite agar selalu dicoba ulang saat room dibuka
-                          return m.copyWith(
-                            content: GroupE2eeService.pendingKeySentinel,
-                          );
                         } on GroupE2eeReplayOrMissingKeyException {
                           return m.copyWith(
                             content:
@@ -2667,34 +2846,20 @@ class ChatRepository {
           final List<Message> toPersist = [];
           for (final dm in decryptedMsgs) {
             if (dm == null) continue;
-            if (E2eeService.isUndecryptable(dm.content) &&
-                !GroupE2eeService.isPendingKey(dm.content)) {
-              final existing = messagePool[dm.id];
-              final cachedPlain = _decryptedContentCache[dm.id];
-              final hasValidExisting = existing != null &&
-                  existing.content.isNotEmpty &&
-                  !E2eeService.isUndecryptable(existing.content) &&
-                  !GroupE2eeService.isPendingKey(existing.content);
-              final hasValidCached = cachedPlain != null &&
-                  cachedPlain.isNotEmpty &&
-                  !E2eeService.isUndecryptable(cachedPlain) &&
-                  !GroupE2eeService.isPendingKey(cachedPlain);
-              if (hasValidExisting || hasValidCached) {
-                continue;
-              }
+            final resolution = resolvePoolMessageUpdate(
+              incoming: dm,
+              existing: messagePool[dm.id],
+              cachedPlaintext: _decryptedContentCache[dm.id],
+            );
+            if (resolution.shouldRemove) {
               messagePool.remove(dm.id);
-            } else {
-              final existing = messagePool[dm.id];
-              final isGroupFailureSentinel =
-                  GroupE2eeService.isUndecryptable(dm.content);
-              final isDirectFailureSentinel =
-                  E2eeService.isUndecryptable(dm.content);
-              if (!isGroupFailureSentinel &&
-                  !isDirectFailureSentinel &&
-                  (existing == null || !isMessagePersistenceEqual(existing, dm))) {
-                toPersist.add(dm);
+              continue;
+            }
+            if (resolution.messageToStore != null) {
+              if (resolution.shouldPersist) {
+                toPersist.add(resolution.messageToStore!);
               }
-              messagePool[dm.id] = dm;
+              messagePool[dm.id] = resolution.messageToStore!;
             }
           }
 
@@ -3185,10 +3350,9 @@ class ChatRepository {
               }
               String plain;
               if (isGroup) {
-                plain = await GroupE2eeService.instance.decryptGroupMessage(
-                  groupId: roomId,
-                  senderId: raw.senderId,
-                  envelopeJson: raw.content,
+                plain = await decryptGroupMessageOnce(
+                  roomId: roomId,
+                  msg: raw,
                 );
               } else {
                 final res = await decryptAndHandleDirectMessage(
@@ -3497,6 +3661,7 @@ class ChatRepository {
 
     _decryptedContentCache[sentMsg.id] = content;
     _decryptedUpdatedAtCache[sentMsg.id] = sentMsg.updatedAt.toUtc();
+    _decryptedCiphertextCache[sentMsg.id] = sentMsg.content;
     _recentlyIngestedAtByRoom
         .putIfAbsent(roomId, () => {})[sentMsg.id] = DateTime.now().toUtc();
     unawaited(LocalMessageDatabase.instance.saveMessage(plaintextMsg));

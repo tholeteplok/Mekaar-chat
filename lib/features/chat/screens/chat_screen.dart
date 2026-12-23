@@ -1735,14 +1735,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       unreadMessages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
       final oldestUnread = unreadMessages.first;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _jumpToMessage(
-            oldestUnread.id,
-            fromBottom: true,
-            duration: Duration.zero,
-            triggerHaptic: false,
-          );
+        if (!mounted ||
+            _composerFocusNode.hasFocus ||
+            (_scrollController.hasClients &&
+                _scrollController.position.pixels > 24)) {
+          return;
         }
+        _jumpToMessage(
+          oldestUnread.id,
+          fromBottom: true,
+          duration: Duration.zero,
+          triggerHaptic: false,
+        );
       });
     }
   }
@@ -2336,7 +2340,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             final lastIsFromSelf = nextList.last.senderId == currentUserId;
             final isNearBottom = !_scrollController.hasClients ||
                 _scrollController.position.pixels < kChatNearBottomThresholdPx ||
-                _composerFocusNode.hasFocus ||
                 lastIsFromSelf;
             if (isNearBottom) {
               WidgetsBinding.instance.addPostFrameCallback((_) {

@@ -108,7 +108,7 @@ class GroupKeyDistributionService {
   /// Gerbang pra-dekripsi opsional untuk mode Guest/vault (dipasang oleh AppRealtimeListener).
   bool Function(String roomId, String senderId)? guestCloakGuard;
   SkdmFailureReason? _lastFailureReason;
-  bool _isSyncingControlMessages = false;
+  Future<int>? _inFlightControlSync;
 
   /// Kategori alasan kegagalan SKDM / SK Request terakhir (tanpa materi kunci).
   SkdmFailureReason? get lastFailureReason => _lastFailureReason;
@@ -140,7 +140,7 @@ class GroupKeyDistributionService {
     _undecryptableControlIds.clear();
     _terminalControlIdsCache.clear();
     _lastFailureReason = null;
-    _isSyncingControlMessages = false;
+    _inFlightControlSync = null;
   }
 
   /// Menandai ID pesan kontrol E2EE sebagai terminal baik di RAM maupun di [SenderKeyStore].
@@ -1079,13 +1079,30 @@ class GroupKeyDistributionService {
   /// agar antrean lama >50 yang gagal sementara tidak pernah menghalangi SKDM baru (T1).
   Future<int> syncPendingControlMessages({
     bool Function(String roomId)? isGuestCloaked,
-  }) async {
-    if (_isSyncingControlMessages) return 0;
-    if (LocalMessageDatabase.instance.isDecoy) return 0;
+  }) {
+    final existing = _inFlightControlSync;
+    if (existing != null) return existing;
+    if (LocalMessageDatabase.instance.isDecoy) return Future<int>.value(0);
     final currentUserId = _supabase.currentUserId;
-    if (currentUserId == null) return 0;
+    if (currentUserId == null) return Future<int>.value(0);
 
-    _isSyncingControlMessages = true;
+    late final Future<int> future;
+    future = _runSyncPendingControlMessages(
+      currentUserId: currentUserId,
+      isGuestCloaked: isGuestCloaked,
+    ).whenComplete(() {
+      if (identical(_inFlightControlSync, future)) {
+        _inFlightControlSync = null;
+      }
+    });
+    _inFlightControlSync = future;
+    return future;
+  }
+
+  Future<int> _runSyncPendingControlMessages({
+    required String currentUserId,
+    bool Function(String roomId)? isGuestCloaked,
+  }) async {
     int processedCount = 0;
     try {
       final persistedTerminalIds =
@@ -1263,8 +1280,6 @@ class GroupKeyDistributionService {
       }
     } catch (e) {
       _logger.w('syncPendingControlMessages gagal: ${e.runtimeType}');
-    } finally {
-      _isSyncingControlMessages = false;
     }
     return processedCount;
   }

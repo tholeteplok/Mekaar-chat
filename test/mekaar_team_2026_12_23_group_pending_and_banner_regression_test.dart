@@ -518,5 +518,186 @@ void main() {
       );
       expect(listenerSrc, contains('requestSenderKeyFromMember('));
     });
+
+    test(
+      'mekaar_team_2026_12_23_flipflop_plaintext_vs_unrecoverable',
+      () async {
+        final aliceStore = InMemorySenderKeyStore();
+        final aliceE2ee = GroupE2eeService(store: aliceStore);
+        final bobStore = InMemorySenderKeyStore();
+        final bobE2ee = GroupE2eeService(store: bobStore);
+        final aliceIdKey = await aliceE2ee.getOrGenerateIdentityKeyPair(
+          userId: 'alice',
+        );
+        final aliceIdPubB64 = base64Encode(
+          (await aliceIdKey.extractPublicKey()).bytes,
+        );
+
+        const groupId = 'group-mekaar-team';
+        final aliceDist = GroupKeyDistributionService(
+          senderKeyStore: aliceStore,
+          groupE2eeService: aliceE2ee,
+          identityKeyResolver: (id) async =>
+              id == 'alice' ? aliceIdPubB64 : null,
+        );
+        final bobDist = GroupKeyDistributionService(
+          senderKeyStore: bobStore,
+          groupE2eeService: bobE2ee,
+          identityKeyResolver: (id) async =>
+              id == 'alice' ? aliceIdPubB64 : null,
+          membershipVerifier: (_, _, _) async => true,
+        );
+
+        final aliceRecord = await aliceE2ee.generateSenderKey(
+          groupId,
+          keyId: 1,
+        );
+        final skdm = await aliceDist.buildSignedSkdm(
+          aliceRecord,
+          'alice',
+          identityKeyPair: aliceIdKey,
+        );
+        expect(
+          await bobDist.verifyAndProcessSkdm(
+            skdm,
+            expectedSenderId: 'alice',
+            currentUserId: 'bob',
+          ),
+          isTrue,
+        );
+
+        final env = await aliceE2ee.encryptGroupMessage(
+          groupId: groupId,
+          senderId: 'alice',
+          plaintext: 'Hmmm',
+        );
+        final now = DateTime.parse('2026-12-23T16:09:00Z');
+        final rawMsg = Message(
+          id: 'msg-hmmm-1',
+          roomId: groupId,
+          senderId: 'alice',
+          content: env.toJsonString(),
+          type: MessageType.text,
+          isEncrypted: true,
+          createdAt: now,
+          updatedAt: now,
+        );
+
+        final localDb = <String, Message>{};
+        final repo = ChatRepository(SupabaseService());
+        repo.groupE2eeServiceOverrideForTest = bobE2ee;
+        repo.loadLocalMessageOverrideForTest = (id) async => localDb[id];
+        repo.saveLocalMessageOverrideForTest = (m) async {
+          localDb[m.id] = m;
+        };
+
+        // 3 concurrent callers (notification listener, processBatch, inbox preview)
+        // must coalesce into 1 decrypt and advance ratchet exactly once.
+        final results = await Future.wait([
+          repo.decryptGroupMessageOnce(roomId: groupId, msg: rawMsg),
+          repo.decryptGroupMessageOnce(roomId: groupId, msg: rawMsg),
+          repo.decryptGroupMessageOnce(roomId: groupId, msg: rawMsg),
+        ]);
+        expect(results, everyElement('Hmmm'));
+        expect((await bobStore.getSenderState(groupId, 'alice', 1))!.counter, 1);
+        expect(localDb['msg-hmmm-1']?.content, 'Hmmm');
+
+        // Simulate app restart (fresh repository with empty RAM cache) backed by SQLite.
+        final restartedRepo = ChatRepository(SupabaseService());
+        restartedRepo.groupE2eeServiceOverrideForTest = bobE2ee;
+        restartedRepo.loadLocalMessageOverrideForTest = (id) async => localDb[id];
+        restartedRepo.saveLocalMessageOverrideForTest = (m) async {
+          localDb[m.id] = m;
+        };
+        final afterRestart = await restartedRepo.decryptGroupMessageOnce(
+          roomId: groupId,
+          msg: rawMsg,
+        );
+        expect(afterRestart, 'Hmmm');
+
+        // Anti-overwrite guard: group failure/pending sentinels must never clobber valid plaintext.
+        final existingPlain = rawMsg.copyWith(content: 'Hmmm');
+        for (final sentinel in [
+          GroupE2eeService.unrecoverableCounterSentinel,
+          GroupE2eeService.pendingKeySentinel,
+          GroupE2eeService.undecryptableSentinel,
+        ]) {
+          final res = ChatRepository.resolvePoolMessageUpdate(
+            incoming: rawMsg.copyWith(content: sentinel),
+            existing: existingPlain,
+            cachedPlaintext: 'Hmmm',
+          );
+          expect(res.messageToStore, isNull);
+          expect(res.shouldRemove, isFalse);
+          expect(res.shouldPersist, isFalse);
+        }
+
+        // If existing is missing but RAM cache holds valid plaintext, restore it.
+        final restored = ChatRepository.resolvePoolMessageUpdate(
+          incoming: rawMsg.copyWith(
+            content: GroupE2eeService.unrecoverableCounterSentinel,
+          ),
+          existing: null,
+          cachedPlaintext: 'Hmmm',
+        );
+        expect(restored.messageToStore?.content, 'Hmmm');
+        expect(restored.shouldRemove, isFalse);
+      },
+    );
+
+    test(
+      'structural_single_decrypt_door_shared_sync_and_scroll_guards',
+      () {
+        final directCallers = <String>[];
+        for (final entity in Directory('lib').listSync(recursive: true)) {
+          if (entity is! File || !entity.path.endsWith('.dart')) continue;
+          final normalized = entity.path.replaceAll('\\', '/');
+          final content = entity.readAsStringSync();
+          if (content.contains('.decryptGroupMessage(')) {
+            directCallers.add(normalized);
+          }
+        }
+        expect(directCallers, ['lib/data/repositories/chat_repository.dart']);
+
+        final chatRepoSrc = File(
+          'lib/data/repositories/chat_repository.dart',
+        ).readAsStringSync();
+        expect(
+          '.decryptGroupMessage('.allMatches(chatRepoSrc).length,
+          1,
+        );
+
+        final distSrc = File(
+          'lib/data/services/group_key_distribution_service.dart',
+        ).readAsStringSync();
+        expect(distSrc, contains('Future<int>? _inFlightControlSync;'));
+        expect(distSrc, isNot(contains('bool _isSyncingControlMessages')));
+
+        final chatScreenSrc = File(
+          'lib/features/chat/screens/chat_screen.dart',
+        ).readAsStringSync();
+        final jumpIdx = chatScreenSrc.indexOf('void _tryJumpToOldestUnread');
+        final jumpSection = chatScreenSrc.substring(jumpIdx, jumpIdx + 1200);
+        expect(jumpSection, contains('_composerFocusNode.hasFocus'));
+        final postFrameIdx = jumpSection.indexOf('addPostFrameCallback');
+        expect(
+          jumpSection.indexOf('_composerFocusNode.hasFocus', postFrameIdx),
+          greaterThan(postFrameIdx),
+        );
+
+        final autoScrollIdx = chatScreenSrc.indexOf(
+          'final lastIsFromSelf = nextList.last.senderId == currentUserId;',
+        );
+        expect(autoScrollIdx, greaterThan(0));
+        final autoScrollSection = chatScreenSrc.substring(
+          autoScrollIdx,
+          autoScrollIdx + 280,
+        );
+        expect(
+          autoScrollSection,
+          isNot(contains('_composerFocusNode.hasFocus')),
+        );
+      },
+    );
   });
 }
