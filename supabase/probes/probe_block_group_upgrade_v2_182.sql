@@ -15,39 +15,58 @@ CREATE TEMP TABLE _probe_182_results (
 
 DO $$
 DECLARE
-  v_owner    UUID := gen_random_uuid();
-  v_member   UUID := gen_random_uuid();
-  v_outsider UUID := gen_random_uuid();
-  v_group_id UUID := gen_random_uuid();
-  v_dm_id    UUID := gen_random_uuid();
-  v_dummy_pk TEXT := encode(convert_to(repeat('a', 32), 'UTF8'), 'base64');
-  v_dummy_pq TEXT := encode(convert_to(repeat('b', 32), 'UTF8'), 'base64');
-  v_dummy_sg TEXT := encode(convert_to(repeat('c', 64), 'UTF8'), 'base64');
-  v_sqlstate TEXT;
-  v_enc_ver  INT;
-  v_res      JSONB;
+  v_owner         UUID := gen_random_uuid();
+  v_member        UUID := gen_random_uuid();
+  v_outsider      UUID := gen_random_uuid();
+  v_group_id      UUID := gen_random_uuid();
+  v_dm_id         UUID := gen_random_uuid();
+  v_dummy_pk      TEXT := encode(convert_to(repeat('A', 32), 'UTF8'), 'base64');
+  v_dummy_pq      TEXT := encode(convert_to(repeat('B', 64), 'UTF8'), 'base64');
+  v_dummy_sg      TEXT := encode(convert_to(repeat('C', 64), 'UTF8'), 'base64');
+  v_sqlstate      TEXT;
+  v_missing_state TEXT;
+  v_enc_ver       INT;
+  v_res           JSONB;
 BEGIN
-  -- 1. Siapkan 3 profil sintetis (lengkapi email & pin_hash sesuai constraint NOT NULL produksi)
-  INSERT INTO public.profiles (
-    id, username, email, pin_hash, active_device_id, active_device_epoch
+  -- 1. Seed 3 user di auth.users & profil sintetis (FK profiles_id_fkey + NOT NULL)
+  INSERT INTO auth.users (
+    id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at
   ) VALUES
-    (v_owner,    'p182_o_' || left(v_owner::TEXT, 8),    'p182_o_' || v_owner::TEXT    || '@example.test', 'dummy_pin_hash', 'dev-p182-o', 1),
-    (v_member,   'p182_m_' || left(v_member::TEXT, 8),   'p182_m_' || v_member::TEXT   || '@example.test', 'dummy_pin_hash', 'dev-p182-m', 1),
-    (v_outsider, 'p182_x_' || left(v_outsider::TEXT, 8), 'p182_x_' || v_outsider::TEXT || '@example.test', 'dummy_pin_hash', 'dev-p182-x', 1);
+    (v_owner,    'authenticated', 'authenticated', 'p182_o_' || v_owner::TEXT    || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_member,   'authenticated', 'authenticated', 'p182_m_' || v_member::TEXT   || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_outsider, 'authenticated', 'authenticated', 'p182_x_' || v_outsider::TEXT || '@example.test', '', NOW(), NOW(), NOW())
+  ON CONFLICT (id) DO NOTHING;
 
-  -- 2. Siapkan perangkat aktif & bundle v2 valid untuk owner & member
-  INSERT INTO public.user_devices (profile_id, device_id, is_active, protocol_v2_active)
-  VALUES
-    (v_owner,  'dev-p182-o', TRUE, TRUE),
-    (v_member, 'dev-p182-m', TRUE, TRUE);
+  INSERT INTO public.profiles (id, username, email, pin_hash) VALUES
+    (v_owner,    'p182_o_' || left(v_owner::TEXT, 8),    'p182_o_' || v_owner::TEXT    || '@example.test', repeat('0', 64)),
+    (v_member,   'p182_m_' || left(v_member::TEXT, 8),   'p182_m_' || v_member::TEXT   || '@example.test', repeat('0', 64)),
+    (v_outsider, 'p182_x_' || left(v_outsider::TEXT, 8), 'p182_x_' || v_outsider::TEXT || '@example.test', repeat('0', 64))
+  ON CONFLICT (id) DO NOTHING;
 
-  INSERT INTO public.v2_identity_bundles (
-    profile_id, device_id, device_epoch,
-    identity_x25519_pub, identity_ed25519_pub,
-    signed_prekey_pub, signed_prekey_sig
-  ) VALUES
-    (v_owner,  'dev-p182-o', 1, v_dummy_pk, v_dummy_pk, v_dummy_pq, v_dummy_sg),
-    (v_member, 'dev-p182-m', 1, v_dummy_pk, v_dummy_pk, v_dummy_pq, v_dummy_sg);
+  -- 2. Registrasi perangkat aktif & publish bundle v2 valid via RPC resmi
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner::TEXT, 'role', 'authenticated')::TEXT, TRUE);
+  PERFORM public.register_device_v2('dev-p182-o', NULL, 'Owner Phone', 'android', '2.16.6');
+  PERFORM public.publish_v2_prekey_bundle(
+    'dev-p182-o', 1, 1,
+    v_dummy_pk, v_dummy_pk, v_dummy_pq, v_dummy_sg,
+    jsonb_build_array(
+      jsonb_build_object('key_id', 'otk-o1', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
+    ),
+    '[]'::jsonb,
+    jsonb_build_object('key_id', 'fb:p182-o', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
+  );
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_member::TEXT, 'role', 'authenticated')::TEXT, TRUE);
+  PERFORM public.register_device_v2('dev-p182-m', NULL, 'Member Phone', 'android', '2.16.6');
+  PERFORM public.publish_v2_prekey_bundle(
+    'dev-p182-m', 1, 1,
+    v_dummy_pk, v_dummy_pk, v_dummy_pq, v_dummy_sg,
+    jsonb_build_array(
+      jsonb_build_object('key_id', 'otk-m1', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
+    ),
+    '[]'::jsonb,
+    jsonb_build_object('key_id', 'fb:p182-m', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
+  );
 
   -- 3. Buat 1 grup (v1) & 1 ruang 1:1 (v0)
   INSERT INTO public.chat_rooms (id, room_type, name, created_by, encryption_version)
@@ -63,7 +82,6 @@ BEGIN
     (v_dm_id,    v_member, 'member');
 
   -- ── Skenario 01: Owner grup mencoba upgrade langsung via RPC → DITOLAK (42501)
-  PERFORM set_config('request.jwt.claim.sub', v_owner::TEXT, TRUE);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner::TEXT, 'role', 'authenticated')::TEXT, TRUE);
 
   v_sqlstate := 'NONE';
@@ -81,7 +99,6 @@ BEGIN
   );
 
   -- ── Skenario 02: Outsider ditolak (42501) & room fiktif (P0002)
-  PERFORM set_config('request.jwt.claim.sub', v_outsider::TEXT, TRUE);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_outsider::TEXT, 'role', 'authenticated')::TEXT, TRUE);
 
   v_sqlstate := 'NONE';
@@ -91,7 +108,7 @@ BEGIN
     v_sqlstate := SQLSTATE;
   END;
 
-  DECLARE v_missing_state TEXT := 'NONE';
+  v_missing_state := 'NONE';
   BEGIN
     PERFORM public.upgrade_room_encryption_v2(gen_random_uuid());
   EXCEPTION WHEN OTHERS THEN
@@ -105,7 +122,6 @@ BEGIN
   );
 
   -- ── Skenario 03: Ruang 1:1 dengan bundle aktif tetap berhasil upgrade ke v2
-  PERFORM set_config('request.jwt.claim.sub', v_owner::TEXT, TRUE);
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_owner::TEXT, 'role', 'authenticated')::TEXT, TRUE);
 
   v_res := public.upgrade_room_encryption_v2(v_dm_id);
