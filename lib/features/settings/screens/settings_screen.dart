@@ -1029,7 +1029,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           case MekaarDurationUnit.second:
             return const [10, 15, 30, 45];
           case MekaarDurationUnit.minute:
-            return const [2, 5, 10, 15];
+            return const [5, 10, 15, 30];
           case MekaarDurationUnit.hour:
           case MekaarDurationUnit.day:
             return const [];
