@@ -152,9 +152,9 @@ void main() {
         final distCode = File(
           'lib/data/services/group_key_distribution_service.dart',
         ).readAsStringSync();
-        expect(distCode, contains('_undecryptableControlIds'));
-        expect(distCode, contains('_undecryptableControlIds.clear()'));
-        expect(distCode, contains('_undecryptableControlIds.add(msgId)'));
+        expect(distCode, contains('_terminalControlIdsCache'));
+        expect(distCode, contains('_terminalControlIdsCache.clear()'));
+        expect(distCode, contains('markControlMessagesTerminal([msgId])'));
       },
     );
   });

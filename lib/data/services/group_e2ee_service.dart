@@ -328,14 +328,93 @@ class GroupE2eeService {
     }
 
     return _withChainLock('dec:$groupId:$senderId:$keyId', () async {
-      // Anti-Rollback Guard: jangan timpa state dengan counter lebih tua jika signing key sama
       final existing = await _store.getSenderState(groupId, senderId, keyId);
-      if (existing != null &&
-          _bytesEqual(existing.signingPublicKeyBytes, signingPublicKeyBytes) &&
-          existing.counter >= counter) {
+      if (existing != null) {
+        if (!_bytesEqual(existing.signingPublicKeyBytes, signingPublicKeyBytes)) {
+          _logger.w(
+            'Menolak penimpaan signingPublicKey berbeda untuk $senderId '
+            'di grup $groupId (keyId: $keyId)',
+          );
+          return;
+        }
+
+        // State existing berada pada posisi rantai lebih awal atau sama:
+        // pertahankan agar kemampuan menurunkan counter existing..incoming-1 tidak hilang.
+        if (existing.counter <= counter) {
+          _logger.d(
+            'Mempertahankan sender state lebih awal/sama untuk $senderId '
+            '(keyId: $keyId, existingCounter: ${existing.counter}, incomingCounter: $counter)',
+          );
+          return;
+        }
+
+        // Backfill skipped message keys untuk [counter .. existing.counter - 1]
+        // HANYA bila rantai HKDF dari chainKey masuk benar-benar menghasilkan
+        // existing.chainKey pada existing.counter, dan dibatasi kuota maxSkippedKeys.
+        // existing.counter TIDAK pernah dimundurkan (anti-replay tetap utuh).
+        final gap = existing.counter - counter;
+        if (gap <= 0 || gap > maxSkippedKeys) {
+          _logger.w(
+            'Melewati backfill SKDM untuk $senderId (keyId: $keyId): '
+            'gap=$gap melebihi batas maxSkippedKeys=$maxSkippedKeys',
+          );
+          return;
+        }
+        final currentSkipped = await _store.getSkippedKeyCount(
+          groupId,
+          senderId,
+          keyId,
+        );
+        if (currentSkipped + gap > maxSkippedKeys) {
+          _logger.w(
+            'Melewati backfill SKDM untuk $senderId (keyId: $keyId): '
+            'total skipped (${currentSkipped + gap}) melebihi maxSkippedKeys=$maxSkippedKeys',
+          );
+          return;
+        }
+
+        var tempChainKey = List<int>.from(chainKey);
+        final expiresAt = DateTime.now().toUtc().add(const Duration(days: 30));
+        final pendingSkipped = <SkippedMessageKey>[];
+
+        for (int c = counter; c < existing.counter; c++) {
+          final msgSecretKey = await _hkdf.deriveKey(
+            secretKey: SecretKey(tempChainKey),
+            info: utf8.encode(infoMessageKey),
+          );
+          final msgKeyBytes = await msgSecretKey.extractBytes();
+          pendingSkipped.add(
+            SkippedMessageKey(
+              groupId: groupId,
+              senderId: senderId,
+              keyId: keyId,
+              counter: c,
+              messageKey: msgKeyBytes,
+              expiresAt: expiresAt,
+            ),
+          );
+
+          final nextChainSecretKey = await _hkdf.deriveKey(
+            secretKey: SecretKey(tempChainKey),
+            info: utf8.encode(infoChainNext),
+          );
+          tempChainKey = await nextChainSecretKey.extractBytes();
+        }
+
+        if (!_bytesEqual(tempChainKey, existing.chainKey)) {
+          _logger.w(
+            'Menolak backfill SKDM untuk $senderId (keyId: $keyId): '
+            'chainKey hasil derivasi tidak cocok dengan existing.chainKey pada counter ${existing.counter}',
+          );
+          return;
+        }
+
+        for (final skipped in pendingSkipped) {
+          await _store.saveSkippedKey(skipped);
+        }
         _logger.d(
-          'Melewati registrasi SKDM basi/duplikat untuk $senderId (keyId: $keyId, '
-          'existingCounter: ${existing.counter}, incomingCounter: $counter)',
+          'Backfill ${pendingSkipped.length} skipped keys untuk $senderId '
+          'di grup $groupId (keyId: $keyId, rentang: $counter..${existing.counter - 1})',
         );
         return;
       }

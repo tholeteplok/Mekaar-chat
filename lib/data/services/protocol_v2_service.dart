@@ -516,6 +516,18 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
 
   @override
   Future<bool> upgradeRoomEncryptionV2(String roomId) async {
+    try {
+      final room = await _client
+          .from('chat_rooms')
+          .select('room_type')
+          .eq('id', roomId)
+          .maybeSingle();
+      if (room != null && room['room_type'] == 'group') {
+        return false;
+      }
+    } catch (_) {
+      // Lanjutkan ke RPC agar pagar server tetap menjadi penentu akhir.
+    }
     final res = await _client.rpc('upgrade_room_encryption_v2', params: {
       'p_room_id': roomId,
     });

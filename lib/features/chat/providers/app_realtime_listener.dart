@@ -13,6 +13,7 @@ import '../../auth/providers/password_change_alert_listener.dart';
 import '../../guardian/providers/guardian_provider.dart';
 import 'call_invitation_listener.dart';
 import 'message_notification_listener.dart';
+import 'private_vault_provider.dart';
 import 'sos_alert_listener.dart';
 import 'chat_provider.dart';
 
@@ -74,6 +75,7 @@ class AppRealtimeListener {
       _channel = null;
     }
     _subscribedUserId = null;
+    GroupKeyDistributionService.instance.guestCloakGuard = null;
     _log.i('AppRealtimeListener: channel dihentikan (user logged out / no session).');
   }
 
@@ -147,6 +149,16 @@ class AppRealtimeListener {
     // Pastikan identitas E2EE lokal (termasuk publikasi ed25519_identity_key
     // ke profil) langsung berjalan saat sesi aktif, termasuk bila pengguna
     // hanya memakai ruang 1:1 Protokol v2 tanpa membuka ruang v1.
+    GroupKeyDistributionService.instance.guestCloakGuard =
+        (String roomId, String senderId) {
+      final isGuestActive = _ref.read(authProvider).isGuestActive;
+      if (!isGuestActive) return false;
+      return VaultIsolationHelper.isRoomCloaked(
+        _ref,
+        roomId: roomId,
+        otherUserId: senderId,
+      );
+    };
     if (!LocalMessageDatabase.instance.isDecoy) {
       unawaited(
         E2eeService.instance.ensureIdentity().catchError((_) {}),

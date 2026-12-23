@@ -40,6 +40,7 @@ class DirectMessageDecryptResult {
   final String content;
   final bool isControl;
   final bool isUndecryptable;
+  final bool isPermanentDecryptFailure;
   final bool handledByControl;
   final bool shouldHidePermanently;
 
@@ -47,6 +48,7 @@ class DirectMessageDecryptResult {
     required this.content,
     this.isControl = false,
     this.isUndecryptable = false,
+    this.isPermanentDecryptFailure = false,
     this.handledByControl = false,
     this.shouldHidePermanently = false,
   });
@@ -369,6 +371,7 @@ class ChatRepository {
     required String peerUserId,
   }) async {
     if (!ProtocolV2Service.instance.isEnabled) return false;
+    if (await isGroupRoom(roomId)) return false;
     final hasBundle = await ProtocolV2Service.instance.hasPeerV2Bundle(peerUserId);
     if (!hasBundle) return false;
     final upgraded = await ProtocolV2Service.instance.upgradeRoomToV2(roomId);
@@ -439,9 +442,11 @@ class ChatRepository {
       }
     } else if (content.startsWith(ProtocolV2Service.selfMessagePrefix)) {
       if (!ProtocolV2Service.instance.isEngineReady) {
-        return const DirectMessageDecryptResult(
+        return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
+          isPermanentDecryptFailure: false,
+          isControl: msg.isControlEvent,
         );
       }
       final b64 = content.substring(ProtocolV2Service.selfMessagePrefix.length);
@@ -460,10 +465,29 @@ class ChatRepository {
       }
     } else if (msg.encryptionVersion >= 2 ||
         ProtocolV2Service.isV2WireEnvelope(content)) {
-      if (!ProtocolV2Service.instance.isEngineReady) {
+      if (myId != null && msg.senderId == myId && msg.isControlEvent) {
+        unawaited(
+          GroupKeyDistributionService.instance
+              .markControlMessagesTerminal([msg.id]),
+        );
+        if (hideMessageOverrideForTest != null) {
+          unawaited(hideMessageOverrideForTest!(msg.id, roomId: roomId));
+        } else {
+          unawaited(hideMessageForMe(msg.id, roomId: roomId));
+        }
         return const DirectMessageDecryptResult(
+          content: '',
+          isControl: true,
+          handledByControl: false,
+          shouldHidePermanently: true,
+        );
+      }
+      if (!ProtocolV2Service.instance.isEngineReady) {
+        return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
+          isPermanentDecryptFailure: false,
+          isControl: msg.isControlEvent,
         );
       }
       // Pesan keluar milik sendiri sudah disimpan plaintext di DB lokal (kecuali kontrol);
@@ -497,12 +521,24 @@ class ChatRepository {
           isUndecryptable: true,
         );
       }
-      final peerIdentity =
-          await ProtocolV2Service.instance.fetchPeerIdentity(msg.senderId);
-      if (peerIdentity == null) {
-        return const DirectMessageDecryptResult(
+      ({List<int> x25519, List<int> ed25519})? peerIdentity;
+      try {
+        peerIdentity =
+            await ProtocolV2Service.instance.fetchPeerIdentity(msg.senderId);
+      } catch (_) {
+        return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
+          isPermanentDecryptFailure: false,
+          isControl: msg.isControlEvent,
+        );
+      }
+      if (peerIdentity == null) {
+        return DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+          isPermanentDecryptFailure: false,
+          isControl: msg.isControlEvent,
         );
       }
       try {
@@ -589,14 +625,69 @@ class ChatRepository {
           isControl: true,
           handledByControl: false,
           shouldHidePermanently: false,
+          isPermanentDecryptFailure: false,
+        );
+      } catch (e) {
+        final errStr = e.toString();
+        final isTransient = errStr.contains('PEER_IDENTITY_CHANGED') ||
+            e is ProtocolV2IdentityFreezeException ||
+            !ProtocolV2Service.instance.isEngineReady;
+        if (msg.isControlEvent && !isTransient) {
+          unawaited(
+            GroupKeyDistributionService.instance
+                .markControlMessagesTerminal([msg.id]),
+          );
+          if (hideMessageOverrideForTest != null) {
+            unawaited(hideMessageOverrideForTest!(msg.id, roomId: roomId));
+          } else {
+            unawaited(hideMessageForMe(msg.id, roomId: roomId));
+          }
+        }
+        return DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+          isPermanentDecryptFailure: !isTransient,
+          isControl: msg.isControlEvent,
         );
       }
     } else {
+      if (myId != null && msg.senderId == myId && msg.isControlEvent) {
+        unawaited(
+          GroupKeyDistributionService.instance
+              .markControlMessagesTerminal([msg.id]),
+        );
+        if (hideMessageOverrideForTest != null) {
+          unawaited(hideMessageOverrideForTest!(msg.id, roomId: roomId));
+        } else {
+          unawaited(hideMessageForMe(msg.id, roomId: roomId));
+        }
+        return const DirectMessageDecryptResult(
+          content: '',
+          isControl: true,
+          handledByControl: false,
+          shouldHidePermanently: true,
+        );
+      }
       plain = await E2eeService.instance.decryptForRoom(roomId, content);
       if (E2eeService.isUndecryptable(plain)) {
-        return const DirectMessageDecryptResult(
+        final hasLocalId =
+            await E2eeService.instance.hasLocalIdentity(userId: myId);
+        if (msg.isControlEvent && hasLocalId) {
+          unawaited(
+            GroupKeyDistributionService.instance
+                .markControlMessagesTerminal([msg.id]),
+          );
+          if (hideMessageOverrideForTest != null) {
+            unawaited(hideMessageOverrideForTest!(msg.id, roomId: roomId));
+          } else {
+            unawaited(hideMessageForMe(msg.id, roomId: roomId));
+          }
+        }
+        return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
+          isPermanentDecryptFailure: hasLocalId,
+          isControl: msg.isControlEvent,
         );
       }
       isControl = SystemControlPayloadGuard.isSystemControlMessage(
@@ -616,15 +707,20 @@ class ChatRepository {
     }
 
     if (E2eeService.isUndecryptable(plain)) {
-      return const DirectMessageDecryptResult(
+      return DirectMessageDecryptResult(
         content: E2eeService.undecryptableSentinel,
         isUndecryptable: true,
+        isControl: msg.isControlEvent,
       );
     }
 
     if (isControl) {
       evictMessageLocally(roomId, msg.id);
       if (shouldHidePermanently) {
+        unawaited(
+          GroupKeyDistributionService.instance
+              .markControlMessagesTerminal([msg.id]),
+        );
         if (hideMessageOverrideForTest != null) {
           unawaited(hideMessageOverrideForTest!(msg.id, roomId: roomId));
         } else {
@@ -838,7 +934,11 @@ class ChatRepository {
     if (pool == null) return;
 
     final pendingEntries = pool.entries
-        .where((e) => GroupE2eeService.isPendingKey(e.value.content))
+        .where(
+          (e) =>
+              GroupE2eeService.isPendingKey(e.value.content) ||
+              e.value.content == GroupE2eeService.unrecoverableCounterSentinel,
+        )
         .toList()
       ..sort((a, b) => a.value.createdAt.compareTo(b.value.createdAt));
 
@@ -881,10 +981,12 @@ class ChatRepository {
       } on GroupE2eeReplayOrMissingKeyException {
         // Counter sudah dilewati oleh rantai pengirim; tandai jujur sebagai
         // tidak dapat dipulihkan (jangan terjebak pending tanpa akhir).
-        pool[msg.id] = msg.copyWith(
-          content: GroupE2eeService.unrecoverableCounterSentinel,
-        );
-        hasUpdated = true;
+        if (msg.content != GroupE2eeService.unrecoverableCounterSentinel) {
+          pool[msg.id] = msg.copyWith(
+            content: GroupE2eeService.unrecoverableCounterSentinel,
+          );
+          hasUpdated = true;
+        }
       } catch (_) {}
     }
 
@@ -2263,6 +2365,9 @@ class ChatRepository {
           final isGroup = await isGroupRoom(roomId);
           if (isGroup && msgs.isNotEmpty) {
             unawaited(_checkGroupShrinkIfDue(roomId, userId));
+            unawaited(
+              GroupKeyDistributionService.instance.syncPendingControlMessages(),
+            );
           }
           // Urutkan kronologis agar dekripsi berantai (Sender Keys) memproses counter secara berurutan
           msgs.sort((a, b) => a.createdAt.compareTo(b.createdAt));
@@ -2295,7 +2400,12 @@ class ChatRepository {
           decryptSw.start();
           final decryptedMsgs = await Future.wait(
             msgs.map((m) async {
-              if (m.isControlEvent) {
+              if (m.isControlEvent &&
+                  (isGroup || !m.isEncrypted || m.content.isEmpty || m.isDeleted)) {
+                unawaited(
+                  GroupKeyDistributionService.instance
+                      .markControlMessagesTerminal([m.id]),
+                );
                 unawaited(hideMessageForMe(m.id, roomId: roomId));
                 return null;
               }
@@ -2516,7 +2626,12 @@ class ChatRepository {
               messagePool.remove(dm.id);
             } else {
               final existing = messagePool[dm.id];
-              if (!GroupE2eeService.isPendingKey(dm.content) &&
+              final isGroupFailureSentinel =
+                  GroupE2eeService.isUndecryptable(dm.content);
+              final isDirectFailureSentinel =
+                  E2eeService.isUndecryptable(dm.content);
+              if (!isGroupFailureSentinel &&
+                  !isDirectFailureSentinel &&
                   (existing == null || !isMessagePersistenceEqual(existing, dm))) {
                 toPersist.add(dm);
               }
@@ -2858,13 +2973,26 @@ class ChatRepository {
             .maybeSingle();
         if (row != null) {
           final raw = Message.fromJson(row);
-          if (raw.isControlEvent) {
+          if (raw.isControlEvent &&
+              (!raw.isEncrypted || raw.content.isEmpty || raw.isDeleted)) {
+            unawaited(
+              GroupKeyDistributionService.instance
+                  .markControlMessagesTerminal([raw.id]),
+            );
             unawaited(hideMessageForMe(raw.id, roomId: roomId));
             return null;
           }
           if (raw.isEncrypted && raw.content.isNotEmpty && !raw.isDeleted) {
             try {
               final isGroup = await isGroupRoom(roomId);
+              if (isGroup && raw.isControlEvent) {
+                unawaited(
+                  GroupKeyDistributionService.instance
+                      .markControlMessagesTerminal([raw.id]),
+                );
+                unawaited(hideMessageForMe(raw.id, roomId: roomId));
+                return null;
+              }
               String plain;
               if (isGroup) {
                 plain = await GroupE2eeService.instance.decryptGroupMessage(
@@ -2877,7 +3005,7 @@ class ChatRepository {
                   roomId: roomId,
                   msg: raw,
                 );
-                if (res.isControl) {
+                if (res.isControl || raw.isControlEvent) {
                   return null;
                 }
                 plain = res.content;

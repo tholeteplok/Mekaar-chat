@@ -13,6 +13,8 @@ import 'e2ee_key_trust_service.dart';
 import 'e2ee_service.dart';
 import 'group_e2ee_service.dart';
 import 'group_sender_key_store.dart';
+import 'local_message_database.dart';
+import 'protocol_v2_service.dart';
 import 'supabase_service.dart';
 
 /// Klasifikasi hasil pemrosesan pesan kontrol E2EE (SKDM / SK Request) (T1).
@@ -44,6 +46,7 @@ enum SkdmFailureReason {
   signatureInvalidFreshKey,
   parseFailed,
   sendFailed,
+  peerIdentityFrozen,
   unexpectedError,
 }
 
@@ -99,6 +102,9 @@ class GroupKeyDistributionService {
   final Map<String, DateTime> _skReplyCooldown = {};
   final Map<SkdmFailureReason, int> _diagnosticsCounters = {};
   final Set<String> _undecryptableControlIds = {};
+  final Set<String> _terminalControlIdsCache = {};
+  /// Gerbang pra-dekripsi opsional untuk mode Guest/vault (dipasang oleh AppRealtimeListener).
+  bool Function(String roomId, String senderId)? guestCloakGuard;
   SkdmFailureReason? _lastFailureReason;
   bool _isSyncingControlMessages = false;
 
@@ -129,8 +135,17 @@ class GroupKeyDistributionService {
     _skReplyCooldown.clear();
     _diagnosticsCounters.clear();
     _undecryptableControlIds.clear();
+    _terminalControlIdsCache.clear();
     _lastFailureReason = null;
     _isSyncingControlMessages = false;
+  }
+
+  /// Menandai ID pesan kontrol E2EE sebagai terminal baik di RAM maupun di [SenderKeyStore].
+  Future<void> markControlMessagesTerminal(Iterable<String> messageIds) async {
+    final ids = messageIds.where((id) => id.isNotEmpty).toList();
+    if (ids.isEmpty) return;
+    _terminalControlIdsCache.addAll(ids);
+    await _senderKeyStore.markControlMessagesTerminal(ids);
   }
 
   /// Memverifikasi apakah pengirim dan pengguna saat ini sama-sama anggota aktif grup (PCS enforcement).
@@ -604,10 +619,13 @@ class GroupKeyDistributionService {
         );
 
         if (remainingMembers.isNotEmpty) {
-          final skdm = await buildSignedSkdm(newRecord, currentUserId);
+          final built = await _buildSignedSkdmWithPublishStatus(
+            newRecord,
+            currentUserId,
+          );
           final controlPayload = jsonEncode({
             'type': controlTypeSkdm,
-            'payload': skdm.toJson(),
+            'payload': built.skdm.toJson(),
           });
 
           final newlyDistributed = <String>[];
@@ -621,15 +639,28 @@ class GroupKeyDistributionService {
                 isGroup: false,
               );
               newlyDistributed.add(memberId);
+            } on ProtocolV2IdentityFreezeException {
+              _recordResult(
+                SystemControlProcessOutcome.transientFailure,
+                SkdmFailureReason.peerIdentityFrozen,
+              );
+              _logger.w(
+                'Pengiriman SKDM rekey ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
+              );
             } catch (e) {
               _logger.w('Gagal mengirimkan SKDM baru ke $memberId: $e');
             }
           }
-          if (newlyDistributed.isNotEmpty) {
+          if (newlyDistributed.isNotEmpty && built.identityPublished) {
             await _senderKeyStore.markMembersDistributed(
               groupId,
               newRecord.keyId,
               newlyDistributed,
+            );
+          } else if (newlyDistributed.isNotEmpty && !built.identityPublished) {
+            _logger.w(
+              'SKDM rekey terkirim ke ${newlyDistributed.length} anggota grup $groupId, '
+              'tetapi tidak ditandai terdistribusi karena ed25519_identity_key belum terbit.',
             );
           }
         }
@@ -732,6 +763,14 @@ class GroupKeyDistributionService {
         );
         newlyDistributed.add(memberId);
         _logger.d('SKDM terkirim ke anggota $memberId untuk grup $groupId (keyId: ${ourRecord.keyId}, ctr: ${ourRecord.counter})');
+      } on ProtocolV2IdentityFreezeException {
+        _recordResult(
+          SystemControlProcessOutcome.transientFailure,
+          SkdmFailureReason.peerIdentityFrozen,
+        );
+        _logger.w(
+          'Distribusi SKDM ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
+        );
       } catch (e) {
         _logger.w('Gagal mendistribusikan SKDM ke anggota $memberId: $e');
       }
@@ -894,10 +933,13 @@ class GroupKeyDistributionService {
 
         // Requester meminta kunci aktif kita untuk grup tersebut
         final ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(req.groupId);
-        final skdmReply = await buildSignedSkdm(ourRecord, currentUserId);
+        final built = await _buildSignedSkdmWithPublishStatus(
+          ourRecord,
+          currentUserId,
+        );
         final replyPayload = jsonEncode({
           'type': controlTypeSkdm,
-          'payload': skdmReply.toJson(),
+          'payload': built.skdm.toJson(),
         });
 
         try {
@@ -908,6 +950,14 @@ class GroupKeyDistributionService {
             type: MessageType.system,
             isGroup: false,
           );
+        } on ProtocolV2IdentityFreezeException {
+          _logger.w(
+            'Balasan SKDM ke $senderId tertahan: identitas v2 terverifikasi berubah (frozen).',
+          );
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.peerIdentityFrozen,
+          );
         } catch (e) {
           _logger.w('Gagal mengirim balasan SKDM ke $senderId: ${e.runtimeType}');
           return _recordResult(
@@ -916,11 +966,18 @@ class GroupKeyDistributionService {
           );
         }
         _skReplyCooldown[replyCooldownKey] = now;
-        await _senderKeyStore.markMembersDistributed(
-          req.groupId,
-          ourRecord.keyId,
-          [senderId],
-        );
+        if (built.identityPublished) {
+          await _senderKeyStore.markMembersDistributed(
+            req.groupId,
+            ourRecord.keyId,
+            [senderId],
+          );
+        } else {
+          _logger.w(
+            'Auto-reply SKDM dikirim ke $senderId untuk grup ${req.groupId}, '
+            'tetapi tidak ditandai terdistribusi karena ed25519_identity_key belum terbit.',
+          );
+        }
         _logger.i('Auto-reply SKDM dikirimkan balik ke $senderId untuk grup ${req.groupId}');
         return _recordResult(
           SystemControlProcessOutcome.processed,
@@ -987,12 +1044,17 @@ class GroupKeyDistributionService {
     bool Function(String roomId)? isGuestCloaked,
   }) async {
     if (_isSyncingControlMessages) return 0;
+    if (LocalMessageDatabase.instance.isDecoy) return 0;
     final currentUserId = _supabase.currentUserId;
     if (currentUserId == null) return 0;
 
     _isSyncingControlMessages = true;
     int processedCount = 0;
     try {
+      final persistedTerminalIds =
+          await _senderKeyStore.getTerminalControlMessageIds();
+      _terminalControlIdsCache.addAll(persistedTerminalIds);
+
       final hiddenRows = await _supabase.client
           .from('hidden_messages')
           .select('message_id')
@@ -1003,23 +1065,52 @@ class GroupKeyDistributionService {
           .whereType<String>()
           .toSet();
 
-      final rawRows = await _supabase.client
+      final rawControlRows = await _supabase.client
+          .from('messages')
+          .select(
+            'id, room_id, sender_id, content, msg_type, is_encrypted, '
+            'encryption_version, is_control_event, created_at, updated_at',
+          )
+          .eq('is_control_event', true)
+          .eq('is_encrypted', true)
+          .eq('is_deleted', false)
+          .eq('is_silent_deleted', false)
+          .neq('sender_id', currentUserId)
+          .order('created_at', ascending: false)
+          .limit(150)
+          .timeout(const Duration(seconds: 6));
+
+      final rawLegacyRows = await _supabase.client
           .from('messages')
           .select(
             'id, room_id, sender_id, content, msg_type, is_encrypted, '
             'encryption_version, is_control_event, created_at, updated_at',
           )
           .eq('msg_type', 'system')
+          .eq('is_control_event', false)
           .eq('is_encrypted', true)
           .eq('is_deleted', false)
           .eq('is_silent_deleted', false)
           .neq('sender_id', currentUserId)
           .order('created_at', ascending: false)
-          .limit(50)
+          .limit(80)
           .timeout(const Duration(seconds: 6));
 
-      final rows = (rawRows as List).reversed.toList();
-      for (final row in rows) {
+      final byId = <String, Map<String, dynamic>>{};
+      for (final raw in [...(rawControlRows as List), ...(rawLegacyRows as List)]) {
+        if (raw is Map) {
+          final map = Map<String, dynamic>.from(raw);
+          final id = map['id'] as String?;
+          if (id != null && id.isNotEmpty) {
+            byId[id] = map;
+          }
+        }
+      }
+
+      final rescueCutoff =
+          DateTime.now().toUtc().subtract(const Duration(days: 14));
+      final candidates = <Map<String, dynamic>>[];
+      for (final row in byId.values) {
         final msgId = row['id'] as String?;
         final roomId = row['room_id'] as String?;
         final senderId = row['sender_id'] as String?;
@@ -1028,13 +1119,58 @@ class GroupKeyDistributionService {
             roomId == null ||
             senderId == null ||
             rawContent == null ||
-            rawContent.isEmpty ||
-            hiddenIds.contains(msgId) ||
+            rawContent.isEmpty) {
+          continue;
+        }
+        if (_terminalControlIdsCache.contains(msgId) ||
             _undecryptableControlIds.contains(msgId)) {
           continue;
         }
-        // Gerbang pra-dekripsi Guest: jangan memicu dekripsi/ack pada room tertutup mode tamu.
-        if (isGuestCloaked != null && isGuestCloaked(roomId)) {
+        final rowIsControlEvent = row['is_control_event'] == true;
+        final isHidden = hiddenIds.contains(msgId);
+        if (isHidden) {
+          // Rescue satu kali hanya untuk baris is_control_event=true terbaru
+          // yang belum pernah tercatat terminal (tersembunyi prematur oleh short-circuit).
+          if (!rowIsControlEvent) continue;
+          final createdAtRaw = row['created_at'] as String?;
+          final createdAt = createdAtRaw != null
+              ? DateTime.tryParse(createdAtRaw)?.toUtc()
+              : null;
+          if (createdAt != null && createdAt.isBefore(rescueCutoff)) {
+            continue;
+          }
+        }
+        candidates.add(row);
+      }
+
+      // Urutkan kronologis per pengirim (created_at ASC, tie-break id ASC)
+      // agar SKDM counter awal selalu diproses sebelum balasan counter lebih tinggi.
+      candidates.sort((a, b) {
+        final aTs = DateTime.tryParse(a['created_at'] as String? ?? '')?.toUtc();
+        final bTs = DateTime.tryParse(b['created_at'] as String? ?? '')?.toUtc();
+        if (aTs != null && bTs != null) {
+          final cmp = aTs.compareTo(bTs);
+          if (cmp != 0) return cmp;
+        } else if (aTs != null) {
+          return -1;
+        } else if (bTs != null) {
+          return 1;
+        }
+        return (a['id'] as String? ?? '').compareTo(b['id'] as String? ?? '');
+      });
+
+      for (final row in candidates) {
+        final msgId = row['id'] as String;
+        final roomId = row['room_id'] as String;
+        final senderId = row['sender_id'] as String;
+        final rawContent = row['content'] as String;
+        final rowIsControlEvent = row['is_control_event'] == true;
+
+        // Gerbang pra-dekripsi Guest: jangan memicu dekripsi/ack/penandaan terminal
+        // pada room tertutup mode tamu.
+        final cloaked = (isGuestCloaked != null && isGuestCloaked(roomId)) ||
+            (guestCloakGuard != null && guestCloakGuard!(roomId, senderId));
+        if (cloaked) {
           continue;
         }
 
@@ -1048,7 +1184,7 @@ class GroupKeyDistributionService {
             'msg_type': row['msg_type'] ?? 'system',
             'is_encrypted': row['is_encrypted'] ?? true,
             'encryption_version': row['encryption_version'] ?? 0,
-            'is_control_event': row['is_control_event'] ?? false,
+            'is_control_event': rowIsControlEvent,
             'created_at': row['created_at'] ?? nowIso,
             'updated_at': row['updated_at'] ?? nowIso,
           });
@@ -1059,18 +1195,27 @@ class GroupKeyDistributionService {
             currentUserId: currentUserId,
           );
           if (res.isUndecryptable) {
-            // Hindari retry berulang (Pass 1 + Pass 2 auto-rekey) terhadap
-            // pesan sistem lama yang permanen MAC mismatch dalam sesi ini.
-            if (_undecryptableControlIds.length >= 500) {
-              _undecryptableControlIds.clear();
+            if (res.isPermanentDecryptFailure) {
+              // Kegagalan kriptografi / ratchet lama dicatat terminal secara persisten
+              // agar tidak berputar ulang setiap restart aplikasi.
+              await markControlMessagesTerminal([msgId]);
+              if (rowIsControlEvent && !hiddenIds.contains(msgId)) {
+                unawaited(
+                  _chatRepository.hideMessageForMe(msgId, roomId: roomId),
+                );
+              }
             }
-            _undecryptableControlIds.add(msgId);
             continue;
           }
           if (res.isControl) {
             if (res.handledByControl) processedCount++;
             if (res.shouldHidePermanently) {
-              unawaited(_chatRepository.hideMessageForMe(msgId, roomId: roomId));
+              await markControlMessagesTerminal([msgId]);
+              if (!hiddenIds.contains(msgId)) {
+                unawaited(
+                  _chatRepository.hideMessageForMe(msgId, roomId: roomId),
+                );
+              }
             }
           }
         } catch (e) {
@@ -1118,10 +1263,13 @@ class GroupKeyDistributionService {
     }
 
     // 4. Distribusikan kunci baru HANYA ke sisa anggota yang sah
-    final skdm = await buildSignedSkdm(newRecord, currentUserId);
+    final built = await _buildSignedSkdmWithPublishStatus(
+      newRecord,
+      currentUserId,
+    );
     final controlPayload = jsonEncode({
       'type': controlTypeSkdm,
-      'payload': skdm.toJson(),
+      'payload': built.skdm.toJson(),
     });
 
     final newlyDistributed = <String>[];
@@ -1137,15 +1285,28 @@ class GroupKeyDistributionService {
           isGroup: false,
         );
         newlyDistributed.add(memberId);
+      } on ProtocolV2IdentityFreezeException {
+        _recordResult(
+          SystemControlProcessOutcome.transientFailure,
+          SkdmFailureReason.peerIdentityFrozen,
+        );
+        _logger.w(
+          'Pengiriman rekey SKDM ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
+        );
       } catch (e) {
         _logger.w('Gagal mengirim rekey SKDM ke $memberId: $e');
       }
     }
-    if (newlyDistributed.isNotEmpty) {
+    if (newlyDistributed.isNotEmpty && built.identityPublished) {
       await _senderKeyStore.markMembersDistributed(
         groupId,
         newRecord.keyId,
         newlyDistributed,
+      );
+    } else if (newlyDistributed.isNotEmpty && !built.identityPublished) {
+      _logger.w(
+        'Rekey SKDM terkirim ke ${newlyDistributed.length} anggota grup $groupId, '
+        'tetapi tidak ditandai terdistribusi karena ed25519_identity_key belum terbit.',
       );
     }
 

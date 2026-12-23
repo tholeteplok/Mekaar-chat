@@ -90,6 +90,13 @@ abstract class SenderKeyStore {
     int minKeyIdToKeep,
   );
 
+  /// Mengambil himpunan ID pesan kontrol E2EE yang sudah selesai diproses secara terminal
+  /// (berhasil diproses, ditolak permanen, atau gagal ratchet/kripto permanen).
+  Future<Set<String>> getTerminalControlMessageIds();
+
+  /// Menandai ID pesan kontrol E2EE sebagai terminal secara persisten.
+  Future<void> markControlMessagesTerminal(Iterable<String> messageIds);
+
   /// Menghapus seluruh state sender key (misal saat logout atau wipe).
   Future<void> clearAll();
 }
@@ -102,6 +109,7 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   final Map<String, SkippedMessageKey> _skippedKeys = {};
   final Map<String, List<String>> _persistedMemberIds = {};
   final Map<String, Set<String>> _distributedMembers = {};
+  final Set<String> _terminalControlIds = {};
 
   String _senderStateKey(String groupId, String senderId, int keyId) =>
       '$groupId:$senderId:$keyId';
@@ -266,12 +274,27 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   }
 
   @override
+  Future<Set<String>> getTerminalControlMessageIds() async {
+    return Set<String>.from(_terminalControlIds);
+  }
+
+  @override
+  Future<void> markControlMessagesTerminal(Iterable<String> messageIds) async {
+    for (final id in messageIds) {
+      if (id.isNotEmpty) {
+        _terminalControlIds.add(id);
+      }
+    }
+  }
+
+  @override
   Future<void> clearAll() async {
     _ourKeys.clear();
     _senderStates.clear();
     _skippedKeys.clear();
     _persistedMemberIds.clear();
     _distributedMembers.clear();
+    _terminalControlIds.clear();
   }
 }
 
@@ -287,6 +310,9 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   static const String tableSkippedKeys = 'group_skipped_keys';
   static const String tableMembershipTracker = 'group_membership_tracker';
   static const String tableSkdmDistributed = 'group_skdm_distributed';
+  static const String tableProcessedControls = 'group_processed_controls';
+  static const int _maxProcessedControls = 3000;
+  static const int _retainedProcessedControls = 2500;
 
   static final Ed25519 _ed25519 = Ed25519();
 
@@ -347,6 +373,13 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         member_id TEXT NOT NULL,
         distributed_at TEXT NOT NULL,
         PRIMARY KEY (group_id, key_id, member_id)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableProcessedControls (
+        message_id TEXT PRIMARY KEY,
+        recorded_at TEXT NOT NULL
       )
     ''');
   }
@@ -799,6 +832,79 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
     }
   }
 
+  Future<void> _ensureProcessedControlsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableProcessedControls (
+        message_id TEXT PRIMARY KEY,
+        recorded_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  @override
+  Future<Set<String>> getTerminalControlMessageIds() async {
+    try {
+      final db = await _db;
+      await _ensureProcessedControlsTable(db);
+      final rows = await db.query(
+        tableProcessedControls,
+        columns: ['message_id'],
+        orderBy: 'recorded_at DESC',
+        limit: _maxProcessedControls,
+      );
+      return rows
+          .map((r) => r['message_id'] as String?)
+          .whereType<String>()
+          .toSet();
+    } catch (e) {
+      _logger.w('Gagal membaca processed controls: $e');
+      return <String>{};
+    }
+  }
+
+  @override
+  Future<void> markControlMessagesTerminal(Iterable<String> messageIds) async {
+    final ids = messageIds.where((id) => id.isNotEmpty).toSet().toList();
+    if (ids.isEmpty) return;
+    try {
+      final db = await _db;
+      await _ensureProcessedControlsTable(db);
+      final now = DateTime.now().toUtc().toIso8601String();
+      final batch = db.batch();
+      for (final id in ids) {
+        batch.insert(
+          tableProcessedControls,
+          {
+            'message_id': id,
+            'recorded_at': now,
+          },
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
+      await batch.commit(noResult: true);
+
+      final count = Sqflite.firstIntValue(
+            await db.rawQuery('SELECT COUNT(*) FROM $tableProcessedControls'),
+          ) ??
+          0;
+      if (count > _maxProcessedControls) {
+        await db.rawDelete(
+          '''
+          DELETE FROM $tableProcessedControls
+          WHERE message_id NOT IN (
+            SELECT message_id FROM $tableProcessedControls
+            ORDER BY recorded_at DESC
+            LIMIT ?
+          )
+          ''',
+          [_retainedProcessedControls],
+        );
+      }
+    } catch (e) {
+      _logger.w('Gagal menandai processed controls: $e');
+    }
+  }
+
   @override
   Future<void> clearAll() async {
     try {
@@ -809,6 +915,10 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       await db.delete(tableMembershipTracker);
       try {
         await db.delete(tableSkdmDistributed);
+      } catch (_) {}
+      try {
+        await _ensureProcessedControlsTable(db);
+        await db.delete(tableProcessedControls);
       } catch (_) {}
     } catch (e) {
       _logger.e('Gagal clear all sender keys: $e');

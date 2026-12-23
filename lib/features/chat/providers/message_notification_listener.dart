@@ -177,12 +177,20 @@ class MessageNotificationListener {
 
     final msgId = newRow['id'] as String?;
     final rowIsControlEvent = newRow['is_control_event'] == true;
-    if (SystemControlPayloadGuard.isSystemControlRaw(
-      msgType: msgType,
-      content: rawContent,
-      isControlEvent: rowIsControlEvent,
-    )) {
+    // Hanya short-circuit pra-dekripsi bila payload kosong/plaintext.
+    // Paket kontrol terenkripsi WAJIB melewati decryptAndHandleDirectMessage agar
+    // SKDM / group_sk_request terproses dan ratchet v2 tetap utuh.
+    if ((!isEncrypted || rawContent.isEmpty) &&
+        SystemControlPayloadGuard.isSystemControlRaw(
+          msgType: msgType,
+          content: rawContent,
+          isControlEvent: rowIsControlEvent,
+        )) {
       if (msgId != null) {
+        unawaited(
+          GroupKeyDistributionService.instance
+              .markControlMessagesTerminal([msgId]),
+        );
         unawaited(
           _ref.read(chatRepositoryProvider).hideMessageForMe(msgId, roomId: roomId),
         );
@@ -261,6 +269,10 @@ class MessageNotificationListener {
         (decryptedContent == rawContent ||
             E2eeService.isUndecryptable(decryptedContent) ||
             GroupE2eeService.isUndecryptable(decryptedContent));
+
+    if (rowIsControlEvent && isDecryptionFailed) {
+      return;
+    }
 
     if (messageObj != null && !isDecryptionFailed) {
       unawaited(LocalMessageDatabase.instance.saveMessage(messageObj));
