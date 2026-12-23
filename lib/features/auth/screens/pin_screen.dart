@@ -420,7 +420,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           } else if (migration.autoLockClampedNotice) {
             MekaarSnackbar.info(
               context,
-              'Kunci otomatis disesuaikan menjadi maksimal 15 menit.',
+              'Kunci otomatis disesuaikan menjadi maksimal 30 menit.',
             );
           }
 

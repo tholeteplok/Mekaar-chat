@@ -340,7 +340,7 @@ void main() {
       ).readAsStringSync();
       expect(about.toLowerCase().contains('duress'), isFalse);
       expect(about.contains('Model Dua PIN Terbuka'), isTrue);
-      expect(about.contains('maksimal') || about.contains('paling lama 15 menit'), isTrue);
+      expect(about.contains('maksimal') || about.contains('paling lama 30 menit'), isTrue);
       expect(about.contains('Notifikasi saat aplikasi terkunci'), isTrue);
     });
   });

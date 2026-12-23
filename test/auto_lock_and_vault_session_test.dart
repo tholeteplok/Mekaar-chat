@@ -48,12 +48,18 @@ void main() {
       await notifier.setTimeout(AutoLockTimeout.system);
       expect(notifier.state, AutoLockTimeout.system);
       expect(prefs.getString(AutoLockTimeoutNotifier.prefKey), 'system');
+
+      await notifier.setTimeout(AutoLockTimeout.thirtyMinutes);
+      expect(notifier.state, AutoLockTimeout.thirtyMinutes);
+      expect(notifier.enforcedDuration, const Duration(minutes: 30));
+      expect(prefs.getString(AutoLockTimeoutNotifier.prefKey), '30m');
     });
 
     test('AutoLockTimeout.fromKey mengurai key string dengan tepat dan fallback ke 1m', () {
       expect(AutoLockTimeout.fromKey('system'), AutoLockTimeout.system);
       expect(AutoLockTimeout.fromKey('30s'), AutoLockTimeout.thirtySeconds);
       expect(AutoLockTimeout.fromKey('1m'), AutoLockTimeout.oneMinute);
+      expect(AutoLockTimeout.fromKey('30m'), AutoLockTimeout.thirtyMinutes);
       expect(AutoLockTimeout.fromKey('5m'), AutoLockTimeout.custom);
       expect(AutoLockTimeout.fromKey('custom'), AutoLockTimeout.custom);
       expect(AutoLockTimeout.fromKey('off'), AutoLockTimeout.custom);

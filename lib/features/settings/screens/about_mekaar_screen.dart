@@ -231,7 +231,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
             icon: SolarIconsBold.lockPassword,
             title: 'Model Dua PIN Terbuka',
             desc:
-                'Setiap akun menetapkan dua PIN 6-digit sejak registrasi: PIN utama membuka semua kontak, sedangkan PIN kedua membuka tampilan setara tanpa kontak yang disembunyikan. Aplikasi selalu mengunci otomatis paling lama 15 menit (tidak bisa dimatikan), dan tombol SOS terlihat di kedua tampilan maupun layar PIN tanpa PIN darurat tersembunyi.',
+                'Setiap akun menetapkan dua PIN 6-digit sejak registrasi: PIN utama membuka semua kontak, sedangkan PIN kedua membuka tampilan setara tanpa kontak yang disembunyikan. Aplikasi selalu mengunci otomatis paling lama 30 menit (tidak bisa dimatikan), dan tombol SOS terlihat di kedua tampilan maupun layar PIN tanpa PIN darurat tersembunyi.',
           ),
           (
             icon: SolarIconsBold.safeSquare,

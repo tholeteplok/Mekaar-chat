@@ -190,7 +190,7 @@ abstract final class MekaarCopy {
   static const String sessionResetSuccessNotice =
       'Isi sesi berhasil dikosongkan dan PIN baru telah ditetapkan.';
   static const String customAutoLockMaxSubtitle =
-      'Maksimal 15 menit tidak aktif sebelum aplikasi terkunci.';
+      'Maksimal 30 menit tidak aktif sebelum aplikasi terkunci.';
   static const String twoFactorDisableConfirmTitle =
       'Matikan Verifikasi 2 Langkah?';
   static const String autoLockTitle = 'Kunci Otomatis';
