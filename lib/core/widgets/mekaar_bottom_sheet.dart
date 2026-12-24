@@ -49,7 +49,7 @@ class MekaarBottomSheet extends StatelessWidget {
     this.iconColor,
     this.badge,
     this.leading,
-    this.headerAlignment = MekaarSheetHeaderAlignment.start,
+    this.headerAlignment = MekaarSheetHeaderAlignment.center,
     this.showDragHandle = true,
     this.showCloseButton = true,
     this.isScrollControlled = true,
@@ -71,7 +71,7 @@ class MekaarBottomSheet extends StatelessWidget {
     Widget? badge,
     Widget? leading,
     MekaarSheetHeaderAlignment headerAlignment =
-        MekaarSheetHeaderAlignment.start,
+        MekaarSheetHeaderAlignment.center,
     bool showDragHandle = true,
     bool? showCloseButton,
     bool isScrollControlled = true,

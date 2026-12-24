@@ -38,6 +38,7 @@ void main() {
             subtitle: 'Hapus seluruh pesan untuk kedua pihak',
             icon: SolarIconsBold.clockCircle,
             badge: Text('Kedua Pihak'),
+            headerAlignment: MekaarSheetHeaderAlignment.start,
             child: Text('Konten'),
           ),
         ),
@@ -76,13 +77,12 @@ void main() {
       handle.dispose();
     });
 
-    testWidgets('center variant keeps title centered and close button aligned on same row', (tester) async {
+    testWidgets('default (center) variant keeps title centered and close button aligned on same row', (tester) async {
       await tester.pumpWidget(
         wrapSheet(
           sheet: const MekaarBottomSheet(
             title: 'Undangan Chat',
             subtitle: 'Tentukan siapa yang dapat mengirim pesan langsung.',
-            headerAlignment: MekaarSheetHeaderAlignment.center,
             child: Text('Opsi'),
           ),
         ),
@@ -119,6 +119,7 @@ void main() {
             title: 'Mika',
             subtitle: 'Online',
             leading: CircleAvatar(key: Key('test_avatar'), child: Text('M')),
+            headerAlignment: MekaarSheetHeaderAlignment.start,
             child: Text('Aksi'),
           ),
         ),

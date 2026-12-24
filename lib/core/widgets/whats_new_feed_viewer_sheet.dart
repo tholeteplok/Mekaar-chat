@@ -175,6 +175,7 @@ class _WhatsNewFeedViewerSheetState
     return MekaarBottomSheet(
       title: 'Apa yang Baru • v${release.version}',
       subtitle: release.titleId.isNotEmpty ? release.titleId : null,
+      headerAlignment: MekaarSheetHeaderAlignment.start,
       showDragHandle: true,
       showCloseButton: true,
       padding: const EdgeInsets.fromLTRB(
