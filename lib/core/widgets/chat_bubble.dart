@@ -92,6 +92,10 @@ class ChatBubble extends ConsumerWidget {
   final String? senderName;
   final String? senderAvatarUrl;
   final bool showSenderAvatar;
+  final bool showSenderName;
+  final bool reserveAvatarSpace;
+  final bool isGroupedWithPrevious;
+  final bool isGroupedWithNext;
   final VoidCallback? onSenderTap;
   // Pesan yang dibalas & nama pengirimnya (untuk tampilan kutipan balas)
   final Message? replyToMessage;
@@ -133,6 +137,10 @@ class ChatBubble extends ConsumerWidget {
     this.senderName,
     this.senderAvatarUrl,
     this.showSenderAvatar = false,
+    this.showSenderName = true,
+    this.reserveAvatarSpace = false,
+    this.isGroupedWithPrevious = false,
+    this.isGroupedWithNext = false,
     this.onSenderTap,
     this.replyToMessage,
     this.replyToSenderName,
@@ -299,7 +307,11 @@ class ChatBubble extends ConsumerWidget {
     final hasReply = message.replyToId != null && !isDeleted;
     final hasHeader = spec.headerWidget != null && !isDeleted;
     final hasSenderName =
-        !isMe && senderName != null && senderName!.isNotEmpty && !isDeleted;
+        !isMe &&
+        showSenderName &&
+        senderName != null &&
+        senderName!.isNotEmpty &&
+        !isDeleted;
     final isPureFramelessImage =
         isImage &&
         !isSticker &&
@@ -327,7 +339,7 @@ class ChatBubble extends ConsumerWidget {
         : roomThemeSpec.isEco
         ? EcoThemeTokens.senderName(isDark: isDarkCtx)
         : isDefaultRoom
-        ? MekaarColors.accentOf(context)
+        ? MekaarColors.groupSenderColorFor(message.senderId, isDark: isDarkCtx)
         : roomThemeSpec.primaryAccentColor;
 
     final activeSpec = isDeleted
@@ -561,34 +573,23 @@ class ChatBubble extends ConsumerWidget {
                             child: GestureDetector(
                               behavior: HitTestBehavior.opaque,
                               onTap: handleSenderTap,
-                              child: ConstrainedBox(
-                                constraints: BoxConstraints(
-                                  minWidth: handleSenderTap != null ? 48 : 0,
-                                  minHeight: handleSenderTap != null ? 48 : 0,
-                                ),
-                                child: Align(
-                                  alignment: Alignment.centerLeft,
-                                  widthFactor: 1.0,
-                                  heightFactor: 1.0,
-                                    child: Padding(
-                                      padding: const EdgeInsets.only(bottom: 4),
-                                      child: BubbleContentScrim(
-                                        scrimColor: (!isComic && chatPref.useCustomBubbleColors)
-                                            ? activeSpec.contentScrimColor
-                                            : null,
-                                        child: Text(
-                                          senderName!,
-                                          style: resolveBubbleTextStyle(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.bold,
-                                            color: (!isComic && chatPref.useCustomBubbleColors)
-                                                ? textColor
-                                                : groupSenderAccent,
-                                            fontFamily: fontFamily,
-                                          ),
-                                        ),
-                                      ),
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: BubbleContentScrim(
+                                  scrimColor: (!isComic && chatPref.useCustomBubbleColors)
+                                      ? activeSpec.contentScrimColor
+                                      : null,
+                                  child: Text(
+                                    senderName!,
+                                    style: resolveBubbleTextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.bold,
+                                      color: (!isComic && chatPref.useCustomBubbleColors)
+                                          ? textColor
+                                          : groupSenderAccent,
+                                      fontFamily: fontFamily,
                                     ),
+                                  ),
                                 ),
                               ),
                             ),
@@ -835,34 +836,23 @@ class ChatBubble extends ConsumerWidget {
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTap: handleSenderTap,
-                                child: ConstrainedBox(
-                                  constraints: BoxConstraints(
-                                    minWidth: handleSenderTap != null ? 48 : 0,
-                                    minHeight: handleSenderTap != null ? 48 : 0,
-                                  ),
-                                  child: Align(
-                                    alignment: Alignment.centerLeft,
-                                    widthFactor: 1.0,
-                                    heightFactor: 1.0,
-                                      child: Padding(
-                                        padding: const EdgeInsets.only(bottom: 2),
-                                        child: BubbleContentScrim(
-                                          scrimColor: (!isComic && chatPref.useCustomBubbleColors)
-                                              ? activeSpec.contentScrimColor
-                                              : null,
-                                          child: Text(
-                                            senderName!,
-                                            style: resolveBubbleTextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                              color: (!isComic && chatPref.useCustomBubbleColors)
-                                                  ? textColor
-                                                  : groupSenderAccent,
-                                              fontFamily: fontFamily,
-                                            ),
-                                          ),
-                                        ),
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 2),
+                                  child: BubbleContentScrim(
+                                    scrimColor: (!isComic && chatPref.useCustomBubbleColors)
+                                        ? activeSpec.contentScrimColor
+                                        : null,
+                                    child: Text(
+                                      senderName!,
+                                      style: resolveBubbleTextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color: (!isComic && chatPref.useCustomBubbleColors)
+                                            ? textColor
+                                            : groupSenderAccent,
+                                        fontFamily: fontFamily,
                                       ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -930,6 +920,25 @@ class ChatBubble extends ConsumerWidget {
                       if (!isPureFramelessImage &&
                           !hasMediaCaption &&
                           !isVideo) {
+                        final isInlineText =
+                            message.type == MessageType.text &&
+                            !isDeleted &&
+                            !isOnlyEmoji &&
+                            !hasReply;
+                        if (isInlineText) {
+                          return Wrap(
+                            alignment: isMe
+                                ? WrapAlignment.end
+                                : WrapAlignment.start,
+                            crossAxisAlignment: WrapCrossAlignment.end,
+                            spacing: 8,
+                            runSpacing: 2,
+                            children: [
+                              contentBody,
+                              metaWidget,
+                            ],
+                          );
+                        }
                         return Column(
                           crossAxisAlignment: isMe
                               ? CrossAxisAlignment.end
@@ -991,7 +1000,12 @@ class ChatBubble extends ConsumerWidget {
               : CrossAxisAlignment.start,
           children: [
             Padding(
-              padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 16),
+              padding: EdgeInsets.only(
+                top: isGroupedWithPrevious ? 1 : 2,
+                bottom: isGroupedWithNext ? 1 : 2,
+                left: 16,
+                right: 16,
+              ),
               child: (showSenderAvatar && !isMe)
                   ? Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1052,6 +1066,17 @@ class ChatBubble extends ConsumerWidget {
                             ),
                           ),
                         ),
+                        Flexible(
+                          child: bubbleWidget,
+                        ),
+                      ],
+                    )
+                  : (reserveAvatarSpace && !isMe)
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        const SizedBox(width: 50),
                         Flexible(
                           child: bubbleWidget,
                         ),

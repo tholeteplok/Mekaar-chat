@@ -540,6 +540,17 @@ class ChatAppBar extends ConsumerWidget {
               : roomThemeSpec.subtitleColor,
           onAvatarTap: onAvatarTap,
           actions: [
+            if (isGroup && !showCalls)
+              IconButton(
+                key: const ValueKey('group_header_search_button'),
+                icon: Icon(
+                  MekaarIcons.search,
+                  color: roomThemeSpec.iconColor,
+                  size: 22,
+                ),
+                tooltip: 'Cari Pesan',
+                onPressed: () => onMenuActionSelected('search'),
+              ),
             if (showCalls) ...[
               IconButton(
                 icon: Icon(

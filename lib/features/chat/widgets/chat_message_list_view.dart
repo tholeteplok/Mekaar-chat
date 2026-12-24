@@ -93,6 +93,67 @@ class ChatItemEntry {
   }
 }
 
+/// Posisi pengelompokan pesan berurutan dari pengirim yang sama dalam satu klaster waktu.
+class MessageGroupPosition {
+  final bool isGroupedWithPrevious;
+  final bool isGroupedWithNext;
+
+  const MessageGroupPosition({
+    required this.isGroupedWithPrevious,
+    required this.isGroupedWithNext,
+  });
+
+  bool get showSenderName => !isGroupedWithPrevious;
+  bool get showAvatar => !isGroupedWithNext;
+}
+
+/// Menentukan posisi grouping pesan pada [entries] terurut **terbalik**
+/// (`index + 1` = pesan lebih lama di atas, `index - 1` = pesan lebih baru di bawah).
+MessageGroupPosition resolveMessageGroupPosition(
+  List<ChatItemEntry> entries,
+  int index, {
+  Duration maxClusterGap = const Duration(minutes: 5),
+}) {
+  if (index < 0 || index >= entries.length) {
+    return const MessageGroupPosition(
+      isGroupedWithPrevious: false,
+      isGroupedWithNext: false,
+    );
+  }
+  final current = entries[index];
+  if (current.kind != ChatItemKind.message || current.message == null) {
+    return const MessageGroupPosition(
+      isGroupedWithPrevious: false,
+      isGroupedWithNext: false,
+    );
+  }
+  final currentMsg = current.message!;
+
+  bool canGroupWith(ChatItemEntry other) {
+    if (other.kind != ChatItemKind.message || other.message == null) {
+      return false;
+    }
+    final otherMsg = other.message!;
+    if (otherMsg.senderId != currentMsg.senderId) return false;
+    if (otherMsg.type == MessageType.system ||
+        currentMsg.type == MessageType.system) {
+      return false;
+    }
+    return currentMsg.createdAt.difference(otherMsg.createdAt).abs() <=
+        maxClusterGap;
+  }
+
+  final hasOlderSameSender =
+      index + 1 < entries.length && canGroupWith(entries[index + 1]);
+  final hasNewerSameSender =
+      index - 1 >= 0 && canGroupWith(entries[index - 1]);
+
+  return MessageGroupPosition(
+    isGroupedWithPrevious: hasOlderSameSender,
+    isGroupedWithNext: hasNewerSameSender,
+  );
+}
+
 /// Mode tampilan daftar pesan (murni, stale-while-revalidate).
 enum ChatMessagesUiMode { data, error, loading }
 
@@ -724,6 +785,11 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                                       context: context,
                                       ref: ref,
                                       entry: itemEntries[index],
+                                      groupPosition:
+                                          resolveMessageGroupPosition(
+                                            itemEntries,
+                                            index,
+                                          ),
                                       currentUserId: currentUserId,
                                       actions: actions,
                                       messageMap: messageMap,
@@ -974,6 +1040,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     required BuildContext context,
     required WidgetRef ref,
     required ChatItemEntry entry,
+    required MessageGroupPosition groupPosition,
     required String? currentUserId,
     required ChatActionsNotifier actions,
     required Map<String, Message> messageMap,
@@ -1157,7 +1224,12 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       senderAvatarUrl: widget.isGroup && !msg.isFromDeletedUser
           ? widget.participantAvatars[msg.senderId]
           : null,
-      showSenderAvatar: widget.isGroup && !isMe,
+      showSenderAvatar: widget.isGroup && !isMe && groupPosition.showAvatar,
+      showSenderName: widget.isGroup && !isMe && groupPosition.showSenderName,
+      reserveAvatarSpace:
+          widget.isGroup && !isMe && !groupPosition.showAvatar,
+      isGroupedWithPrevious: groupPosition.isGroupedWithPrevious,
+      isGroupedWithNext: groupPosition.isGroupedWithNext,
       onSenderTap: widget.onSenderTap != null && !msg.isFromDeletedUser
           ? () => widget.onSenderTap!(msg.senderId)
           : null,

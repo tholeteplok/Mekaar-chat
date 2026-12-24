@@ -172,8 +172,38 @@ class MekaarColors {
   /// Warna hijau terang kontras untuk status bukti baca (centang ganda terbaca ala WhatsApp).
   static const Color readReceiptGreen = Color(0xFF25D366);
 
-  /// Tinta hijau gelap untuk teks status online/aktif di permukaan terang.
+  /// Warna hijau gelap kontras untuk teks status online/aktif di permukaan terang.
   static const Color successInk = Color(0xFF047857);
+
+  // ── Palet Nama Pengirim Grup (Deterministik, 6 warna WCAG-safe) ──
+  static const List<Color> groupSenderPaletteLight = [
+    Color(0xFF1D4ED8), // Blue 700
+    Color(0xFF047857), // Emerald 700
+    Color(0xFF7C3AED), // Violet 600
+    Color(0xFFBE185D), // Pink 700
+    Color(0xFFB45309), // Amber 700
+    Color(0xFF0F766E), // Teal 700
+  ];
+
+  static const List<Color> groupSenderPaletteDark = [
+    Color(0xFF60A5FA), // Blue 400
+    Color(0xFF34D399), // Emerald 400
+    Color(0xFFA78BFA), // Violet 400
+    Color(0xFFF472B6), // Pink 400
+    Color(0xFFFBBF24), // Amber 400
+    Color(0xFF2DD4BF), // Teal 400
+  ];
+
+  /// Mengembalikan warna nama pengirim grup yang deterministik berdasarkan [senderId].
+  static Color groupSenderColorFor(String senderId, {required bool isDark}) {
+    final palette = isDark ? groupSenderPaletteDark : groupSenderPaletteLight;
+    if (senderId.isEmpty) return palette.first;
+    var hash = 0;
+    for (var i = 0; i < senderId.length; i++) {
+      hash = (hash * 31 + senderId.codeUnitAt(i)) & 0x7fffffff;
+    }
+    return palette[hash % palette.length];
+  }
   static Color successTextOf(BuildContext c) =>
       isDarkContext(c) ? success : successInk;
   static const Color successLight = Color(0xFFECFDF5);

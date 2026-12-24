@@ -112,6 +112,7 @@ Path: `import 'package:mekaar_chat/core/constants/colors.dart';`
   * `MekaarColors.textOnTeal` (`#04302A`): Tinta gelap untuk teks di atas latar permukaan teal (putih di atas teal ≈1.9:1).
   * `MekaarColors.successInk` (`#047857`): Tinta hijau kontras untuk teks status aktif/online di atas permukaan terang (`successTextOf(context)`).
   * `MekaarColors.readReceiptGreen` (`#25D366`): Status bukti baca (centang ganda pesan terbaca ala WhatsApp).
+  * `MekaarColors.groupSenderColorFor(senderId, isDark: ...)`: Palet 6 warna deterministik kontras aman (`groupSenderPaletteLight` / `groupSenderPaletteDark`) untuk nama pengirim pada obrolan grup.
 * **Kanvas & Permukaan Dinamis (Adaptif Dark / Light Mode & ForceDarkScope):**
   * `MekaarColors.surfaceOf(context)`: Permukaan kartu / kontainer (`cardLight` putih / `cardDark` `#1E304F`).
   * `MekaarColors.surface2Of(context)`: Permukaan sekunder bersarang (`#E8F4FC` / `#25395B`).
