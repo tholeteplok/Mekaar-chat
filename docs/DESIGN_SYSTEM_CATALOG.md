@@ -223,7 +223,7 @@ Jika sebuah fitur baru membutuhkan tampilan yang belum didukung oleh komponen ya
 
 ### 4.1. Standar Header Bottom Sheet (`MekaarBottomSheet`)
 
-- **Dua varian resmi saja:** `MekaarSheetHeaderAlignment.start` (default) dan `MekaarSheetHeaderAlignment.center`.
+- **Dua varian resmi saja:** `MekaarSheetHeaderAlignment.center` (default) dan `MekaarSheetHeaderAlignment.start`.
 - **Struktur satu baris:** `[icon chip / leading] [judul + lencana + subjudul] [✕ 48dp]`.
   - `icon` (`IconData?`) dirender di dalam chip standar (padding `10`, radius `MekaarRadius.base`, aksen alpha `0.12`).
   - `leading` (`Widget?`) digunakan untuk header identitas/avatar.
