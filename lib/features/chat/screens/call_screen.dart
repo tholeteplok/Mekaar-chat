@@ -71,6 +71,11 @@ bool resolveCallControlsVisibility({
   return (enableProximity: false, keepScreenOn: true);
 }
 
+/// Menentukan apakah pratinjau kamera lokal perlu dicerminkan horizontal.
+/// Hanya kamera depan (selfie) yang dicerminkan; kamera belakang harus natural (`false`).
+bool shouldMirrorLocalCameraPreview({required bool isFrontCamera}) =>
+    isFrontCamera;
+
 /// Menentukan status kesiapan kontrol media (`_mediaReady`) saat state ICE/PeerConnection berubah.
 /// - `failed` / `closed` (terminal) menonaktifkan kontrol.
 /// - `disconnected` (transien jaringan) mempertahankan kontrol karena track lokal tetap aktif.
@@ -300,6 +305,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
   Timer? _statusPollingTimer;
   Timer? _durationTimer;
   DateTime? _connectedAt;
+  bool _isFrontCamera = true;
+  bool _isSwitchingCamera = false;
 
   bool get _isConnected =>
       _connectedAt != null ||
@@ -1380,16 +1387,22 @@ class _CallScreenState extends ConsumerState<CallScreen>
   }
 
   Future<void> _switchCamera() async {
-    if (!_mediaReady || _isEnding || !_isVideoCall) return;
+    if (!_mediaReady || _isEnding || !_isVideoCall || _isSwitchingCamera) {
+      return;
+    }
     final videoTracks = _signaling?.localStream?.getVideoTracks() ?? [];
     if (videoTracks.isEmpty) return;
+    _isSwitchingCamera = true;
     try {
-      await Helper.switchCamera(videoTracks.first);
+      final isFront = await Helper.switchCamera(videoTracks.first);
       if (mounted) {
+        setState(() => _isFrontCamera = isFront);
         HapticService.trigger(MekaarHapticIntent.selection);
       }
     } catch (e) {
       debugPrint('[CallScreen] Gagal membalikkan kamera: $e');
+    } finally {
+      _isSwitchingCamera = false;
     }
   }
 
@@ -2104,7 +2117,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
                       borderRadius: BorderRadius.circular(16),
                       child: RTCVideoView(
                         _localRenderer,
-                        mirror: true,
+                        mirror: shouldMirrorLocalCameraPreview(
+                          isFrontCamera: _isFrontCamera,
+                        ),
                         objectFit:
                             RTCVideoViewObjectFit.RTCVideoViewObjectFitCover,
                       ),

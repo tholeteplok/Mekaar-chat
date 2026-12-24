@@ -435,12 +435,11 @@ class SosStreamingService {
   // 5. Kontrol Kamera & Mic (Broadcaster)
   // ──────────────────────────────────────────────────────────────────────────
 
-  Future<void> switchCamera() async {
-    if (_localStream == null) return;
+  Future<bool?> switchCamera() async {
+    if (_localStream == null) return null;
     final videoTracks = _localStream!.getVideoTracks();
-    if (videoTracks.isNotEmpty) {
-      await Helper.switchCamera(videoTracks[0]);
-    }
+    if (videoTracks.isEmpty) return null;
+    return Helper.switchCamera(videoTracks[0]);
   }
 
   void setMicrophoneEnabled(bool enabled) {

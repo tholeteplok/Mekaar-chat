@@ -31,6 +31,7 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
   SosStreamingService? _streamingService;
   final RTCVideoRenderer _localRenderer = RTCVideoRenderer();
   bool _isFrontCamera = true;
+  bool _isSwitchingCamera = false;
   bool _isScreenLocked = false;
   Timer? _timer;
   int _recordingSeconds = 0;
@@ -189,10 +190,15 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
 
   Future<void> _switchCamera() async {
     final service = _streamingService;
-    if (service == null) return;
-    await service.switchCamera();
-    if (mounted) {
-      setState(() => _isFrontCamera = !_isFrontCamera);
+    if (service == null || _isSwitchingCamera) return;
+    _isSwitchingCamera = true;
+    try {
+      final isFront = await service.switchCamera();
+      if (mounted && isFront != null) {
+        setState(() => _isFrontCamera = isFront);
+      }
+    } finally {
+      _isSwitchingCamera = false;
     }
   }
 

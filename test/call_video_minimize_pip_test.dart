@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -589,5 +590,22 @@ void main() {
         await tester.pump();
       },
     );
+  });
+
+  group('Regresi: Cermin Kamera Lokal Panggilan Video', () {
+    test('kamera depan dicerminkan, kamera belakang tidak dicerminkan', () {
+      expect(shouldMirrorLocalCameraPreview(isFrontCamera: true), isTrue);
+      expect(shouldMirrorLocalCameraPreview(isFrontCamera: false), isFalse);
+    });
+
+    test('call_screen.dart tidak lagi meng-hardcode mirror: true', () {
+      final source =
+          File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
+      expect(source.contains('mirror: true'), isFalse);
+      expect(
+        source.contains('shouldMirrorLocalCameraPreview('),
+        isTrue,
+      );
+    });
   });
 }
