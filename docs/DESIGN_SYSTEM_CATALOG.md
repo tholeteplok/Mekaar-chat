@@ -254,7 +254,10 @@ Jika sebuah fitur baru membutuhkan tampilan yang belum didukung oleh komponen ya
   - Mockup tetap murni tampilan (`IgnorePointer`), tanpa jaringan, tanpa membaca data pengguna asli.
 - **Transform Kamera Tambahan (`MekaarPreviewCameraTransform`):**
   - Mode `bubbleZoom` adalah transform skala tambahan **di atas** skala dasar (bukan keadaan bawaan), memakai token gerak `MekaarMotion` dan menghormati `context.motion(...)` (reduce-motion).
+  - Pada layar **Tema & Wallpaper Chat**, `MekaarPreviewCameraTransform(clipToBounds: false)` membungkus seluruh `MekaarPhoneMockup` di dalam slot `ClipRect` dengan tinggi tetap dan lebar adaptif sehingga bagian atas/bawah bingkai boleh terpotong rapi saat zoom, sedangkan tepi kiri/kanan ponsel dan seluruh bubble tetap utuh tanpa terpotong horizontal.
   - Tidak mengubah ukuran bubble asli di ruang obrolan maupun preferensi pengguna.
+- **Panel Info Preset & Chip Komposisi (Tema & Wallpaper Chat):**
+  - Kolom info menampilkan nama preset aktif (atau `'Kustom'`) beserta 4 chip resep aktif (bentuk, warna, font, wallpaper, ditambah skala teks bila ≠ 100%). Saat mode `Kustom`, aspek yang dikustom disorot agar pengguna langsung melihat bagian yang diubah tanpa kehilangan ringkasan resep lengkap.
 - **Visual Kamera Tanpa Chip Harfiah:**
   - Keadaan layar penuh vs zoom bubble cukup ditunjukkan secara visual oleh mockup ponsel dan kalimat penjelasan singkat yang informatif; tidak menampilkan chip mode kamera harfiah (`'Layar Penuh'`, `'Fokus Gelembung'`, atau `'Zoom Gelembung'`).
   - Literal `'Zoom Gelembung'` dilarang di seluruh `lib/`.

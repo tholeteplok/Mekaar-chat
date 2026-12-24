@@ -5,17 +5,16 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/constants/shadows.dart';
 import '../../../core/constants/theme_preference.dart';
 import '../../../core/constants/theme_resolver.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../core/providers/time_tick_provider.dart';
 import '../../../core/widgets/custom_card.dart';
-import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_icon_badge.dart';
 import '../../../core/widgets/mekaar_phone_mockup.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
-import '../../../core/widgets/mekaar_section_header.dart';
 import '../widgets/settings_tiles.dart';
 
 /// Layar Terpisah untuk Pengaturan Tampilan, Tema, dan Tipografi MEKAAR.
@@ -53,7 +52,7 @@ class ThemeSettingsScreen extends ConsumerWidget {
                           horizontal: MekaarSpacing.xl,
                         ),
                         child: Text(
-                          'Pratinjau memperlihatkan tampilan daftar obrolan dan kartu saat mode terpilih aktif.',
+                          'Pratinjau memperlihatkan tampilan daftar obrolan saat mode terpilih aktif.',
                           style: MekaarTypography.bodySM.copyWith(
                             color: MekaarColors.textSecondaryOf(context),
                           ),
@@ -450,41 +449,30 @@ class _GlobalThemeMockupContent extends StatelessWidget {
             textSecondary: textSecondary,
           ),
 
-          const SizedBox(height: MekaarSpacing.xxl),
-
-          // Kartu pengaturan berkelompok dengan label di luar kartu
-          MekaarSectionHeader(
-            title: 'Tampilan',
-            titleColor: textSecondary,
-            padding: const EdgeInsets.only(
-              left: MekaarSpacing.xs,
-              bottom: MekaarSpacing.xs,
-            ),
-          ),
-          Container(
-            decoration: BoxDecoration(
-              color: surface,
-              borderRadius: BorderRadius.circular(MekaarRadius.card),
-              border: Border.all(color: border, width: 0.8),
-            ),
-            child: Column(
-              children: [
-                _MiniSettingRow(
-                  label: 'Privasi',
-                  textPrimary: textPrimary,
-                  textSecondary: textSecondary,
-                ),
-                const MekaarCardDivider(fullWidth: true),
-                _MiniSettingRow(
-                  label: 'Notifikasi',
-                  textPrimary: textPrimary,
-                  textSecondary: textSecondary,
-                ),
-              ],
-            ),
-          ),
-
           const Spacer(),
+
+          // FAB pesan baru di pojok kanan bawah di atas bilah navigasi
+          Align(
+            alignment: Alignment.centerRight,
+            child: Container(
+              key: const ValueKey('mockup_chat_list_fab'),
+              width: MekaarSizes.fab,
+              height: MekaarSizes.fab,
+              decoration: BoxDecoration(
+                color: AppColors.blue,
+                shape: BoxShape.circle,
+                boxShadow: MekaarShadows.floating,
+              ),
+              child: const Center(
+                child: Icon(
+                  MekaarIcons.newChat,
+                  size: MekaarSizes.iconLg,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: MekaarSpacing.md),
 
           // Bilah navigasi bawah pill (meniru tangkapan layar daftar obrolan asli)
           Container(
@@ -615,45 +603,6 @@ class _MockupChatRow extends StatelessWidget {
           ),
         ),
       ],
-    );
-  }
-}
-
-class _MiniSettingRow extends StatelessWidget {
-  const _MiniSettingRow({
-    required this.label,
-    required this.textPrimary,
-    required this.textSecondary,
-  });
-
-  final String label;
-  final Color textPrimary;
-  final Color textSecondary;
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: MekaarSpacing.lg,
-        vertical: MekaarSpacing.md,
-      ),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: MekaarTypography.bodySM.copyWith(
-              color: textPrimary,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          Icon(
-            SolarIconsOutline.altArrowRight,
-            size: MekaarSizes.iconSm,
-            color: textSecondary,
-          ),
-        ],
-      ),
     );
   }
 }

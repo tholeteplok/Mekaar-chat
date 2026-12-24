@@ -430,6 +430,183 @@ class _ChatThemeSettingsScreenState
   // ── 2. LIVE PREVIEW CARD (PINNED ATAS / KANAN)
   // ══════════════════════════════════════════════════════════════════════════
 
+  String _presetDisplayName(ChatThemePreset preset) {
+    switch (preset) {
+      case ChatThemePreset.mekaar:
+      case ChatThemePreset.dynamicTime:
+      case ChatThemePreset.monoVibe:
+      case ChatThemePreset.swissMinimalist:
+        return 'Mekaar Core';
+      case ChatThemePreset.comic:
+      case ChatThemePreset.comicPopArt:
+      case ChatThemePreset.diary:
+        return 'Comic Art';
+      case ChatThemePreset.neuro:
+      case ChatThemePreset.neumorphism:
+        return 'Neuro UI';
+      case ChatThemePreset.mecha:
+      case ChatThemePreset.glass:
+      case ChatThemePreset.glassmorphism:
+      case ChatThemePreset.fireflyNight:
+        return 'Mecha Style';
+      case ChatThemePreset.pixel:
+      case ChatThemePreset.pixelGarden:
+      case ChatThemePreset.retroWave:
+      case ChatThemePreset.retroY2K:
+        return 'Pixel Craft';
+      case ChatThemePreset.candy:
+      case ChatThemePreset.candyPop:
+      case ChatThemePreset.isometric3d:
+        return 'Candy Pop';
+      case ChatThemePreset.eco:
+      case ChatThemePreset.solarpunk:
+        return 'Solar Punk';
+      case ChatThemePreset.custom:
+        return 'Kustom';
+    }
+  }
+
+  String _bubbleStyleShortLabel(ChatBubbleStyle style) {
+    switch (style) {
+      case ChatBubbleStyle.modernPill:
+        return 'Modern Pill';
+      case ChatBubbleStyle.playfulOutlined:
+        return 'Comic Ink';
+      case ChatBubbleStyle.neumorphicSoft:
+        return 'Neumorphic';
+      case ChatBubbleStyle.mechaChamfer:
+      case ChatBubbleStyle.glassmorphism:
+        return 'Mecha Chamfer';
+      case ChatBubbleStyle.pixelGardenStyle:
+        return 'Pixel Voxel';
+      case ChatBubbleStyle.classicRounded:
+        return 'Candy Rounded';
+      case ChatBubbleStyle.solarpunkLeaf:
+        return 'Solarpunk Leaf';
+      default:
+        return 'Modern Pill';
+    }
+  }
+
+  String _colorSummaryLabel(ChatThemePreference pref) {
+    if (pref.useCustomBubbleColors) {
+      final hasGradient =
+          pref.outgoingColor2 != null || pref.incomingColor2 != null;
+      return hasGradient ? 'Gradasi Kustom' : 'Warna Kustom';
+    }
+    switch (pref.bubbleStyle) {
+      case ChatBubbleStyle.modernPill:
+        return 'Biru / Putih';
+      case ChatBubbleStyle.playfulOutlined:
+        return 'Kuning / Putih';
+      case ChatBubbleStyle.neumorphicSoft:
+        return 'Slate 3D';
+      case ChatBubbleStyle.mechaChamfer:
+      case ChatBubbleStyle.glassmorphism:
+        return 'Biru Taktis';
+      case ChatBubbleStyle.pixelGardenStyle:
+        return 'Hijau Voxel';
+      case ChatBubbleStyle.classicRounded:
+        return 'Pink / Krem';
+      case ChatBubbleStyle.solarpunkLeaf:
+        return 'Hijau / Gading';
+      default:
+        return 'Biru / Putih';
+    }
+  }
+
+  String _fontDisplayName(String fontKey) {
+    for (final font in AppFontFamily.availableFonts) {
+      if (font.key == fontKey) return font.displayName;
+    }
+    return fontKey;
+  }
+
+  String _wallpaperShortLabel(WallpaperType type) {
+    switch (type) {
+      case WallpaperType.solidColor:
+        return 'Clean';
+      case WallpaperType.comicHalftone:
+        return 'Comic Halftone';
+      case WallpaperType.neumorphicCanvas:
+        return 'Neumorphic';
+      case WallpaperType.mechaBlueprintGrid:
+        return 'Blueprint Grid';
+      case WallpaperType.pixelGardenCanvas:
+        return 'Pixel Voxel';
+      case WallpaperType.pattern:
+        return 'Candy Polka';
+      case WallpaperType.solarpunkCanvas:
+        return 'Solarpunk';
+      case WallpaperType.customImage:
+        return 'Foto Galeri';
+      default:
+        return 'Clean';
+    }
+  }
+
+  Widget _buildSpecChip(
+    BuildContext context, {
+    required String label,
+    required Color borderColor,
+    required Color textSecondary,
+    bool highlighted = false,
+    List<Color>? swatchColors,
+  }) {
+    final bgColor = highlighted
+        ? AppColors.blue.withValues(alpha: 0.12)
+        : MekaarColors.surfaceOf(context);
+    final effectiveBorder = highlighted
+        ? AppColors.blue.withValues(alpha: 0.45)
+        : borderColor;
+    final textColor = highlighted ? AppColors.blue : textSecondary;
+
+    return Container(
+      padding: const EdgeInsets.symmetric(
+        horizontal: MekaarSpacing.sm,
+        vertical: MekaarSpacing.xxs + 1,
+      ),
+      decoration: BoxDecoration(
+        color: bgColor,
+        borderRadius: BorderRadius.circular(MekaarRadius.pill),
+        border: Border.all(color: effectiveBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (swatchColors != null && swatchColors.isNotEmpty) ...[
+            for (final swatch in swatchColors)
+              Container(
+                width: MekaarSpacing.sm,
+                height: MekaarSpacing.sm,
+                margin: const EdgeInsets.only(right: MekaarSpacing.xxs),
+                decoration: BoxDecoration(
+                  color: swatch,
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: effectiveBorder.withValues(alpha: 0.7),
+                    width: 0.7,
+                  ),
+                ),
+              ),
+            const SizedBox(width: MekaarSpacing.xxs),
+          ],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: MekaarTypography.caption.copyWith(
+                color: textColor,
+                fontWeight: highlighted ? FontWeight.w700 : FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildLivePreviewCard(
     BuildContext context,
     ChatThemePreference pref,
@@ -440,16 +617,24 @@ class _ChatThemeSettingsScreenState
     required bool compact,
   }) {
     final isZoomed = _cameraMode == MekaarPreviewCameraMode.bubbleZoom;
-    final statusLabel = pref.preset == ChatThemePreset.custom
-        ? 'Kustom Aktif'
-        : 'Preset Aktif';
+    final isCustom = pref.preset == ChatThemePreset.custom;
+    final statusLabel = isCustom ? 'Kustom Aktif' : 'Preset Aktif';
+    final presetTitle = _presetDisplayName(pref.preset);
 
-    final phoneMockup = _buildChatPhoneMockup(
-      context,
-      pref,
-      width: compact ? 136 : 188,
-      height: compact ? 250 : 346,
-    );
+    final isShapeCustom =
+        isCustom && pref.bubbleStyle != ChatThemePreference.mekaar.bubbleStyle;
+    final isColorCustom = pref.useCustomBubbleColors;
+    final isFontCustom = pref.customFontFamily != null;
+    final isWallpaperCustom = isCustom &&
+        pref.wallpaperType != ChatThemePreference.mekaar.wallpaperType;
+    final isTextScaleCustom = (pref.textScale - 1.0).abs() > 0.01;
+
+    final customSwatches = isColorCustom
+        ? <Color>[
+            _parseHex(pref.outgoingColor1 ?? '#136CFC'),
+            _parseHex(pref.incomingColor1 ?? '#E2E8F0'),
+          ]
+        : null;
 
     final infoContent = Column(
       crossAxisAlignment:
@@ -474,23 +659,67 @@ class _ChatThemeSettingsScreenState
         ),
         const SizedBox(height: MekaarSpacing.sm),
         Text(
-          'Pratinjau Langsung',
+          presetTitle,
           textAlign: compact ? TextAlign.start : TextAlign.center,
           style: MekaarTypography.headingSM.copyWith(
             color: textPrimary,
           ),
         ),
-        const SizedBox(height: MekaarSpacing.xxs),
-        Text(
-          isZoomed
-              ? 'Menyorot bentuk, warna, dan teks gelembung.'
-              : 'Menampilkan wallpaper dan tata letak ruang obrolan.',
-          textAlign: compact ? TextAlign.start : TextAlign.center,
-          style: MekaarTypography.bodySM.copyWith(
-            color: textSecondary,
-          ),
+        const SizedBox(height: MekaarSpacing.xs),
+        Wrap(
+          spacing: MekaarSpacing.xs,
+          runSpacing: MekaarSpacing.xs,
+          alignment: compact ? WrapAlignment.start : WrapAlignment.center,
+          children: [
+            _buildSpecChip(
+              context,
+              label: _bubbleStyleShortLabel(pref.bubbleStyle),
+              borderColor: borderColor,
+              textSecondary: textSecondary,
+              highlighted: isShapeCustom,
+            ),
+            _buildSpecChip(
+              context,
+              label: _colorSummaryLabel(pref),
+              borderColor: borderColor,
+              textSecondary: textSecondary,
+              highlighted: isColorCustom,
+              swatchColors: customSwatches,
+            ),
+            _buildSpecChip(
+              context,
+              label: _fontDisplayName(pref.effectiveFontFamily),
+              borderColor: borderColor,
+              textSecondary: textSecondary,
+              highlighted: isFontCustom,
+            ),
+            _buildSpecChip(
+              context,
+              label: _wallpaperShortLabel(pref.wallpaperType),
+              borderColor: borderColor,
+              textSecondary: textSecondary,
+              highlighted: isWallpaperCustom,
+            ),
+            if (isTextScaleCustom)
+              _buildSpecChip(
+                context,
+                label: 'Teks ${(pref.textScale * 100).round()}%',
+                borderColor: borderColor,
+                textSecondary: textSecondary,
+                highlighted: true,
+              ),
+          ],
         ),
       ],
+    );
+
+    final baseWidth = compact ? 136.0 : 184.0;
+    final baseHeight = compact ? 250.0 : 336.0;
+    final phoneMockup = _buildChatPhoneMockup(
+      context,
+      pref,
+      width: baseWidth,
+      height: baseHeight,
     );
 
     return CustomCard(
@@ -498,22 +727,58 @@ class _ChatThemeSettingsScreenState
       padding: const EdgeInsets.all(MekaarSpacing.md),
       borderRadius: MekaarRadius.lg,
       color: MekaarColors.surface2Of(context).withValues(alpha: 0.65),
-      child: compact
-          ? Row(
-              children: [
-                Expanded(child: infoContent),
-                const SizedBox(width: MekaarSpacing.md),
-                phoneMockup,
-              ],
-            )
-          : Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                infoContent,
-                const SizedBox(height: MekaarSpacing.md),
-                phoneMockup,
-              ],
+      child: LayoutBuilder(
+        builder: (context, cardConstraints) {
+          final double maxZoomSlotWidth;
+          if (compact) {
+            final minInfoWidth = cardConstraints.maxWidth < 290 ? 112.0 : 128.0;
+            maxZoomSlotWidth =
+                (cardConstraints.maxWidth - MekaarSpacing.md - minInfoWidth)
+                    .clamp(baseWidth, baseWidth * 1.32);
+          } else {
+            maxZoomSlotWidth =
+                cardConstraints.maxWidth.clamp(baseWidth, baseWidth * 1.28);
+          }
+          final effectiveZoomScale =
+              (maxZoomSlotWidth / baseWidth).clamp(1.0, 1.32);
+          final slotWidth = isZoomed ? maxZoomSlotWidth : baseWidth;
+
+          final mockupSlot = ClipRect(
+            key: const ValueKey('chat_preview_mockup_clip'),
+            child: AnimatedContainer(
+              duration: context.motion(MekaarMotion.normal),
+              curve: MekaarMotion.emphasized,
+              width: slotWidth,
+              height: baseHeight,
+              alignment: Alignment.center,
+              child: MekaarPreviewCameraTransform(
+                mode: _cameraMode,
+                zoomScale: effectiveZoomScale,
+                zoomAlignment: Alignment.center,
+                clipToBounds: false,
+                child: phoneMockup,
+              ),
             ),
+          );
+
+          return compact
+              ? Row(
+                  children: [
+                    Expanded(child: infoContent),
+                    const SizedBox(width: MekaarSpacing.md),
+                    mockupSlot,
+                  ],
+                )
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    infoContent,
+                    const SizedBox(height: MekaarSpacing.md),
+                    mockupSlot,
+                  ],
+                );
+        },
+      ),
     );
   }
 
@@ -625,91 +890,86 @@ class _ChatThemeSettingsScreenState
             ),
           ),
 
-          // Area Wallpaper + Bubble dengan Transform Kamera Tambahan di Atas Skala Dasar
+          // Area Wallpaper + Bubble (zoom diterapkan pada seluruh bingkai mockup di kartu pratinjau)
           Expanded(
             child: ClipRect(
-              child: MekaarPreviewCameraTransform(
-                mode: _cameraMode,
-                zoomScale: 1.42,
-                zoomAlignment: Alignment.center,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    ChatPresetResolver.buildWallpaper(pref, context),
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: MekaarSpacing.md,
-                        vertical: MekaarSpacing.xl,
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Center(
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: MekaarSpacing.md,
-                                vertical: MekaarSpacing.xs,
-                              ),
-                              decoration: BoxDecoration(
-                                color: MekaarColors.surface2Of(context)
-                                    .withValues(alpha: 0.9),
-                                borderRadius:
-                                    BorderRadius.circular(MekaarRadius.pill),
-                              ),
-                              child: Text(
-                                'Hari ini',
-                                style: MekaarTypography.caption.copyWith(
-                                  color: MekaarColors.textSecondaryOf(context),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: MekaarSpacing.xl),
-                          // Pesan Masuk (kiri, pendek 1 baris)
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: ThemedBubbleContainer(
-                              key: const ValueKey('mockup_incoming_bubble'),
-                              spec: incomingSpec,
-                              isMe: false,
-                              constraints: const BoxConstraints(maxWidth: 216),
-                              child: BubbleContentScrim(
-                                scrimColor: incomingSpec.contentScrimColor,
-                                child: Text(
-                                  'Aman terkendali?',
-                                  style: incomingSpec.textStyle.copyWith(
-                                    fontSize: baseIncomingSize * pref.textScale,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: MekaarSpacing.md),
-                          // Pesan Keluar (kanan, pendek 1 baris)
-                          Align(
-                            alignment: Alignment.centerRight,
-                            child: ThemedBubbleContainer(
-                              key: const ValueKey('mockup_outgoing_bubble'),
-                              spec: outgoingSpec,
-                              isMe: true,
-                              constraints: const BoxConstraints(maxWidth: 216),
-                              child: BubbleContentScrim(
-                                scrimColor: outgoingSpec.contentScrimColor,
-                                child: Text(
-                                  'Aman! Rute aktif',
-                                  style: outgoingSpec.textStyle.copyWith(
-                                    fontSize: baseOutgoingSize * pref.textScale,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  ChatPresetResolver.buildWallpaper(pref, context),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MekaarSpacing.md,
+                      vertical: MekaarSpacing.xl,
                     ),
-                  ],
-                ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Center(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: MekaarSpacing.md,
+                              vertical: MekaarSpacing.xs,
+                            ),
+                            decoration: BoxDecoration(
+                              color: MekaarColors.surface2Of(context)
+                                  .withValues(alpha: 0.9),
+                              borderRadius:
+                                  BorderRadius.circular(MekaarRadius.pill),
+                            ),
+                            child: Text(
+                              'Hari ini',
+                              style: MekaarTypography.caption.copyWith(
+                                color: MekaarColors.textSecondaryOf(context),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: MekaarSpacing.xl),
+                        // Pesan Masuk (kiri, pendek 1 baris)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: ThemedBubbleContainer(
+                            key: const ValueKey('mockup_incoming_bubble'),
+                            spec: incomingSpec,
+                            isMe: false,
+                            constraints: const BoxConstraints(maxWidth: 216),
+                            child: BubbleContentScrim(
+                              scrimColor: incomingSpec.contentScrimColor,
+                              child: Text(
+                                'Aman terkendali?',
+                                style: incomingSpec.textStyle.copyWith(
+                                  fontSize: baseIncomingSize * pref.textScale,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: MekaarSpacing.md),
+                        // Pesan Keluar (kanan, pendek 1 baris)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: ThemedBubbleContainer(
+                            key: const ValueKey('mockup_outgoing_bubble'),
+                            spec: outgoingSpec,
+                            isMe: true,
+                            constraints: const BoxConstraints(maxWidth: 216),
+                            child: BubbleContentScrim(
+                              scrimColor: outgoingSpec.contentScrimColor,
+                              child: Text(
+                                'Aman! Rute aktif',
+                                style: outgoingSpec.textStyle.copyWith(
+                                  fontSize: baseOutgoingSize * pref.textScale,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

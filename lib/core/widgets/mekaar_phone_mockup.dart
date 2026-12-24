@@ -65,6 +65,7 @@ class MekaarPreviewCameraTransform extends StatelessWidget {
     required this.child,
     this.zoomScale = 1.42,
     this.zoomAlignment = Alignment.center,
+    this.clipToBounds = true,
   });
 
   final MekaarPreviewCameraMode mode;
@@ -72,19 +73,22 @@ class MekaarPreviewCameraTransform extends StatelessWidget {
   final double zoomScale;
   final Alignment zoomAlignment;
 
+  /// Bila `false`, pemotongan diserahkan ke `ClipRect` luar (mis. saat seluruh
+  /// bingkai mockup ikut diperbesar sehingga hanya atas/bawah yang terpotong).
+  final bool clipToBounds;
+
   @override
   Widget build(BuildContext context) {
     final isZoomed = mode == MekaarPreviewCameraMode.bubbleZoom;
-    return ClipRect(
-      child: AnimatedScale(
-        key: transformKey,
-        scale: isZoomed ? zoomScale : 1.0,
-        alignment: zoomAlignment,
-        duration: context.motion(MekaarMotion.normal),
-        curve: MekaarMotion.emphasized,
-        child: child,
-      ),
+    final scaled = AnimatedScale(
+      key: transformKey,
+      scale: isZoomed ? zoomScale : 1.0,
+      alignment: zoomAlignment,
+      duration: context.motion(MekaarMotion.normal),
+      curve: MekaarMotion.emphasized,
+      child: child,
     );
+    return clipToBounds ? ClipRect(child: scaled) : scaled;
   }
 }
 

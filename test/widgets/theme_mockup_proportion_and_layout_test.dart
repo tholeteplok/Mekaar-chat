@@ -79,6 +79,69 @@ void main() {
           reason: 'Bubble $bubbleKey tidak boleh memenuhi lebar viewport',
         );
       }
+
+      // 2A: Default preset Mekaar Core menampilkan nama preset + 4 chip resep aktif
+      expect(find.text('Mekaar Core'), findsWidgets);
+      expect(find.text('Modern Pill'), findsOneWidget);
+      expect(find.text('Biru / Putih'), findsOneWidget);
+      expect(find.text('Plus Jakarta Sans'), findsOneWidget);
+      expect(find.text('Clean'), findsOneWidget);
+    });
+
+    testWidgets('preset & custom chips reflect active recipe and zoomed bubbles never clip horizontally', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(wrapScreen(const ChatThemeSettingsScreen()));
+      await tester.pumpAndSettle();
+
+      // Pindah ke tab Warna → zoom seluruh mockup ponsel
+      await tester.tap(find.text('Warna'));
+      await tester.pumpAndSettle();
+
+      final clipRect390 =
+          tester.getRect(find.byKey(const ValueKey('chat_preview_mockup_clip')));
+      final frameRect390 =
+          tester.getRect(find.byKey(MekaarPhoneMockup.frameKey));
+      expect(frameRect390.top, lessThan(clipRect390.top));
+      expect(frameRect390.bottom, greaterThan(clipRect390.bottom));
+      for (final bubbleKey in <Key>[
+        const ValueKey('mockup_incoming_bubble'),
+        const ValueKey('mockup_outgoing_bubble'),
+      ]) {
+        final bubbleRect = tester.getRect(find.byKey(bubbleKey));
+        expect(
+          bubbleRect.left,
+          greaterThanOrEqualTo(clipRect390.left - 0.5),
+          reason: '$bubbleKey terpotong di sisi kiri saat zoom',
+        );
+        expect(
+          bubbleRect.right,
+          lessThanOrEqualTo(clipRect390.right + 0.5),
+          reason: '$bubbleKey terpotong di sisi kanan saat zoom',
+        );
+      }
+
+      // Pilih swatch warna custom → badge Kustom Aktif + chip Warna Kustom muncul
+      final swatchFinder = find.bySemanticsLabel('Pilih warna gelembung #38BDF8');
+      await tester.ensureVisible(swatchFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(swatchFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('Kustom Aktif'), findsOneWidget);
+      expect(find.text('Warna Kustom'), findsOneWidget);
+      expect(find.text('Modern Pill'), findsOneWidget);
+
+      // Pilih preset Comic Art → chip kembali mengikuti preset penuh
+      await tester.ensureVisible(find.text('Comic Art'));
+      await tester.tap(find.text('Comic Art'));
+      await tester.pumpAndSettle();
+      expect(find.text('Preset Aktif'), findsOneWidget);
+      expect(find.text('Comic Ink'), findsOneWidget);
+      expect(find.text('Kuning / Putih'), findsOneWidget);
+      expect(find.text('Comic Halftone'), findsOneWidget);
     });
 
     testWidgets('camera zoom transitions visually across tabs, reset, and rapid interleaving', (tester) async {
@@ -190,6 +253,11 @@ void main() {
         expect(mockupRect.width, closeTo(136.0, 0.5));
         expect(mockupRect.bottom, lessThanOrEqualTo(modeHeaderRect.top));
         expect(find.text('Layar Penuh'), findsNothing);
+        // Bagian yang disilang (Tampilan/Privasi/Notifikasi) telah dihapus & FAB ada
+        expect(find.text('Tampilan'), findsNothing);
+        expect(find.text('Privasi'), findsNothing);
+        expect(find.text('Notifikasi'), findsNothing);
+        expect(find.byKey(const ValueKey('mockup_chat_list_fab')), findsOneWidget);
       });
 
       testWidgets('ChatThemeSettingsScreen shows top preview card above full-width tabs without overflow at ${size.width.toInt()}dp', (tester) async {
@@ -213,6 +281,26 @@ void main() {
           await tester.tap(find.text(tab));
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: 'Overflow di tab $tab (${size.width}dp)');
+          if (tab == 'Warna') {
+            final clipRect = tester
+                .getRect(find.byKey(const ValueKey('chat_preview_mockup_clip')));
+            for (final bubbleKey in <Key>[
+              const ValueKey('mockup_incoming_bubble'),
+              const ValueKey('mockup_outgoing_bubble'),
+            ]) {
+              final bubbleRect = tester.getRect(find.byKey(bubbleKey));
+              expect(
+                bubbleRect.left,
+                greaterThanOrEqualTo(clipRect.left - 0.5),
+                reason: '$bubbleKey terpotong kiri di ${size.width}dp',
+              );
+              expect(
+                bubbleRect.right,
+                lessThanOrEqualTo(clipRect.right + 0.5),
+                reason: '$bubbleKey terpotong kanan di ${size.width}dp',
+              );
+            }
+          }
         }
       });
     }
