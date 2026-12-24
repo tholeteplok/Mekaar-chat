@@ -85,7 +85,7 @@ Dilarang keras menggunakan widget bawaan Flutter jika padanan sentralnya sudah t
 | **Bilah Aksi Detail Lengket** | Duplikasi `_buildActionHubItem` lokal di layar detail | `MekaarDetailStickyActionBar(...)` & `MekaarDetailStickyActionDelegate(...)` (frosted glass token P1, target `>=48dp`, lengket di bawah header) | `import 'package:mekaar_chat/core/widgets/mekaar_detail_sticky_action_bar.dart';` |
 | **Header Tarik Avatar Detail (1:1)** | Header profil detail statis tanpa tarik 1:1 | `MekaarDetailPullAvatarScaffold(...)` (tarik ke bawah memperbesar avatar 1:1 lebar layar + scrim gelap + tombol kaca adaptif + bilah aksi lengket) | `import 'package:mekaar_chat/core/widgets/mekaar_detail_pull_avatar_header.dart';` |
 | **Media Gambar Kartu "Apa yang Baru"** | `Image.file(...)` ad-hoc tanpa ketuk/semantik | `WhatsNewCardImage(...)` (membuka `FullScreenImageViewer` dengan `FileImage` berkas cache yang sama, `Semantics` tombol dwibahasa, target seluruh area gambar, aman untuk gambar rusak/hilang) | `import 'package:mekaar_chat/core/widgets/whats_new_card_image.dart';` |
-| **Mockup Ponsel Pratinjau Tema** | Bingkai ponsel/viewport ad-hoc di layar fitur | `MekaarPhoneMockup(...)` (murni tampilan `IgnorePointer`, skala dasar internal `300 dp` → viewport `126 dp` / bingkai `136×276 dp`, skala `0.42`, status bar statis, viewport terpotong radius, mendukung `isDark` & transform kamera `MekaarPreviewCameraMode` via `previewCameraModeLabel`) | `import 'package:mekaar_chat/core/widgets/mekaar_phone_mockup.dart';` |
+| **Mockup Ponsel Pratinjau Tema** | Bingkai ponsel/viewport ad-hoc di layar fitur | `MekaarPhoneMockup(...)` (murni tampilan `IgnorePointer`, skala dasar internal `300 dp` → viewport `126 dp` / bingkai `136×276 dp`, skala `0.42`, status bar statis, viewport terpotong radius, mendukung `isDark` & transform kamera `MekaarPreviewCameraMode`) | `import 'package:mekaar_chat/core/widgets/mekaar_phone_mockup.dart';` |
 
 ---
 
@@ -255,10 +255,10 @@ Jika sebuah fitur baru membutuhkan tampilan yang belum didukung oleh komponen ya
 - **Transform Kamera Tambahan (`MekaarPreviewCameraTransform`):**
   - Mode `bubbleZoom` adalah transform skala tambahan **di atas** skala dasar (bukan keadaan bawaan), memakai token gerak `MekaarMotion` dan menghormati `context.motion(...)` (reduce-motion).
   - Tidak mengubah ukuran bubble asli di ruang obrolan maupun preferensi pengguna.
-- **Label Chip Mode Kamera Sejajar (`previewCameraModeLabel`):**
-  - Kedua mode selalu menampilkan chip penanda sejajar: `'Layar Penuh'` (`full`) dan `'Fokus Gelembung'` (`bubbleZoom`).
+- **Visual Kamera Tanpa Chip Harfiah:**
+  - Keadaan layar penuh vs zoom bubble cukup ditunjukkan secara visual oleh mockup ponsel dan kalimat penjelasan singkat yang informatif; tidak menampilkan chip mode kamera harfiah (`'Layar Penuh'`, `'Fokus Gelembung'`, atau `'Zoom Gelembung'`).
   - Literal `'Zoom Gelembung'` dilarang di seluruh `lib/`.
-- **Ambang Dua Kolom Eksplisit:**
-  - `MekaarPhoneMockup.twoColumnMinWidth = 280.0 dp`.
-  - Layout dua kolom (kontrol kiri bergulir, mockup kanan sticky) **bertahan** pada lebar ponsel `360 dp` dan `320 dp`; hanya padding dan kolom kiri yang menyusut. Penumpukan fallback hanya terjadi bila lebar layar `< 280.0 dp`.
+- **Tata Letak Responsif (`9118267a`):**
+  - Ponsel (`< 600 dp`): kartu pratinjau di atas (info kiri + mockup ponsel kanan) dengan panel kontrol selebar layar penuh di bawah.
+  - Layar lebar (`>= 600 dp`): dua kolom (kontrol kiri `flex: 3`, kartu pratinjau kanan `flex: 2`).
 

@@ -109,6 +109,8 @@ class _ChatThemeSettingsScreenState
   final ImagePicker _picker = ImagePicker();
   final ScrollController _presetScrollController = ScrollController();
 
+  static const double _wideBreakpoint = 600;
+
   int _activePresetScrollIndex = 0;
   int _selectedTabIndex = 0; // 0: Bentuk Gelembung, 1: Warna, 2: Font, 3: Wallpaper
   int _selectedFontCategoryIndex = 0; // 0: Modern & Clean, 1: Playful & Komik
@@ -249,202 +251,170 @@ class _ChatThemeSettingsScreenState
         // ── 1. Header Terpusat (SettingsTopBar) ──
         const SettingsTopBar(title: 'Tema & Wallpaper Chat'),
 
-        // ── 2. Layout Dua Kolom Bertahan (≥ 280 dp) / Fallback Tumpuk (< 280 dp) ──
+        // ── 2. Layout Responsif Dua Kolom (Lebar) / Mockup di Atas (Sempit) ──
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
-              // Dua kolom bertahan pada 360 dp maupun 320 dp;
-              // hanya menumpuk bila lebar < MekaarPhoneMockup.twoColumnMinWidth (280 dp).
-              final useTwoColumn =
-                  constraints.maxWidth >= MekaarPhoneMockup.twoColumnMinWidth;
-              final isCompactPhone = constraints.maxWidth < 400;
-              final outerPad =
-                  isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.lg;
-              final columnGap =
-                  isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.lg;
+              final isWide = constraints.maxWidth >= _wideBreakpoint;
+              final controlsScrollable = SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MekaarSpacing.lg,
+                  vertical: MekaarSpacing.sm,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // ── PRESET UTAMA — 1 KLIK ──
+                    MekaarSectionHeader(
+                      title: 'Preset Tema',
+                      padding: const EdgeInsets.only(
+                        left: MekaarSpacing.xs,
+                        top: MekaarSpacing.xs,
+                        bottom: MekaarSpacing.sm,
+                      ),
+                      trailing: Text(
+                        'Geser & pilih',
+                        style: MekaarTypography.caption.copyWith(
+                          color: textSecondary.withValues(alpha: 0.8),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
 
-              final statusHeaderCard = _buildCameraStatusCard(
+                    // Carousel 8 Kartu Preset Horizontal
+                    _buildPresetCarousel(
+                      context,
+                      chatPref,
+                      cardBg,
+                      cardBorderColor,
+                      textPrimary,
+                      textSecondary,
+                    ),
+                    const SizedBox(height: MekaarSpacing.sm),
+
+                    // Dot Indikator Carousel Penanda Posisi
+                    _buildCarouselDotIndicators(textSecondary),
+                    const SizedBox(height: MekaarSpacing.xl),
+
+                    // ── KUSTOMISASI LANJUTAN (Segmented Control Terpusat) ──
+                    const MekaarSectionHeader(
+                      title: 'Kustomisasi Lanjutan',
+                      padding: EdgeInsets.only(
+                        left: MekaarSpacing.xs,
+                        top: MekaarSpacing.md,
+                        bottom: MekaarSpacing.sm,
+                      ),
+                    ),
+
+                    // Segmented Control Terpusat (MekaarSlidingSegmentBar)
+                    MekaarSlidingSegmentBar(
+                      margin: EdgeInsets.zero,
+                      height: 42,
+                      tabs: const ['Bentuk', 'Warna', 'Font', 'Wallpaper'],
+                      selectedIndex: _selectedTabIndex,
+                      onTabSelected: (index) {
+                        setState(() {
+                          _selectedTabIndex = index;
+                        });
+                        switch (index) {
+                          case 0:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabShape,
+                            );
+                            break;
+                          case 1:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabColor,
+                            );
+                            break;
+                          case 2:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabFont,
+                            );
+                            break;
+                          case 3:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabWallpaper,
+                            );
+                            break;
+                        }
+                      },
+                    ),
+                    const SizedBox(height: MekaarSpacing.md),
+
+                    // Panel Inline Berdasarkan Tab Aktif
+                    _buildInlineTabContent(
+                      context,
+                      chatPref,
+                      cardBg,
+                      cardBorderColor,
+                      textPrimary,
+                      textSecondary,
+                    ),
+                    const SizedBox(height: MekaarSpacing.lg),
+
+                    // ── Ukuran Teks Chat Slider ──
+                    _buildTextScaleCard(
+                      context,
+                      chatPref,
+                      cardBg,
+                      cardBorderColor,
+                      textPrimary,
+                      textSecondary,
+                    ),
+                    const SizedBox(height: MekaarSpacing.xl),
+
+                    // ── Tombol Reset ke Mekaar (Default) ──
+                    _buildResetButton(context, textSecondary),
+                    const SizedBox(height: MekaarSpacing.xxl),
+                  ],
+                ),
+              );
+
+              final previewCard = _buildLivePreviewCard(
                 context,
                 chatPref,
+                cardBg,
                 cardBorderColor,
                 textPrimary,
                 textSecondary,
+                compact: !isWide,
               );
 
-              final phoneMockup = _buildChatPhoneMockup(context, chatPref);
-
-              final controlsScrollable = LayoutBuilder(
-                builder: (context, leftConstraints) {
-                  final useScrollableTabs = leftConstraints.maxWidth < 220;
-                  final segmentBar = MekaarSlidingSegmentBar(
-                    margin: EdgeInsets.zero,
-                    height: 42,
-                    tabs: const ['Bentuk', 'Warna', 'Font', 'Wallpaper'],
-                    selectedIndex: _selectedTabIndex,
-                    onTabSelected: (index) {
-                      setState(() {
-                        _selectedTabIndex = index;
-                      });
-                      switch (index) {
-                        case 0:
-                          _applyCameraTrigger(
-                            MekaarPreviewCameraTrigger.tabShape,
-                          );
-                          break;
-                        case 1:
-                          _applyCameraTrigger(
-                            MekaarPreviewCameraTrigger.tabColor,
-                          );
-                          break;
-                        case 2:
-                          _applyCameraTrigger(
-                            MekaarPreviewCameraTrigger.tabFont,
-                          );
-                          break;
-                        case 3:
-                          _applyCameraTrigger(
-                            MekaarPreviewCameraTrigger.tabWallpaper,
-                          );
-                          break;
-                      }
-                    },
-                  );
-
-                  return SingleChildScrollView(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: useTwoColumn ? 0 : outerPad,
-                      vertical: MekaarSpacing.sm,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // ── STATUS & CHIP MODE KAMERA (SEJAJAR DI KEDUA MODE) ──
-                        statusHeaderCard,
-                        const SizedBox(height: MekaarSpacing.md),
-
-                        // ── PRESET UTAMA — 1 KLIK ──
-                        MekaarSectionHeader(
-                          title: 'Preset Tema',
-                          padding: const EdgeInsets.only(
-                            left: MekaarSpacing.xs,
-                            top: MekaarSpacing.xs,
-                            bottom: MekaarSpacing.sm,
-                          ),
-                          trailing: isCompactPhone
-                              ? null
-                              : Text(
-                                  'Geser & pilih',
-                                  style: MekaarTypography.caption.copyWith(
-                                    color:
-                                        textSecondary.withValues(alpha: 0.8),
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
+              if (isWide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 3, child: controlsScrollable),
+                    Expanded(
+                      flex: 2,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          MekaarSpacing.xs,
+                          MekaarSpacing.sm,
+                          MekaarSpacing.lg,
+                          MekaarSpacing.lg,
                         ),
-
-                        // Carousel 8 Kartu Preset Horizontal
-                        _buildPresetCarousel(
-                          context,
-                          chatPref,
-                          cardBg,
-                          cardBorderColor,
-                          textPrimary,
-                          textSecondary,
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: previewCard,
                         ),
-                        const SizedBox(height: MekaarSpacing.sm),
-
-                        // Dot Indikator Carousel Penanda Posisi
-                        _buildCarouselDotIndicators(textSecondary),
-                        const SizedBox(height: MekaarSpacing.xl),
-
-                        // ── KUSTOMISASI LANJUTAN (Segmented Control Terpusat) ──
-                        const MekaarSectionHeader(
-                          title: 'Kustomisasi Lanjutan',
-                          padding: EdgeInsets.only(
-                            left: MekaarSpacing.xs,
-                            top: MekaarSpacing.md,
-                            bottom: MekaarSpacing.sm,
-                          ),
-                        ),
-
-                        // Segmented Control Terpusat (scroll horizontal ringan saat kolom < 220 dp)
-                        if (useScrollableTabs)
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            physics: const BouncingScrollPhysics(),
-                            child: SizedBox(
-                              width: 280,
-                              child: segmentBar,
-                            ),
-                          )
-                        else
-                          segmentBar,
-                        const SizedBox(height: MekaarSpacing.md),
-
-                        // Panel Inline Berdasarkan Tab Aktif
-                        _buildInlineTabContent(
-                          context,
-                          chatPref,
-                          cardBg,
-                          cardBorderColor,
-                          textPrimary,
-                          textSecondary,
-                          isCompactPhone: isCompactPhone,
-                          useScrollableSubTabs: useScrollableTabs,
-                        ),
-                        const SizedBox(height: MekaarSpacing.lg),
-
-                        // ── Ukuran Teks Chat Slider ──
-                        _buildTextScaleCard(
-                          context,
-                          chatPref,
-                          cardBg,
-                          cardBorderColor,
-                          textPrimary,
-                          textSecondary,
-                        ),
-                        const SizedBox(height: MekaarSpacing.xl),
-
-                        // ── Tombol Reset ke Mekaar (Default) ──
-                        _buildResetButton(context, textSecondary),
-                        const SizedBox(height: MekaarSpacing.xxl),
-                      ],
-                    ),
-                  );
-                },
-              );
-
-              if (useTwoColumn) {
-                return Padding(
-                  padding: EdgeInsets.symmetric(horizontal: outerPad),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(child: controlsScrollable),
-                      SizedBox(width: columnGap),
-                      Padding(
-                        padding: const EdgeInsets.only(
-                          top: MekaarSpacing.sm,
-                          bottom: MekaarSpacing.lg,
-                        ),
-                        child: phoneMockup,
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 );
               }
 
-              // Ambang fallback eksplisit: lebar < MekaarPhoneMockup.twoColumnMinWidth (280 dp).
               return Column(
                 children: [
                   Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      outerPad,
+                    padding: const EdgeInsets.fromLTRB(
+                      MekaarSpacing.lg,
                       MekaarSpacing.xxs,
-                      outerPad,
+                      MekaarSpacing.lg,
                       MekaarSpacing.xs,
                     ),
-                    child: Center(child: phoneMockup),
+                    child: previewCard,
                   ),
                   Expanded(child: controlsScrollable),
                 ],
@@ -457,95 +427,102 @@ class _ChatThemeSettingsScreenState
   }
 
   // ══════════════════════════════════════════════════════════════════════════
-  // ── 2. LIVE PREVIEW MOCKUP (STICKY KANAN) & KARTU STATUS KAMERA (KIRI)
+  // ── 2. LIVE PREVIEW CARD (PINNED ATAS / KANAN)
   // ══════════════════════════════════════════════════════════════════════════
 
-  Widget _buildCameraStatusCard(
+  Widget _buildLivePreviewCard(
     BuildContext context,
     ChatThemePreference pref,
+    Color cardBg,
     Color borderColor,
     Color textPrimary,
-    Color textSecondary,
-  ) {
+    Color textSecondary, {
+    required bool compact,
+  }) {
     final isZoomed = _cameraMode == MekaarPreviewCameraMode.bubbleZoom;
     final statusLabel = pref.preset == ChatThemePreset.custom
         ? 'Kustom Aktif'
         : 'Preset Aktif';
-    final cameraLabel = previewCameraModeLabel(_cameraMode);
+
+    final phoneMockup = _buildChatPhoneMockup(
+      context,
+      pref,
+      width: compact ? 136 : 188,
+      height: compact ? 250 : 346,
+    );
+
+    final infoContent = Column(
+      crossAxisAlignment:
+          compact ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.sm,
+            vertical: MekaarSpacing.xs,
+          ),
+          decoration: BoxDecoration(
+            color: AppColors.blue.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(MekaarRadius.pill),
+          ),
+          child: Text(
+            statusLabel,
+            style: MekaarTypography.labelSM.copyWith(
+              color: AppColors.blue,
+            ),
+          ),
+        ),
+        const SizedBox(height: MekaarSpacing.sm),
+        Text(
+          'Pratinjau Langsung',
+          textAlign: compact ? TextAlign.start : TextAlign.center,
+          style: MekaarTypography.headingSM.copyWith(
+            color: textPrimary,
+          ),
+        ),
+        const SizedBox(height: MekaarSpacing.xxs),
+        Text(
+          isZoomed
+              ? 'Menyorot bentuk, warna, dan teks gelembung.'
+              : 'Menampilkan wallpaper dan tata letak ruang obrolan.',
+          textAlign: compact ? TextAlign.start : TextAlign.center,
+          style: MekaarTypography.bodySM.copyWith(
+            color: textSecondary,
+          ),
+        ),
+      ],
+    );
 
     return CustomCard(
       margin: EdgeInsets.zero,
       padding: const EdgeInsets.all(MekaarSpacing.md),
-      borderRadius: MekaarRadius.card,
+      borderRadius: MekaarRadius.lg,
       color: MekaarColors.surface2Of(context).withValues(alpha: 0.65),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Wrap(
-            spacing: MekaarSpacing.xs,
-            runSpacing: MekaarSpacing.xs,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: MekaarSpacing.sm,
-                  vertical: MekaarSpacing.xs,
-                ),
-                decoration: BoxDecoration(
-                  color: AppColors.blue.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(MekaarRadius.pill),
-                ),
-                child: Text(
-                  statusLabel,
-                  style: MekaarTypography.labelSM.copyWith(
-                    color: AppColors.blue,
-                  ),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: MekaarSpacing.sm,
-                  vertical: MekaarSpacing.xs,
-                ),
-                decoration: BoxDecoration(
-                  color: MekaarColors.surfaceOf(context),
-                  borderRadius: BorderRadius.circular(MekaarRadius.pill),
-                  border: Border.all(color: borderColor),
-                ),
-                child: Text(
-                  cameraLabel,
-                  style: MekaarTypography.caption.copyWith(
-                    color: textSecondary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: MekaarSpacing.sm),
-          Text(
-            'Pratinjau Langsung',
-            style: MekaarTypography.headingSM.copyWith(
-              color: textPrimary,
+      child: compact
+          ? Row(
+              children: [
+                Expanded(child: infoContent),
+                const SizedBox(width: MekaarSpacing.md),
+                phoneMockup,
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                infoContent,
+                const SizedBox(height: MekaarSpacing.md),
+                phoneMockup,
+              ],
             ),
-          ),
-          const SizedBox(height: MekaarSpacing.xxs),
-          Text(
-            isZoomed
-                ? 'Fokus ke bentuk, warna, dan font pesan.'
-                : 'Menampilkan wallpaper dan tata letak penuh.',
-            style: MekaarTypography.bodySM.copyWith(
-              color: textSecondary,
-            ),
-          ),
-        ],
-      ),
     );
   }
 
   Widget _buildChatPhoneMockup(
     BuildContext context,
-    ChatThemePreference pref,
-  ) {
+    ChatThemePreference pref, {
+    required double width,
+    required double height,
+  }) {
     final activeFontFamily = pref.effectiveFontFamily;
     final outgoingSpec = ChatPresetResolver.getBubbleSpec(
       pref,
@@ -569,8 +546,8 @@ class _ChatThemeSettingsScreenState
 
     return MekaarPhoneMockup(
       isDark: isDark,
-      width: MekaarPhoneMockup.defaultFrameWidth,
-      height: MekaarPhoneMockup.defaultFrameHeight,
+      width: width,
+      height: height,
       viewportColor: isDark ? AppColors.darkBlue : AppColors.lightBlue,
       child: Column(
         children: [
@@ -1046,10 +1023,8 @@ class _ChatThemeSettingsScreenState
     Color cardBg,
     Color cardBorderColor,
     Color textPrimary,
-    Color textSecondary, {
-    required bool isCompactPhone,
-    required bool useScrollableSubTabs,
-  }) {
+    Color textSecondary,
+  ) {
     switch (_selectedTabIndex) {
       case 0:
         return _buildBubbleShapePanel(
@@ -1059,7 +1034,6 @@ class _ChatThemeSettingsScreenState
           cardBorderColor,
           textPrimary,
           textSecondary,
-          isCompactPhone: isCompactPhone,
         );
       case 1:
         return _buildBubbleColorPanel(
@@ -1069,7 +1043,6 @@ class _ChatThemeSettingsScreenState
           cardBorderColor,
           textPrimary,
           textSecondary,
-          useScrollableSubTabs: useScrollableSubTabs,
         );
       case 2:
         return _buildBubbleFontPanel(
@@ -1079,8 +1052,6 @@ class _ChatThemeSettingsScreenState
           cardBorderColor,
           textPrimary,
           textSecondary,
-          isCompactPhone: isCompactPhone,
-          useScrollableSubTabs: useScrollableSubTabs,
         );
       case 3:
       default:
@@ -1091,7 +1062,6 @@ class _ChatThemeSettingsScreenState
           cardBorderColor,
           textPrimary,
           textSecondary,
-          isCompactPhone: isCompactPhone,
         );
     }
   }
@@ -1103,9 +1073,8 @@ class _ChatThemeSettingsScreenState
     Color cardBg,
     Color cardBorderColor,
     Color textPrimary,
-    Color textSecondary, {
-    required bool isCompactPhone,
-  }) {
+    Color textSecondary,
+  ) {
     final notifier = ref.read(chatThemeProvider.notifier);
 
     final bubbleShapes = [
@@ -1176,20 +1145,15 @@ class _ChatThemeSettingsScreenState
                     minHeight: MekaarSizes.touchTargetMin,
                   ),
                   child: Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal:
-                          isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.lg,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MekaarSpacing.lg,
                       vertical: MekaarSpacing.md,
                     ),
                     child: Row(
                       children: [
                         Container(
-                          width: isCompactPhone
-                              ? MekaarSpacing.xxl + MekaarSpacing.xs
-                              : MekaarSpacing.xxxl,
-                          height: isCompactPhone
-                              ? MekaarSpacing.xxl + MekaarSpacing.xs
-                              : MekaarSpacing.xxxl,
+                          width: MekaarSpacing.xxxl,
+                          height: MekaarSpacing.xxxl,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
                             color: isSelected
@@ -1199,25 +1163,19 @@ class _ChatThemeSettingsScreenState
                           child: Center(
                             child: Icon(
                               item.icon,
-                              size: isCompactPhone
-                                  ? MekaarSpacing.md
-                                  : MekaarSpacing.lg,
+                              size: MekaarSpacing.lg,
                               color: isSelected ? AppColors.blue : textSecondary,
                             ),
                           ),
                         ),
-                        SizedBox(
-                          width: isCompactPhone
-                              ? MekaarSpacing.sm
-                              : MekaarSpacing.md,
-                        ),
+                        const SizedBox(width: MekaarSpacing.md),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
                                 item.title,
-                                maxLines: isCompactPhone ? 2 : 1,
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: MekaarTypography.labelLG.copyWith(
                                   fontWeight: isSelected
@@ -1231,7 +1189,7 @@ class _ChatThemeSettingsScreenState
                               const SizedBox(height: MekaarSpacing.xxs),
                               Text(
                                 item.desc,
-                                maxLines: isCompactPhone ? 2 : 1,
+                                maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: MekaarTypography.subtitle.copyWith(
                                   color: textSecondary,
@@ -1264,10 +1222,7 @@ class _ChatThemeSettingsScreenState
                   ),
                 ),
               ),
-              if (!isLast)
-                MekaarCardDivider(
-                  indent: isCompactPhone ? MekaarSpacing.sm : 56,
-                ),
+              if (!isLast) const MekaarCardDivider(indent: 56),
             ],
           );
         }),
@@ -1282,9 +1237,8 @@ class _ChatThemeSettingsScreenState
     Color cardBg,
     Color cardBorderColor,
     Color textPrimary,
-    Color textSecondary, {
-    required bool useScrollableSubTabs,
-  }) {
+    Color textSecondary,
+  ) {
     final notifier = ref.read(chatThemeProvider.notifier);
 
     final currentOutgoingC1 = chatPref.outgoingColor1 ?? '#136CFC';
@@ -1310,37 +1264,17 @@ class _ChatThemeSettingsScreenState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           // Sub-Segment Terpusat: Gelembung Saya vs Gelembung Teman
-          if (useScrollableSubTabs)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: SizedBox(
-                width: 260,
-                child: MekaarSlidingSegmentBar(
-                  margin: EdgeInsets.zero,
-                  height: 36,
-                  tabs: const ['Pesan Saya (Keluar)', 'Pesan Teman (Masuk)'],
-                  selectedIndex: _isOutgoingColorTab ? 0 : 1,
-                  onTabSelected: (index) {
-                    setState(() {
-                      _isOutgoingColorTab = index == 0;
-                    });
-                  },
-                ),
-              ),
-            )
-          else
-            MekaarSlidingSegmentBar(
-              margin: EdgeInsets.zero,
-              height: 36,
-              tabs: const ['Pesan Saya (Keluar)', 'Pesan Teman (Masuk)'],
-              selectedIndex: _isOutgoingColorTab ? 0 : 1,
-              onTabSelected: (index) {
-                setState(() {
-                  _isOutgoingColorTab = index == 0;
-                });
-              },
-            ),
+          MekaarSlidingSegmentBar(
+            margin: EdgeInsets.zero,
+            height: 36,
+            tabs: const ['Pesan Saya (Keluar)', 'Pesan Teman (Masuk)'],
+            selectedIndex: _isOutgoingColorTab ? 0 : 1,
+            onTabSelected: (index) {
+              setState(() {
+                _isOutgoingColorTab = index == 0;
+              });
+            },
+          ),
           const SizedBox(height: 14),
 
           // Preset Gradasi Siap Pakai (Tersedia untuk Keluar Maupun Masuk)
@@ -1653,10 +1587,8 @@ class _ChatThemeSettingsScreenState
     Color cardBg,
     Color cardBorderColor,
     Color textPrimary,
-    Color textSecondary, {
-    required bool isCompactPhone,
-    required bool useScrollableSubTabs,
-  }) {
+    Color textSecondary,
+  ) {
     final currentFontKey = chatPref.effectiveFontFamily;
     final notifier = ref.read(fontFamilyProvider.notifier);
 
@@ -1667,24 +1599,10 @@ class _ChatThemeSettingsScreenState
         .where((f) => f.category == currentCategory)
         .toList();
 
-    final fontSegmentBar = MekaarSlidingSegmentBar(
-      margin: EdgeInsets.zero,
-      height: 36,
-      tabs: const ['Modern & Clean', 'Playful & Komik'],
-      selectedIndex: _selectedFontCategoryIndex,
-      onTabSelected: (index) {
-        setState(() {
-          _selectedFontCategoryIndex = index;
-        });
-      },
-    );
-
     return CustomCard(
       margin: EdgeInsets.zero,
       borderRadius: MekaarRadius.card,
-      padding: EdgeInsets.all(
-        isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.lg,
-      ),
+      padding: const EdgeInsets.all(MekaarSpacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1720,17 +1638,17 @@ class _ChatThemeSettingsScreenState
             ],
           ),
           const SizedBox(height: MekaarSpacing.md),
-          if (useScrollableSubTabs)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              physics: const BouncingScrollPhysics(),
-              child: SizedBox(
-                width: 240,
-                child: fontSegmentBar,
-              ),
-            )
-          else
-            fontSegmentBar,
+          MekaarSlidingSegmentBar(
+            margin: EdgeInsets.zero,
+            height: 36,
+            tabs: const ['Modern & Clean', 'Playful & Komik'],
+            selectedIndex: _selectedFontCategoryIndex,
+            onTabSelected: (index) {
+              setState(() {
+                _selectedFontCategoryIndex = index;
+              });
+            },
+          ),
           const SizedBox(height: MekaarSpacing.md),
           ListView.separated(
             shrinkWrap: true,
@@ -1814,9 +1732,8 @@ class _ChatThemeSettingsScreenState
     Color cardBg,
     Color cardBorderColor,
     Color textPrimary,
-    Color textSecondary, {
-    required bool isCompactPhone,
-  }) {
+    Color textSecondary,
+  ) {
     final notifier = ref.read(chatThemeProvider.notifier);
 
     final wallpapers = [
@@ -1901,20 +1818,15 @@ class _ChatThemeSettingsScreenState
                   bottom: isLast ? const Radius.circular(14) : Radius.zero,
                 ),
                 child: Padding(
-                  padding: EdgeInsets.symmetric(
-                    horizontal:
-                        isCompactPhone ? MekaarSpacing.xs : MekaarSpacing.md,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: MekaarSpacing.md,
                     vertical: MekaarSpacing.md,
                   ),
                   child: Row(
                     children: [
                       Container(
-                        width: isCompactPhone
-                            ? MekaarSpacing.xxl + MekaarSpacing.xs
-                            : MekaarSpacing.xxxl,
-                        height: isCompactPhone
-                            ? MekaarSpacing.xxl + MekaarSpacing.xs
-                            : MekaarSpacing.xxxl,
+                        width: MekaarSpacing.xxxl,
+                        height: MekaarSpacing.xxxl,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
                           color: item.color.withValues(alpha: 0.18),
@@ -1922,25 +1834,19 @@ class _ChatThemeSettingsScreenState
                         child: Center(
                           child: Icon(
                             item.icon,
-                            size: isCompactPhone
-                                ? MekaarSpacing.md
-                                : MekaarSpacing.lg,
+                            size: MekaarSpacing.lg,
                             color: item.color,
                           ),
                         ),
                       ),
-                      SizedBox(
-                        width: isCompactPhone
-                            ? MekaarSpacing.sm
-                            : MekaarSpacing.md,
-                      ),
+                      const SizedBox(width: MekaarSpacing.md),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
                               item.title,
-                              maxLines: isCompactPhone ? 2 : 1,
+                              maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: MekaarTypography.bodyMD.copyWith(
                                 fontWeight: isSelected
@@ -1954,7 +1860,7 @@ class _ChatThemeSettingsScreenState
                             const SizedBox(height: MekaarSpacing.xxs),
                             Text(
                               item.desc,
-                              maxLines: isCompactPhone ? 2 : 1,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
                               style: MekaarTypography.caption.copyWith(
                                 fontWeight: FontWeight.normal,

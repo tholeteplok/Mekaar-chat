@@ -36,8 +36,8 @@ void main() {
     );
   }
 
-  group('ChatThemeSettingsScreen proportions & camera chips', () {
-    testWidgets('full screen mode shows Layar Penuh chip, single-line short bubbles, and no Zoom Gelembung', (tester) async {
+  group('ChatThemeSettingsScreen proportions & camera zoom (no mode chips)', () {
+    testWidgets('full screen mode uses single-line short bubbles and hides literal camera chips', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -47,7 +47,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(tester.takeException(), isNull);
-      expect(find.text('Layar Penuh'), findsOneWidget);
+      expect(find.text('Layar Penuh'), findsNothing);
       expect(find.text('Fokus Gelembung'), findsNothing);
       expect(find.textContaining('Zoom Gelembung'), findsNothing);
 
@@ -63,10 +63,7 @@ void main() {
       for (final sample in <String>['Aman terkendali?', 'Aman! Rute aktif']) {
         final textFinder = find.text(sample);
         expect(textFinder, findsOneWidget);
-        final renderText = tester.renderObject(textFinder);
-        final box = renderText as RenderBox;
-        // Pada kanvas internal 300 dp, teks 1 baris harus pendek (< 240 dp)
-        // dan tingginya tidak melompat ke 2+ baris (> 32 dp).
+        final box = tester.renderObject(textFinder) as RenderBox;
         expect(box.size.width, lessThan(240.0), reason: '$sample terlalu lebar');
         expect(box.size.height, lessThan(32.0), reason: '$sample patah multi-baris');
       }
@@ -84,7 +81,7 @@ void main() {
       }
     });
 
-    testWidgets('camera mode switches across tabs, preset, reset, and survives rapid interleaving', (tester) async {
+    testWidgets('camera zoom transitions visually across tabs, reset, and rapid interleaving', (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -93,13 +90,17 @@ void main() {
       await tester.pumpWidget(wrapScreen(const ChatThemeSettingsScreen()));
       await tester.pumpAndSettle();
 
-      // Awal: tab Bentuk aktif di panel tapi kamera bawaan Layar Penuh
-      expect(find.text('Layar Penuh'), findsOneWidget);
+      expect(
+        tester.widget<AnimatedScale>(
+          find.byKey(MekaarPreviewCameraTransform.transformKey),
+        ).scale,
+        equals(1.0),
+      );
 
-      // Pindah ke tab Warna → Fokus Gelembung
+      // Pindah ke tab Warna → mockup zoom (tanpa chip mode kamera)
       await tester.tap(find.text('Warna'));
       await tester.pumpAndSettle();
-      expect(find.text('Fokus Gelembung'), findsOneWidget);
+      expect(find.text('Fokus Gelembung'), findsNothing);
       expect(find.text('Layar Penuh'), findsNothing);
       expect(
         tester.widget<AnimatedScale>(
@@ -113,7 +114,6 @@ void main() {
       await tester.pump(const Duration(milliseconds: 50));
       await tester.tap(find.text('Wallpaper'));
       await tester.pumpAndSettle();
-      expect(find.text('Layar Penuh'), findsOneWidget);
       expect(
         tester.widget<AnimatedScale>(
           find.byKey(MekaarPreviewCameraTransform.transformKey),
@@ -124,17 +124,26 @@ void main() {
       // Kembali ke Bentuk lalu resize saat zoom aktif → tetap utuh, nol overflow
       await tester.tap(find.text('Bentuk'));
       await tester.pumpAndSettle();
-      expect(find.text('Fokus Gelembung'), findsOneWidget);
+      expect(
+        tester.widget<AnimatedScale>(
+          find.byKey(MekaarPreviewCameraTransform.transformKey),
+        ).scale,
+        greaterThan(1.0),
+      );
       tester.view.physicalSize = const Size(360, 740);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Fokus Gelembung'), findsOneWidget);
 
-      // Reset → kembali ke Layar Penuh
+      // Reset → kembali ke skala layar penuh
       await tester.ensureVisible(find.text('Reset ke Mekaar (default)'));
       await tester.tap(find.text('Reset ke Mekaar (default)'));
       await tester.pumpAndSettle();
-      expect(find.text('Layar Penuh'), findsOneWidget);
+      expect(
+        tester.widget<AnimatedScale>(
+          find.byKey(MekaarPreviewCameraTransform.transformKey),
+        ).scale,
+        equals(1.0),
+      );
     });
 
     testWidgets('applyPreset clears all customizations including font and custom setters mark custom', (tester) async {
@@ -163,9 +172,9 @@ void main() {
     });
   });
 
-  group('Persistent two-column layout on 360dp and 320dp (zero overflow)', () {
+  group('Restored 9118267a responsive layout (<600dp top card, >=600dp two-column)', () {
     for (final size in <Size>[const Size(360, 740), const Size(320, 640)]) {
-      testWidgets('ThemeSettingsScreen stays two-column without overflow at ${size.width.toInt()}dp', (tester) async {
+      testWidgets('ThemeSettingsScreen shows top preview card above full-width controls at ${size.width.toInt()}dp', (tester) async {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
@@ -177,12 +186,13 @@ void main() {
         expect(tester.takeException(), isNull);
         final mockupRect =
             tester.getRect(find.byKey(MekaarPhoneMockup.frameKey));
+        final modeHeaderRect = tester.getRect(find.text('Mode Tema'));
         expect(mockupRect.width, closeTo(136.0, 0.5));
-        expect(mockupRect.left, greaterThan(size.width * 0.45));
-        expect(find.text('Layar Penuh'), findsOneWidget);
+        expect(mockupRect.bottom, lessThanOrEqualTo(modeHeaderRect.top));
+        expect(find.text('Layar Penuh'), findsNothing);
       });
 
-      testWidgets('ChatThemeSettingsScreen stays two-column without overflow across all tabs at ${size.width.toInt()}dp', (tester) async {
+      testWidgets('ChatThemeSettingsScreen shows top preview card above full-width tabs without overflow at ${size.width.toInt()}dp', (tester) async {
         tester.view.physicalSize = size;
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.resetPhysicalSize);
@@ -194,8 +204,9 @@ void main() {
         expect(tester.takeException(), isNull);
         final mockupRect =
             tester.getRect(find.byKey(MekaarPhoneMockup.frameKey));
+        final presetHeaderRect = tester.getRect(find.text('Preset Tema'));
         expect(mockupRect.width, closeTo(136.0, 0.5));
-        expect(mockupRect.left, greaterThan(size.width * 0.45));
+        expect(mockupRect.bottom, lessThanOrEqualTo(presetHeaderRect.top));
 
         for (final tab in <String>['Warna', 'Font', 'Wallpaper', 'Bentuk']) {
           await tester.ensureVisible(find.text(tab));
@@ -206,19 +217,25 @@ void main() {
       });
     }
 
-    testWidgets('ThemeSettingsScreen stacks below explicit 280dp threshold (260dp)', (tester) async {
-      tester.view.physicalSize = const Size(260, 740);
+    testWidgets('Both screens use two-column layout at 720dp (>= 600dp breakpoint)', (tester) async {
+      tester.view.physicalSize = const Size(720, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
       await tester.pumpWidget(wrapScreen(const ThemeSettingsScreen()));
       await tester.pumpAndSettle();
-
-      final mockupRect =
+      expect(tester.takeException(), isNull);
+      final globalMockupRect =
           tester.getRect(find.byKey(MekaarPhoneMockup.frameKey));
-      final modeHeaderRect = tester.getRect(find.text('Mode Tema'));
-      expect(mockupRect.bottom, lessThanOrEqualTo(modeHeaderRect.top));
+      expect(globalMockupRect.left, greaterThan(400.0));
+
+      await tester.pumpWidget(wrapScreen(const ChatThemeSettingsScreen()));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final chatMockupRect =
+          tester.getRect(find.byKey(MekaarPhoneMockup.frameKey));
+      expect(chatMockupRect.left, greaterThan(400.0));
     });
 
     testWidgets('ThemeSettingsScreen mockup updates immediately on light/dark mode switch', (tester) async {

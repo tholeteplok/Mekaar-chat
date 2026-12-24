@@ -51,18 +51,6 @@ MekaarPreviewCameraMode resolvePreviewCameraMode(
   }
 }
 
-/// Label chip penanda mode kamera yang sejajar di kedua mode.
-///
-/// Literal "Zoom Gelembung" dilarang di seluruh `lib/`.
-String previewCameraModeLabel(MekaarPreviewCameraMode mode) {
-  switch (mode) {
-    case MekaarPreviewCameraMode.full:
-      return 'Layar Penuh';
-    case MekaarPreviewCameraMode.bubbleZoom:
-      return 'Fokus Gelembung';
-  }
-}
-
 /// Transform kamera murni tampilan di dalam viewport [MekaarPhoneMockup].
 ///
 /// Bekerja sebagai transform skala tambahan di atas skala dasar mockup.
@@ -131,10 +119,6 @@ class MekaarPhoneMockup extends StatelessWidget {
 
   /// Lebar viewport dalam pada bingkai baku (±126 dp).
   static const double defaultViewportWidth = 126.0;
-
-  /// Ambang minimum lebar untuk mempertahankan layout dua kolom berdampingan.
-  /// Dua kolom bertahan pada 360 dp maupun 320 dp; hanya menumpuk bila < 280 dp.
-  static const double twoColumnMinWidth = 280.0;
 
   /// Ketebalan border luar bingkai (bezel total = MekaarSpacing.xs + 1.0 = 5 dp/sisi).
   static const double _frameBorderWidth = 1.0;

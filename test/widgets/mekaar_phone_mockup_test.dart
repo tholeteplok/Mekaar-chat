@@ -51,20 +51,6 @@ void main() {
         MekaarPreviewCameraMode.bubbleZoom,
       );
     });
-
-    test('previewCameraModeLabel returns parallel Indonesian labels', () {
-      expect(
-        previewCameraModeLabel(MekaarPreviewCameraMode.full),
-        equals('Layar Penuh'),
-      );
-      expect(
-        previewCameraModeLabel(MekaarPreviewCameraMode.bubbleZoom),
-        equals('Fokus Gelembung'),
-      );
-      for (final mode in MekaarPreviewCameraMode.values) {
-        expect(previewCameraModeLabel(mode), isNot(contains('Zoom Gelembung')));
-      }
-    });
   });
 
   group('MekaarPhoneMockup widget', () {

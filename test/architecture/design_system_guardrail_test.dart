@@ -345,7 +345,6 @@ void main() {
       expect(chatTheme.contains('ThemedBubbleContainer('), isTrue);
       expect(chatTheme.contains('ChatPresetResolver.getBubbleSpec('), isTrue);
       expect(chatTheme.contains('ChatPresetResolver.buildWallpaper('), isTrue);
-      expect(chatTheme.contains('previewCameraModeLabel('), isTrue);
     });
 
     test('Dilarang label harfiah "Zoom Gelembung" di seluruh lib/', () {
@@ -370,8 +369,7 @@ void main() {
       expect(
         violations,
         isEmpty,
-        reason: 'Gunakan label sejajar "Fokus Gelembung" lewat '
-            'previewCameraModeLabel(), bukan "Zoom Gelembung":\n'
+        reason: 'Jangan tampilkan literal "Zoom Gelembung":\n'
             '${violations.join('\n')}',
       );
     });
