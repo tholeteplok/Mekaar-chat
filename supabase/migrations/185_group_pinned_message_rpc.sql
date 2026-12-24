@@ -68,8 +68,7 @@ BEGIN
     SET pinned_message_id = NULL,
         pinned_message_created_at = NULL,
         pinned_at = NULL,
-        pinned_by = NULL,
-        updated_at = NOW()
+        pinned_by = NULL
     WHERE id = p_room_id;
 
     RETURN jsonb_build_object(
@@ -120,8 +119,7 @@ BEGIN
   SET pinned_message_id = p_message_id,
       pinned_message_created_at = v_msg_created_at,
       pinned_at = v_pinned_at,
-      pinned_by = v_caller_id,
-      updated_at = NOW()
+      pinned_by = v_caller_id
   WHERE id = p_room_id;
 
   RETURN jsonb_build_object(
@@ -147,8 +145,7 @@ BEGIN
   SET pinned_message_id = NULL,
       pinned_message_created_at = NULL,
       pinned_at = NULL,
-      pinned_by = NULL,
-      updated_at = NOW()
+      pinned_by = NULL
   WHERE pinned_message_id = NEW.id;
   RETURN NEW;
 END;

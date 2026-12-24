@@ -64,8 +64,7 @@ BEGIN
       WHEN trim(p_description) = '' THEN NULL
       ELSE trim(p_description)
     END,
-    avatar_url = COALESCE(p_avatar_url, avatar_url),
-    updated_at = NOW()
+    avatar_url = COALESCE(p_avatar_url, avatar_url)
   WHERE id = p_room_id;
 END;
 $$;
