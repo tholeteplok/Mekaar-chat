@@ -21,6 +21,7 @@ import '../../../core/utils/error_resolver.dart';
 import '../../../core/utils/group_resend_marker_resolver.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
+import '../../../core/widgets/mekaar_pinned_message_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_live_location_banner.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -449,6 +450,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   List<GroupMentionCandidate> _mentionCandidates = const [];
   bool _isGroupAnnouncementOnly = false;
   bool _canSendInGroupAnnouncement = true;
+  String _myGroupRole = 'member';
+  DateTime? _myHistoryClearedAt;
+  String? _pinnedMessageId;
+  DateTime? _pinnedMessageCreatedAt;
+  RealtimeChannel? _roomPinChannel;
 
   String? _resolvedChatName;
   String? _resolvedAvatarInitial;
@@ -641,11 +647,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         final currentUserId = ref.read(authProvider).user?.id ??
             Supabase.instance.client.auth.currentUser?.id;
         String myRole = 'member';
+        DateTime? myHistoryClearedAt;
         for (final p in participants) {
           final pid = p['profile_id'] as String?;
           final role = p['role'] as String? ?? 'member';
           if (pid == currentUserId) {
             myRole = role;
+            final rawCleared = p['history_cleared_at'] as String?;
+            myHistoryClearedAt = rawCleared != null
+                ? DateTime.tryParse(rawCleared)?.toUtc()
+                : null;
           }
           final profile = p['public_profiles'] as Map<String, dynamic>?;
           if (pid != null && profile != null) {
@@ -674,12 +685,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             ? room!['name'] as String
             : null;
         final gAvatarUrl = room?['avatar_url'] as String?;
+        final pinnedId = room?['pinned_message_id'] as String?;
+        final rawPinnedCreatedAt = room?['pinned_message_created_at'] as String?;
+        final pinnedCreatedAt = rawPinnedCreatedAt != null
+            ? DateTime.tryParse(rawPinnedCreatedAt)?.toUtc()
+            : null;
         setState(() {
           _participantNames = names;
           _participantAvatars = avatars;
           _mentionCandidates = mentionCandidates;
           _isGroupAnnouncementOnly = isAnnouncement;
           _canSendInGroupAnnouncement = canSend;
+          _myGroupRole = myRole;
+          _myHistoryClearedAt = myHistoryClearedAt;
+          _pinnedMessageId = pinnedId;
+          _pinnedMessageCreatedAt = pinnedCreatedAt;
           if (gName != null && gName.isNotEmpty) {
             _resolvedChatName = gName;
             _resolvedAvatarInitial = gName[0].toUpperCase();
@@ -688,6 +708,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             _resolvedAvatarUrl = gAvatarUrl;
           }
         });
+        _subscribeRoomPinnedMessage();
         unawaited(
           _checkGroupMembersKeyTrust(
             participantNames: names,
@@ -1229,8 +1250,107 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _container = ProviderScope.containerOf(context, listen: false);
   }
 
+  void _subscribeRoomPinnedMessage() {
+    if (!_effectiveIsGroup || _roomPinChannel != null) return;
+    try {
+      final client = Supabase.instance.client;
+      _roomPinChannel = client
+          .channel('room_pin_${widget.chatId}')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.update,
+            schema: 'public',
+            table: 'chat_rooms',
+            filter: PostgresChangeFilter(
+              type: PostgresChangeFilterType.eq,
+              column: 'id',
+              value: widget.chatId,
+            ),
+            callback: (payload) {
+              if (!mounted) return;
+              final newRec = payload.newRecord;
+              final pinnedId = newRec['pinned_message_id'] as String?;
+              final rawCreatedAt =
+                  newRec['pinned_message_created_at'] as String?;
+              final pinnedCreatedAt = rawCreatedAt != null
+                  ? DateTime.tryParse(rawCreatedAt)?.toUtc()
+                  : null;
+              setState(() {
+                _pinnedMessageId = pinnedId;
+                _pinnedMessageCreatedAt = pinnedCreatedAt;
+              });
+            },
+          )
+          .subscribe();
+    } catch (_) {}
+  }
+
+  Future<void> _handleTogglePinMessage(Message msg) async {
+    if (msg.id == _pinnedMessageId) {
+      await _confirmUnpinMessage();
+      return;
+    }
+    try {
+      final res = await ref
+          .read(chatActionsProvider)
+          .pinGroupMessage(widget.chatId, msg.id);
+      if (!mounted) return;
+      final pinnedId = (res['pinned_message_id'] as String?) ?? msg.id;
+      final rawCreatedAt = res['pinned_message_created_at'] as String?;
+      setState(() {
+        _pinnedMessageId = pinnedId;
+        _pinnedMessageCreatedAt = rawCreatedAt != null
+            ? DateTime.tryParse(rawCreatedAt)?.toUtc()
+            : msg.createdAt.toUtc();
+      });
+      _clearSelection();
+      MekaarSnackbar.success(context, 'Pesan disematkan');
+    } catch (_) {
+      if (!mounted) return;
+      MekaarSnackbar.error(
+        context,
+        'Gagal menyematkan pesan. Pastikan Anda adalah pemilik atau admin grup.',
+      );
+    }
+  }
+
+  Future<void> _confirmUnpinMessage() async {
+    final confirmed = await MekaarDialog.showConfirmation<bool>(
+      context: context,
+      title: 'Lepas Sematan',
+      message: 'Lepas sematan pesan ini untuk semua anggota grup?',
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Lepas'),
+        ),
+      ],
+    );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref
+          .read(chatActionsProvider)
+          .pinGroupMessage(widget.chatId, null);
+      if (!mounted) return;
+      setState(() {
+        _pinnedMessageId = null;
+        _pinnedMessageCreatedAt = null;
+      });
+      _clearSelection();
+      MekaarSnackbar.success(context, 'Sematan dilepas');
+    } catch (_) {
+      if (!mounted) return;
+      MekaarSnackbar.error(context, 'Gagal melepas sematan pesan.');
+    }
+  }
+
   @override
   void dispose() {
+    _roomPinChannel?.unsubscribe();
+    _roomPinChannel = null;
     WidgetsBinding.instance.removeObserver(this);
     _controller.removeListener(_onControllerChanged);
     if (_burnOnExit) {
@@ -2359,8 +2479,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     final baseTopAreaHeight =
         MediaQuery.paddingOf(context).top + kToolbarHeight + 6.0;
+    final showPinnedTopOffset =
+        _effectiveIsGroup &&
+        !_isSearching &&
+        shouldShowPinnedMessageBanner(
+          pinnedMessageId: _pinnedMessageId,
+          pinnedMessageCreatedAt: _pinnedMessageCreatedAt,
+          myHistoryClearedAt: _myHistoryClearedAt,
+        );
     final topAreaHeight =
         baseTopAreaHeight +
+        (showPinnedTopOffset ? 56.0 : 0.0) +
         _measuredLiveBannerHeight +
         _measuredKeyBannerHeight;
 
@@ -2784,6 +2913,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                 )
                               : () {}),
                     onInitiateCall: _initiateCall,
+                    canPinMessages:
+                        _myGroupRole == 'owner' || _myGroupRole == 'admin',
+                    pinnedMessageId: _pinnedMessageId,
+                    onPinToggleMessage: _handleTogglePinMessage,
                     onMenuActionSelected: (value) async {
                       if (value == 'info') {
                         // Navigasi ke Info Grup atau Info Kontak
@@ -3123,10 +3256,49 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     hasKeyBanner: keyChangedBanner != null,
                   );
 
+                  Message? pinnedMsg;
+                  if (_pinnedMessageId != null && _pinnedMessageId!.isNotEmpty) {
+                    for (final m in rawMessages) {
+                      if (m.id == _pinnedMessageId) {
+                        pinnedMsg = m;
+                        break;
+                      }
+                    }
+                  }
+                  final showPinnedBar =
+                      _effectiveIsGroup &&
+                      !_isSearching &&
+                      shouldShowPinnedMessageBanner(
+                        pinnedMessageId: _pinnedMessageId,
+                        pinnedMessageCreatedAt: _pinnedMessageCreatedAt,
+                        myHistoryClearedAt: _myHistoryClearedAt,
+                      ) &&
+                      (pinnedMsg == null ||
+                          (!pinnedMsg.isDeleted && !pinnedMsg.isSilentDeleted));
+                  final pinnedSenderName = pinnedMsg != null
+                      ? _participantNames[pinnedMsg.senderId]
+                      : null;
+
                   return Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       appBar,
+                      if (showPinnedBar && _pinnedMessageId != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                          child: MekaarPinnedMessageBar(
+                            previewText: formatPinnedMessagePreview(pinnedMsg),
+                            senderName: pinnedSenderName,
+                            canUnpin:
+                                _myGroupRole == 'owner' ||
+                                _myGroupRole == 'admin',
+                            onTap: () => _jumpToMessage(
+                              _pinnedMessageId!,
+                              fromBottom: true,
+                            ),
+                            onUnpin: _confirmUnpinMessage,
+                          ),
+                        ),
                       if (liveBanner != null)
                         KeyedSubtree(
                           key: _liveBannerKey,

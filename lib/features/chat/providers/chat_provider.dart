@@ -1070,6 +1070,14 @@ class ChatActionsNotifier {
 
   ChatActionsNotifier(this._chatRepository, this._ref);
 
+  /// Menyematkan atau melepas sematan pesan grup (khusus owner & admin via RPC).
+  Future<Map<String, dynamic>> pinGroupMessage(
+    String roomId,
+    String? messageId,
+  ) {
+    return _chatRepository.pinGroupMessage(roomId, messageId);
+  }
+
   Future<Message> sendMessage(
     String roomId,
     String content, {

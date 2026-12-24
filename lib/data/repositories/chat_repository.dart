@@ -5446,6 +5446,21 @@ class ChatRepository {
     return roomId;
   }
 
+  /// Menyematkan atau melepas sematan pesan grup (khusus owner & admin via RPC).
+  Future<Map<String, dynamic>> pinGroupMessage(
+    String roomId,
+    String? messageId,
+  ) async {
+    final res = await _supabaseService.client.rpc(
+      'pin_group_message',
+      params: {
+        'p_room_id': roomId,
+        'p_message_id': messageId,
+      },
+    );
+    return Map<String, dynamic>.from((res as Map?) ?? const {});
+  }
+
   /// Mendapatkan detail informasi & peserta grup.
   Future<Map<String, dynamic>?> getGroupDetails(String roomId) async {
     try {
@@ -5454,7 +5469,7 @@ class ChatRepository {
         roomResp = await _supabaseService.client
             .from('chat_rooms')
             .select(
-              'id, name, avatar_url, description, created_by, created_at, is_announcement_only, members_can_edit_info, members_can_invite, encryption_version',
+              'id, name, avatar_url, description, created_by, created_at, is_announcement_only, members_can_edit_info, members_can_invite, encryption_version, pinned_message_id, pinned_message_created_at, pinned_at, pinned_by',
             )
             .eq('id', roomId)
             .maybeSingle()
@@ -5479,7 +5494,7 @@ class ChatRepository {
       // Ambil daftar peserta dari room_participants
       final participantsRaw = await _supabaseService.client
           .from('room_participants')
-          .select('profile_id, role, joined_at')
+          .select('profile_id, role, joined_at, history_cleared_at')
           .eq('room_id', roomId)
           .isFilter('deleted_at', null)
           .timeout(const Duration(seconds: 8));

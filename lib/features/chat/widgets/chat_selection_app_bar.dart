@@ -13,6 +13,8 @@ class ChatSelectionAppBar extends StatelessWidget {
   final bool canForward;
   final bool canDownload;
   final bool canSaveToVault;
+  final bool canPin;
+  final bool isPinned;
   final VoidCallback onClose;
   final VoidCallback? onReply;
   final VoidCallback? onEdit;
@@ -20,6 +22,7 @@ class ChatSelectionAppBar extends StatelessWidget {
   final VoidCallback? onForward;
   final VoidCallback? onDownload;
   final VoidCallback? onSaveToVault;
+  final VoidCallback? onPinToggle;
   final VoidCallback onDelete;
   final Color? surfaceColor;
   final Color textColor;
@@ -34,6 +37,8 @@ class ChatSelectionAppBar extends StatelessWidget {
     this.canForward = false,
     this.canDownload = false,
     this.canSaveToVault = false,
+    this.canPin = false,
+    this.isPinned = false,
     required this.onClose,
     this.onReply,
     this.onEdit,
@@ -41,6 +46,7 @@ class ChatSelectionAppBar extends StatelessWidget {
     this.onForward,
     this.onDownload,
     this.onSaveToVault,
+    this.onPinToggle,
     required this.onDelete,
     this.surfaceColor,
     required this.textColor,
@@ -155,6 +161,17 @@ class ChatSelectionAppBar extends StatelessWidget {
                 ),
                 tooltip: 'Simpan ke Brankas',
                 onPressed: onSaveToVault,
+              ),
+            if (canPin && onPinToggle != null)
+              IconButton(
+                key: const ValueKey('selection_pin_button'),
+                icon: Icon(
+                  MekaarIcons.pin,
+                  size: 22,
+                  color: iconColor,
+                ),
+                tooltip: isPinned ? 'Lepas Sematan' : 'Sematkan Pesan',
+                onPressed: onPinToggle,
               ),
             IconButton(
               icon: Icon(

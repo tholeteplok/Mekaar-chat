@@ -14,6 +14,7 @@ import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_glass_blur_container.dart';
+import '../../../core/widgets/mekaar_pinned_message_bar.dart';
 import '../../../data/models/chat_theme_model.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/repositories/forwarding_protection_repository.dart';
@@ -77,6 +78,9 @@ class ChatAppBar extends ConsumerWidget {
   final VoidCallback onAvatarTap;
   final void Function(String callType) onInitiateCall;
   final ValueChanged<String> onMenuActionSelected;
+  final bool canPinMessages;
+  final String? pinnedMessageId;
+  final void Function(Message msg)? onPinToggleMessage;
 
   const ChatAppBar({
     super.key,
@@ -125,6 +129,9 @@ class ChatAppBar extends ConsumerWidget {
     required this.onAvatarTap,
     required this.onInitiateCall,
     required this.onMenuActionSelected,
+    this.canPinMessages = false,
+    this.pinnedMessageId,
+    this.onPinToggleMessage,
   });
 
   bool _isCurrentlyOnline(DateTime? otherLastSeen) {
@@ -279,6 +286,14 @@ class ChatAppBar extends ConsumerWidget {
           .toList();
       final canDownload =
           downloadableFileMessages.isNotEmpty && selectedCallIds.isEmpty;
+      final canPin =
+          isGroup &&
+          canPinMessages &&
+          isSingle &&
+          singleSelectedMsg != null &&
+          isMessageEligibleForPin(singleSelectedMsg);
+      final isSelectedPinned =
+          singleSelectedMsg != null && singleSelectedMsg.id == pinnedMessageId;
 
       return ChatSelectionAppBar(
         selectedCount: totalSelectedCount,
@@ -288,6 +303,8 @@ class ChatAppBar extends ConsumerWidget {
         canForward: canForward,
         canDownload: canDownload,
         canSaveToVault: canSaveToVault,
+        canPin: canPin,
+        isPinned: isSelectedPinned,
         surfaceColor: roomThemeSpec.glassBackgroundColor,
         textColor: roomThemeSpec.textColor,
         iconColor: roomThemeSpec.iconColor,
@@ -298,6 +315,9 @@ class ChatAppBar extends ConsumerWidget {
         onForward: onForwardSelectedMessages,
         onDownload: () => onDownloadSelectedFiles(downloadableFileMessages),
         onSaveToVault: () => onSaveSelectedToVault(savableMediaMessages),
+        onPinToggle: canPin && onPinToggleMessage != null
+            ? () => onPinToggleMessage!(singleSelectedMsg)
+            : null,
         onDelete: () => onDeleteSelectedMessages(rawMessages),
       );
     }
