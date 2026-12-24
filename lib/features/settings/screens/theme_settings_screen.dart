@@ -4,53 +4,31 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
-import '../../../core/constants/theme_resolver.dart';
 import '../../../core/constants/theme_preference.dart';
+import '../../../core/constants/theme_resolver.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/providers/theme_provider.dart';
 import '../../../core/providers/time_tick_provider.dart';
+import '../../../core/widgets/custom_card.dart';
+import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_icon_badge.dart';
+import '../../../core/widgets/mekaar_phone_mockup.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
-
-import '../../auth/providers/auth_provider.dart';
+import '../../../core/widgets/mekaar_section_header.dart';
 import '../widgets/settings_tiles.dart';
 
 /// Layar Terpisah untuk Pengaturan Tampilan, Tema, dan Tipografi MEKAAR.
-class ThemeSettingsScreen extends ConsumerStatefulWidget {
+class ThemeSettingsScreen extends ConsumerWidget {
   const ThemeSettingsScreen({super.key});
 
-  @override
-  ConsumerState<ThemeSettingsScreen> createState() => _ThemeSettingsScreenState();
-}
+  static const double _wideBreakpoint = 600;
 
-class _ThemeSettingsScreenState extends ConsumerState<ThemeSettingsScreen> {
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (ref.read(authProvider).profile == null) {
-        ref.read(authProvider.notifier).loadProfile();
-      }
-    });
-  }
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(timeTickProvider);
-    final currentPref = ref.watch(themePreferenceProvider).valueOrNull ?? ThemePreference.auto;
-    final activeThemeData = ref.watch(resolvedThemeDataProvider);
-    final authState = ref.watch(authProvider);
-    final profile = authState.profile;
-    final displayName = profile?.displayName?.trim();
-    final fullName = profile?.fullName?.trim();
-    final username = profile?.username.trim();
-
-    final greetingName = (displayName != null && displayName.isNotEmpty)
-        ? displayName
-        : (fullName != null && fullName.isNotEmpty)
-            ? fullName
-            : (username != null && username.isNotEmpty)
-                ? username
-                : 'Mekaar User';
+    final themeAsync = ref.watch(themePreferenceProvider);
+    final currentPref = themeAsync.valueOrNull ?? ThemePreference.auto;
+    final previewIsDark = ThemeResolver.isCurrentlyDark(currentPref);
 
     return MekaarScaffold(
       flat: true,
@@ -60,21 +38,92 @@ class _ThemeSettingsScreenState extends ConsumerState<ThemeSettingsScreen> {
           children: [
             const SettingsTopBar(title: 'Tampilan & Tema'),
             Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.only(top: 8, bottom: 32),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    // ── 1. Live Preview Card ──
-                    _buildLivePreviewCard(context, activeThemeData, currentPref, greetingName),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final isWide = constraints.maxWidth >= _wideBreakpoint;
+                  final controlsColumn = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const SettingsSectionHeader(title: 'Mode Tema'),
+                      _buildThemePreferenceSelector(context, ref, currentPref),
+                      const SizedBox(height: MekaarSpacing.md),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: MekaarSpacing.xl,
+                        ),
+                        child: Text(
+                          'Pratinjau di samping memperlihatkan tampilan ruang aplikasi saat mode terpilih aktif.',
+                          style: MekaarTypography.bodySM.copyWith(
+                            color: MekaarColors.textSecondaryOf(context),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: MekaarSpacing.xl),
+                    ],
+                  );
 
-                    // ── 2. Mode Tema Utama ──
-                    const SettingsSectionHeader(title: 'Mode Tema'),
-                    _buildThemePreferenceSelector(context, ref, currentPref),
+                  final mockupWidget = _buildGlobalMockupCard(
+                    context,
+                    currentPref: currentPref,
+                    previewIsDark: previewIsDark,
+                    compact: !isWide,
+                  );
 
-                    const SizedBox(height: MekaarSpacing.xl),
-                  ],
-                ),
+                  if (isWide) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: SingleChildScrollView(
+                            padding: const EdgeInsets.only(
+                              top: MekaarSpacing.sm,
+                              bottom: MekaarSpacing.xxxl,
+                            ),
+                            child: controlsColumn,
+                          ),
+                        ),
+                        Expanded(
+                          flex: 2,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(
+                              MekaarSpacing.xs,
+                              MekaarSpacing.lg,
+                              MekaarSpacing.xl,
+                              MekaarSpacing.xl,
+                            ),
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: mockupWidget,
+                            ),
+                          ),
+                        ),
+                      ],
+                    );
+                  }
+
+                  return Column(
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          MekaarSpacing.xl,
+                          MekaarSpacing.xs,
+                          MekaarSpacing.xl,
+                          MekaarSpacing.sm,
+                        ),
+                        child: mockupWidget,
+                      ),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.only(
+                            bottom: MekaarSpacing.xxxl,
+                          ),
+                          child: controlsColumn,
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
           ],
@@ -83,87 +132,132 @@ class _ThemeSettingsScreenState extends ConsumerState<ThemeSettingsScreen> {
     );
   }
 
-  /// Live Preview Viewport yang memperlihatkan tema aktif secara instan.
-  Widget _buildLivePreviewCard(
-    BuildContext context,
-    ThemeData activeTheme,
-    ThemePreference currentPref,
-    String greetingName,
-  ) {
-    final now = DateTime.now();
-    final timeStr = '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
-    final isDark = ThemeResolver.isCurrentlyDark(currentPref);
-
-    String modeBadge;
-    switch (currentPref) {
+  String _modeLabel(ThemePreference pref, bool previewIsDark) {
+    switch (pref) {
       case ThemePreference.light:
-        modeBadge = '☀️ Mode Terang';
-        break;
+        return 'Mode Terang';
       case ThemePreference.dark:
-        modeBadge = '🌙 Mode Gelap';
-        break;
+        return 'Mode Gelap';
       case ThemePreference.auto:
-        modeBadge = isDark ? '🌙 Otomatis (Gelap)' : '🌤 Otomatis (Terang)';
-        break;
+        return previewIsDark ? 'Otomatis (Gelap)' : 'Otomatis (Terang)';
+    }
+  }
+
+  String _modeDescription(ThemePreference pref, bool previewIsDark) {
+    switch (pref) {
+      case ThemePreference.light:
+        return 'Kanvas terang bersih sepanjang hari.';
+      case ThemePreference.dark:
+        return 'Permukaan gelap nyaman untuk mata.';
+      case ThemePreference.auto:
+        return previewIsDark
+            ? 'Mengikuti waktu malam (18.00–06.00).'
+            : 'Mengikuti waktu siang (06.00–18.00).';
+    }
+  }
+
+  Widget _buildGlobalMockupCard(
+    BuildContext context, {
+    required ThemePreference currentPref,
+    required bool previewIsDark,
+    required bool compact,
+  }) {
+    final badgeBg = AppColors.blue.withValues(alpha: 0.14);
+    final label = _modeLabel(currentPref, previewIsDark);
+    final desc = _modeDescription(currentPref, previewIsDark);
+
+    final mockup = MekaarPhoneMockup(
+      isDark: previewIsDark,
+      width: compact ? 132 : 184,
+      height: compact ? 236 : 340,
+      child: _GlobalThemeMockupContent(isDark: previewIsDark),
+    );
+
+    if (compact) {
+      return CustomCard(
+        margin: EdgeInsets.zero,
+        padding: const EdgeInsets.all(MekaarSpacing.lg),
+        borderRadius: MekaarRadius.lg,
+        color: MekaarColors.surface2Of(context).withValues(alpha: 0.65),
+        child: Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MekaarSpacing.md,
+                      vertical: MekaarSpacing.xs,
+                    ),
+                    decoration: BoxDecoration(
+                      color: badgeBg,
+                      borderRadius: BorderRadius.circular(MekaarRadius.pill),
+                    ),
+                    child: Text(
+                      label,
+                      style: MekaarTypography.labelSM.copyWith(
+                        color: AppColors.blue,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: MekaarSpacing.md),
+                  Text(
+                    'Pratinjau Tema',
+                    style: MekaarTypography.headingSM.copyWith(
+                      color: MekaarColors.textPrimaryOf(context),
+                    ),
+                  ),
+                  const SizedBox(height: MekaarSpacing.xs),
+                  Text(
+                    desc,
+                    style: MekaarTypography.bodySM.copyWith(
+                      color: MekaarColors.textSecondaryOf(context),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: MekaarSpacing.md),
+            mockup,
+          ],
+        ),
+      );
     }
 
-    const brandColor = AppColors.blue;
-
-    return Container(
-      margin: const EdgeInsets.symmetric(
-        horizontal: MekaarSpacing.xl,
-        vertical: MekaarSpacing.xs,
-      ),
+    return CustomCard(
+      margin: EdgeInsets.zero,
       padding: const EdgeInsets.all(MekaarSpacing.lg),
-      decoration: BoxDecoration(
-        color: MekaarColors.surface2Of(context).withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(MekaarRadius.card),
-      ),
+      borderRadius: MekaarRadius.lg,
+      color: MekaarColors.surface2Of(context).withValues(alpha: 0.65),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: MekaarRadius.sub,
-                  vertical: MekaarSpacing.xs,
-                ),
-                decoration: BoxDecoration(
-                  color: brandColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(MekaarRadius.card),
-                  border: Border.all(color: brandColor.withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  modeBadge,
-                  style: MekaarTypography.bodySM.copyWith(
-                    color: brandColor,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: MekaarSpacing.md,
+              vertical: MekaarSpacing.xs,
+            ),
+            decoration: BoxDecoration(
+              color: badgeBg,
+              borderRadius: BorderRadius.circular(MekaarRadius.pill),
+            ),
+            child: Text(
+              label,
+              style: MekaarTypography.labelSM.copyWith(
+                color: AppColors.blue,
               ),
-              Text(
-                timeStr,
-                style: MekaarTypography.monoLG.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: MekaarColors.textPrimaryOf(context),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: MekaarSpacing.md),
-          Text(
-            'Halo, $greetingName!',
-            style: MekaarTypography.headingMD.copyWith(
-              color: MekaarColors.textPrimaryOf(context),
             ),
           ),
-          const SizedBox(height: 4),
+          const SizedBox(height: MekaarSpacing.md),
+          mockup,
+          const SizedBox(height: MekaarSpacing.md),
           Text(
-            'Pratinjau antarmuka Clean Core Mekaar.',
-            style: MekaarTypography.bodyMD.copyWith(
-              color: MekaarColors.textMutedOf(context),
+            desc,
+            textAlign: TextAlign.center,
+            style: MekaarTypography.bodySM.copyWith(
+              color: MekaarColors.textSecondaryOf(context),
             ),
           ),
         ],
@@ -267,6 +361,202 @@ class _ThemeSettingsScreenState extends ConsumerState<ThemeSettingsScreen> {
           ),
         );
       }),
+    );
+  }
+}
+
+/// Isi statis di dalam mockup ponsel tema global: daftar obrolan contoh & kartu berkelompok.
+class _GlobalThemeMockupContent extends StatelessWidget {
+  const _GlobalThemeMockupContent({required this.isDark});
+
+  final bool isDark;
+
+  @override
+  Widget build(BuildContext context) {
+    final surface = isDark ? AppColors.cardDark : AppColors.cardLight;
+    final textPrimary =
+        isDark ? MekaarColors.textPrimaryDark : MekaarColors.textPrimaryLight;
+    final textSecondary = isDark
+        ? MekaarColors.textSecondaryDark
+        : MekaarColors.textSecondaryLight;
+    final border = isDark ? AppColors.borderDark : AppColors.borderLight;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: MekaarSpacing.sm,
+        vertical: MekaarSpacing.xs,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Obrolan',
+            style: MekaarTypography.labelLG.copyWith(
+              color: textPrimary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: MekaarSpacing.xs),
+          Container(
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(MekaarRadius.base),
+              border: Border.all(color: border, width: 0.8),
+            ),
+            child: Column(
+              children: [
+                _MiniChatRow(
+                  initial: 'A',
+                  name: 'Alya',
+                  preview: 'Sudah sampai rumah',
+                  textPrimary: textPrimary,
+                  textSecondary: textSecondary,
+                ),
+                const MekaarCardDivider(fullWidth: true),
+                _MiniChatRow(
+                  initial: 'R',
+                  name: 'Raka',
+                  preview: 'Lokasi aman',
+                  textPrimary: textPrimary,
+                  textSecondary: textSecondary,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: MekaarSpacing.sm),
+          MekaarSectionHeader(
+            title: 'Preferensi',
+            titleColor: textSecondary,
+            padding: const EdgeInsets.only(
+              left: MekaarSpacing.xxs,
+              bottom: MekaarSpacing.xxs,
+            ),
+          ),
+          Container(
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(MekaarRadius.base),
+              border: Border.all(color: border, width: 0.8),
+            ),
+            child: Column(
+              children: [
+                _MiniSettingRow(
+                  label: 'Privasi',
+                  textPrimary: textPrimary,
+                  textSecondary: textSecondary,
+                ),
+                const MekaarCardDivider(fullWidth: true),
+                _MiniSettingRow(
+                  label: 'Notifikasi',
+                  textPrimary: textPrimary,
+                  textSecondary: textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniChatRow extends StatelessWidget {
+  const _MiniChatRow({
+    required this.initial,
+    required this.name,
+    required this.preview,
+    required this.textPrimary,
+    required this.textSecondary,
+  });
+
+  final String initial;
+  final String name;
+  final String preview;
+  final Color textPrimary;
+  final Color textSecondary;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: MekaarSpacing.xs,
+        vertical: MekaarSpacing.xs,
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: MekaarSpacing.xl,
+            height: MekaarSpacing.xl,
+            decoration: const BoxDecoration(
+              color: AppColors.blue,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              initial,
+              style: MekaarTypography.caption.copyWith(color: Colors.white),
+            ),
+          ),
+          const SizedBox(width: MekaarSpacing.xs),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MekaarTypography.labelSM.copyWith(color: textPrimary),
+                ),
+                Text(
+                  preview,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MekaarTypography.labelMD.copyWith(
+                    color: textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniSettingRow extends StatelessWidget {
+  const _MiniSettingRow({
+    required this.label,
+    required this.textPrimary,
+    required this.textSecondary,
+  });
+
+  final String label;
+  final Color textPrimary;
+  final Color textSecondary;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: MekaarSpacing.sm,
+        vertical: MekaarSpacing.xs,
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Text(
+            label,
+            style: MekaarTypography.labelSM.copyWith(color: textPrimary),
+          ),
+          Icon(
+            SolarIconsOutline.altArrowRight,
+            size: 12,
+            color: textSecondary,
+          ),
+        ],
+      ),
     );
   }
 }
