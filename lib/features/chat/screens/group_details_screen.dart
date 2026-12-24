@@ -17,6 +17,7 @@ import '../../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../../../core/widgets/bubbles/full_screen_image_viewer.dart';
 import '../../../core/widgets/video/mekaar_video_player_controller.dart';
 import '../../../core/widgets/video/mekaar_video_player_screen.dart';
+import '../../../core/widgets/mekaar_about_section.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -237,6 +238,60 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     }
   }
 
+  Future<void> _editGroupAboutDialog() async {
+    if (!_isAdmin) return;
+    final currentDesc = _groupData?['description'] as String? ?? '';
+    final descController = TextEditingController(text: currentDesc);
+
+    final updated = await MekaarDialog.showConfirmation<bool>(
+      context: context,
+      title: 'Tentang Grup',
+      customContent: TextField(
+        controller: descController,
+        maxLines: 6,
+        maxLength: 2000,
+        autofocus: true,
+        decoration: const InputDecoration(
+          hintText: 'Tulis aturan, jadwal, atau pengumuman grup...',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          style: ElevatedButton.styleFrom(
+            backgroundColor: MekaarColors.accentOf(context),
+            foregroundColor: Colors.white,
+          ),
+          child: const Text('Simpan'),
+        ),
+      ],
+    );
+
+    final newDesc = descController.text.trim();
+    descController.dispose();
+
+    if (updated == true && mounted) {
+      try {
+        await ref.read(chatRepositoryProvider).updateGroupInfo(
+              roomId: widget.roomId,
+              description: newDesc,
+            );
+        await _loadDetails();
+        if (mounted) {
+          MekaarSnackbar.success(context, 'Tentang grup berhasil diperbarui.');
+        }
+      } catch (_) {
+        if (mounted) {
+          MekaarSnackbar.error(context, 'Gagal memperbarui tentang grup.');
+        }
+      }
+    }
+  }
+
   Future<void> _editGroupInfoDialog() async {
     if (!_canEditGroupInfo) return;
     final currentName = _groupData?['name'] as String? ?? widget.groupName;
@@ -264,15 +319,18 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                   hintText: 'Masukkan nama grup',
                 ),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: descController,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Deskripsi Grup (Opsional)',
-                  hintText: 'Tambahkan deskripsi atau topik grup...',
+              if (_isAdmin) ...[
+                const SizedBox(height: 12),
+                TextField(
+                  controller: descController,
+                  maxLines: 3,
+                  maxLength: 2000,
+                  decoration: const InputDecoration(
+                    labelText: 'Tentang Grup (Opsional)',
+                    hintText: 'Tambahkan aturan atau topik grup...',
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ),
@@ -304,7 +362,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
         await ref.read(chatRepositoryProvider).updateGroupInfo(
               roomId: widget.roomId,
               name: newName,
-              description: newDesc,
+              description: _isAdmin ? newDesc : null,
             );
         await _loadDetails();
         if (mounted) {
@@ -935,58 +993,38 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                       ),
                     )
                   : null,
-              extraHeaderContent: (description.isNotEmpty || _canEditGroupInfo)
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          Flexible(
-                            child: InkWell(
-                              onTap: _canEditGroupInfo
-                                  ? _editGroupInfoDialog
-                                  : null,
-                              borderRadius: BorderRadius.circular(8),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
-                                child: Text(
-                                  description.isNotEmpty
-                                      ? description
-                                      : 'Tambahkan deskripsi atau catatan grup...',
-                                  style: MekaarTypography.bodySM.copyWith(
-                                    color: description.isNotEmpty
-                                        ? MekaarColors.textSecondaryOf(context)
-                                        : MekaarColors.textMutedOf(context),
-                                    fontStyle: description.isNotEmpty
-                                        ? FontStyle.normal
-                                        : FontStyle.italic,
-                                  ),
-                                  textAlign: TextAlign.center,
-                                ),
-                              ),
-                            ),
-                          ),
-                          if (_canEditGroupInfo) ...[
-                            const SizedBox(width: 4),
-                            IconButton(
-                              tooltip: 'Ubah info grup',
-                              icon: Icon(
-                                SolarIconsOutline.pen,
-                                size: 16,
-                                color: MekaarColors.textSecondaryOf(context),
-                              ),
-                              onPressed: _editGroupInfoDialog,
-                            ),
-                          ],
-                        ],
+              extraHeaderContent: _canEditGroupInfo
+                  ? IconButton(
+                      tooltip: 'Ubah nama grup',
+                      icon: Icon(
+                        SolarIconsOutline.pen,
+                        size: 16,
+                        color: MekaarColors.textSecondaryOf(context),
                       ),
+                      onPressed: _editGroupInfoDialog,
                     )
                   : null,
               actionItems: _buildGroupActionItems(context),
               bodySlivers: [
+                  // ──── 2b. Seksi Tentang Grup (Expandable, Owner/Admin R/W, Anggota RO) ────
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 4),
+                    sliver: SliverToBoxAdapter(
+                      child: MekaarAboutSection(
+                        title: 'TENTANG',
+                        text: description,
+                        emptyPlaceholder: _isAdmin
+                            ? 'Belum ada tentang grup. Ketuk Ubah untuk menambahkan aturan atau info grup.'
+                            : 'Belum ada tentang grup.',
+                        canEdit: _isAdmin,
+                        onEdit: _isAdmin ? _editGroupAboutDialog : null,
+                        collapsible: true,
+                        collapsedMaxLines: 3,
+                        copiedMessage: 'Tentang grup berhasil disalin.',
+                      ),
+                    ),
+                  ),
+
                   // ──── 3. Bilah Navigasi Segmen Tab ────
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(20, 14, 20, 20),

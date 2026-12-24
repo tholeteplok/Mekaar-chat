@@ -7,6 +7,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
+import '../../../core/widgets/mekaar_about_section.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_badge.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -587,72 +588,16 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                       children: [
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                        Row(
-                          children: [
-                            Text(
-                              'BIO / TENTANG',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.8,
-                                color: MekaarColors.textMutedOf(context),
-                              ),
-                            ),
-                            const Spacer(),
-                            if (_bio != null && _bio!.trim().isNotEmpty)
-                              InkWell(
-                                onTap: () {
-                                  Clipboard.setData(ClipboardData(text: _bio!));
-                                  HapticService.trigger(
-                                    MekaarHapticIntent.selection,
-                                  );
-                                  MekaarSnackbar.success(
-                                    context,
-                                    'Bio berhasil disalin.',
-                                  );
-                                },
-                                child: Row(
-                                  children: [
-                                    Icon(
-                                      SolarIconsOutline.copy,
-                                      size: 13,
-                                      color: MekaarColors.textSecondaryOf(context),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      'Salin',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: MekaarColors.textSecondaryOf(context),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 8),
-                        SelectableText(
-                          (_bio != null && _bio!.trim().isNotEmpty)
-                              ? _bio!
-                              : 'Belum ada bio atau catatan keamanan.',
-                          style: MekaarTypography.bodyMD.copyWith(
-                            color: (_bio != null && _bio!.trim().isNotEmpty)
-                                ? MekaarColors.textPrimaryOf(context)
-                                : MekaarColors.textMutedOf(context),
-                            fontStyle: (_bio != null && _bio!.trim().isNotEmpty)
-                                ? FontStyle.normal
-                                : FontStyle.italic,
-                            height: 1.4,
-                          ),
-                        ),
-                      ],
-                    ),
+                  child: MekaarAboutSection(
+                    title: 'BIO / TENTANG',
+                    text: _bio,
+                    emptyPlaceholder: 'Belum ada bio atau catatan keamanan.',
+                    canEdit: false,
+                    collapsible: true,
+                    collapsedMaxLines: 3,
+                    copiedMessage: 'Bio berhasil disalin.',
                   ),
+                ),
                 const SizedBox(height: 20),
 
                 // ──── 4. Pengaturan Obrolan (Terpusat via SettingsTiles) ────
