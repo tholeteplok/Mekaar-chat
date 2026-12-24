@@ -51,8 +51,21 @@ MekaarPreviewCameraMode resolvePreviewCameraMode(
   }
 }
 
+/// Label chip penanda mode kamera yang sejajar di kedua mode.
+///
+/// Literal "Zoom Gelembung" dilarang di seluruh `lib/`.
+String previewCameraModeLabel(MekaarPreviewCameraMode mode) {
+  switch (mode) {
+    case MekaarPreviewCameraMode.full:
+      return 'Layar Penuh';
+    case MekaarPreviewCameraMode.bubbleZoom:
+      return 'Fokus Gelembung';
+  }
+}
+
 /// Transform kamera murni tampilan di dalam viewport [MekaarPhoneMockup].
 ///
+/// Bekerja sebagai transform skala tambahan di atas skala dasar mockup.
 /// Tidak mengubah ukuran asli gelembung pesan maupun preferensi pengguna,
 /// serta menghormati preferensi pengurangan gerak sistem lewat [MekaarMotionContext].
 class MekaarPreviewCameraTransform extends StatelessWidget {
@@ -62,8 +75,8 @@ class MekaarPreviewCameraTransform extends StatelessWidget {
     super.key,
     required this.mode,
     required this.child,
-    this.zoomScale = 1.38,
-    this.zoomAlignment = const Alignment(0, -0.05),
+    this.zoomScale = 1.42,
+    this.zoomAlignment = Alignment.center,
   });
 
   final MekaarPreviewCameraMode mode;
@@ -89,19 +102,50 @@ class MekaarPreviewCameraTransform extends StatelessWidget {
 
 /// Komponen tunggal bingkai mockup ponsel MEKAAR untuk pratinjau tema.
 ///
+/// Isi dirender pada lebar kanvas internal [defaultInternalWidth] (±300 dp)
+/// lalu diskalakan masuk viewport (±126 dp, bingkai ±136×276 dp, skala ±0,42)
+/// menggunakan transform skala terpusat. Pemanggil tidak boleh mengecilkan
+/// font/ukuran sendiri untuk meniru bingkai sempit.
+///
 /// Murni tampilan: dibungkus [IgnorePointer], tidak memicu jaringan, dan tidak
 /// membaca data pengguna asli. Seluruh pratinjau tema global maupun tema obrolan
 /// WAJIB memakai widget sentral ini.
 class MekaarPhoneMockup extends StatelessWidget {
   static const Key frameKey = Key('mekaar_phone_mockup_frame');
   static const Key viewportKey = Key('mekaar_phone_mockup_viewport');
+  static const Key scaledCanvasKey = ValueKey(
+    'mekaar_phone_mockup_scaled_canvas',
+  );
+  static const Key internalCanvasKey = ValueKey(
+    'mekaar_phone_mockup_internal_canvas',
+  );
+
+  /// Lebar bingkai luar baku (126 dp viewport + 2×5 dp bezel).
+  static const double defaultFrameWidth = 136.0;
+
+  /// Tinggi bingkai luar baku agar rasio viewport mendekati ponsel nyata.
+  static const double defaultFrameHeight = 276.0;
+
+  /// Lebar kanvas internal setara layar ponsel asli (±300 dp).
+  static const double defaultInternalWidth = 300.0;
+
+  /// Lebar viewport dalam pada bingkai baku (±126 dp).
+  static const double defaultViewportWidth = 126.0;
+
+  /// Ambang minimum lebar untuk mempertahankan layout dua kolom berdampingan.
+  /// Dua kolom bertahan pada 360 dp maupun 320 dp; hanya menumpuk bila < 280 dp.
+  static const double twoColumnMinWidth = 280.0;
+
+  /// Ketebalan border luar bingkai (bezel total = MekaarSpacing.xs + 1.0 = 5 dp/sisi).
+  static const double _frameBorderWidth = 1.0;
 
   const MekaarPhoneMockup({
     super.key,
     required this.child,
     this.isDark = false,
-    this.width = 160,
-    this.height = 310,
+    this.width = defaultFrameWidth,
+    this.height = defaultFrameHeight,
+    this.internalWidth = defaultInternalWidth,
     this.viewportColor,
     this.statusBarTime = '09:41',
     this.showStatusBar = true,
@@ -111,9 +155,14 @@ class MekaarPhoneMockup extends StatelessWidget {
   final bool isDark;
   final double width;
   final double height;
+  final double internalWidth;
   final Color? viewportColor;
   final String statusBarTime;
   final bool showStatusBar;
+
+  /// Rasio skala dasar bawaan (126 / 300 = 0.42).
+  static double get defaultBaseScale =>
+      defaultViewportWidth / defaultInternalWidth;
 
   @override
   Widget build(BuildContext context) {
@@ -132,7 +181,7 @@ class MekaarPhoneMockup extends StatelessWidget {
           key: frameKey,
           width: width,
           height: height,
-          padding: const EdgeInsets.all(MekaarSpacing.xs + MekaarSpacing.xxs),
+          padding: const EdgeInsets.all(MekaarSpacing.xs),
           decoration: BoxDecoration(
             color: frameColor,
             borderRadius: BorderRadius.circular(MekaarRadius.lg),
@@ -140,7 +189,7 @@ class MekaarPhoneMockup extends StatelessWidget {
               color: isDark
                   ? MekaarColors.stealthCardBorder
                   : MekaarColors.borderDark,
-              width: 1.5,
+              width: _frameBorderWidth,
             ),
             boxShadow: MekaarShadows.floating,
           ),
@@ -151,30 +200,61 @@ class MekaarPhoneMockup extends StatelessWidget {
               duration: context.motion(MekaarMotion.normal),
               curve: MekaarMotion.standard,
               color: effectiveViewportBg,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (showStatusBar)
-                    _MockupStatusBar(
-                      time: statusBarTime,
-                      color: statusIconColor,
-                      bezelColor: frameColor,
-                    ),
-                  Expanded(child: child),
-                  Center(
-                    child: Container(
-                      width: width * 0.34,
-                      height: 3,
-                      margin: const EdgeInsets.symmetric(
-                        vertical: MekaarSpacing.xs,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final viewportWidth = constraints.maxWidth.isFinite
+                      ? constraints.maxWidth
+                      : defaultViewportWidth;
+                  final viewportHeight = constraints.maxHeight.isFinite
+                      ? constraints.maxHeight
+                      : height - (MekaarSpacing.xs + _frameBorderWidth) * 2;
+                  final scale = (viewportWidth / internalWidth).clamp(0.1, 1.0);
+                  final internalHeight = viewportHeight / scale;
+
+                  return OverflowBox(
+                    alignment: Alignment.topLeft,
+                    minWidth: internalWidth,
+                    maxWidth: internalWidth,
+                    minHeight: internalHeight,
+                    maxHeight: internalHeight,
+                    child: Transform.scale(
+                      key: scaledCanvasKey,
+                      scale: scale,
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                        key: internalCanvasKey,
+                        width: internalWidth,
+                        height: internalHeight,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (showStatusBar)
+                              _MockupStatusBar(
+                                time: statusBarTime,
+                                color: statusIconColor,
+                                bezelColor: frameColor,
+                              ),
+                            Expanded(child: child),
+                            Center(
+                              child: Container(
+                                width: internalWidth * 0.36,
+                                height: MekaarSpacing.xs,
+                                margin: const EdgeInsets.symmetric(
+                                  vertical: MekaarSpacing.sm,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: statusIconColor.withValues(alpha: 0.25),
+                                  borderRadius:
+                                      BorderRadius.circular(MekaarRadius.pill),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      decoration: BoxDecoration(
-                        color: statusIconColor.withValues(alpha: 0.25),
-                        borderRadius: BorderRadius.circular(MekaarRadius.pill),
-                      ),
                     ),
-                  ),
-                ],
+                  );
+                },
               ),
             ),
           ),
@@ -199,10 +279,10 @@ class _MockupStatusBar extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(
+        MekaarSpacing.lg,
         MekaarSpacing.sm,
+        MekaarSpacing.lg,
         MekaarSpacing.xs,
-        MekaarSpacing.sm,
-        MekaarSpacing.xxs,
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -215,8 +295,8 @@ class _MockupStatusBar extends StatelessWidget {
             ),
           ),
           Container(
-            width: 34,
-            height: 10,
+            width: MekaarSpacing.xxxl * 2,
+            height: MekaarSpacing.lg,
             decoration: BoxDecoration(
               color: bezelColor,
               borderRadius: BorderRadius.circular(MekaarRadius.pill),
@@ -225,11 +305,23 @@ class _MockupStatusBar extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(Icons.signal_cellular_alt, size: 10, color: color),
+              Icon(
+                Icons.signal_cellular_alt,
+                size: MekaarSizes.iconSm,
+                color: color,
+              ),
               const SizedBox(width: MekaarSpacing.xxs),
-              Icon(Icons.wifi, size: 10, color: color),
+              Icon(
+                Icons.wifi,
+                size: MekaarSizes.iconSm,
+                color: color,
+              ),
               const SizedBox(width: MekaarSpacing.xxs),
-              Icon(Icons.battery_full, size: 10, color: color),
+              Icon(
+                Icons.battery_full,
+                size: MekaarSizes.iconSm,
+                color: color,
+              ),
             ],
           ),
         ],

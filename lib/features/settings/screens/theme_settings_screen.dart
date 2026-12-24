@@ -4,6 +4,7 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/theme_preference.dart';
 import '../../../core/constants/theme_resolver.dart';
 import '../../../core/constants/typography.dart';
@@ -20,8 +21,6 @@ import '../widgets/settings_tiles.dart';
 /// Layar Terpisah untuk Pengaturan Tampilan, Tema, dan Tipografi MEKAAR.
 class ThemeSettingsScreen extends ConsumerWidget {
   const ThemeSettingsScreen({super.key});
-
-  static const double _wideBreakpoint = 600;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -40,16 +39,44 @@ class ThemeSettingsScreen extends ConsumerWidget {
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
-                  final isWide = constraints.maxWidth >= _wideBreakpoint;
+                  // Dua kolom bertahan pada lebar ponsel >= 280 dp (termasuk 360 dp & 320 dp);
+                  // hanya menumpuk bila lebar < MekaarPhoneMockup.twoColumnMinWidth.
+                  final useTwoColumn =
+                      constraints.maxWidth >= MekaarPhoneMockup.twoColumnMinWidth;
+                  final isCompactPhone = constraints.maxWidth < 400;
+                  final outerPad =
+                      isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.xl;
+                  final columnGap =
+                      isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.xl;
+
+                  final infoHeader = _buildThemeStatusHeader(
+                    context,
+                    currentPref: currentPref,
+                    previewIsDark: previewIsDark,
+                  );
+
                   final controlsColumn = Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const SettingsSectionHeader(title: 'Mode Tema'),
-                      _buildThemePreferenceSelector(context, ref, currentPref),
+                      infoHeader,
+                      SettingsSectionHeader(
+                        title: 'Mode Tema',
+                        padding: const EdgeInsets.only(
+                          left: MekaarSpacing.xs,
+                          top: MekaarSpacing.lg,
+                          bottom: MekaarSpacing.sm,
+                        ),
+                      ),
+                      _buildThemePreferenceSelector(
+                        context,
+                        ref,
+                        currentPref,
+                        isCompactPhone: isCompactPhone,
+                      ),
                       const SizedBox(height: MekaarSpacing.md),
                       Padding(
                         padding: const EdgeInsets.symmetric(
-                          horizontal: MekaarSpacing.xl,
+                          horizontal: MekaarSpacing.xs,
                         ),
                         child: Text(
                           'Pratinjau di samping memperlihatkan tampilan ruang aplikasi saat mode terpilih aktif.',
@@ -62,61 +89,60 @@ class ThemeSettingsScreen extends ConsumerWidget {
                     ],
                   );
 
-                  final mockupWidget = _buildGlobalMockupCard(
-                    context,
-                    currentPref: currentPref,
-                    previewIsDark: previewIsDark,
-                    compact: !isWide,
+                  final phoneMockup = MekaarPhoneMockup(
+                    isDark: previewIsDark,
+                    width: MekaarPhoneMockup.defaultFrameWidth,
+                    height: MekaarPhoneMockup.defaultFrameHeight,
+                    child: _GlobalThemeMockupContent(isDark: previewIsDark),
                   );
 
-                  if (isWide) {
-                    return Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Expanded(
-                          flex: 3,
-                          child: SingleChildScrollView(
+                  if (useTwoColumn) {
+                    return Padding(
+                      padding: EdgeInsets.symmetric(horizontal: outerPad),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              padding: const EdgeInsets.only(
+                                top: MekaarSpacing.sm,
+                                bottom: MekaarSpacing.xxxl,
+                              ),
+                              child: controlsColumn,
+                            ),
+                          ),
+                          SizedBox(width: columnGap),
+                          Padding(
                             padding: const EdgeInsets.only(
                               top: MekaarSpacing.sm,
-                              bottom: MekaarSpacing.xxxl,
+                              bottom: MekaarSpacing.lg,
                             ),
-                            child: controlsColumn,
+                            child: phoneMockup,
                           ),
-                        ),
-                        Expanded(
-                          flex: 2,
-                          child: Padding(
-                            padding: const EdgeInsets.fromLTRB(
-                              MekaarSpacing.xs,
-                              MekaarSpacing.lg,
-                              MekaarSpacing.xl,
-                              MekaarSpacing.xl,
-                            ),
-                            child: Align(
-                              alignment: Alignment.topCenter,
-                              child: mockupWidget,
-                            ),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     );
                   }
 
+                  // Ambang fallback eksplisit: lebar < MekaarPhoneMockup.twoColumnMinWidth (280 dp).
                   return Column(
                     children: [
                       Padding(
-                        padding: const EdgeInsets.fromLTRB(
-                          MekaarSpacing.xl,
+                        padding: EdgeInsets.fromLTRB(
+                          outerPad,
                           MekaarSpacing.xs,
-                          MekaarSpacing.xl,
+                          outerPad,
                           MekaarSpacing.sm,
                         ),
-                        child: mockupWidget,
+                        child: Center(child: phoneMockup),
                       ),
                       Expanded(
                         child: SingleChildScrollView(
-                          padding: const EdgeInsets.only(
-                            bottom: MekaarSpacing.xxxl,
+                          padding: EdgeInsets.fromLTRB(
+                            outerPad,
+                            0,
+                            outerPad,
+                            MekaarSpacing.xxxl,
                           ),
                           child: controlsColumn,
                         ),
@@ -156,106 +182,73 @@ class ThemeSettingsScreen extends ConsumerWidget {
     }
   }
 
-  Widget _buildGlobalMockupCard(
+  Widget _buildThemeStatusHeader(
     BuildContext context, {
     required ThemePreference currentPref,
     required bool previewIsDark,
-    required bool compact,
   }) {
     final badgeBg = AppColors.blue.withValues(alpha: 0.14);
     final label = _modeLabel(currentPref, previewIsDark);
     final desc = _modeDescription(currentPref, previewIsDark);
 
-    final mockup = MekaarPhoneMockup(
-      isDark: previewIsDark,
-      width: compact ? 132 : 184,
-      height: compact ? 236 : 340,
-      child: _GlobalThemeMockupContent(isDark: previewIsDark),
-    );
-
-    if (compact) {
-      return CustomCard(
-        margin: EdgeInsets.zero,
-        padding: const EdgeInsets.all(MekaarSpacing.lg),
-        borderRadius: MekaarRadius.lg,
-        color: MekaarColors.surface2Of(context).withValues(alpha: 0.65),
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: MekaarSpacing.md,
-                      vertical: MekaarSpacing.xs,
-                    ),
-                    decoration: BoxDecoration(
-                      color: badgeBg,
-                      borderRadius: BorderRadius.circular(MekaarRadius.pill),
-                    ),
-                    child: Text(
-                      label,
-                      style: MekaarTypography.labelSM.copyWith(
-                        color: AppColors.blue,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: MekaarSpacing.md),
-                  Text(
-                    'Pratinjau Tema',
-                    style: MekaarTypography.headingSM.copyWith(
-                      color: MekaarColors.textPrimaryOf(context),
-                    ),
-                  ),
-                  const SizedBox(height: MekaarSpacing.xs),
-                  Text(
-                    desc,
-                    style: MekaarTypography.bodySM.copyWith(
-                      color: MekaarColors.textSecondaryOf(context),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(width: MekaarSpacing.md),
-            mockup,
-          ],
-        ),
-      );
-    }
-
     return CustomCard(
       margin: EdgeInsets.zero,
-      padding: const EdgeInsets.all(MekaarSpacing.lg),
-      borderRadius: MekaarRadius.lg,
+      padding: const EdgeInsets.all(MekaarSpacing.md),
+      borderRadius: MekaarRadius.card,
       color: MekaarColors.surface2Of(context).withValues(alpha: 0.65),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            padding: const EdgeInsets.symmetric(
-              horizontal: MekaarSpacing.md,
-              vertical: MekaarSpacing.xs,
-            ),
-            decoration: BoxDecoration(
-              color: badgeBg,
-              borderRadius: BorderRadius.circular(MekaarRadius.pill),
-            ),
-            child: Text(
-              label,
-              style: MekaarTypography.labelSM.copyWith(
-                color: AppColors.blue,
+          Wrap(
+            spacing: MekaarSpacing.xs,
+            runSpacing: MekaarSpacing.xs,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MekaarSpacing.sm,
+                  vertical: MekaarSpacing.xs,
+                ),
+                decoration: BoxDecoration(
+                  color: badgeBg,
+                  borderRadius: BorderRadius.circular(MekaarRadius.pill),
+                ),
+                child: Text(
+                  label,
+                  style: MekaarTypography.labelSM.copyWith(
+                    color: AppColors.blue,
+                  ),
+                ),
               ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MekaarSpacing.sm,
+                  vertical: MekaarSpacing.xs,
+                ),
+                decoration: BoxDecoration(
+                  color: MekaarColors.surfaceOf(context),
+                  borderRadius: BorderRadius.circular(MekaarRadius.pill),
+                  border: Border.all(color: MekaarColors.borderOf(context)),
+                ),
+                child: Text(
+                  previewCameraModeLabel(MekaarPreviewCameraMode.full),
+                  style: MekaarTypography.caption.copyWith(
+                    color: MekaarColors.textSecondaryOf(context),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: MekaarSpacing.sm),
+          Text(
+            'Pratinjau Tema',
+            style: MekaarTypography.headingSM.copyWith(
+              color: MekaarColors.textPrimaryOf(context),
             ),
           ),
-          const SizedBox(height: MekaarSpacing.md),
-          mockup,
-          const SizedBox(height: MekaarSpacing.md),
+          const SizedBox(height: MekaarSpacing.xxs),
           Text(
             desc,
-            textAlign: TextAlign.center,
             style: MekaarTypography.bodySM.copyWith(
               color: MekaarColors.textSecondaryOf(context),
             ),
@@ -269,8 +262,9 @@ class ThemeSettingsScreen extends ConsumerWidget {
   Widget _buildThemePreferenceSelector(
     BuildContext context,
     WidgetRef ref,
-    ThemePreference currentPref,
-  ) {
+    ThemePreference currentPref, {
+    required bool isCompactPhone,
+  }) {
     final notifier = ref.read(themePreferenceProvider.notifier);
 
     final options = [
@@ -297,8 +291,14 @@ class ThemeSettingsScreen extends ConsumerWidget {
       ),
     ];
 
+    final rowPadH = isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.lg;
+    final badgeSize = isCompactPhone ? MekaarSpacing.xxxl : MekaarSizes.avatarMd;
+    final iconSize = isCompactPhone ? MekaarSizes.iconSm : MekaarSizes.iconMd;
+    final gap = isCompactPhone ? MekaarSpacing.sm : MekaarSpacing.md;
+
     return SettingsGroupCard(
-      dividerIndent: 56,
+      margin: EdgeInsets.zero,
+      dividerIndent: isCompactPhone ? MekaarSpacing.sm : 56,
       children: List.generate(options.length, (index) {
         final opt = options[index];
         final selected = currentPref == opt.$1;
@@ -310,8 +310,8 @@ class ThemeSettingsScreen extends ConsumerWidget {
               minHeight: MekaarSizes.touchTargetMin,
             ),
             child: Padding(
-              padding: const EdgeInsets.symmetric(
-                horizontal: MekaarSpacing.lg,
+              padding: EdgeInsets.symmetric(
+                horizontal: rowPadH,
                 vertical: MekaarSpacing.md,
               ),
               child: Row(
@@ -320,18 +320,21 @@ class ThemeSettingsScreen extends ConsumerWidget {
                     icon: opt.$4,
                     color: opt.$5,
                     circle: true,
-                    size: MekaarSizes.avatarMd,
+                    size: badgeSize,
+                    iconSize: iconSize,
                     backgroundColor:
                         opt.$5.withValues(alpha: selected ? 0.20 : 0.10),
                   ),
-                  const SizedBox(width: MekaarSpacing.md),
+                  SizedBox(width: gap),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
                           opt.$2,
-                          style: MekaarTypography.bodyMD.copyWith(
+                          maxLines: isCompactPhone ? 2 : 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: MekaarTypography.bodySM.copyWith(
                             fontWeight:
                                 selected ? FontWeight.bold : FontWeight.w600,
                             color: MekaarColors.textPrimaryOf(context),
@@ -340,21 +343,26 @@ class ThemeSettingsScreen extends ConsumerWidget {
                         const SizedBox(height: MekaarSpacing.xxs),
                         Text(
                           opt.$3,
-                          maxLines: 1,
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
-                          style: MekaarTypography.subtitle.copyWith(
+                          style: MekaarTypography.caption.copyWith(
+                            fontWeight: FontWeight.w400,
                             color: MekaarColors.textMutedOf(context),
                           ),
                         ),
                       ],
                     ),
                   ),
-                  if (selected)
+                  if (selected) ...[
+                    const SizedBox(width: MekaarSpacing.xs),
                     Icon(
                       SolarIconsBold.checkCircle,
                       color: opt.$5,
-                      size: MekaarSizes.iconLg,
+                      size: isCompactPhone
+                          ? MekaarSizes.iconSm
+                          : MekaarSizes.iconLg,
                     ),
+                  ],
                 ],
               ),
             ),
@@ -365,7 +373,9 @@ class ThemeSettingsScreen extends ConsumerWidget {
   }
 }
 
-/// Isi statis di dalam mockup ponsel tema global: daftar obrolan contoh & kartu berkelompok.
+/// Isi statis di dalam mockup ponsel tema global (lebar internal 300 dp).
+/// Meniru proporsi tangkapan layar daftar obrolan asli + kartu pengaturan berkelompok
+/// serta bilah navigasi bawah berbentuk pill.
 class _GlobalThemeMockupContent extends StatelessWidget {
   const _GlobalThemeMockupContent({required this.isDark});
 
@@ -380,62 +390,88 @@ class _GlobalThemeMockupContent extends StatelessWidget {
         ? MekaarColors.textSecondaryDark
         : MekaarColors.textSecondaryLight;
     final border = isDark ? AppColors.borderDark : AppColors.borderLight;
+    final brandColor = isDark ? Colors.white : AppColors.blue;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: MekaarSpacing.sm,
-        vertical: MekaarSpacing.xs,
+      padding: const EdgeInsets.fromLTRB(
+        MekaarSpacing.lg,
+        MekaarSpacing.md,
+        MekaarSpacing.lg,
+        MekaarSpacing.xs,
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Obrolan',
-            style: MekaarTypography.labelLG.copyWith(
-              color: textPrimary,
-              fontWeight: FontWeight.w700,
-            ),
+          // Top Bar: Mekaar wordmark + action icons (meniru daftar obrolan asli)
+          Row(
+            children: [
+              Text(
+                'Mekaar',
+                style: MekaarTypography.brandHeading(color: brandColor),
+              ),
+              const Spacer(),
+              Icon(MekaarIcons.search, size: MekaarSizes.iconMd, color: textPrimary),
+              const SizedBox(width: MekaarSpacing.md),
+              Icon(MekaarIcons.archive, size: MekaarSizes.iconMd, color: textPrimary),
+              const SizedBox(width: MekaarSpacing.md),
+              Icon(
+                SolarIconsOutline.scanner,
+                size: MekaarSizes.iconMd,
+                color: textPrimary,
+              ),
+            ],
           ),
-          const SizedBox(height: MekaarSpacing.xs),
-          Container(
-            decoration: BoxDecoration(
-              color: surface,
-              borderRadius: BorderRadius.circular(MekaarRadius.base),
-              border: Border.all(color: border, width: 0.8),
-            ),
-            child: Column(
-              children: [
-                _MiniChatRow(
-                  initial: 'A',
-                  name: 'Alya',
-                  preview: 'Sudah sampai rumah',
-                  textPrimary: textPrimary,
-                  textSecondary: textSecondary,
-                ),
-                const MekaarCardDivider(fullWidth: true),
-                _MiniChatRow(
-                  initial: 'R',
-                  name: 'Raka',
-                  preview: 'Lokasi aman',
-                  textPrimary: textPrimary,
-                  textSecondary: textSecondary,
-                ),
-              ],
-            ),
+          const SizedBox(height: MekaarSpacing.lg),
+
+          // Daftar baris obrolan lega (avatar, nama, pratinjau 1 baris, waktu kanan)
+          _MockupChatRow(
+            initial: 'B',
+            name: "Bob's",
+            preview: 'Panggilan suara • Tidak dijawab',
+            time: '08:48',
+            avatarBg: isDark ? AppColors.cardDark : AppColors.borderLight,
+            avatarFg: textPrimary,
+            textPrimary: textPrimary,
+            textSecondary: textSecondary,
           ),
-          const SizedBox(height: MekaarSpacing.sm),
+          const SizedBox(height: MekaarSpacing.lg),
+          _MockupChatRow(
+            initial: 'M',
+            name: 'mekaar team',
+            preview: 'Ya',
+            time: '08:44',
+            avatarBg: AppColors.blue.withValues(alpha: isDark ? 0.25 : 0.14),
+            avatarFg: AppColors.blue,
+            textPrimary: textPrimary,
+            textSecondary: textSecondary,
+          ),
+          const SizedBox(height: MekaarSpacing.lg),
+          _MockupChatRow(
+            initial: 'A',
+            name: 'Alice',
+            preview: 'Sudah sampai rumah',
+            time: 'Kemarin',
+            avatarBg: MekaarColors.safeTeal.withValues(alpha: isDark ? 0.24 : 0.18),
+            avatarFg: isDark ? MekaarColors.safeTeal : MekaarColors.safeTealInk,
+            textPrimary: textPrimary,
+            textSecondary: textSecondary,
+          ),
+
+          const SizedBox(height: MekaarSpacing.xxl),
+
+          // Kartu pengaturan berkelompok dengan label di luar kartu
           MekaarSectionHeader(
-            title: 'Preferensi',
+            title: 'Tampilan',
             titleColor: textSecondary,
             padding: const EdgeInsets.only(
-              left: MekaarSpacing.xxs,
-              bottom: MekaarSpacing.xxs,
+              left: MekaarSpacing.xs,
+              bottom: MekaarSpacing.xs,
             ),
           ),
           Container(
             decoration: BoxDecoration(
               color: surface,
-              borderRadius: BorderRadius.circular(MekaarRadius.base),
+              borderRadius: BorderRadius.circular(MekaarRadius.card),
               border: Border.all(color: border, width: 0.8),
             ),
             child: Column(
@@ -454,17 +490,64 @@ class _GlobalThemeMockupContent extends StatelessWidget {
               ],
             ),
           ),
+
+          const Spacer(),
+
+          // Bilah navigasi bawah pill (meniru tangkapan layar daftar obrolan asli)
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: MekaarSpacing.md,
+              vertical: MekaarSpacing.sm,
+            ),
+            decoration: BoxDecoration(
+              color: surface,
+              borderRadius: BorderRadius.circular(MekaarRadius.pill),
+              border: Border.all(color: border, width: 0.8),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              children: [
+                _MiniNavItem(
+                  icon: MekaarIcons.dialogBold,
+                  label: 'Pesan',
+                  color: AppColors.blue,
+                  active: true,
+                ),
+                _MiniNavItem(
+                  icon: SolarIconsOutline.user,
+                  label: 'Kontak',
+                  color: textSecondary,
+                  active: false,
+                ),
+                _MiniNavItem(
+                  icon: MekaarIcons.guardian,
+                  label: 'Guardian',
+                  color: textSecondary,
+                  active: false,
+                ),
+                _MiniNavItem(
+                  icon: SolarIconsOutline.settings,
+                  label: 'Pengaturan',
+                  color: textSecondary,
+                  active: false,
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );
   }
 }
 
-class _MiniChatRow extends StatelessWidget {
-  const _MiniChatRow({
+class _MockupChatRow extends StatelessWidget {
+  const _MockupChatRow({
     required this.initial,
     required this.name,
     required this.preview,
+    required this.time,
+    required this.avatarBg,
+    required this.avatarFg,
     required this.textPrimary,
     required this.textSecondary,
   });
@@ -472,55 +555,73 @@ class _MiniChatRow extends StatelessWidget {
   final String initial;
   final String name;
   final String preview;
+  final String time;
+  final Color avatarBg;
+  final Color avatarFg;
   final Color textPrimary;
   final Color textSecondary;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: MekaarSpacing.xs,
-        vertical: MekaarSpacing.xs,
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: MekaarSpacing.xl,
-            height: MekaarSpacing.xl,
-            decoration: const BoxDecoration(
-              color: AppColors.blue,
-              shape: BoxShape.circle,
-            ),
-            alignment: Alignment.center,
-            child: Text(
-              initial,
-              style: MekaarTypography.caption.copyWith(color: Colors.white),
+    return Row(
+      children: [
+        Container(
+          width: MekaarSizes.avatarLg,
+          height: MekaarSizes.avatarLg,
+          decoration: BoxDecoration(
+            color: avatarBg,
+            shape: BoxShape.circle,
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            initial,
+            style: MekaarTypography.bodyMD.copyWith(
+              color: avatarFg,
+              fontWeight: FontWeight.w700,
             ),
           ),
-          const SizedBox(width: MekaarSpacing.xs),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MekaarTypography.labelSM.copyWith(color: textPrimary),
-                ),
-                Text(
-                  preview,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: MekaarTypography.labelMD.copyWith(
-                    color: textSecondary,
+        ),
+        const SizedBox(width: MekaarSpacing.md),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MekaarTypography.bodyMD.copyWith(
+                        color: textPrimary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                   ),
+                  const SizedBox(width: MekaarSpacing.sm),
+                  Text(
+                    time,
+                    style: MekaarTypography.caption.copyWith(
+                      color: textSecondary,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: MekaarSpacing.xxs),
+              Text(
+                preview,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MekaarTypography.bodySM.copyWith(
+                  color: textSecondary,
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 }
@@ -540,23 +641,60 @@ class _MiniSettingRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.symmetric(
-        horizontal: MekaarSpacing.sm,
-        vertical: MekaarSpacing.xs,
+        horizontal: MekaarSpacing.lg,
+        vertical: MekaarSpacing.md,
       ),
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(
             label,
-            style: MekaarTypography.labelSM.copyWith(color: textPrimary),
+            style: MekaarTypography.bodySM.copyWith(
+              color: textPrimary,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           Icon(
             SolarIconsOutline.altArrowRight,
-            size: 12,
+            size: MekaarSizes.iconSm,
             color: textSecondary,
           ),
         ],
       ),
+    );
+  }
+}
+
+class _MiniNavItem extends StatelessWidget {
+  const _MiniNavItem({
+    required this.icon,
+    required this.label,
+    required this.color,
+    required this.active,
+  });
+
+  final IconData icon;
+  final String label;
+  final Color color;
+  final bool active;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon, size: MekaarSizes.iconMd, color: color),
+        const SizedBox(height: MekaarSpacing.xxs),
+        Text(
+          label,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: MekaarTypography.caption.copyWith(
+            color: color,
+            fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
+      ],
     );
   }
 }

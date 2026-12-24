@@ -345,6 +345,73 @@ void main() {
       expect(chatTheme.contains('ThemedBubbleContainer('), isTrue);
       expect(chatTheme.contains('ChatPresetResolver.getBubbleSpec('), isTrue);
       expect(chatTheme.contains('ChatPresetResolver.buildWallpaper('), isTrue);
+      expect(chatTheme.contains('previewCameraModeLabel('), isTrue);
+    });
+
+    test('Dilarang label harfiah "Zoom Gelembung" di seluruh lib/', () {
+      final violations = <String>[];
+      final dartFiles = Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart'));
+
+      for (final file in dartFiles) {
+        final normalizedPath = file.path.replaceAll('\\', '/');
+        final lines = file.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          final trimmed = lines[i].trim();
+          if (trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+          if (lines[i].contains('Zoom Gelembung')) {
+            violations.add('$normalizedPath:${i + 1}: $trimmed');
+          }
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason: 'Gunakan label sejajar "Fokus Gelembung" lewat '
+            'previewCameraModeLabel(), bukan "Zoom Gelembung":\n'
+            '${violations.join('\n')}',
+      );
+    });
+
+    test('Skala dasar mockup hanya di mekaar_phone_mockup.dart dan layar tema bebas fontSize literal', () {
+      final themePaths = <String>[
+        'lib/features/settings/screens/theme_settings_screen.dart',
+        'lib/features/settings/screens/chat_theme_settings_screen.dart',
+      ];
+      final baseScaleTokens = <String>[
+        'Transform.scale(',
+        'scaledCanvasKey',
+        'internalCanvasKey',
+      ];
+      final literalFontSizeRegex = RegExp(r'fontSize:\s*[0-9]');
+      final violations = <String>[];
+
+      for (final path in themePaths) {
+        final lines = File(path).readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          final line = lines[i];
+          final trimmed = line.trim();
+          if (trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+          for (final token in baseScaleTokens) {
+            if (line.contains(token)) {
+              violations.add('[$path:${i + 1}] skala dasar di luar komponen sentral: $trimmed');
+            }
+          }
+          if (literalFontSizeRegex.hasMatch(line)) {
+            violations.add('[$path:${i + 1}] fontSize literal dilarang: $trimmed');
+          }
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason: 'Pelanggaran kontrak skala dasar / fontSize literal pada layar tema:\n'
+            '${violations.join('\n')}',
+      );
     });
   });
 }

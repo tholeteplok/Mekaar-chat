@@ -51,9 +51,63 @@ void main() {
         MekaarPreviewCameraMode.bubbleZoom,
       );
     });
+
+    test('previewCameraModeLabel returns parallel Indonesian labels', () {
+      expect(
+        previewCameraModeLabel(MekaarPreviewCameraMode.full),
+        equals('Layar Penuh'),
+      );
+      expect(
+        previewCameraModeLabel(MekaarPreviewCameraMode.bubbleZoom),
+        equals('Fokus Gelembung'),
+      );
+      for (final mode in MekaarPreviewCameraMode.values) {
+        expect(previewCameraModeLabel(mode), isNot(contains('Zoom Gelembung')));
+      }
+    });
   });
 
   group('MekaarPhoneMockup widget', () {
+    testWidgets('applies base scale from 300dp internal canvas into 126dp viewport (136x276 frame)', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Center(
+              child: MekaarPhoneMockup(
+                isDark: false,
+                child: MekaarPreviewCameraTransform(
+                  mode: MekaarPreviewCameraMode.bubbleZoom,
+                  zoomScale: 1.42,
+                  child: SizedBox(width: 200, height: 100),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final frameSize = tester.getSize(find.byKey(MekaarPhoneMockup.frameKey));
+      expect(frameSize.width, closeTo(136.0, 0.5));
+      expect(frameSize.height, closeTo(276.0, 0.5));
+
+      final internalSize =
+          tester.getSize(find.byKey(MekaarPhoneMockup.internalCanvasKey));
+      expect(internalSize.width, closeTo(300.0, 0.5));
+
+      final scaleTransform = tester.widget<Transform>(
+        find.byKey(MekaarPhoneMockup.scaledCanvasKey),
+      );
+      expect(scaleTransform.transform.storage[0], closeTo(0.42, 0.01));
+      expect(scaleTransform.transform.storage[5], closeTo(0.42, 0.01));
+
+      // Zoom adalah transform tambahan di atas skala dasar
+      final cameraAnim = tester.widget<AnimatedScale>(
+        find.byKey(MekaarPreviewCameraTransform.transformKey),
+      );
+      expect(cameraAnim.scale, closeTo(1.42, 0.01));
+    });
+
     testWidgets('is display-only via IgnorePointer and updates background for dark mode', (tester) async {
       await tester.pumpWidget(
         const MaterialApp(
