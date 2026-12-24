@@ -697,6 +697,36 @@ class ProtocolV2Service {
   /// Status apakah engine Rust v2 saat ini sedang terbuka.
   bool get isEngineReady => _handleId != null;
 
+  /// Menunggu bootstrap/close Protokol v2 yang sedang berjalan (maks [timeout])
+  /// agar dekripsi preview inbox pasca-resume (Opsi B) tidak langsung jatuh ke
+  /// fallback generik saat engine masih dibuka ulang.
+  Future<bool> waitForInFlightBootstrap({
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) async {
+    if (!isEnabled) return false;
+    if (isEngineReady) return true;
+    final deadline = DateTime.now().add(timeout);
+    final closing = _inFlightClose;
+    if (closing != null) {
+      final rem = deadline.difference(DateTime.now());
+      if (rem > Duration.zero) {
+        try {
+          await closing.timeout(rem, onTimeout: () {});
+        } catch (_) {}
+      }
+    }
+    final booting = _inFlightBootstrap;
+    if (booting != null) {
+      final rem = deadline.difference(DateTime.now());
+      if (rem > Duration.zero) {
+        try {
+          await booting.timeout(rem, onTimeout: () {});
+        } catch (_) {}
+      }
+    }
+    return isEngineReady;
+  }
+
   BigInt get _requireHandle {
     final h = _handleId;
     if (h == null) {

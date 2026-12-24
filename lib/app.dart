@@ -209,11 +209,11 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
         }
       }());
 
-      // Beri jeda stabilisasi 350ms agar rute TCP/DNS OS pulih pasca-background
-      // sebelum menyambungkan ulang listener global, stream room aktif, & daftar obrolan.
+      // Beri jeda stabilisasi 150ms agar rute TCP/DNS OS pulih pasca-background
+      // sebelum menyambungkan ulang listener global, stream room aktif, & refresh daftar.
       _resumeSyncTimer?.cancel();
       _resumeRetryTimer?.cancel();
-      _resumeSyncTimer = Timer(const Duration(milliseconds: 350), () {
+      _resumeSyncTimer = Timer(const Duration(milliseconds: 150), () {
         if (!mounted || LocalMessageDatabase.instance.isDecoy) return;
         try {
           ref.read(appRealtimeListenerProvider)
@@ -241,7 +241,10 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
         } catch (_) {}
         unawaited(() async {
           try {
-            await NotificationService.consumeAndSyncNativeMarkReadRooms();
+            unawaited(
+              NotificationService.consumeAndSyncNativeMarkReadRooms()
+                  .catchError((_) => 0),
+            );
             final ok = await ChatRoomsNotifier.refreshRoomsWithResult(
               ref.read(chatRoomsProvider.notifier),
               forceLoading: false,

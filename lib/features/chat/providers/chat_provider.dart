@@ -147,6 +147,82 @@ class ChatRoomsNotifier
     }
   }
 
+  static DateTime? _parseRoomTimestamp(dynamic raw) {
+    if (raw is DateTime) return raw.toUtc();
+    if (raw is String && raw.isNotEmpty) {
+      return DateTime.tryParse(raw)?.toUtc();
+    }
+    return null;
+  }
+
+  /// Menggabungkan hasil refresh inbox dengan state aktif tanpa menimpa pesan
+  /// Realtime yang lebih baru atau status baca lokal yang berubah di antara
+  /// emit Tahap 1 dan Tahap 2.
+  @visibleForTesting
+  static List<Map<String, dynamic>> mergeRefreshedRoomsPreservingNewer({
+    required List<Map<String, dynamic>> currentRooms,
+    required List<Map<String, dynamic>> incomingRooms,
+    bool onlyPatchPreviews = false,
+  }) {
+    if (onlyPatchPreviews) {
+      final incomingById = <String, Map<String, dynamic>>{
+        for (final r in incomingRooms)
+          if (r['id'] is String) r['id'] as String: r,
+      };
+      return currentRooms.map((cur) {
+        final id = cur['id'] as String?;
+        final inc = id == null ? null : incomingById[id];
+        if (inc == null) return cur;
+        final curTs = _parseRoomTimestamp(cur['timestamp']);
+        final incTs = _parseRoomTimestamp(inc['timestamp']);
+        final incPreview = inc['lastMessage'];
+        if (incPreview != null &&
+            (curTs == null || incTs == null || !curTs.isAfter(incTs))) {
+          final patched = Map<String, dynamic>.from(cur);
+          patched['lastMessage'] = incPreview;
+          return patched;
+        }
+        return cur;
+      }).toList();
+    }
+
+    final currentById = <String, Map<String, dynamic>>{
+      for (final r in currentRooms)
+        if (r['id'] is String) r['id'] as String: r,
+    };
+    var preservedNewer = false;
+    final merged = incomingRooms.map((inc) {
+      final id = inc['id'] as String?;
+      final cur = id == null ? null : currentById[id];
+      if (cur == null) return inc;
+      final curTs = _parseRoomTimestamp(cur['timestamp']);
+      final incTs = _parseRoomTimestamp(inc['timestamp']);
+      if (curTs != null && (incTs == null || curTs.isAfter(incTs))) {
+        preservedNewer = true;
+        final kept = Map<String, dynamic>.from(inc);
+        kept['lastMessage'] = cur['lastMessage'];
+        kept['timestamp'] = cur['timestamp'];
+        kept['unreadCount'] = cur['unreadCount'];
+        kept['lastMessageSenderId'] = cur['lastMessageSenderId'];
+        kept['lastMessageIsSending'] = cur['lastMessageIsSending'];
+        return kept;
+      }
+      return inc;
+    }).toList();
+
+    if (preservedNewer) {
+      merged.sort((a, b) {
+        final aTs = _parseRoomTimestamp(a['timestamp']);
+        final bTs = _parseRoomTimestamp(b['timestamp']);
+        if (aTs == null && bTs == null) return 0;
+        if (aTs == null) return 1;
+        if (bTs == null) return -1;
+        return bTs.compareTo(aTs);
+      });
+    }
+    return merged;
+  }
+
   Future<void> refreshRooms({bool forceLoading = false}) async {
     if (_inFlightRefresh != null && !forceLoading) {
       return _inFlightRefresh!;
@@ -161,12 +237,35 @@ class ChatRoomsNotifier
         if (forceLoading || !state.hasValue) {
           state = const AsyncValue.loading();
         }
-        final rooms = await _chatRepository.getRooms();
+        var didEmitStage1 = false;
+        final rooms = await _chatRepository.getRooms(
+          onInitialInboxReady: (fastRooms) {
+            if (!mounted) return;
+            didEmitStage1 = true;
+            final current = state.valueOrNull;
+            final merged = current == null
+                ? fastRooms
+                : mergeRefreshedRoomsPreservingNewer(
+                    currentRooms: current,
+                    incomingRooms: fastRooms,
+                    onlyPatchPreviews: false,
+                  );
+            state = AsyncValue.data(merged);
+          },
+        );
         if (!mounted) {
           _roomsLastRefreshSucceededExpando[this] = false;
           return;
         }
-        state = AsyncValue.data(rooms);
+        final current = state.valueOrNull;
+        final finalRooms = current == null
+            ? rooms
+            : mergeRefreshedRoomsPreservingNewer(
+                currentRooms: current,
+                incomingRooms: rooms,
+                onlyPatchPreviews: didEmitStage1,
+              );
+        state = AsyncValue.data(finalRooms);
         _roomsLastRefreshSucceededExpando[this] = true;
         _roomsLastRefreshAtExpando[this] = DateTime.now();
 

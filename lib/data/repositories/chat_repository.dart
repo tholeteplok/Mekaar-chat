@@ -1448,7 +1448,9 @@ class ChatRepository {
   }
 
   // Get active chat rooms for current user
-  Future<List<Map<String, dynamic>>> getRooms() async {
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>> fastRooms)? onInitialInboxReady,
+  }) async {
     // Zero-Leak Decoy: Jangan sentuh Supabase jika dalam mode Decoy/Duress
     if (LocalMessageDatabase.instance.isDecoy) {
       return LocalMessageDatabase.instance.getDecoyRooms();
@@ -1460,6 +1462,8 @@ class ChatRepository {
         'Sesi autentikasi belum siap. Memuat ulang sesi...',
       );
     }
+
+    final inboxSw = Stopwatch()..start();
 
     // T2b: Tangkap generasi cache room SEBELUM fetch jaringan dimulai.
     final snapshotGeneration =
@@ -1484,6 +1488,7 @@ class ChatRepository {
 
     // 1. Coba panggil RPC Postgres get_user_inbox() (1 round-trip HTTP ~150-250ms)
     //    dengan 1× retry pasca refreshSession bila menerima 42501/PGRST301.
+    final rpcSw = Stopwatch()..start();
     final List<dynamic>? rpcResult;
     try {
       rpcResult = await fetchInboxRpcWithAuthRetry(
@@ -1497,6 +1502,8 @@ class ChatRepository {
     } catch (_) {
       unawaited(hiddenFuture.catchError((_) => <String>{}));
       rethrow;
+    } finally {
+      rpcSw.stop();
     }
 
     if (rpcResult != null) {
@@ -1505,6 +1512,9 @@ class ChatRepository {
         rpcResult,
         userId,
         hiddenMsgIds,
+        onInitialInboxReady: onInitialInboxReady,
+        rpcElapsedMs: rpcSw.elapsedMilliseconds,
+        totalSw: inboxSw,
       );
       unawaited(
         LocalMessageDatabase.instance.saveRoomsCache(
@@ -1578,136 +1588,375 @@ class ChatRepository {
     }
   }
 
+  @visibleForTesting
+  Future<List<Map<String, dynamic>>> parseInboxRpcResultForTest({
+    required List<dynamic> rpcList,
+    required String userId,
+    Set<String> hiddenMsgIds = const {},
+    void Function(List<Map<String, dynamic>> fastRooms)? onInitialInboxReady,
+    Future<int> Function({
+      required String roomId,
+      required int serverUnreadCount,
+      required DateTime? lastMessageTime,
+    })? resolveUnreadOverride,
+    Future<Message?> Function(String roomId)? loadLastLocalOverride,
+    Future<String> Function({
+      required String roomId,
+      required bool isGroup,
+      required Message contentSource,
+      required Message? localMsg,
+      required bool isUnreadFromOther,
+    })? resolveLastMessageOverride,
+    Future<bool> Function()? waitForV2BootstrapOverride,
+  }) =>
+      _parseInboxRpcResult(
+        rpcList,
+        userId,
+        hiddenMsgIds,
+        onInitialInboxReady: onInitialInboxReady,
+        resolveUnreadOverride: resolveUnreadOverride,
+        loadLastLocalOverride: loadLastLocalOverride,
+        resolveLastMessageOverride: resolveLastMessageOverride,
+        waitForV2BootstrapOverride: waitForV2BootstrapOverride,
+      );
+
   Future<List<Map<String, dynamic>>> _parseInboxRpcResult(
     List<dynamic> rpcList,
     String userId,
-    Set<String> hiddenMsgIds,
-  ) async {
-    final List<Map<String, dynamic>> roomsList = [];
-    final List<String> directRoomIdsNeedingLastRead = [];
-
+    Set<String> hiddenMsgIds, {
+    void Function(List<Map<String, dynamic>> fastRooms)? onInitialInboxReady,
+    int rpcElapsedMs = 0,
+    Stopwatch? totalSw,
+    Future<int> Function({
+      required String roomId,
+      required int serverUnreadCount,
+      required DateTime? lastMessageTime,
+    })? resolveUnreadOverride,
+    Future<Message?> Function(String roomId)? loadLastLocalOverride,
+    Future<String> Function({
+      required String roomId,
+      required bool isGroup,
+      required Message contentSource,
+      required Message? localMsg,
+      required bool isUnreadFromOther,
+    })? resolveLastMessageOverride,
+    Future<bool> Function()? waitForV2BootstrapOverride,
+  }) async {
+    final stage1Sw = Stopwatch()..start();
+    final validItems = <Map<String, dynamic>>[];
     for (final item in rpcList) {
-      if (item is! Map<String, dynamic>) continue;
-
-      final roomId = item['id'] as String? ?? '';
-      if (roomId.isEmpty) continue;
-
-      final isGroup = item['isGroup'] as bool? ?? false;
-      final serverUnreadCount = item['unreadCount'] as int? ?? 0;
-      final lastMsgRaw = item['lastMessage'] as Map<String, dynamic>?;
-
-      String lastMessageText = 'Mulai percakapan...';
-      DateTime? lastMessageTime;
-
-      if (item['timestamp'] != null) {
-        lastMessageTime = DateTime.tryParse(
-          item['timestamp'].toString(),
-        )?.toLocal();
-      }
-
-      final unreadCount = await resolveRpcUnreadCount(
-        roomId: roomId,
-        userId: userId,
-        serverUnreadCount: serverUnreadCount,
-        lastMessageTime: lastMessageTime,
-        hiddenMsgIds: hiddenMsgIds,
-      );
-
-      String? lastMsgSenderId;
-      bool lastMsgIsSending = false;
-
-      if (lastMsgRaw != null) {
-        final msgId = (lastMsgRaw['id'] ?? lastMsgRaw['message_id']) as String?;
-        if (msgId != null && !hiddenMsgIds.contains(msgId)) {
-          Message? localMsg;
-          try {
-            localMsg = await LocalMessageDatabase.instance
-                .getLastActiveMessageForRoom(roomId, hiddenIds: hiddenMsgIds);
-          } catch (_) {}
-
-          final bool isUnreadFromOther =
-              unreadCount > 0 &&
-              (lastMsgRaw['senderId'] ?? lastMsgRaw['sender_id']) != userId;
-
-          final contentSource = (localMsg != null && localMsg.id == msgId)
-              ? localMsg
-              : Message(
-                  id: msgId,
-                  roomId: roomId,
-                  senderId:
-                      (lastMsgRaw['senderId'] ?? lastMsgRaw['sender_id'] ?? '')
-                          as String,
-                  content: (lastMsgRaw['content'] ?? '') as String,
-                  type: MessageType.values.firstWhere(
-                    (e) =>
-                        e.name ==
-                        (lastMsgRaw['msgType'] ??
-                            lastMsgRaw['msg_type'] ??
-                            'text'),
-                    orElse: () => MessageType.text,
-                  ),
-                  createdAt: lastMessageTime ?? DateTime.now(),
-                  updatedAt: lastMessageTime ?? DateTime.now(),
-                  isEncrypted:
-                      (lastMsgRaw['isEncrypted'] == true ||
-                      lastMsgRaw['is_encrypted'] == 1),
-                );
-
-          lastMsgSenderId = contentSource.senderId.isNotEmpty
-              ? contentSource.senderId
-              : ((lastMsgRaw['senderId'] ?? lastMsgRaw['sender_id']) as String?);
-          lastMsgIsSending = localMsg?.isSending ?? false;
-
-          lastMessageText = await resolveLastMessageText(
-            roomId: roomId,
-            isGroup: isGroup,
-            contentSource: contentSource,
-            localMsg: localMsg,
-            isUnreadFromOther: isUnreadFromOther,
-          );
+      if (item is Map<String, dynamic>) {
+        final roomId = item['id'] as String? ?? '';
+        if (roomId.isNotEmpty) {
+          validItems.add(item);
         }
       }
+    }
 
-      final hasOtherLastReadKey =
-          item.containsKey('otherLastReadAt') ||
-          item.containsKey('other_last_read_at');
-      if (!isGroup && !hasOtherLastReadKey) {
-        directRoomIdsNeedingLastRead.add(roomId);
+    final List<Map<String, dynamic>> roomsList = List.filled(
+      validItems.length,
+      const <String, dynamic>{},
+    );
+    final List<String> directRoomIdsNeedingLastRead = [];
+    final List<
+        ({
+          int index,
+          String roomId,
+          bool isGroup,
+          int encVer,
+          Message contentSource,
+          Message? localMsg,
+          bool isUnreadFromOther,
+        })> pendingDecryptJobs = [];
+
+    const stage1ChunkSize = 6;
+    for (var start = 0; start < validItems.length; start += stage1ChunkSize) {
+      final end = (start + stage1ChunkSize < validItems.length)
+          ? start + stage1ChunkSize
+          : validItems.length;
+      final chunkResults = await Future.wait(
+        List.generate(end - start, (offset) async {
+          final index = start + offset;
+          final item = validItems[index];
+          final roomId = item['id'] as String;
+          final isGroup = item['isGroup'] as bool? ?? false;
+          final serverUnreadCount = item['unreadCount'] as int? ?? 0;
+          final lastMsgRaw = item['lastMessage'] as Map<String, dynamic>?;
+
+          String lastMessageText = 'Mulai percakapan...';
+          DateTime? lastMessageTime;
+          if (item['timestamp'] != null) {
+            lastMessageTime = DateTime.tryParse(
+              item['timestamp'].toString(),
+            )?.toLocal();
+          }
+
+          final unreadCount = resolveUnreadOverride != null
+              ? await resolveUnreadOverride(
+                  roomId: roomId,
+                  serverUnreadCount: serverUnreadCount,
+                  lastMessageTime: lastMessageTime,
+                )
+              : await resolveRpcUnreadCount(
+                  roomId: roomId,
+                  userId: userId,
+                  serverUnreadCount: serverUnreadCount,
+                  lastMessageTime: lastMessageTime,
+                  hiddenMsgIds: hiddenMsgIds,
+                );
+
+          String? lastMsgSenderId;
+          bool lastMsgIsSending = false;
+          ({
+            int index,
+            String roomId,
+            bool isGroup,
+            int encVer,
+            Message contentSource,
+            Message? localMsg,
+            bool isUnreadFromOther,
+          })? decryptJob;
+
+          final encVer = item['encryptionVersion'] as int? ??
+              item['encryption_version'] as int? ??
+              0;
+
+          if (lastMsgRaw != null) {
+            final msgId =
+                (lastMsgRaw['id'] ?? lastMsgRaw['message_id']) as String?;
+            if (msgId != null && !hiddenMsgIds.contains(msgId)) {
+              Message? localMsg;
+              try {
+                localMsg = loadLastLocalOverride != null
+                    ? await loadLastLocalOverride(roomId)
+                    : await LocalMessageDatabase.instance
+                        .getLastActiveMessageForRoom(
+                        roomId,
+                        hiddenIds: hiddenMsgIds,
+                      );
+              } catch (_) {}
+
+              final bool isUnreadFromOther =
+                  unreadCount > 0 &&
+                  (lastMsgRaw['senderId'] ?? lastMsgRaw['sender_id']) != userId;
+
+              final contentSource = (localMsg != null && localMsg.id == msgId)
+                  ? localMsg
+                  : Message(
+                      id: msgId,
+                      roomId: roomId,
+                      senderId: (lastMsgRaw['senderId'] ??
+                              lastMsgRaw['sender_id'] ??
+                              '')
+                          as String,
+                      content: (lastMsgRaw['content'] ?? '') as String,
+                      type: MessageType.values.firstWhere(
+                        (e) =>
+                            e.name ==
+                            (lastMsgRaw['msgType'] ??
+                                lastMsgRaw['msg_type'] ??
+                                'text'),
+                        orElse: () => MessageType.text,
+                      ),
+                      createdAt: lastMessageTime ?? DateTime.now(),
+                      updatedAt: lastMessageTime ?? DateTime.now(),
+                      isEncrypted:
+                          (lastMsgRaw['isEncrypted'] == true ||
+                          lastMsgRaw['is_encrypted'] == 1),
+                    );
+
+              lastMsgSenderId = contentSource.senderId.isNotEmpty
+                  ? contentSource.senderId
+                  : ((lastMsgRaw['senderId'] ?? lastMsgRaw['sender_id'])
+                      as String?);
+              lastMsgIsSending = localMsg?.isSending ?? false;
+
+              final isControlRaw =
+                  SystemControlPayloadGuard.isSystemControlMessage(
+                    type: contentSource.type,
+                    content: contentSource.content,
+                    isControlEvent: contentSource.isControlEvent,
+                  ) ||
+                  (localMsg != null &&
+                      SystemControlPayloadGuard.isSystemControlMessage(
+                        type: localMsg.type,
+                        content: localMsg.content,
+                        isControlEvent: localMsg.isControlEvent,
+                      ));
+
+              if (isControlRaw) {
+                evictMessageLocally(roomId, contentSource.id);
+                lastMessageText = 'Mulai percakapan...';
+              } else if (contentSource.isEncrypted &&
+                  contentSource.content.isNotEmpty &&
+                  contentSource != localMsg) {
+                final cached = _decryptedContentCache[contentSource.id];
+                if (cached != null &&
+                    !E2eeService.isUndecryptable(cached) &&
+                    !GroupE2eeService.isUndecryptable(cached)) {
+                  if (SystemControlPayloadGuard.isSystemControlMessage(
+                    type: contentSource.type,
+                    content: cached,
+                    isControlEvent: contentSource.isControlEvent,
+                  )) {
+                    evictMessageLocally(roomId, contentSource.id);
+                    lastMessageText = 'Mulai percakapan...';
+                  } else {
+                    lastMessageText = cached;
+                  }
+                } else {
+                  lastMessageText = isUnreadFromOther
+                      ? '🔒 Pesan baru'
+                      : '🔒 Pesan terenkripsi';
+                  decryptJob = (
+                    index: index,
+                    roomId: roomId,
+                    isGroup: isGroup,
+                    encVer: encVer,
+                    contentSource: contentSource,
+                    localMsg: localMsg,
+                    isUnreadFromOther: isUnreadFromOther,
+                  );
+                }
+              } else if (!E2eeService.isUndecryptable(contentSource.content) &&
+                  !GroupE2eeService.isUndecryptable(contentSource.content) &&
+                  contentSource.content.isNotEmpty) {
+                lastMessageText = contentSource.content;
+              } else {
+                lastMessageText = isUnreadFromOther
+                    ? '🔒 Pesan baru'
+                    : '🔒 Pesan terenkripsi';
+              }
+            }
+          }
+
+          final hasOtherLastReadKey =
+              item.containsKey('otherLastReadAt') ||
+              item.containsKey('other_last_read_at');
+          final otherLastReadRaw =
+              item['otherLastReadAt'] ?? item['other_last_read_at'];
+          final DateTime? otherLastReadAt = otherLastReadRaw != null
+              ? DateTime.tryParse(otherLastReadRaw.toString())?.toUtc()
+              : null;
+
+          _roomEncryptionVersions[roomId] = encVer;
+          _roomTypeCache[roomId] = isGroup ? 'group' : 'normal';
+
+          return (
+            index: index,
+            needsOtherLastRead: !isGroup && !hasOtherLastReadKey,
+            roomId: roomId,
+            decryptJob: decryptJob,
+            room: <String, dynamic>{
+              'id': roomId,
+              'name': item['name'] as String? ?? 'User',
+              'avatar': item['avatar'] as String? ?? 'U',
+              'avatarUrl': item['avatarUrl'] as String?,
+              'lastMessage': lastMessageText,
+              'timestamp': lastMessageTime,
+              'unreadCount': unreadCount,
+              'isGuardian': item['isGuardian'] as bool? ?? false,
+              'isGroup': isGroup,
+              'encryptionVersion': encVer,
+              'memberCount': item['memberCount'] as int? ?? 0,
+              'otherUserId': item['otherUserId'] as String? ?? userId,
+              'otherUsername': '',
+              'otherEmail': '',
+              'isMuted': item['isMuted'] as bool? ?? false,
+              'mutedUntil': item['mutedUntil'] ?? item['muted_until'],
+              'isArchived': item['isArchived'] as bool? ?? false,
+              'lastMessageSenderId': lastMsgSenderId,
+              'lastMessageIsSending': lastMsgIsSending,
+              'otherLastReadAt': otherLastReadAt,
+            },
+          );
+        }),
+      );
+
+      for (final res in chunkResults) {
+        roomsList[res.index] = res.room;
+        if (res.needsOtherLastRead) {
+          directRoomIdsNeedingLastRead.add(res.roomId);
+        }
+        if (res.decryptJob != null) {
+          pendingDecryptJobs.add(res.decryptJob!);
+        }
       }
-      final otherLastReadRaw =
-          item['otherLastReadAt'] ?? item['other_last_read_at'];
-      final DateTime? otherLastReadAt = otherLastReadRaw != null
-          ? DateTime.tryParse(otherLastReadRaw.toString())?.toUtc()
-          : null;
+    }
+    stage1Sw.stop();
 
-      final encVer = item['encryptionVersion'] as int? ??
-          item['encryption_version'] as int? ??
-          0;
-      _roomEncryptionVersions[roomId] = encVer;
-      _roomTypeCache[roomId] = isGroup ? 'group' : 'normal';
+    // Emit Tahap 1 seketika: badge unread & urutan room tampil tanpa menunggu dekripsi preview.
+    if (onInitialInboxReady != null) {
+      onInitialInboxReady(
+        roomsList.map((r) => Map<String, dynamic>.from(r)).toList(),
+      );
+    }
 
-      roomsList.add({
-        'id': roomId,
-        'name': item['name'] as String? ?? 'User',
-        'avatar': item['avatar'] as String? ?? 'U',
-        'avatarUrl': item['avatarUrl'] as String?,
-        'lastMessage': lastMessageText,
-        'timestamp': lastMessageTime,
-        'unreadCount': unreadCount,
-        'isGuardian': item['isGuardian'] as bool? ?? false,
-        'isGroup': isGroup,
-        'encryptionVersion': encVer,
-        'memberCount': item['memberCount'] as int? ?? 0,
-        'otherUserId': item['otherUserId'] as String? ?? userId,
-        'otherUsername': '',
-        'otherEmail': '',
-        'isMuted': item['isMuted'] as bool? ?? false,
-        'mutedUntil': item['mutedUntil'] ?? item['muted_until'],
-        'isArchived': item['isArchived'] as bool? ?? false,
-        'lastMessageSenderId': lastMsgSenderId,
-        'lastMessageIsSending': lastMsgIsSending,
-        'otherLastReadAt': otherLastReadAt,
-      });
+    // Tahap 2: dekripsi paralel terbatas hanya untuk room yang belum memiliki plaintext lokal/RAM.
+    final stage2Sw = Stopwatch()..start();
+    if (pendingDecryptJobs.isNotEmpty) {
+      final hasPendingDirectV2 = pendingDecryptJobs.any(
+        (j) =>
+            !j.isGroup &&
+            (j.encVer >= 2 ||
+                ProtocolV2Service.isV2WireEnvelope(j.contentSource.content)),
+      );
+      if (hasPendingDirectV2 &&
+          (waitForV2BootstrapOverride != null ||
+              (ProtocolV2Service.instance.isEnabled &&
+                  !ProtocolV2Service.instance.isEngineReady))) {
+        await (waitForV2BootstrapOverride?.call() ??
+            ProtocolV2Service.instance.waitForInFlightBootstrap(
+              timeout: const Duration(milliseconds: 1500),
+            ));
+      }
+
+      const stage2ChunkSize = 4;
+      for (var start = 0;
+          start < pendingDecryptJobs.length;
+          start += stage2ChunkSize) {
+        final end = (start + stage2ChunkSize < pendingDecryptJobs.length)
+            ? start + stage2ChunkSize
+            : pendingDecryptJobs.length;
+        final decryptedChunk = await Future.wait(
+          List.generate(end - start, (offset) async {
+            final job = pendingDecryptJobs[start + offset];
+            final text = resolveLastMessageOverride != null
+                ? await resolveLastMessageOverride(
+                    roomId: job.roomId,
+                    isGroup: job.isGroup,
+                    contentSource: job.contentSource,
+                    localMsg: job.localMsg,
+                    isUnreadFromOther: job.isUnreadFromOther,
+                  )
+                : await resolveLastMessageText(
+                    roomId: job.roomId,
+                    isGroup: job.isGroup,
+                    contentSource: job.contentSource,
+                    localMsg: job.localMsg,
+                    isUnreadFromOther: job.isUnreadFromOther,
+                  );
+            return (index: job.index, text: text);
+          }),
+        );
+        for (final entry in decryptedChunk) {
+          roomsList[entry.index]['lastMessage'] = entry.text;
+        }
+      }
+    }
+    stage2Sw.stop();
+
+    if (totalSw != null) {
+      totalSw.stop();
+      if (totalSw.elapsedMilliseconds >= 250) {
+        debugPrint(
+          '[InboxTiming] rpc=${rpcElapsedMs}ms '
+          'stage1=${stage1Sw.elapsedMilliseconds}ms '
+          'stage2=${stage2Sw.elapsedMilliseconds}ms '
+          'total=${totalSw.elapsedMilliseconds}ms '
+          'rooms=${roomsList.length} decrypted=${pendingDecryptJobs.length}',
+        );
+      }
     }
 
     // Fallback 1 query batch jika RPC get_user_inbox di server belum mengembalikan otherLastReadAt (pra-migrasi 121)
