@@ -12,6 +12,7 @@ import 'package:mekaar_chat/core/constants/themes.dart';
 import 'package:mekaar_chat/core/widgets/video/mekaar_video_player_controller.dart';
 import 'package:mekaar_chat/core/widgets/video/mekaar_video_player_screen.dart';
 import 'package:mekaar_chat/core/widgets/whats_new_chat_list_tile.dart';
+import 'package:mekaar_chat/core/widgets/mekaar_bottom_sheet.dart';
 import 'package:mekaar_chat/core/widgets/whats_new_feed_viewer_sheet.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
@@ -320,7 +321,7 @@ void main() {
         expect(find.text('Kartu Lottie Master'), findsNothing);
 
         // Tutup viewer
-        await tester.tap(find.byKey(const Key('whats_new_close_button')));
+        await tester.tap(find.byKey(MekaarBottomSheet.closeButtonKey));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
       },

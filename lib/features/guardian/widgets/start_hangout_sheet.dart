@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -16,6 +17,11 @@ class StartHangoutSheet extends ConsumerStatefulWidget {
   static Future<void> show(BuildContext context) {
     return MekaarBottomSheet.show(
       context: context,
+      title: 'Sesi Hangout',
+      subtitle:
+          'Suar (Beacon) menyiarkan lokasi berkala tiap 5 menit ke Guardian penerima dan dapat dihentikan kapan saja.',
+      icon: SolarIconsOutline.mapPoint,
+      iconColor: AppColors.blue,
       showDragHandle: true,
       builder: (_) => const StartHangoutSheet(),
     );
@@ -42,41 +48,12 @@ class _StartHangoutSheetState extends ConsumerState<StartHangoutSheet> {
   Widget build(BuildContext context) {
     final guardians = ref.watch(guardianProvider);
 
-    return Container(
-      padding: const EdgeInsets.all(20),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.xs),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              const Icon(
-                SolarIconsOutline.mapPoint,
-                color: AppColors.blue,
-                size: 24,
-              ),
-              const SizedBox(width: 10),
-              Text(
-                'Sesi Hangout',
-                style: TextStyle(
-                  fontSize: 16,
-                  fontWeight: FontWeight.bold,
-                  color: MekaarColors.textPrimaryOf(context),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            'Suar (Beacon) menyiarkan lokasi berkala tiap 5 menit ke Guardian penerima dan dapat dihentikan kapan saja.',
-            style: TextStyle(
-              fontSize: 12,
-              color: MekaarColors.textSecondaryOf(context),
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 16),
-
           // 1. Input Tujuan Hangout
           TextField(
             controller: _destinationController,

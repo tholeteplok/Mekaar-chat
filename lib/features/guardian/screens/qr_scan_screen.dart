@@ -4,6 +4,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/dimensions.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/custom_app_bar.dart';
@@ -117,56 +118,26 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
     final username = profile['username'] as String? ?? '';
 
     return MekaarBottomSheet.show<bool?>(
+      title: name,
+      subtitle: username.isNotEmpty ? '@$username' : null,
+      leading: Avatar(
+        initial: name,
+        imageUrl: profile['avatar_url'] as String?,
+        size: MekaarSizes.avatarLg,
+      ),
       showDragHandle: true,
       context: context,
       builder: (ctx) {
         return StatefulBuilder(
           builder: (ctx, setSheetState) {
             return Padding(
-              padding: EdgeInsets.only(
-                left: 24,
-                right: 24,
-                top: 24,
-                bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
+              padding: const EdgeInsets.symmetric(
+                horizontal: MekaarSpacing.xs,
               ),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Row(
-                    children: [
-                      Avatar(
-                        initial: name,
-                        imageUrl: profile['avatar_url'] as String?,
-                        size: 56,
-                      ),
-                      const SizedBox(width: 16),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              name,
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
-                                color: MekaarColors.textPrimaryOf(context),
-                              ),
-                            ),
-                            if (username.isNotEmpty)
-                              Text(
-                                '@$username',
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: MekaarColors.textSecondaryOf(context),
-                                ),
-                              ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
                   Text(
                     'Izin Keamanan (hanya aktif saat SOS Anda):',
                     style: TextStyle(

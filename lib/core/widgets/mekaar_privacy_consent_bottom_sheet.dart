@@ -25,6 +25,10 @@ class MekaarPrivacyConsentBottomSheet extends StatefulWidget {
 
     final result = await MekaarBottomSheet.show<bool>(
       context: context,
+      title: 'Sebelum Mulai: Cara Kerja Ruang Aman Ini',
+      subtitle: 'Transparansi penuh tentang perlindungan dan pengorbanannya.',
+      icon: SolarIconsBold.shieldCheck,
+      iconColor: AppColors.safeTeal,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (sheetContext) => const MekaarPrivacyConsentBottomSheet(),
@@ -72,48 +76,6 @@ class _MekaarPrivacyConsentBottomSheetState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // ── Header ──
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.safeTeal.withValues(alpha: 0.14),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(
-                    SolarIconsBold.shieldCheck,
-                    color: AppColors.safeTeal,
-                    size: 26,
-                  ),
-                ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Sebelum Mulai: Cara Kerja Ruang Aman Ini',
-                        style: MekaarTypography.headingSM.copyWith(
-                          color: textPrimary,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 3),
-                      Text(
-                        'Transparansi penuh tentang perlindungan dan pengorbanannya.',
-                        style: MekaarTypography.bodySM.copyWith(
-                          color: textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 18),
-
             // ── 1. Yang Dilindungi ──
             _buildSectionHeader(
               context,

@@ -58,7 +58,7 @@ Dilarang keras menggunakan widget bawaan Flutter jika padanan sentralnya sudah t
 | **Divider Kartu / Seksi** | `Divider(...)` mentah | `MekaarCardDivider(...)` | `import 'package:mekaar_chat/core/widgets/mekaar_card_divider.dart';` |
 | **Tile Info / Pengaturan** | `ListTile(...)` acak | `MekaarInfoTile(...)` | `import 'package:mekaar_chat/core/widgets/mekaar_info_tile.dart';` |
 | **Modal / Dialog Konfirmasi** | `AlertDialog(...)`, `showDialog(...)` | `MekaarDialog.showConfirmation(...)` | `import 'package:mekaar_chat/core/widgets/mekaar_dialog.dart';` |
-| **Lembar Bawah / Bottom Sheet** | `showModalBottomSheet(...)` | `MekaarBottomSheet.show(...)` | `import 'package:mekaar_chat/core/widgets/mekaar_bottom_sheet.dart';` |
+| **Lembar Bawah / Bottom Sheet** | `showModalBottomSheet(...)`, header sheet buatan sendiri di `child`, atau baris `✕` ganda | `MekaarBottomSheet.show(...)` (header satu baris `[chip/leading] [judul+subjudul+lencana] [✕ 48dp]`, dua varian resmi `MekaarSheetHeaderAlignment.start` & `center`, garis pemisah tipis di bawah header bila berjudul) | `import 'package:mekaar_chat/core/widgets/mekaar_bottom_sheet.dart';` |
 | **Notifikasi Snackbar / Toast** | `ScaffoldMessenger.showSnackBar(...)` | `MekaarSnackBar.show(...)` | `import 'package:mekaar_chat/core/widgets/mekaar_snackbar.dart';` |
 | **In-App Banner Notifikasi** | Banner overlay ad-hoc | `MekaarInAppNotificationBanner(...)` | `import 'package:mekaar_chat/core/widgets/mekaar_in_app_notification_banner.dart';` |
 | **Badge / Label Status** | Kontainer warna manual | `MekaarBadge(...)` atau `MekaarIconBadge(...)` | `import 'package:mekaar_chat/core/widgets/mekaar_badge.dart';`<br>`import 'package:mekaar_chat/core/widgets/mekaar_icon_badge.dart';` |
@@ -220,3 +220,27 @@ Jika sebuah fitur baru membutuhkan tampilan yang belum didukung oleh komponen ya
 5. Jalankan `flutter test test/architecture/design_system_guardrail_test.dart` untuk memastikan tidak ada pelanggaran arsitektur baru.
 6. Jalankan `flutter analyze` dan pastikan 0 error/warning.
 7. Baru impor dan gunakan varian baru tersebut di layar fitur Anda.
+
+### 4.1. Standar Header Bottom Sheet (`MekaarBottomSheet`)
+
+- **Dua varian resmi saja:** `MekaarSheetHeaderAlignment.start` (default) dan `MekaarSheetHeaderAlignment.center`.
+- **Struktur satu baris:** `[icon chip / leading] [judul + lencana + subjudul] [✕ 48dp]`.
+  - `icon` (`IconData?`) dirender di dalam chip standar (padding `10`, radius `MekaarRadius.base`, aksen alpha `0.12`).
+  - `leading` (`Widget?`) digunakan untuk header identitas/avatar.
+  - `badge` (`Widget?`) dirender sebaris di samping judul (`Wrap`/baris ringkas).
+  - Judul memakai `MekaarTypography.headingSM` + `MekaarColors.textPrimaryOf(context)` di dalam `Semantics(header: true)`.
+  - Subjudul memakai `MekaarTypography.bodySM` + `MekaarColors.textSecondaryOf(context)`.
+  - Tombol tutup selalu `MekaarSizes.touchTargetMin` (48dp) di sisi kanan dengan tooltip `'Tutup'`.
+  - Varian `center`: judul + subjudul rata tengah, tombol tutup tetap di kanan sebaris.
+  - Bila ada judul, tampilkan garis pemisah tipis (`Divider`) di bawah header.
+  - Sheet tanpa judul (mis. menu aksi) hanya menampilkan tombol `✕` di kanan tanpa baris judul kosong atau garis pemisah.
+- **Pengecualian bernama:** `add_group_members_sheet.dart` (sheet pencarian anggota grup) diperbolehkan memakai `showCloseButton: false` tanpa header bersama.
+
+### 4.2. Standar Pengelompokan Layar Pengaturan & Tema
+
+- Label bagian kecil di luar kartu memakai `MekaarSectionHeader` (melalui `SettingsSectionHeader`).
+- Semua baris dalam satu bagian dikelompokkan ke dalam satu `CustomCard` (bukan kartu per baris).
+- Pemisah antarbaris di dalam kartu memakai `MekaarCardDivider` (inset `56`/`16`, atau `16`/`16` bila tanpa ikon).
+- Ikon baris hanya ditampilkan bila membantu membedakan fungsi antarbaris.
+- Target sentuh minimum tetap `>= MekaarSizes.touchTargetMin` (48dp).
+

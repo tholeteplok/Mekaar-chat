@@ -104,100 +104,96 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader(title: MekaarCopy.settingsPrivacySection),
-        SettingsNavTile(
-          icon: SolarIconsOutline.user,
-          title: MekaarCopy.lastSeenTitle,
-          valueText: ref.watch(lastSeenPrivacyProvider).label,
-          onTap: () => _showLastSeenSheet(context, ref),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.userCircle,
-          title: MekaarCopy.avatarPrivacyTitle,
-          valueText: ref.watch(avatarPrivacyProvider).label,
-          onTap: () => _showAudiencePrivacySheet(
-            context,
+        SettingsGroupCard(
+          children: [
+          SettingsNavTile(
+            icon: SolarIconsOutline.user,
+            title: MekaarCopy.lastSeenTitle,
+            valueText: ref.watch(lastSeenPrivacyProvider).label,
+            onTap: () => _showLastSeenSheet(context, ref),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.userCircle,
             title: MekaarCopy.avatarPrivacyTitle,
-            current: ref.read(avatarPrivacyProvider),
-            onSelected: (sheetRef, value) =>
-                sheetRef.read(avatarPrivacyProvider.notifier).setPrivacy(value),
+            valueText: ref.watch(avatarPrivacyProvider).label,
+            onTap: () => _showAudiencePrivacySheet(
+              context,
+              title: MekaarCopy.avatarPrivacyTitle,
+              current: ref.read(avatarPrivacyProvider),
+              onSelected: (sheetRef, value) =>
+                  sheetRef.read(avatarPrivacyProvider.notifier).setPrivacy(value),
+            ),
           ),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.documentText,
-          title: MekaarCopy.bioPrivacyTitle,
-          valueText: ref.watch(bioPrivacyProvider).label,
-          onTap: () => _showAudiencePrivacySheet(
-            context,
+          SettingsNavTile(
+            icon: SolarIconsOutline.documentText,
             title: MekaarCopy.bioPrivacyTitle,
-            current: ref.read(bioPrivacyProvider),
-            onSelected: (sheetRef, value) =>
-                sheetRef.read(bioPrivacyProvider.notifier).setPrivacy(value),
+            valueText: ref.watch(bioPrivacyProvider).label,
+            onTap: () => _showAudiencePrivacySheet(
+              context,
+              title: MekaarCopy.bioPrivacyTitle,
+              current: ref.read(bioPrivacyProvider),
+              onSelected: (sheetRef, value) =>
+                  sheetRef.read(bioPrivacyProvider.notifier).setPrivacy(value),
+            ),
           ),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.stopwatch,
-          title: MekaarCopy.defaultDisappearingTitle,
-          subtitle: MekaarCopy.defaultDisappearingSubtitle,
-          valueText: DefaultDisappearingNotifier.labelForHours(
-            ref.watch(defaultDisappearingHoursProvider),
+          SettingsNavTile(
+            icon: SolarIconsOutline.stopwatch,
+            title: MekaarCopy.defaultDisappearingTitle,
+            subtitle: MekaarCopy.defaultDisappearingSubtitle,
+            valueText: DefaultDisappearingNotifier.labelForHours(
+              ref.watch(defaultDisappearingHoursProvider),
+            ),
+            onTap: () => _showDefaultDisappearingSheet(context, ref),
           ),
-          onTap: () => _showDefaultDisappearingSheet(context, ref),
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.checkCircle,
-          title: MekaarCopy.readReceiptsTitle,
-          value: ref.watch(readReceiptsProvider),
-          onChanged: (value) =>
-              ref.read(readReceiptsProvider.notifier).setEnabled(value),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.userCheck,
-          title: MekaarCopy.chatInvitationsTitle,
-          valueText:
-              ref.watch(chatInvitationModeProvider) == 'approved_only'
-                  ? 'Disetujui'
-                  : 'Semua',
-          onTap: () => _showChatInvitationModeSheet(context, ref),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.radar2,
-          iconColor: MekaarColors.guardianTeal,
-          title: MekaarCopy.nearbyFriendsTitle,
-          valueText: ref.watch(nearbyFriendsProvider).isEnabled
-              ? (ref.watch(nearbyFriendsProvider).visibilityMode == 'everyone'
-                  ? 'Semua'
-                  : 'Kontak')
-              : 'Nonaktif',
-          onTap: () => _showNearbyFriendsPrivacySheet(context, ref),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.userBlock,
-          iconColor: MekaarColors.sosCoral,
-          title: MekaarCopy.blockedListTitle,
-          valueText: blockedCount != null ? '$blockedCount' : null,
-          onTap: () => Navigator.pushNamed(context, AppRoutes.blockedList),
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.shieldNetwork,
-          iconColor: MekaarColors.info,
-          title: MekaarCopy.relayCallsTitle,
-          subtitle: WebRtcConfig.hasAnyTurnServer
-              ? MekaarCopy.relayCallsSubtitle
-              : MekaarCopy.relayCallsUnavailableSubtitle,
-          value: WebRtcConfig.hasAnyTurnServer &&
-              ref.watch(relayCallsOnlyProvider),
-          onChanged: WebRtcConfig.hasAnyTurnServer
-              ? (value) =>
-                  ref.read(relayCallsOnlyProvider.notifier).setEnabled(value)
-              : null,
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.checkCircle,
+            title: MekaarCopy.readReceiptsTitle,
+            value: ref.watch(readReceiptsProvider),
+            onChanged: (value) =>
+                ref.read(readReceiptsProvider.notifier).setEnabled(value),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.userCheck,
+            title: MekaarCopy.chatInvitationsTitle,
+            valueText:
+                ref.watch(chatInvitationModeProvider) == 'approved_only'
+                    ? 'Disetujui'
+                    : 'Semua',
+            onTap: () => _showChatInvitationModeSheet(context, ref),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.radar2,
+            iconColor: MekaarColors.guardianTeal,
+            title: MekaarCopy.nearbyFriendsTitle,
+            valueText: ref.watch(nearbyFriendsProvider).isEnabled
+                ? (ref.watch(nearbyFriendsProvider).visibilityMode == 'everyone'
+                    ? 'Semua'
+                    : 'Kontak')
+                : 'Nonaktif',
+            onTap: () => _showNearbyFriendsPrivacySheet(context, ref),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.userBlock,
+            iconColor: MekaarColors.sosCoral,
+            title: MekaarCopy.blockedListTitle,
+            valueText: blockedCount != null ? '$blockedCount' : null,
+            onTap: () => Navigator.pushNamed(context, AppRoutes.blockedList),
+          ),
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.shieldNetwork,
+            iconColor: MekaarColors.info,
+            title: MekaarCopy.relayCallsTitle,
+            subtitle: WebRtcConfig.hasAnyTurnServer
+                ? MekaarCopy.relayCallsSubtitle
+                : MekaarCopy.relayCallsUnavailableSubtitle,
+            value: WebRtcConfig.hasAnyTurnServer &&
+                ref.watch(relayCallsOnlyProvider),
+            onChanged: WebRtcConfig.hasAnyTurnServer
+                ? (value) =>
+                    ref.read(relayCallsOnlyProvider.notifier).setEnabled(value)
+                : null,
+          ),
+          ],
         ),
       ],
     );
@@ -213,63 +209,62 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader(title: MekaarCopy.settingsSecuritySection),
-        SettingsNavTile(
-          icon: SolarIconsOutline.lockKeyhole,
-          title: MekaarCopy.pinManagementTitle,
-          subtitle: MekaarCopy.pinManagementSubtitle,
-          onTap: () =>
-              Navigator.pushNamed(context, AppRoutes.pinManagement),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.restart,
-          iconColor: MekaarColors.sosCoral,
-          title: MekaarCopy.sessionResetTitle,
-          subtitle: MekaarCopy.sessionResetSubtitle,
-          onTap: () => _handleSessionReset(context, ref),
-        ),
-        const SettingsDivider(),
-        ValueListenableBuilder<Duration>(
-          valueListenable:
-              ref.watch(autoLockTimeoutProvider.notifier).customDurationListenable,
-          builder: (context, customDuration, _) {
-            final currentAutoLock = ref.watch(autoLockTimeoutProvider);
-            return SettingsNavTile(
-              icon: SolarIconsOutline.clockCircle,
-              title: MekaarCopy.autoLockTitle,
-              valueText: currentAutoLock == AutoLockTimeout.custom
-                  ? 'Kustom (${MekaarCustomDurationPickerSheet.formatDuration(customDuration)})'
-                  : currentAutoLock.label,
-              onTap: () => SettingsScreen.showAutoLockBottomSheet(context, ref),
-            );
-          },
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.shieldKeyhole,
-          iconColor: MekaarColors.guardianTeal,
-          title: MekaarCopy.twoStepVerificationTitle,
-          valueText: ref.watch(twoFaProvider) ? 'Aktif' : 'Nonaktif',
-          onTap: () => _handleTwoFactor(context, ref),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.smartphone,
-          title: MekaarCopy.connectedDevicesTitle,
-          subtitle: MekaarCopy.connectedDevicesSubtitle,
-          valueText: deviceCount > 0 ? '$deviceCount' : null,
-          onTap: () =>
-              Navigator.pushNamed(context, AppRoutes.connectedDevices),
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.monitorCamera,
-          iconColor: MekaarColors.guardianTeal,
-          title: MekaarCopy.blockScreenshotsTitle,
-          subtitle: MekaarCopy.blockScreenshotsSubtitle,
-          value: ref.watch(screenshotBlockProvider),
-          onChanged: (value) =>
-              ref.read(screenshotBlockProvider.notifier).toggle(value),
+        SettingsGroupCard(
+          children: [
+          SettingsNavTile(
+            icon: SolarIconsOutline.lockKeyhole,
+            title: MekaarCopy.pinManagementTitle,
+            subtitle: MekaarCopy.pinManagementSubtitle,
+            onTap: () =>
+                Navigator.pushNamed(context, AppRoutes.pinManagement),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.restart,
+            iconColor: MekaarColors.sosCoral,
+            title: MekaarCopy.sessionResetTitle,
+            subtitle: MekaarCopy.sessionResetSubtitle,
+            onTap: () => _handleSessionReset(context, ref),
+          ),
+          ValueListenableBuilder<Duration>(
+            valueListenable:
+                ref.watch(autoLockTimeoutProvider.notifier).customDurationListenable,
+            builder: (context, customDuration, _) {
+              final currentAutoLock = ref.watch(autoLockTimeoutProvider);
+              return SettingsNavTile(
+                icon: SolarIconsOutline.clockCircle,
+                title: MekaarCopy.autoLockTitle,
+                valueText: currentAutoLock == AutoLockTimeout.custom
+                    ? 'Kustom (${MekaarCustomDurationPickerSheet.formatDuration(customDuration)})'
+                    : currentAutoLock.label,
+                onTap: () => SettingsScreen.showAutoLockBottomSheet(context, ref),
+              );
+            },
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.shieldKeyhole,
+            iconColor: MekaarColors.guardianTeal,
+            title: MekaarCopy.twoStepVerificationTitle,
+            valueText: ref.watch(twoFaProvider) ? 'Aktif' : 'Nonaktif',
+            onTap: () => _handleTwoFactor(context, ref),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.smartphone,
+            title: MekaarCopy.connectedDevicesTitle,
+            subtitle: MekaarCopy.connectedDevicesSubtitle,
+            valueText: deviceCount > 0 ? '$deviceCount' : null,
+            onTap: () =>
+                Navigator.pushNamed(context, AppRoutes.connectedDevices),
+          ),
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.monitorCamera,
+            iconColor: MekaarColors.guardianTeal,
+            title: MekaarCopy.blockScreenshotsTitle,
+            subtitle: MekaarCopy.blockScreenshotsSubtitle,
+            value: ref.watch(screenshotBlockProvider),
+            onChanged: (value) =>
+                ref.read(screenshotBlockProvider.notifier).toggle(value),
+          ),
+          ],
         ),
       ],
     );
@@ -285,52 +280,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader(title: MekaarCopy.settingsSafetySection),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.shieldWarning,
-          iconColor: MekaarColors.sosCoral,
-          title: MekaarCopy.sosFeatureTitle,
-          subtitle: MekaarCopy.sosFeatureSubtitle,
-          value: isSosEnabled,
-          onChanged: (val) => _handleSosToggle(context, ref, val),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.billList,
-          iconColor: isSosEnabled
-              ? MekaarColors.sosRed
-              : MekaarColors.textMutedOf(context),
-          title: MekaarCopy.sosLogsTitle,
-          subtitle: MekaarCopy.sosLogsSubtitle,
-          onTap: () => Navigator.pushNamed(context, AppRoutes.logs),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.playCircle,
-          iconColor: isSosEnabled
-              ? MekaarColors.warnAmber
-              : MekaarColors.textMutedOf(context),
-          title: MekaarCopy.sosDrillTitle,
-          subtitle: MekaarCopy.sosDrillSubtitle,
-          onTap: () => Navigator.pushNamed(context, AppRoutes.sosDrill),
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.alarm,
-          iconColor: MekaarColors.guardianTeal,
-          title: MekaarCopy.guardianAlarmTitle,
-          subtitle: MekaarCopy.guardianAlarmSubtitle,
-          value: ref.watch(allowGuardianAlarmProvider),
-          onChanged: (value) => ref
-              .read(allowGuardianAlarmProvider.notifier)
-              .setEnabled(value),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.mapPoint,
-          iconColor: MekaarColors.guardianTeal,
-          title: MekaarCopy.tripsTitle,
-          subtitle: MekaarCopy.tripsSubtitle,
-          onTap: () => Navigator.pushNamed(context, AppRoutes.tripList),
+        SettingsGroupCard(
+          children: [
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.shieldWarning,
+            iconColor: MekaarColors.sosCoral,
+            title: MekaarCopy.sosFeatureTitle,
+            subtitle: MekaarCopy.sosFeatureSubtitle,
+            value: isSosEnabled,
+            onChanged: (val) => _handleSosToggle(context, ref, val),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.billList,
+            iconColor: isSosEnabled
+                ? MekaarColors.sosRed
+                : MekaarColors.textMutedOf(context),
+            title: MekaarCopy.sosLogsTitle,
+            subtitle: MekaarCopy.sosLogsSubtitle,
+            onTap: () => Navigator.pushNamed(context, AppRoutes.logs),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.playCircle,
+            iconColor: isSosEnabled
+                ? MekaarColors.warnAmber
+                : MekaarColors.textMutedOf(context),
+            title: MekaarCopy.sosDrillTitle,
+            subtitle: MekaarCopy.sosDrillSubtitle,
+            onTap: () => Navigator.pushNamed(context, AppRoutes.sosDrill),
+          ),
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.alarm,
+            iconColor: MekaarColors.guardianTeal,
+            title: MekaarCopy.guardianAlarmTitle,
+            subtitle: MekaarCopy.guardianAlarmSubtitle,
+            value: ref.watch(allowGuardianAlarmProvider),
+            onChanged: (value) => ref
+                .read(allowGuardianAlarmProvider.notifier)
+                .setEnabled(value),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.mapPoint,
+            iconColor: MekaarColors.guardianTeal,
+            title: MekaarCopy.tripsTitle,
+            subtitle: MekaarCopy.tripsSubtitle,
+            onTap: () => Navigator.pushNamed(context, AppRoutes.tripList),
+          ),
+          ],
         ),
       ],
     );
@@ -349,57 +344,57 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader(title: MekaarCopy.settingsNotificationSection),
-        SettingsNavTile(
-          icon: SolarIconsOutline.bell,
-          title: MekaarCopy.notificationSoundsTitle,
-          subtitle: MekaarCopy.notificationSoundsSubtitle,
-          onTap: () => Navigator.pushNamed(context, AppRoutes.soundPicker),
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.eyeClosed,
-          iconColor: MekaarColors.purpleLight,
-          title: MekaarCopy.stealthChatPreviewTitle,
-          subtitle: MekaarCopy.stealthChatPreviewSubtitle,
-          value: ref.watch(stealthChatPreviewProvider),
-          onChanged: (value) => ref
-              .read(stealthChatPreviewProvider.notifier)
-              .setEnabled(value),
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.bellOff,
-          iconColor: MekaarColors.warning,
-          title: MekaarCopy.notificationMaskingTitle,
-          subtitle: MekaarCopy.notificationMaskingSubtitle,
-          value: ref.watch(notificationMaskingProvider),
-          onChanged: (value) => ref
-              .read(notificationMaskingProvider.notifier)
-              .setEnabled(value),
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.lockKeyhole,
-          title: MekaarCopy.lockedNotificationsTitle,
-          subtitle: MekaarCopy.lockedNotificationsSubtitle,
-          value: lockedNotifEnabled,
-          onChanged: prefsAsync.hasValue
-              ? (value) => ref
-                    .read(notificationPreferencesProvider.notifier)
-                    .toggleLockedNotifications(value)
-              : null,
-        ),
-        const SettingsDivider(),
-        SettingsSwitchTile(
-          icon: SolarIconsOutline.smartphoneVibration,
-          title: MekaarCopy.hapticsTitle,
-          subtitle: MekaarCopy.hapticsSubtitle,
-          value: hapticsEnabled,
-          onChanged: prefsAsync.hasValue
-              ? (value) => ref
-                    .read(notificationPreferencesProvider.notifier)
-                    .toggleHaptics(value)
-              : null,
+        SettingsGroupCard(
+          children: [
+          SettingsNavTile(
+            icon: SolarIconsOutline.bell,
+            title: MekaarCopy.notificationSoundsTitle,
+            subtitle: MekaarCopy.notificationSoundsSubtitle,
+            onTap: () => Navigator.pushNamed(context, AppRoutes.soundPicker),
+          ),
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.eyeClosed,
+            iconColor: MekaarColors.purpleLight,
+            title: MekaarCopy.stealthChatPreviewTitle,
+            subtitle: MekaarCopy.stealthChatPreviewSubtitle,
+            value: ref.watch(stealthChatPreviewProvider),
+            onChanged: (value) => ref
+                .read(stealthChatPreviewProvider.notifier)
+                .setEnabled(value),
+          ),
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.bellOff,
+            iconColor: MekaarColors.warning,
+            title: MekaarCopy.notificationMaskingTitle,
+            subtitle: MekaarCopy.notificationMaskingSubtitle,
+            value: ref.watch(notificationMaskingProvider),
+            onChanged: (value) => ref
+                .read(notificationMaskingProvider.notifier)
+                .setEnabled(value),
+          ),
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.lockKeyhole,
+            title: MekaarCopy.lockedNotificationsTitle,
+            subtitle: MekaarCopy.lockedNotificationsSubtitle,
+            value: lockedNotifEnabled,
+            onChanged: prefsAsync.hasValue
+                ? (value) => ref
+                      .read(notificationPreferencesProvider.notifier)
+                      .toggleLockedNotifications(value)
+                : null,
+          ),
+          SettingsSwitchTile(
+            icon: SolarIconsOutline.smartphoneVibration,
+            title: MekaarCopy.hapticsTitle,
+            subtitle: MekaarCopy.hapticsSubtitle,
+            value: hapticsEnabled,
+            onChanged: prefsAsync.hasValue
+                ? (value) => ref
+                      .read(notificationPreferencesProvider.notifier)
+                      .toggleHaptics(value)
+                : null,
+          ),
+          ],
         ),
       ],
     );
@@ -419,28 +414,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader(title: MekaarCopy.settingsDisplaySection),
-        SettingsNavTile(
-          icon: SolarIconsOutline.palette2,
-          title: MekaarCopy.themeSettingsTitle,
-          valueText: themeLabel,
-          onTap: () =>
-              Navigator.pushNamed(context, AppRoutes.themeSettings),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.palette,
-          title: MekaarCopy.chatThemeTitle,
-          subtitle: MekaarCopy.chatThemeSubtitle,
-          onTap: () =>
-              Navigator.pushNamed(context, AppRoutes.chatThemeSettings),
-        ),
-        const SettingsDivider(),
-        SettingsNavTile(
-          icon: SolarIconsOutline.ssdRound,
-          title: MekaarCopy.storageAndDataTitle,
-          subtitle: MekaarCopy.storageAndDataSubtitle,
-          onTap: () =>
-              Navigator.pushNamed(context, AppRoutes.storageSettings),
+        SettingsGroupCard(
+          children: [
+          SettingsNavTile(
+            icon: SolarIconsOutline.palette2,
+            title: MekaarCopy.themeSettingsTitle,
+            valueText: themeLabel,
+            onTap: () =>
+                Navigator.pushNamed(context, AppRoutes.themeSettings),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.palette,
+            title: MekaarCopy.chatThemeTitle,
+            subtitle: MekaarCopy.chatThemeSubtitle,
+            onTap: () =>
+                Navigator.pushNamed(context, AppRoutes.chatThemeSettings),
+          ),
+          SettingsNavTile(
+            icon: SolarIconsOutline.ssdRound,
+            title: MekaarCopy.storageAndDataTitle,
+            subtitle: MekaarCopy.storageAndDataSubtitle,
+            onTap: () =>
+                Navigator.pushNamed(context, AppRoutes.storageSettings),
+          ),
+          ],
         ),
       ],
     );
@@ -457,25 +454,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         const SettingsSectionHeader(title: MekaarCopy.settingsAboutSection),
-        if (showWhatsNew) ...[
+        SettingsGroupCard(
+          children: [
+          if (showWhatsNew) ...[
+            SettingsNavTile(
+              icon: SolarIconsOutline.star,
+              title: MekaarCopy.whatsNewTitle,
+              subtitle:
+                  feedState.release?.titleId ?? MekaarCopy.whatsNewSubtitle,
+              onTap: () async {
+                await Navigator.pushNamed(context, AppRoutes.whatsNewTimeline);
+                if (!context.mounted) return;
+                await ref.read(whatsNewFeedProvider.notifier).markOpened();
+              },
+            ),
+          ],
           SettingsNavTile(
-            icon: SolarIconsOutline.star,
-            title: MekaarCopy.whatsNewTitle,
-            subtitle:
-                feedState.release?.titleId ?? MekaarCopy.whatsNewSubtitle,
-            onTap: () async {
-              await Navigator.pushNamed(context, AppRoutes.whatsNewTimeline);
-              if (!context.mounted) return;
-              await ref.read(whatsNewFeedProvider.notifier).markOpened();
-            },
+            icon: SolarIconsOutline.infoCircle,
+            title: MekaarCopy.aboutTitle,
+            subtitle: MekaarCopy.aboutSubtitle,
+            onTap: () => Navigator.pushNamed(context, AppRoutes.about),
           ),
-          const SettingsDivider(),
-        ],
-        SettingsNavTile(
-          icon: SolarIconsOutline.infoCircle,
-          title: MekaarCopy.aboutTitle,
-          subtitle: MekaarCopy.aboutSubtitle,
-          onTap: () => Navigator.pushNamed(context, AppRoutes.about),
+          ],
         ),
       ],
     );
@@ -879,6 +879,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   ) async {
     final selectedOption = await MekaarBottomSheet.show<AutoLockTimeout>(
       context: context,
+      title: 'Kunci Otomatis',
+      subtitle: 'Tentukan kapan aplikasi meminta PIN kembali setelah ditinggalkan.',
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return Consumer(
@@ -893,21 +896,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(height: 12),
-                  Text(
-                    'Kunci Otomatis',
-                    style: MekaarTypography.headingSM,
-                  ),
-                  const SizedBox(height: 4),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      'Tentukan kapan aplikasi meminta PIN kembali setelah ditinggalkan.',
-                      style: MekaarTypography.bodySM,
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
                   ...options.map((opt) {
                     final selected = opt == current;
                     final isCustom = opt == AutoLockTimeout.custom;
@@ -1152,6 +1140,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _showChatInvitationModeSheet(BuildContext context, WidgetRef ref) {
     MekaarBottomSheet.show(
       context: context,
+      title: MekaarCopy.chatInvitationsTitle,
+      subtitle: 'Tentukan siapa yang dapat mengirim pesan langsung kepada Anda.',
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return Consumer(
@@ -1173,21 +1164,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(height: 12),
-                  Text(
-                    MekaarCopy.chatInvitationsTitle,
-                    style: MekaarTypography.headingSM,
-                  ),
-                  const SizedBox(height: 4),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      'Tentukan siapa yang dapat mengirim pesan langsung kepada Anda.',
-                      style: MekaarTypography.bodySM,
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
                   ...options.map((opt) {
                     final selected = opt.$1 == current;
                     return ListTile(
@@ -1200,7 +1176,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       title: Text(opt.$2),
                       subtitle: Text(
                         opt.$3,
-                        style: const TextStyle(fontSize: 12),
+                        style: MekaarTypography.subtitle,
                       ),
                       trailing: selected
                           ? Icon(
@@ -1230,6 +1206,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _showNearbyFriendsPrivacySheet(BuildContext context, WidgetRef ref) {
     MekaarBottomSheet.show(
       context: context,
+      title: 'Teman Sekitar & Proksimitas',
+      subtitle:
+          'Bagikan radius jarak kasar dengan kontak untuk mengetahui siapa yang sedang berada di dekat Anda.',
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return Consumer(
@@ -1244,29 +1224,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(height: 12),
-                  Text(
-                    'Teman Sekitar & Proksimitas',
-                    style: MekaarTypography.headingSM,
-                  ),
-                  const SizedBox(height: 4),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      'Bagikan radius jarak kasar dengan kontak untuk mengetahui siapa yang sedang berada di dekat Anda.',
-                      style: MekaarTypography.bodySM,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
                   SwitchListTile(
                     secondary: Icon(
                       SolarIconsOutline.radar2,
                       color: isEnabled ? MekaarColors.guardianTeal : null,
                     ),
-                    title: const Text(MekaarCopy.nearbyFriendsEnableTitle),
-                    subtitle: const Text(
+                    title: Text(MekaarCopy.nearbyFriendsEnableTitle),
+                    subtitle: Text(
                       'Hanya membagikan radius kasar (<500 m, 500 m–2 km, satu kota)',
-                      style: TextStyle(fontSize: 12),
+                      style: MekaarTypography.subtitle,
                     ),
                     value: isEnabled,
                     onChanged: isProcessing
@@ -1293,10 +1259,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           : SolarIconsOutline.eyeClosed,
                       color: showPreview ? MekaarColors.guardianTeal : null,
                     ),
-                    title: const Text(MekaarCopy.nearbyFriendsPreviewTitle),
-                    subtitle: const Text(
+                    title: Text(MekaarCopy.nearbyFriendsPreviewTitle),
+                    subtitle: Text(
                       'Tampilkan kartu radar di atas daftar kontak saat fitur belum diaktifkan',
-                      style: TextStyle(fontSize: 12),
+                      style: MekaarTypography.subtitle,
                     ),
                     value: showPreview,
                     onChanged: (value) {
@@ -1315,10 +1281,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ? MekaarColors.guardianTeal
                             : null,
                       ),
-                      title: const Text(MekaarCopy.nearbyFriendsContactsOnlyTitle),
-                      subtitle: const Text(
+                      title: Text(MekaarCopy.nearbyFriendsContactsOnlyTitle),
+                      subtitle: Text(
                         'Hanya kontak yang saling menyimpan yang dapat melihat jarak',
-                        style: TextStyle(fontSize: 12),
+                        style: MekaarTypography.subtitle,
                       ),
                       trailing: currentMode == 'contacts_only'
                           ? const Icon(
@@ -1340,10 +1306,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             ? MekaarColors.guardianTeal
                             : null,
                       ),
-                      title: const Text(MekaarCopy.nearbyFriendsEveryoneTitle),
-                      subtitle: const Text(
+                      title: Text(MekaarCopy.nearbyFriendsEveryoneTitle),
+                      subtitle: Text(
                         'Termasuk pengguna non-kontak yang juga mengaktifkan fitur ini',
-                        style: TextStyle(fontSize: 12),
+                        style: MekaarTypography.subtitle,
                       ),
                       trailing: currentMode == 'everyone'
                           ? const Icon(
@@ -1378,6 +1344,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }) {
     MekaarBottomSheet.show(
       context: context,
+      title: title,
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return Consumer(
@@ -1386,12 +1354,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(height: 12),
-                  Text(
-                    title,
-                    style: MekaarTypography.headingSM,
-                  ),
-                  const SizedBox(height: 8),
                   ...LastSeenPrivacy.values.map((privacy) {
                     final selected = privacy == current;
                     return ListTile(
@@ -1427,6 +1389,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _showDefaultDisappearingSheet(BuildContext context, WidgetRef ref) {
     MekaarBottomSheet.show(
       context: context,
+      title: MekaarCopy.defaultDisappearingTitle,
+      subtitle: MekaarCopy.defaultDisappearingSubtitle,
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return Consumer(
@@ -1436,21 +1401,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(height: 12),
-                  Text(
-                    MekaarCopy.defaultDisappearingTitle,
-                    style: MekaarTypography.headingSM,
-                  ),
-                  const SizedBox(height: 4),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(
-                      MekaarCopy.defaultDisappearingSubtitle,
-                      style: MekaarTypography.bodySM,
-                      textAlign: TextAlign.center,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
                   ...DefaultDisappearingNotifier.presets.map((hours) {
                     final selected = hours == current;
                     return ListTile(
@@ -1504,6 +1454,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _showLastSeenSheet(BuildContext context, WidgetRef ref) {
     MekaarBottomSheet.show(
       context: context,
+      title: 'Terakhir Dilihat & Online',
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return Consumer(
@@ -1513,12 +1465,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const SizedBox(height: 12),
-                  Text(
-                    'Terakhir Dilihat & Online',
-                    style: MekaarTypography.headingSM,
-                  ),
-                  const SizedBox(height: 8),
                   ...LastSeenPrivacy.values.map((privacy) {
                     final selected = privacy == current;
                     return ListTile(
@@ -1682,52 +1628,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }) {
     MekaarBottomSheet.show(
       context: context,
+      title: MekaarCopy.safetyWizardTitle,
+      subtitle: MekaarCopy.safetyWizardSubtitle,
+      icon: SolarIconsBold.shieldWarning,
+      iconColor: MekaarColors.sosCoral,
       builder: (sheetContext) {
         return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+          padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.xs),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                children: [
-                  Container(
-                    padding: const EdgeInsets.all(10),
-                    decoration: BoxDecoration(
-                      color: MekaarColors.sosCoral.withValues(alpha: 0.12),
-                      shape: BoxShape.circle,
-                    ),
-                    child: const Icon(
-                      SolarIconsBold.shieldWarning,
-                      color: MekaarColors.sosCoral,
-                      size: 26,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          MekaarCopy.safetyWizardTitle,
-                          style: MekaarTypography.headingMD.copyWith(
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          MekaarCopy.safetyWizardSubtitle,
-                          style: MekaarTypography.subtitle.copyWith(
-                            color: MekaarColors.textMutedOf(sheetContext),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 20),
-
               // Item 1: Guardian
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),

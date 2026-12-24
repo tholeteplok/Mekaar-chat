@@ -68,6 +68,10 @@ class MekaarCryptoDonationBottomSheet extends StatelessWidget {
     await MekaarBottomSheet.show<void>(
       context: context,
       showDragHandle: true,
+      title: 'Dukung Mekaar',
+      subtitle: 'Kontribusi sukarela untuk pengembangan berkelanjutan',
+      icon: SolarIconsBold.handHeart,
+      iconColor: AppColors.blue,
       builder: (sheetContext) => const MekaarCryptoDonationBottomSheet(),
     );
   }
@@ -83,55 +87,12 @@ class MekaarCryptoDonationBottomSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    const accentColor = AppColors.blue;
+    final isDark = MekaarColors.isDarkContext(context);
 
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // ── Header Ikon & Judul ──
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: accentColor.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: const Icon(
-                SolarIconsBold.handHeart,
-                color: accentColor,
-                size: 26,
-              ),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Dukung Mekaar',
-                    style: MekaarTypography.headingSM.copyWith(
-                      fontWeight: FontWeight.bold,
-                      color: MekaarColors.textPrimaryOf(context),
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Kontribusi sukarela untuk pengembangan berkelanjutan',
-                    style: MekaarTypography.caption.copyWith(
-                      color: MekaarColors.textSecondaryOf(context),
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 14),
 
         Text(
           'Mekaar dibangun tanpa iklan & tanpa komersialisasi data. Kontribusi sukarela Anda membantu pemeliharaan server relay, infrastruktur WebRTC, dan riset privasi.',

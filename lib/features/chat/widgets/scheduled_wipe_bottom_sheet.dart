@@ -39,8 +39,29 @@ class ScheduledWipeBottomSheet extends StatefulWidget {
     TimeOfDay? initialTime,
     DateTime? initialTargetAt,
   }) {
+    final brandAccent = MekaarColors.accentOf(context);
     return MekaarBottomSheet.show<ScheduledWipeResult>(
       context: context,
+      title: 'Pembersihan Terjadwal',
+      subtitle: 'Hapus seluruh pesan untuk kedua pihak pada jam tertentu',
+      icon: SolarIconsBold.clockCircle,
+      iconColor: brandAccent,
+      badge: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: MekaarSpacing.sm - MekaarSpacing.xxs,
+          vertical: MekaarSpacing.xxs,
+        ),
+        decoration: BoxDecoration(
+          color: brandAccent.withValues(alpha: 0.15),
+          borderRadius: BorderRadius.circular(MekaarRadius.sm),
+        ),
+        child: Text(
+          'Kedua Pihak',
+          style: MekaarTypography.labelSM.copyWith(
+            color: brandAccent,
+          ),
+        ),
+      ),
       showDragHandle: true,
       builder: (ctx) => ScheduledWipeBottomSheet(
         initialMode: initialMode,
@@ -162,72 +183,6 @@ class _ScheduledWipeBottomSheetState extends State<ScheduledWipeBottomSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Header Judul
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: brandAccent.withValues(alpha: 0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  SolarIconsBold.clockCircle,
-                  color: brandAccent,
-                  size: 24,
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'Pembersihan Terjadwal',
-                            style: TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.w700,
-                              color: MekaarColors.textPrimaryOf(context),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 2,
-                          ),
-                          decoration: BoxDecoration(
-                            color: brandAccent.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            'Kedua Pihak',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: brandAccent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      'Hapus seluruh pesan untuk kedua pihak pada jam tertentu',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: MekaarColors.textSecondaryOf(context),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
           const SizedBox(height: 14),
 
           // Info Banner Penegasan Bilateral

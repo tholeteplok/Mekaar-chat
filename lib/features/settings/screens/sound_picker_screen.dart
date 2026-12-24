@@ -242,14 +242,19 @@ class _SoundPickerScreenState extends ConsumerState<SoundPickerScreen> {
                         title: 'Respons Getaran',
                         padding: EdgeInsets.only(left: 4, bottom: 8),
                       ),
-                      SettingsSwitchTile(
-                        icon: SolarIconsOutline.smartphoneVibration,
-                        iconColor: MekaarColors.purpleLight,
-                        title: 'Getaran (Haptics)',
-                        value: prefs.hapticsEnabled,
-                        onChanged: (value) => ref
-                            .read(notificationPreferencesProvider.notifier)
-                            .toggleHaptics(value),
+                      SettingsGroupCard(
+                        margin: EdgeInsets.zero,
+                        children: [
+                          SettingsSwitchTile(
+                            icon: SolarIconsOutline.smartphoneVibration,
+                            iconColor: MekaarColors.purpleLight,
+                            title: 'Getaran (Haptics)',
+                            value: prefs.hapticsEnabled,
+                            onChanged: (value) => ref
+                                .read(notificationPreferencesProvider.notifier)
+                                .toggleHaptics(value),
+                          ),
+                        ],
                       ),
                       const SizedBox(height: 48),
                     ],

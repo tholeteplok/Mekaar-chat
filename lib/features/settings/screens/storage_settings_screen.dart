@@ -129,31 +129,15 @@ class _StorageSettingsScreenState
   Future<void> _showAutoCleanSheet() async {
     final picked = await MekaarBottomSheet.show<AutoCacheCleanInterval>(
       context: context,
+      title: MekaarCopy.storageAutoCleanTitle,
+      subtitle: MekaarCopy.storageAutoCleanSubtitle,
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const SizedBox(height: MekaarSpacing.md),
-              Text(
-                MekaarCopy.storageAutoCleanTitle,
-                style: MekaarTypography.headingSM,
-              ),
-              const SizedBox(height: MekaarSpacing.xs),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: MekaarSpacing.lg,
-                ),
-                child: Text(
-                  MekaarCopy.storageAutoCleanSubtitle,
-                  style: MekaarTypography.bodySM.copyWith(
-                    color: MekaarColors.textSecondaryOf(ctx),
-                  ),
-                  textAlign: TextAlign.center,
-                ),
-              ),
-              const SizedBox(height: MekaarSpacing.sm),
               ...AutoCacheCleanInterval.values.map((option) {
                 final selected = option == _autoCleanInterval;
                 return ListTile(
@@ -332,12 +316,16 @@ class _StorageSettingsScreenState
             ),
           ),
           const SizedBox(height: MekaarSpacing.xs),
-          SettingsNavTile(
-            key: const ValueKey('storage_auto_clean_tile'),
-            icon: SolarIconsOutline.clockCircle,
-            title: MekaarCopy.storageAutoCleanTitle,
-            valueText: _autoCleanInterval.label,
-            onTap: _showAutoCleanSheet,
+          SettingsGroupCard(
+            children: [
+              SettingsNavTile(
+                key: const ValueKey('storage_auto_clean_tile'),
+                icon: SolarIconsOutline.clockCircle,
+                title: MekaarCopy.storageAutoCleanTitle,
+                valueText: _autoCleanInterval.label,
+                onTap: _showAutoCleanSheet,
+              ),
+            ],
           ),
           if (_lastCleanedAt != null)
             Padding(

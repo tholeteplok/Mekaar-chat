@@ -49,10 +49,8 @@ class WhatsNewFeedViewerSheet extends ConsumerStatefulWidget {
   }) {
     return MekaarBottomSheet.show<void>(
       context: context,
-      showDragHandle: true,
-      showCloseButton: false,
+      rawSheet: true,
       isScrollControlled: true,
-      padding: EdgeInsets.zero,
       builder: (_) => WhatsNewFeedViewerSheet(
         videoAdapterFactory: videoAdapterFactory,
         videoLifecycleService: videoLifecycleService,
@@ -172,59 +170,25 @@ class _WhatsNewFeedViewerSheetState
     final safeIndex = _currentPage.clamp(0, cards.length - 1);
     final isLastCard = safeIndex == cards.length - 1;
     final primary = MekaarColors.primaryOf(context);
-    final maxHeight = MediaQuery.of(context).size.height * 0.82;
+    final maxHeight = MediaQuery.of(context).size.height * 0.72;
 
-    return ConstrainedBox(
-      constraints: BoxConstraints(maxHeight: maxHeight),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 8, 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'Apa yang Baru • v${release.version}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: MekaarTypography.headingSM.copyWith(
-                          color: MekaarColors.textPrimaryOf(context),
-                        ),
-                      ),
-                      if (release.titleId.isNotEmpty)
-                        Text(
-                          release.titleId,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: MekaarTypography.subtitle.copyWith(
-                            color: MekaarColors.textSecondaryOf(context),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                IconButton(
-                  key: const Key('whats_new_close_button'),
-                  tooltip: 'Tutup',
-                  constraints: const BoxConstraints(
-                    minWidth: 48,
-                    minHeight: 48,
-                  ),
-                  onPressed: () => Navigator.of(context).pop(),
-                  icon: Icon(
-                    MekaarIcons.close,
-                    color: MekaarColors.textSecondaryOf(context),
-                  ),
-                ),
-              ],
-            ),
-          ),
-          Flexible(
+    return MekaarBottomSheet(
+      title: 'Apa yang Baru • v${release.version}',
+      subtitle: release.titleId.isNotEmpty ? release.titleId : null,
+      showDragHandle: true,
+      showCloseButton: true,
+      padding: const EdgeInsets.fromLTRB(
+        MekaarSpacing.lg,
+        MekaarSpacing.md,
+        MekaarSpacing.lg,
+        MekaarSpacing.lg,
+      ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: maxHeight),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
             child: PageView.builder(
               controller: _pageController,
               itemCount: cards.length,
@@ -339,6 +303,7 @@ class _WhatsNewFeedViewerSheetState
           ),
         ],
       ),
+    ),
     );
   }
 
