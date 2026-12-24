@@ -8,6 +8,8 @@ import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
 import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/local_message_database.dart';
+import '../../../data/services/notification_service.dart';
+import '../screens/chat_requests_screen.dart';
 import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/password_change_alert_listener.dart';
 import '../../guardian/providers/guardian_provider.dart';
@@ -294,6 +296,26 @@ class AppRealtimeListener {
           schema: 'public',
           table: 'chat_requests',
           callback: handleChatRequestUpdate,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'group_invitations',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'invitee_id',
+            value: userId,
+          ),
+          callback: (payload) {
+            _ref.invalidate(pendingGroupInvitationsProvider);
+            _ref.invalidate(chatRequestsOverviewProvider);
+            unawaited(
+              NotificationService.showNormalNotification(
+                title: 'Undangan Grup Baru',
+                body: 'Buka Permintaan Chat untuk meninjau undangan.',
+              ).catchError((_) {}),
+            );
+          },
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,

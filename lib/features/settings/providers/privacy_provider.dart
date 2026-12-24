@@ -272,6 +272,39 @@ final chatInvitationModeProvider =
   return ChatInvitationModeNotifier(repo, ref);
 });
 
+/// Provider untuk mengontrol mode proteksi undangan grup (terpisah dari 1:1).
+class GroupInvitationModeNotifier extends StateNotifier<String> {
+  final AuthRepository _repo;
+  final Ref _ref;
+
+  GroupInvitationModeNotifier(this._repo, this._ref)
+      : super(_ref.read(authProvider).profile?.groupInvitationMode ??
+            'approved_only');
+
+  Future<void> setMode(String mode) async {
+    final previous = state;
+    state = mode;
+    try {
+      final updated = await _repo.updateGroupInvitationMode(mode);
+      final current = _ref.read(authProvider).profile;
+      if (current != null) {
+        _ref.read(authProvider.notifier).setProfileSilently(
+              current.copyWith(groupInvitationMode: updated.groupInvitationMode),
+            );
+      }
+    } catch (e) {
+      state = previous;
+      rethrow;
+    }
+  }
+}
+
+final groupInvitationModeProvider =
+    StateNotifierProvider<GroupInvitationModeNotifier, String>((ref) {
+  final repo = ref.watch(authRepositoryPrivacyProvider);
+  return GroupInvitationModeNotifier(repo, ref);
+});
+
 /// Provider untuk mengontrol fitur Sembunyikan Cuplikan Pesan (Stealth Preview).
 /// Mengganti cuplikan teks di daftar obrolan dengan titik-titik (••••••••) demi privasi dari intipan orang lain.
 class StealthChatPreviewNotifier extends StateNotifier<bool> {

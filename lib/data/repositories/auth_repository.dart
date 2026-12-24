@@ -675,6 +675,23 @@ class AuthRepository {
     return Profile.fromJson(response);
   }
 
+  // Update group_invitation_mode preference
+  Future<Profile> updateGroupInvitationMode(String mode) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) throw Exception('Not authenticated');
+
+    final response = await _supabaseService.client
+        .from('profiles')
+        .update({
+          'group_invitation_mode': mode,
+          'updated_at': DateTime.now().toIso8601String(),
+        })
+        .eq('id', userId)
+        .select()
+        .single();
+    return Profile.fromJson(response);
+  }
+
   // Update default auto-delete (disappearing messages) hours
   Future<Profile> updateAutoDeleteDefault(int hours) async {
     final userId = _supabaseService.currentUserId;
@@ -1737,7 +1754,7 @@ class AuthRepository {
       'two_fa_secret, last_login_device, last_login_at, last_seen_at, '
       'e2ee_public_key, ed25519_identity_key, fcm_token, '
       'is_suspended, suspended_at, suspension_reason, is_admin, '
-      'legal_hold_active, chat_invitation_mode, username_last_changed_at, '
+      'legal_hold_active, chat_invitation_mode, group_invitation_mode, username_last_changed_at, '
       'last_security_event';
 
   /// Menyimpan profil pengguna ke disk lokal untuk startup cepat dan akses offline.

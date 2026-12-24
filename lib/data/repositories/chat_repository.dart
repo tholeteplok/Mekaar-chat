@@ -5344,106 +5344,57 @@ class ChatRepository {
     final userId = _supabaseService.currentUserId;
     if (userId == null) throw Exception('Not authenticated');
 
-    try {
-      final response = await _supabaseService.client.rpc(
-        'create_group_room',
-        params: {
-          'p_name': name,
-          'p_avatar_url': avatarUrl,
-          'p_description': description,
-          'p_participant_ids': participantIds,
-        },
-      );
-      if (response is String && response.isNotEmpty) {
-        // Grup baru otomatis terdaftar sebagai enkripsi v1 (Signal Sender Keys)
-        _roomEncryptionVersions[response] = 1;
-        _roomTypeCache[response] = 'group';
+    final response = await _supabaseService.client.rpc(
+      'create_group_room',
+      params: {
+        'p_name': name,
+        'p_avatar_url': avatarUrl,
+        'p_description': description,
+        'p_participant_ids': participantIds,
+      },
+    );
+    if (response is! String || response.isEmpty) {
+      throw Exception('Gagal membuat ruang grup.');
+    }
 
-        // Distribusikan Sender Key ke anggota awal grup pada jalur RPC
+    // Grup baru otomatis terdaftar sebagai enkripsi v1 (Signal Sender Keys)
+    _roomEncryptionVersions[response] = 1;
+    _roomTypeCache[response] = 'group';
+
+    // Distribusikan Sender Key HANYA ke partisipan yang benar-benar aktif
+    // (menghormati undangan pending bagi penerima mode approved_only).
+    try {
+      final activeRows = await _supabaseService.client
+          .from('room_participants')
+          .select('profile_id')
+          .eq('room_id', response)
+          .isFilter('deleted_at', null);
+      final activeMemberIds = (activeRows as List)
+          .map((e) => (e as Map)['profile_id'] as String?)
+          .whereType<String>()
+          .where((id) => id != userId)
+          .toList(growable: false);
+
+      if (activeMemberIds.isNotEmpty) {
         unawaited(
           GroupKeyDistributionService.instance.distributeSenderKeyToGroupMembers(
             groupId: response,
             currentUserId: userId,
-            memberUserIds: participantIds,
+            memberUserIds: activeMemberIds,
           ),
         );
-
-        if (defaultDisappearingHours != null && defaultDisappearingHours > 0) {
-          try {
-            await updateRoomDisappearingDuration(
-              response,
-              defaultDisappearingHours * 60,
-            );
-          } catch (_) {}
-        }
-        return response;
       }
-    } catch (_) {
-      // Fallback pembuatan manual jika RPC belum dijalankan
-    }
-
-    final roomResp = await _supabaseService.client
-        .from('chat_rooms')
-        .insert({
-          'room_type': 'group',
-          'name': name,
-          'avatar_url': avatarUrl,
-          'description': description,
-          'created_by': userId,
-          'encryption_version': 1,
-        })
-        .select()
-        .single();
-    final roomId = roomResp['id'] as String;
-
-    final participantsToInsert = <Map<String, dynamic>>[
-      {
-        'room_id': roomId,
-        'profile_id': userId,
-        'role': 'owner',
-        'screenshot_protection_enabled': true,
-      },
-    ];
-
-    for (final pid in participantIds) {
-      if (pid != userId) {
-        participantsToInsert.add({
-          'room_id': roomId,
-          'profile_id': pid,
-          'role': 'member',
-          'invited_by': userId,
-          'screenshot_protection_enabled': true,
-        });
-      }
-    }
-
-    await _supabaseService.client
-        .from('room_participants')
-        .insert(participantsToInsert);
-
-    // Grup baru otomatis terdaftar sebagai enkripsi v1 (Signal Sender Keys)
-    _roomEncryptionVersions[roomId] = 1;
-    _roomTypeCache[roomId] = 'group';
-
-    // Distribusikan Sender Key ke anggota awal grup
-    unawaited(
-      GroupKeyDistributionService.instance.distributeSenderKeyToGroupMembers(
-        groupId: roomId,
-        currentUserId: userId,
-        memberUserIds: participantIds,
-      ),
-    );
+    } catch (_) {}
 
     if (defaultDisappearingHours != null && defaultDisappearingHours > 0) {
       try {
         await updateRoomDisappearingDuration(
-          roomId,
+          response,
           defaultDisappearingHours * 60,
         );
       } catch (_) {}
     }
-
-    return roomId;
+    return response;
   }
 
   /// Menyematkan atau melepas sematan pesan grup (khusus owner & admin via RPC).

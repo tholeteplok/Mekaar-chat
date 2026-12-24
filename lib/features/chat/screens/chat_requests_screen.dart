@@ -18,6 +18,7 @@ import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../data/models/chat_request_model.dart';
+import '../../../data/models/group_invitation_model.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -27,15 +28,18 @@ import '../providers/chat_provider.dart';
 class ChatRequestsOverview {
   final List<ChatRequest> incoming;
   final List<ChatRequest> outgoing;
+  final List<GroupInvitation> groupInvitations;
 
   const ChatRequestsOverview({
     required this.incoming,
     required this.outgoing,
+    this.groupInvitations = const <GroupInvitation>[],
   });
 
   static const ChatRequestsOverview empty = ChatRequestsOverview(
     incoming: <ChatRequest>[],
     outgoing: <ChatRequest>[],
+    groupInvitations: <GroupInvitation>[],
   );
 }
 
@@ -43,6 +47,16 @@ final incomingRequestsProvider = FutureProvider<List<ChatRequest>>((ref) async {
   final repo = ref.watch(chatRequestRepositoryProvider);
   return repo.fetchIncomingRequests();
 });
+
+final pendingGroupInvitationsProvider =
+    FutureProvider<List<GroupInvitation>>((ref) async {
+      final repo = ref.watch(chatRequestRepositoryProvider);
+      try {
+        return await repo.fetchPendingGroupInvitations();
+      } catch (_) {
+        return const <GroupInvitation>[];
+      }
+    });
 
 final outgoingRealRequestsProvider = FutureProvider<List<ChatRequest>>((
   ref,
@@ -73,6 +87,9 @@ final chatRequestsOverviewProvider =
       final rawOutgoingReal = await ref.watch(
         outgoingRealRequestsProvider.future,
       );
+      final groupInvitations = await ref.watch(
+        pendingGroupInvitationsProvider.future,
+      );
       final pseudoOutgoing =
           (currentUserId == null || currentUserId.isEmpty)
               ? const <ChatRequest>[]
@@ -83,12 +100,17 @@ final chatRequestsOverviewProvider =
       final outgoing = <ChatRequest>[...realOutgoing, ...pseudoOutgoing]
         ..sort((a, b) => b.createdAt.toUtc().compareTo(a.createdAt.toUtc()));
 
-      return ChatRequestsOverview(incoming: incoming, outgoing: outgoing);
+      return ChatRequestsOverview(
+        incoming: incoming,
+        outgoing: outgoing,
+        groupInvitations: groupInvitations,
+      );
     });
 
 void _refreshChatRequests(WidgetRef ref) {
   ref.invalidate(incomingRequestsProvider);
   ref.invalidate(outgoingRealRequestsProvider);
+  ref.invalidate(pendingGroupInvitationsProvider);
   ref.invalidate(chatRequestsOverviewProvider);
 }
 
@@ -111,8 +133,11 @@ class ChatRequestsScreen extends ConsumerWidget {
           data: (overview) {
             final incoming = overview.incoming;
             final outgoing = overview.outgoing;
+            final groupInvitations = overview.groupInvitations;
 
-            if (incoming.isEmpty && outgoing.isEmpty) {
+            if (incoming.isEmpty &&
+                outgoing.isEmpty &&
+                groupInvitations.isEmpty) {
               return ListView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 children: const [
@@ -129,6 +154,17 @@ class ChatRequestsScreen extends ConsumerWidget {
             }
 
             final items = <Widget>[];
+            if (groupInvitations.isNotEmpty) {
+              items.add(const _SectionHeader(title: 'Undangan Grup'));
+              for (var i = 0; i < groupInvitations.length; i++) {
+                items.add(_GroupInvitationCard(invitation: groupInvitations[i]));
+                if (i < groupInvitations.length - 1 ||
+                    incoming.isNotEmpty ||
+                    outgoing.isNotEmpty) {
+                  items.add(const _RequestDivider());
+                }
+              }
+            }
             if (incoming.isNotEmpty) {
               items.add(const _SectionHeader(title: 'Masuk'));
               for (var i = 0; i < incoming.length; i++) {
@@ -170,6 +206,127 @@ class ChatRequestsScreen extends ConsumerWidget {
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _GroupInvitationCard extends ConsumerStatefulWidget {
+  final GroupInvitation invitation;
+
+  const _GroupInvitationCard({required this.invitation});
+
+  @override
+  ConsumerState<_GroupInvitationCard> createState() =>
+      _GroupInvitationCardState();
+}
+
+class _GroupInvitationCardState extends ConsumerState<_GroupInvitationCard> {
+  bool _isProcessing = false;
+
+  Future<void> _accept() async {
+    if (_isProcessing) return;
+    setState(() => _isProcessing = true);
+    try {
+      await ref
+          .read(chatRequestRepositoryProvider)
+          .acceptGroupInvitation(widget.invitation.id);
+      _refreshChatRequests(ref);
+      ref.invalidate(chatRoomsProvider);
+      if (mounted) {
+        MekaarSnackbar.success(
+          context,
+          'Berhasil bergabung ke ${widget.invitation.groupName}',
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        MekaarSnackbar.error(context, ErrorResolver.resolve(e));
+      }
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  Future<void> _reject() async {
+    if (_isProcessing) return;
+    setState(() => _isProcessing = true);
+    try {
+      await ref
+          .read(chatRequestRepositoryProvider)
+          .rejectGroupInvitation(widget.invitation.id);
+      _refreshChatRequests(ref);
+      if (mounted) {
+        MekaarSnackbar.info(context, 'Undangan grup ditolak.');
+      }
+    } catch (e) {
+      if (mounted) {
+        MekaarSnackbar.error(context, ErrorResolver.resolve(e));
+      }
+    } finally {
+      if (mounted) setState(() => _isProcessing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final inv = widget.invitation;
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: MekaarSpacing.md,
+        vertical: MekaarSpacing.sm,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Avatar(
+            size: MekaarSizes.avatarMd,
+            imageUrl: inv.groupAvatarUrl,
+            initial: inv.groupName.isNotEmpty
+                ? inv.groupName[0].toUpperCase()
+                : 'G',
+          ),
+          const SizedBox(width: MekaarSpacing.sm),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  inv.groupName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: MekaarColors.textPrimaryOf(context),
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Undangan grup dari ${inv.inviterName}',
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: MekaarColors.textSecondaryOf(context),
+                  ),
+                ),
+                const SizedBox(height: MekaarSpacing.xs),
+                Row(
+                  children: [
+                    ElevatedButton(
+                      onPressed: _isProcessing ? null : _accept,
+                      child: const Text('Terima'),
+                    ),
+                    const SizedBox(width: MekaarSpacing.xs),
+                    TextButton(
+                      onPressed: _isProcessing ? null : _reject,
+                      child: const Text('Tolak'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
       ),
     );
   }

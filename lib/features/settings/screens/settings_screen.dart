@@ -1141,14 +1141,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     MekaarBottomSheet.show(
       context: context,
       title: MekaarCopy.chatInvitationsTitle,
-      subtitle: 'Tentukan siapa yang dapat mengirim pesan langsung kepada Anda.',
+      subtitle:
+          'Atur siapa yang dapat mengirim pesan 1:1 atau menambahkan Anda ke grup.',
       headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
         return Consumer(
           builder: (context, sheetRef, _) {
-            final current = sheetRef.watch(chatInvitationModeProvider);
-            final options = [
+            final currentDirect = sheetRef.watch(chatInvitationModeProvider);
+            final currentGroup = sheetRef.watch(groupInvitationModeProvider);
+            final directOptions = [
               (
                 'approved_only',
                 'Hanya yang Disetujui',
@@ -1160,40 +1162,105 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 'Siapapun dapat langsung mengirim pesan kepada Anda',
               ),
             ];
+            final groupOptions = [
+              (
+                'approved_only',
+                'Hanya yang Disetujui',
+                'Undangan grup menunggu persetujuan Anda sebelum bergabung',
+              ),
+              (
+                'everyone',
+                'Semua Orang',
+                'Anda dapat langsung dimasukkan ke grup tanpa persetujuan',
+              ),
+            ];
             return SafeArea(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ...options.map((opt) {
-                    final selected = opt.$1 == current;
-                    return ListTile(
-                      leading: Icon(
-                        SolarIconsOutline.shieldUser,
-                        color: selected
-                            ? MekaarColors.primaryOf(context)
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                      child: Text(
+                        'UNDANGAN CHAT 1:1',
+                        style: MekaarTypography.caption.copyWith(
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                          color: MekaarColors.textMutedOf(context),
+                        ),
+                      ),
+                    ),
+                    ...directOptions.map((opt) {
+                      final selected = opt.$1 == currentDirect;
+                      return ListTile(
+                        leading: Icon(
+                          SolarIconsOutline.shieldUser,
+                          color: selected
+                              ? MekaarColors.primaryOf(context)
+                              : null,
+                        ),
+                        title: Text(opt.$2),
+                        subtitle: Text(
+                          opt.$3,
+                          style: MekaarTypography.subtitle,
+                        ),
+                        trailing: selected
+                            ? Icon(
+                                MekaarIcons.check,
+                                color: MekaarColors.primaryOf(context),
+                              )
                             : null,
+                        onTap: () {
+                          sheetRef
+                              .read(chatInvitationModeProvider.notifier)
+                              .setMode(opt.$1);
+                        },
+                      );
+                    }),
+                    const Divider(height: 20, indent: 20, endIndent: 20),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 4),
+                      child: Text(
+                        'UNDANGAN GRUP',
+                        style: MekaarTypography.caption.copyWith(
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.8,
+                          color: MekaarColors.textMutedOf(context),
+                        ),
                       ),
-                      title: Text(opt.$2),
-                      subtitle: Text(
-                        opt.$3,
-                        style: MekaarTypography.subtitle,
-                      ),
-                      trailing: selected
-                          ? Icon(
-                              MekaarIcons.check,
-                              color: MekaarColors.primaryOf(context),
-                            )
-                          : null,
-                      onTap: () {
-                        sheetRef
-                            .read(chatInvitationModeProvider.notifier)
-                            .setMode(opt.$1);
-                        Navigator.pop(ctx);
-                      },
-                    );
-                  }),
-                  const SizedBox(height: 12),
-                ],
+                    ),
+                    ...groupOptions.map((opt) {
+                      final selected = opt.$1 == currentGroup;
+                      return ListTile(
+                        key: ValueKey('group_invitation_mode_${opt.$1}'),
+                        leading: Icon(
+                          SolarIconsOutline.usersGroupTwoRounded,
+                          color: selected
+                              ? MekaarColors.primaryOf(context)
+                              : null,
+                        ),
+                        title: Text(opt.$2),
+                        subtitle: Text(
+                          opt.$3,
+                          style: MekaarTypography.subtitle,
+                        ),
+                        trailing: selected
+                            ? Icon(
+                                MekaarIcons.check,
+                                color: MekaarColors.primaryOf(context),
+                              )
+                            : null,
+                        onTap: () {
+                          sheetRef
+                              .read(groupInvitationModeProvider.notifier)
+                              .setMode(opt.$1);
+                        },
+                      );
+                    }),
+                    const SizedBox(height: 12),
+                  ],
+                ),
               ),
             );
           },

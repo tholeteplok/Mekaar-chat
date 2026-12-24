@@ -132,7 +132,12 @@ class _AddGroupMembersSheetState extends ConsumerState<AddGroupMembersSheet> {
         if (addedIds.isEmpty) {
           MekaarSnackbar.info(
             context,
-            'Anggota terpilih sudah aktif atau tidak dapat ditambahkan.',
+            'Undangan grup telah diproses.',
+          );
+        } else if (addedIds.length < _selectedUserIds.length) {
+          MekaarSnackbar.success(
+            context,
+            '${addedIds.length} anggota ditambahkan; undangan lainnya telah dikirim.',
           );
         } else {
           MekaarSnackbar.success(

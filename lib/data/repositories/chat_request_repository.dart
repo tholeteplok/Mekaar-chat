@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/services/session_visibility_gate.dart';
 import '../models/chat_request_model.dart';
+import '../models/group_invitation_model.dart';
 import '../services/supabase_service.dart';
 import 'block_repository.dart';
 import '../../features/settings/providers/block_provider.dart';
@@ -396,6 +397,35 @@ class ChatRequestRepository {
     } catch (_) {
       return false; // Safe-fail: tolak akses saat error
     }
+  }
+
+  /// Ambil daftar undangan grup pending milik pengguna saat ini via RPC.
+  Future<List<GroupInvitation>> fetchPendingGroupInvitations() async {
+    final currentUserId = _supabaseService.currentUserId;
+    if (currentUserId == null || currentUserId.isEmpty) return const [];
+    final res = await _client.rpc('get_my_pending_group_invitations');
+    if (res is! List) return const [];
+    return res
+        .whereType<Map>()
+        .map((row) => GroupInvitation.fromJson(Map<String, dynamic>.from(row)))
+        .toList(growable: false);
+  }
+
+  /// Terima undangan grup pending; mengembalikan `room_id`.
+  Future<String> acceptGroupInvitation(String invitationId) async {
+    final res = await _client.rpc(
+      'accept_group_invitation',
+      params: {'p_invitation_id': invitationId},
+    );
+    return res as String;
+  }
+
+  /// Tolak undangan grup pending tanpa meninggalkan jejak ke pengundang.
+  Future<void> rejectGroupInvitation(String invitationId) async {
+    await _client.rpc(
+      'reject_group_invitation',
+      params: {'p_invitation_id': invitationId},
+    );
   }
 }
 

@@ -49,6 +49,7 @@ class Profile {
   final bool legalHoldActive;
   final String? legalHoldCaseRef;
   final String chatInvitationMode;
+  final String groupInvitationMode;
   final DateTime? usernameLastChangedAt;
   final String? lastSecurityEvent;
 
@@ -86,6 +87,7 @@ class Profile {
     this.legalHoldActive = false,
     this.legalHoldCaseRef,
     this.chatInvitationMode = 'approved_only',
+    this.groupInvitationMode = 'approved_only',
     this.usernameLastChangedAt,
     this.lastSecurityEvent,
   });
@@ -148,6 +150,7 @@ class Profile {
       legalHoldActive: json['legal_hold_active'] as bool? ?? false,
       legalHoldCaseRef: json['legal_hold_case_ref'] as String?,
       chatInvitationMode: json['chat_invitation_mode'] as String? ?? 'approved_only',
+      groupInvitationMode: json['group_invitation_mode'] as String? ?? 'approved_only',
       usernameLastChangedAt: json['username_last_changed_at'] != null
           ? DateTime.parse(json['username_last_changed_at'] as String)
           : null,
@@ -189,6 +192,7 @@ class Profile {
       'legal_hold_active': legalHoldActive,
       'legal_hold_case_ref': legalHoldCaseRef,
       'chat_invitation_mode': chatInvitationMode,
+      'group_invitation_mode': groupInvitationMode,
       'username_last_changed_at': usernameLastChangedAt?.toIso8601String(),
       'last_security_event': lastSecurityEvent,
     };
@@ -227,6 +231,7 @@ class Profile {
     bool? legalHoldActive,
     String? legalHoldCaseRef,
     String? chatInvitationMode,
+    String? groupInvitationMode,
     DateTime? usernameLastChangedAt,
     String? lastSecurityEvent,
   }) {
@@ -264,6 +269,7 @@ class Profile {
       legalHoldActive: legalHoldActive ?? this.legalHoldActive,
       legalHoldCaseRef: legalHoldCaseRef ?? this.legalHoldCaseRef,
       chatInvitationMode: chatInvitationMode ?? this.chatInvitationMode,
+      groupInvitationMode: groupInvitationMode ?? this.groupInvitationMode,
       usernameLastChangedAt:
           usernameLastChangedAt ?? this.usernameLastChangedAt,
       lastSecurityEvent: lastSecurityEvent ?? this.lastSecurityEvent,
