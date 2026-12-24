@@ -259,56 +259,21 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
 
     MekaarBottomSheet.show(
       context: context,
+      title: 'Arsitektur & Pilar Pertahanan',
+      subtitle: '3 pilar keselamatan fisik & privasi data riil',
+      icon: SolarIconsBold.shieldKeyhole,
+      iconColor: MekaarColors.guardianTeal,
       showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
         builder: (context, setModalState) {
           final currentPillar = pillars[selectedIndex];
 
           return Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.xs),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: MekaarColors.guardianTeal.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: const Icon(
-                        SolarIconsBold.shieldKeyhole,
-                        color: MekaarColors.guardianTeal,
-                        size: 22,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Arsitektur & Pilar Pertahanan',
-                            style: MekaarTypography.headingMD.copyWith(
-                              fontWeight: FontWeight.bold,
-                              fontSize: 17,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '3 pilar keselamatan fisik & privasi data riil',
-                            style: MekaarTypography.bodySM.copyWith(
-                              color: MekaarColors.textMutedOf(context),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 16),
                 MekaarSlidingSegmentBar(
                   tabs: pillars.map((p) => p.tabName).toList(),
                   selectedIndex: selectedIndex,
@@ -348,7 +313,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                             style: MekaarTypography.labelMD.copyWith(
                               fontWeight: FontWeight.bold,
                               color: currentPillar.accentColor,
-                              fontSize: 12.5,
                             ),
                           ),
                         ],
@@ -358,7 +322,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                         currentPillar.tagline,
                         style: MekaarTypography.bodySM.copyWith(
                           color: MekaarColors.textPrimaryOf(context),
-                          fontSize: 12,
                           height: 1.35,
                         ),
                       ),
@@ -401,7 +364,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                                         currentPillar.items[i].title,
                                         style: MekaarTypography.bodyMD.copyWith(
                                           fontWeight: FontWeight.bold,
-                                          fontSize: 14,
                                           color: MekaarColors.textPrimaryOf(
                                               context),
                                         ),
@@ -412,7 +374,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                                         style: MekaarTypography.bodySM.copyWith(
                                           color: MekaarColors.textSecondaryOf(
                                               context),
-                                          fontSize: 12.5,
                                           height: 1.4,
                                         ),
                                       ),
@@ -476,52 +437,17 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
 
     MekaarBottomSheet.show(
       context: context,
+      title: 'Syarat Layanan & Privasi',
+      subtitle: 'Prinsip perlindungan hukum & zero-knowledge Mekaar',
+      icon: SolarIconsOutline.documentText,
+      iconColor: MekaarColors.guardianTeal,
       showDragHandle: true,
       builder: (ctx) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+        padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.xs),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: MekaarColors.guardianTeal.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Icon(
-                    SolarIconsOutline.documentText,
-                    color: MekaarColors.guardianTeal,
-                    size: 22,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Syarat Layanan & Privasi',
-                        style: MekaarTypography.headingMD.copyWith(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 17,
-                        ),
-                      ),
-                      SizedBox(height: 2),
-                      Text(
-                        'Prinsip perlindungan hukum & zero-knowledge Mekaar',
-                        style: MekaarTypography.bodySM.copyWith(
-                          color: MekaarColors.textMutedOf(context),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
             Flexible(
               child: SingleChildScrollView(
                 child: Column(
@@ -554,7 +480,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                                     terms[i].title,
                                     style: MekaarTypography.bodyMD.copyWith(
                                       fontWeight: FontWeight.bold,
-                                      fontSize: 14.5,
                                       color: MekaarColors.textPrimaryOf(context),
                                     ),
                                   ),
@@ -563,7 +488,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                                     terms[i].desc,
                                     style: MekaarTypography.bodySM.copyWith(
                                       color: MekaarColors.textSecondaryOf(context),
-                                      fontSize: 13,
                                       height: 1.4,
                                     ),
                                   ),
@@ -601,7 +525,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
           blurSigma: MekaarColors.frostedBlurSigma,
           width: 56,
           height: 56,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(MekaarRadius.md),
           padding: EdgeInsets.zero,
           border: Border.all(
             color: MekaarColors.frostedBorderOf(context),
@@ -609,7 +533,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
           ),
           customColor: MekaarColors.frostedSurfaceOf(context),
           child: InkWell(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(MekaarRadius.md),
             onTap: onTap,
             child: Center(
               child: Icon(
@@ -624,7 +548,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
         Text(
           label,
           style: MekaarTypography.labelSM.copyWith(
-            fontSize: 11.5,
             fontWeight: FontWeight.w600,
             color: MekaarColors.frostedSecondaryInkOf(context),
           ),
@@ -699,7 +622,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                         Text(
                           'Mekaar',
                           style: MekaarTypography.brandDisplay(
-                            fontSize: 28,
+                            fontSize: MekaarTypography.displayLG.fontSize ?? 32,
                             fontWeight: FontWeight.bold,
                             letterSpacing: -0.5,
                           ),
@@ -712,7 +635,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                           style: MekaarTypography.bodyMD.copyWith(
                             color: MekaarColors.textSecondaryOf(context),
                             fontWeight: FontWeight.w500,
-                            fontSize: 13.5,
                           ),
                           textAlign: TextAlign.center,
                         ),
@@ -724,7 +646,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                           style: MekaarTypography.caption.copyWith(
                             color: MekaarColors.textMutedOf(context),
                             fontWeight: FontWeight.w600,
-                            fontSize: 12.5,
                           ),
                         ),
                         const SizedBox(height: 16),
@@ -772,7 +693,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                                     'Memeriksa Pembaruan...',
                                     style: TextStyle(
                                       color: AppColors.blue,
-                                      fontSize: 13,
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
@@ -787,7 +707,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                                     'Pembaruan Tersedia (${_updateInfo!.latestVersion})',
                                     style: const TextStyle(
                                       color: MekaarColors.sosRed,
-                                      fontSize: 13,
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
@@ -802,7 +721,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                                     'Cek Pembaruan',
                                     style: TextStyle(
                                       color: AppColors.blue,
-                                      fontSize: 13,
                                       fontWeight: FontWeight.bold,
                                     ),
                                   ),
@@ -868,12 +786,11 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                           title: const Text(
                             'Arsitektur & Pilar Pertahanan',
                             style: TextStyle(
-                                fontSize: 14.5, fontWeight: FontWeight.w600),
+                                fontWeight: FontWeight.w600),
                           ),
                           subtitle: Text(
                             '3 pilar keselamatan fisik & privasi data riil',
                             style: TextStyle(
-                              fontSize: 12.5,
                               color: MekaarColors.textMutedOf(context),
                             ),
                           ),
@@ -907,12 +824,11 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                           title: const Text(
                             'Syarat Layanan & Privasi',
                             style: TextStyle(
-                                fontSize: 14.5, fontWeight: FontWeight.w600),
+                                fontWeight: FontWeight.w600),
                           ),
                           subtitle: Text(
                             'Komitmen zero-knowledge & hak pengguna',
                             style: TextStyle(
-                              fontSize: 12.5,
                               color: MekaarColors.textMutedOf(context),
                             ),
                           ),
@@ -945,12 +861,11 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                           title: const Text(
                             'Perizinan & Hak Akses',
                             style: TextStyle(
-                                fontSize: 14.5, fontWeight: FontWeight.w600),
+                                fontWeight: FontWeight.w600),
                           ),
                           subtitle: Text(
                             'Kamera, mikrofon, lokasi, & notifikasi',
                             style: TextStyle(
-                              fontSize: 12.5,
                               color: MekaarColors.textMutedOf(context),
                             ),
                           ),
@@ -977,7 +892,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                       'Mekaar 2.0 • Private Chat & Safety Network\nOpen-source di bawah Lisensi MIT untuk lingkaran dekat',
                       style: MekaarTypography.caption.copyWith(
                         color: MekaarColors.textSecondaryOf(context),
-                        fontSize: 12.5,
                         height: 1.5,
                       ),
                       textAlign: TextAlign.center,

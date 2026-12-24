@@ -34,6 +34,7 @@ class MekaarUpdateBottomSheet {
 
     await MekaarBottomSheet.show<void>(
       context: context,
+      rawSheet: true,
       showDragHandle: !info.isMandatory,
       isDismissible: !info.isMandatory,
       enableDrag: !info.isMandatory,
@@ -62,6 +63,7 @@ class MekaarUpdateBottomSheet {
 
     await MekaarBottomSheet.show<void>(
       context: context,
+      rawSheet: true,
       showDragHandle: !info.isMandatory,
       isDismissible: !info.isMandatory,
       enableDrag: !info.isMandatory,
@@ -89,6 +91,7 @@ class MekaarUpdateBottomSheet {
 
     await MekaarBottomSheet.show<void>(
       context: context,
+      rawSheet: true,
       showDragHandle: !info.isMandatory,
       isDismissible: !info.isMandatory,
       enableDrag: !info.isMandatory,
@@ -303,25 +306,17 @@ class _UnifiedUpdateSheetState extends ConsumerState<_UnifiedUpdateSheet> {
           : 'Pembaruan Tersedia';
     }
 
-    return PopScope(
-      canPop: !isMandatory,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-        // 1. Judul Header Terpusat
-        Center(
-          child: Text(
-            sheetTitle,
-            style: MekaarTypography.headingSM.copyWith(
-              fontWeight: FontWeight.bold,
-              color: MekaarColors.textPrimaryOf(context),
-            ),
-            textAlign: TextAlign.center,
-          ),
-        ),
-        const SizedBox(height: 16),
-
+    return MekaarBottomSheet(
+      title: sheetTitle,
+      headerAlignment: MekaarSheetHeaderAlignment.center,
+      showDragHandle: !isMandatory,
+      showCloseButton: !isMandatory,
+      child: PopScope(
+        canPop: !isMandatory,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
         // 2. Hero Visual Emblem Sentral (Opsi B)
         Center(
           child: Container(
@@ -510,6 +505,7 @@ class _UnifiedUpdateSheetState extends ConsumerState<_UnifiedUpdateSheet> {
         _buildActionButtons(context, accentColor: accentColor),
         ],
       ),
+    ),
     );
   }
 

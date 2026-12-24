@@ -110,11 +110,14 @@ class _ThemeSettingsScreenState extends ConsumerState<ThemeSettingsScreen> {
     const brandColor = AppColors.blue;
 
     return Container(
-      margin: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
+      margin: const EdgeInsets.symmetric(
+        horizontal: MekaarSpacing.xl,
+        vertical: MekaarSpacing.xs,
+      ),
       padding: const EdgeInsets.all(MekaarSpacing.lg),
       decoration: BoxDecoration(
         color: MekaarColors.surface2Of(context).withValues(alpha: 0.6),
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(MekaarRadius.card),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -123,10 +126,13 @@ class _ThemeSettingsScreenState extends ConsumerState<ThemeSettingsScreen> {
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MekaarRadius.sub,
+                  vertical: MekaarSpacing.xs,
+                ),
                 decoration: BoxDecoration(
                   color: brandColor.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: BorderRadius.circular(MekaarRadius.card),
                   border: Border.all(color: brandColor.withValues(alpha: 0.3)),
                 ),
                 child: Text(
@@ -197,66 +203,68 @@ class _ThemeSettingsScreenState extends ConsumerState<ThemeSettingsScreen> {
       ),
     ];
 
-    return Column(
+    return SettingsGroupCard(
+      dividerIndent: 56,
       children: List.generate(options.length, (index) {
         final opt = options[index];
         final selected = currentPref == opt.$1;
 
-        return Column(
-          children: [
-            if (index > 0)
-              Divider(
-                height: 1,
-                thickness: 0.8,
-                indent: 74,
-                endIndent: 0,
-                color: MekaarColors.borderOf(context).withValues(alpha: 0.35),
+        return InkWell(
+          onTap: () => notifier.setPreference(opt.$1),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(
+              minHeight: MekaarSizes.touchTargetMin,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(
+                horizontal: MekaarSpacing.lg,
+                vertical: MekaarSpacing.md,
               ),
-            InkWell(
-              onTap: () => notifier.setPreference(opt.$1),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                child: Row(
-                  children: [
-                    MekaarIconBadge(
-                      icon: opt.$4,
+              child: Row(
+                children: [
+                  MekaarIconBadge(
+                    icon: opt.$4,
+                    color: opt.$5,
+                    circle: true,
+                    size: MekaarSizes.avatarMd,
+                    backgroundColor:
+                        opt.$5.withValues(alpha: selected ? 0.20 : 0.10),
+                  ),
+                  const SizedBox(width: MekaarSpacing.md),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          opt.$2,
+                          style: MekaarTypography.bodyMD.copyWith(
+                            fontWeight:
+                                selected ? FontWeight.bold : FontWeight.w600,
+                            color: MekaarColors.textPrimaryOf(context),
+                          ),
+                        ),
+                        const SizedBox(height: MekaarSpacing.xxs),
+                        Text(
+                          opt.$3,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: MekaarTypography.subtitle.copyWith(
+                            color: MekaarColors.textMutedOf(context),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (selected)
+                    Icon(
+                      SolarIconsBold.checkCircle,
                       color: opt.$5,
-                      circle: true,
-                      size: 40,
-                      backgroundColor:
-                          opt.$5.withValues(alpha: selected ? 0.20 : 0.10),
+                      size: MekaarSizes.iconLg,
                     ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            opt.$2,
-                            style: MekaarTypography.bodyMD.copyWith(
-                              fontSize: 15,
-                              fontWeight: selected ? FontWeight.bold : FontWeight.w600,
-                              color: MekaarColors.textPrimaryOf(context),
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            opt.$3,
-                            style: MekaarTypography.bodySM.copyWith(
-                              fontSize: 12,
-                              color: MekaarColors.textMutedOf(context),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (selected)
-                      Icon(SolarIconsBold.checkCircle, color: opt.$5, size: 22),
-                  ],
-                ),
+                ],
               ),
             ),
-          ],
+          ),
         );
       }),
     );

@@ -20,6 +20,8 @@ class NearbyConsentDialog extends StatelessWidget {
     HapticService.trigger(MekaarHapticIntent.selection);
     final result = await MekaarBottomSheet.show<bool>(
       context: context,
+      title: 'Teman Sekitar',
+      subtitle: 'Kesadaran jarak sosial berbasis privasi',
       showDragHandle: true,
       builder: (sheetContext) => NearbyConsentDialog(
         onAccept: () {
@@ -67,29 +69,6 @@ class NearbyConsentDialog extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                'Teman Sekitar',
-                style: MekaarTypography.headingMD.copyWith(
-                  fontWeight: FontWeight.bold,
-                  fontSize: 18,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Kesadaran jarak sosial berbasis privasi',
-                style: MekaarTypography.bodySM.copyWith(
-                  color: MekaarColors.textMutedOf(context),
-                  fontSize: 12.5,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 20),
-
           // Poin-poin edukasi
           for (final point in points) ...[
             Row(

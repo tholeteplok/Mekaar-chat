@@ -19,6 +19,8 @@ import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/bubbles/themed_bubble_container.dart';
+import '../../../core/widgets/custom_card.dart';
+import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
 import '../../../core/widgets/mekaar_sliding_segment_bar.dart';
@@ -229,7 +231,6 @@ class _ChatThemeSettingsScreenState
                   trailing: Text(
                     'Geser & pilih',
                     style: MekaarTypography.caption.copyWith(
-                      fontSize: 11,
                       color: textSecondary.withValues(alpha: 0.8),
                       fontWeight: FontWeight.w600,
                     ),
@@ -339,7 +340,7 @@ class _ChatThemeSettingsScreenState
     return Container(
       decoration: BoxDecoration(
         color: cardBg,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(MekaarRadius.card),
         border: Border.all(color: borderColor, width: 1),
       ),
       padding: const EdgeInsets.all(10),
@@ -371,7 +372,6 @@ class _ChatThemeSettingsScreenState
                           'M',
                           style: TextStyle(
                             color: Colors.white,
-                            fontSize: 12,
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -384,7 +384,6 @@ class _ChatThemeSettingsScreenState
                         Text(
                           'Pratinjau Langsung',
                           style: MekaarTypography.bodyMD.copyWith(
-                            fontSize: 13.5,
                             fontWeight: FontWeight.w700,
                             color: headerTextColor,
                           ),
@@ -394,7 +393,6 @@ class _ChatThemeSettingsScreenState
                               ? 'Kustom Aktif'
                               : 'Online',
                           style: MekaarTypography.caption.copyWith(
-                            fontSize: 11,
                             color: headerSubtitleColor,
                             fontWeight: FontWeight.w600,
                           ),
@@ -431,9 +429,9 @@ class _ChatThemeSettingsScreenState
           // Wallpaper Canvas Preview Box
           Container(
             height: 126,
-            decoration: BoxDecoration(borderRadius: BorderRadius.circular(12)),
+            decoration: BoxDecoration(borderRadius: BorderRadius.circular(MekaarRadius.base)),
             child: ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(MekaarRadius.base),
               child: Stack(
                 children: [
                   ChatPresetResolver.buildWallpaper(pref, context),
@@ -506,7 +504,7 @@ class _ChatThemeSettingsScreenState
                       color: isDark
                           ? MekaarColors.composerPillDark
                           : MekaarColors.composerPillLight,
-                      borderRadius: BorderRadius.circular(999),
+                      borderRadius: BorderRadius.circular(MekaarRadius.pill),
                     ),
                     child: Row(
                       children: [
@@ -665,7 +663,7 @@ class _ChatThemeSettingsScreenState
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
               decoration: BoxDecoration(
                 color: cardBg,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(MekaarRadius.card),
                 border: Border.all(
                   color: isSelected ? AppColors.blue : cardBorderColor,
                   width: isSelected ? 2.0 : 1.0,
@@ -748,7 +746,6 @@ class _ChatThemeSettingsScreenState
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: MekaarTypography.labelLG.copyWith(
-                          fontSize: 13.5,
                           fontWeight: isSelected
                               ? FontWeight.w700
                               : FontWeight.w600,
@@ -761,7 +758,6 @@ class _ChatThemeSettingsScreenState
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: MekaarTypography.caption.copyWith(
-                          fontSize: 11,
                           fontWeight: FontWeight.normal,
                           color: textSecondary,
                         ),
@@ -788,7 +784,7 @@ class _ChatThemeSettingsScreenState
           width: isActive ? 18 : 6,
           height: 5,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(3),
+            borderRadius: BorderRadius.circular(MekaarRadius.xs),
             color: isActive
                 ? AppColors.blue
                 : textSecondary.withValues(alpha: 0.25),
@@ -907,8 +903,12 @@ class _ChatThemeSettingsScreenState
       ),
     ];
 
-    return Column(
-      children: List.generate(bubbleShapes.length, (index) {
+    return CustomCard(
+      margin: EdgeInsets.zero,
+      padding: EdgeInsets.zero,
+      borderRadius: MekaarRadius.card,
+      child: Column(
+        children: List.generate(bubbleShapes.length, (index) {
           final item = bubbleShapes[index];
           final isSelected = chatPref.bubbleStyle == item.style;
           final isLast = index == bubbleShapes.length - 1;
@@ -920,97 +920,91 @@ class _ChatThemeSettingsScreenState
                   HapticService.trigger(MekaarHapticIntent.selection);
                   notifier.setBubbleStyle(item.style);
                 },
-                borderRadius: BorderRadius.vertical(
-                  top: index == 0 ? const Radius.circular(14) : Radius.zero,
-                  bottom: isLast ? const Radius.circular(14) : Radius.zero,
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 12,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: MekaarSizes.touchTargetMin,
                   ),
-                  child: Row(
-                    children: [
-                      Container(
-                        width: 32,
-                        height: 32,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: isSelected
-                              ? AppColors.blue.withValues(alpha: 0.15)
-                              : cardBorderColor.withValues(alpha: 0.3),
-                        ),
-                        child: Center(
-                          child: Icon(
-                            item.icon,
-                            size: 16,
-                            color: isSelected ? AppColors.blue : textSecondary,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              item.title,
-                              style: MekaarTypography.bodyMD.copyWith(
-                                fontSize: 14,
-                                fontWeight: isSelected
-                                    ? FontWeight.w700
-                                    : FontWeight.w600,
-                                color: isSelected
-                                    ? AppColors.blue
-                                    : textPrimary,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              item.desc,
-                              style: MekaarTypography.caption.copyWith(
-                                fontSize: 11.5,
-                                fontWeight: FontWeight.normal,
-                                color: textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      if (isSelected)
-                        const Icon(
-                          SolarIconsBold.checkCircle,
-                          size: 20,
-                          color: AppColors.blue,
-                        )
-                      else
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MekaarSpacing.lg,
+                      vertical: MekaarSpacing.md,
+                    ),
+                    child: Row(
+                      children: [
                         Container(
-                          width: 18,
-                          height: 18,
+                          width: MekaarSpacing.xxxl,
+                          height: MekaarSpacing.xxxl,
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            border: Border.all(
-                              color: cardBorderColor,
-                              width: 1.5,
+                            color: isSelected
+                                ? AppColors.blue.withValues(alpha: 0.15)
+                                : cardBorderColor.withValues(alpha: 0.3),
+                          ),
+                          child: Center(
+                            child: Icon(
+                              item.icon,
+                              size: MekaarSpacing.lg,
+                              color: isSelected ? AppColors.blue : textSecondary,
                             ),
                           ),
                         ),
-                    ],
+                        const SizedBox(width: MekaarSpacing.md),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                item.title,
+                                style: MekaarTypography.labelLG.copyWith(
+                                  fontWeight: isSelected
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: isSelected
+                                      ? AppColors.blue
+                                      : textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: MekaarSpacing.xxs),
+                              Text(
+                                item.desc,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: MekaarTypography.subtitle.copyWith(
+                                  color: textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (isSelected)
+                          const Icon(
+                            SolarIconsBold.checkCircle,
+                            size: MekaarSizes.iconMd,
+                            color: AppColors.blue,
+                          )
+                        else
+                          Container(
+                            width: MekaarSizes.iconSm,
+                            height: MekaarSizes.iconSm,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: cardBorderColor,
+                                width: 1.5,
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               ),
-              if (!isLast)
-                Divider(
-                  height: 1,
-                  thickness: 0.8,
-                  indent: 48,
-                  endIndent: 0,
-                  color: MekaarColors.borderOf(context).withValues(alpha: 0.35),
-                ),
+              if (!isLast) const MekaarCardDivider(indent: 56),
             ],
           );
         }),
-      );
+      ),
+    );
   }
 
   // ── TAB 1: WARNA GELEMBUNG (Inline Palet, Gradasi Keluar & Masuk) ──
@@ -1066,7 +1060,6 @@ class _ChatThemeSettingsScreenState
                 ? 'Preset Gradasi Pesan Saya:'
                 : 'Preset Gradasi Pesan Teman:',
             style: MekaarTypography.labelMD.copyWith(
-              fontSize: 12,
               fontWeight: FontWeight.w600,
               color: textSecondary,
             ),
@@ -1099,7 +1092,7 @@ class _ChatThemeSettingsScreenState
                         );
                       }
                     },
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(MekaarRadius.pill),
                     child: Container(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 10,
@@ -1107,7 +1100,7 @@ class _ChatThemeSettingsScreenState
                       ),
                       decoration: BoxDecoration(
                         border: Border.all(color: cardBorderColor, width: 1),
-                        borderRadius: BorderRadius.circular(999),
+                        borderRadius: BorderRadius.circular(MekaarRadius.pill),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1128,7 +1121,6 @@ class _ChatThemeSettingsScreenState
                           Text(
                             g.name,
                             style: MekaarTypography.bodySM.copyWith(
-                              fontSize: 11.5,
                               color: textPrimary,
                               fontWeight: FontWeight.w600,
                             ),
@@ -1172,7 +1164,6 @@ class _ChatThemeSettingsScreenState
           Text(
             isGradActive ? 'Warna 1 (Awal):' : 'Pilihan Warna Swatch:',
             style: MekaarTypography.labelMD.copyWith(
-              fontSize: 12,
               fontWeight: FontWeight.w600,
               color: textSecondary,
             ),
@@ -1206,7 +1197,7 @@ class _ChatThemeSettingsScreenState
                 label: 'Pilih warna gelembung $hex',
                 onTap: selectColor1,
                 child: MekaarFocusable(
-                  borderRadius: BorderRadius.circular(999),
+                  borderRadius: BorderRadius.circular(MekaarRadius.pill),
                   onActivate: selectColor1,
                   child: GestureDetector(
                     onTap: selectColor1,
@@ -1251,7 +1242,6 @@ class _ChatThemeSettingsScreenState
             Text(
               'Warna 2 (Akhir Gradasi):',
               style: MekaarTypography.labelMD.copyWith(
-                fontSize: 12,
                 fontWeight: FontWeight.w600,
                 color: textSecondary,
               ),
@@ -1287,7 +1277,7 @@ class _ChatThemeSettingsScreenState
                   label: 'Pilih warna akhir gradasi $hex',
                   onTap: selectColor2,
                   child: MekaarFocusable(
-                    borderRadius: BorderRadius.circular(999),
+                    borderRadius: BorderRadius.circular(MekaarRadius.pill),
                     onActivate: selectColor2,
                     child: GestureDetector(
                       onTap: selectColor2,
@@ -1347,7 +1337,6 @@ class _ChatThemeSettingsScreenState
                 label: Text(
                   'Gunakan Warna Bawaan Preset',
                   style: MekaarTypography.bodySM.copyWith(
-                    fontSize: 12.5,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -1378,13 +1367,10 @@ class _ChatThemeSettingsScreenState
         .where((f) => f.category == currentCategory)
         .toList();
 
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: cardBorderColor, width: 1),
-      ),
-      padding: const EdgeInsets.all(14),
+    return CustomCard(
+      margin: EdgeInsets.zero,
+      borderRadius: MekaarRadius.card,
+      padding: const EdgeInsets.all(MekaarSpacing.lg),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1393,30 +1379,30 @@ class _ChatThemeSettingsScreenState
             children: [
               Text(
                 'Pilih Tipografi Pesan',
-                style: MekaarTypography.headingSM.copyWith(
-                  fontSize: 14,
+                style: MekaarTypography.labelLG.copyWith(
                   fontWeight: FontWeight.w700,
                   color: textPrimary,
                 ),
               ),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MekaarSpacing.sm,
+                  vertical: MekaarSpacing.xxs,
+                ),
                 decoration: BoxDecoration(
                   color: MekaarColors.accentOf(context).withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: BorderRadius.circular(MekaarRadius.sm),
                 ),
                 child: Text(
                   'Khusus Ruang Chat',
                   style: MekaarTypography.caption.copyWith(
                     color: MekaarColors.accentOf(context),
-                    fontWeight: FontWeight.w700,
-                    fontSize: 10.5,
                   ),
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: MekaarSpacing.md),
           MekaarSlidingSegmentBar(
             margin: EdgeInsets.zero,
             height: 36,
@@ -1428,68 +1414,71 @@ class _ChatThemeSettingsScreenState
               });
             },
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: MekaarSpacing.md),
           ListView.separated(
             shrinkWrap: true,
             physics: const NeverScrollableScrollPhysics(),
             itemCount: fonts.length,
-            separatorBuilder: (_, index) => Divider(
-              height: 1,
-              thickness: 0.8,
-              color: cardBorderColor.withValues(alpha: 0.5),
-            ),
+            separatorBuilder: (_, index) =>
+                const MekaarCardDivider(fullWidth: true),
             itemBuilder: (ctx, idx) {
               final font = fonts[idx];
               final isSelected = font.key == currentFontKey;
               return InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(MekaarRadius.sub),
                 onTap: () {
                   HapticService.trigger(MekaarHapticIntent.selection);
                   ref.read(chatThemeProvider.notifier).setCustomFontFamily(font.key);
                   notifier.setFontFamily(font.key);
                 },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 10,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: MekaarSizes.touchTargetMin,
                   ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              font.displayName,
-                              style: GoogleFonts.getFont(
-                                font.key,
-                                fontSize: 15,
-                                fontWeight: isSelected
-                                    ? FontWeight.bold
-                                    : FontWeight.w600,
-                                color: isSelected
-                                    ? MekaarColors.accentOf(context)
-                                    : textPrimary,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: MekaarSpacing.sm,
+                      vertical: MekaarSpacing.sm,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                font.displayName,
+                                style: GoogleFonts.getFont(
+                                  font.key,
+                                  textStyle: MekaarTypography.bodyMD,
+                                  fontWeight: isSelected
+                                      ? FontWeight.bold
+                                      : FontWeight.w600,
+                                  color: isSelected
+                                      ? MekaarColors.accentOf(context)
+                                      : textPrimary,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              font.subtitle,
-                              style: MekaarTypography.caption.copyWith(
-                                color: textSecondary,
-                                fontSize: 11.5,
+                              const SizedBox(height: MekaarSpacing.xxs),
+                              Text(
+                                font.subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: MekaarTypography.subtitle.copyWith(
+                                  color: textSecondary,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
-                      ),
-                      if (isSelected)
-                        Icon(
-                          SolarIconsBold.checkCircle,
-                          color: MekaarColors.accentOf(context),
-                          size: 20,
-                        ),
-                    ],
+                        if (isSelected)
+                          Icon(
+                            SolarIconsBold.checkCircle,
+                            color: MekaarColors.accentOf(context),
+                            size: MekaarSizes.iconMd,
+                          ),
+                      ],
+                    ),
                   ),
                 ),
               );
@@ -1617,7 +1606,6 @@ class _ChatThemeSettingsScreenState
                             Text(
                               item.title,
                               style: MekaarTypography.bodyMD.copyWith(
-                                fontSize: 14,
                                 fontWeight: isSelected
                                     ? FontWeight.w700
                                     : FontWeight.w600,
@@ -1630,7 +1618,6 @@ class _ChatThemeSettingsScreenState
                             Text(
                               item.desc,
                               style: MekaarTypography.caption.copyWith(
-                                fontSize: 11.5,
                                 fontWeight: FontWeight.normal,
                                 color: textSecondary,
                               ),
@@ -1700,7 +1687,6 @@ class _ChatThemeSettingsScreenState
               Text(
                 'Ukuran Teks Obrolan',
                 style: MekaarTypography.bodyMD.copyWith(
-                  fontSize: 14,
                   fontWeight: FontWeight.w600,
                   color: textPrimary,
                 ),
@@ -1708,7 +1694,6 @@ class _ChatThemeSettingsScreenState
               Text(
                 '$percentage%',
                 style: MekaarTypography.labelLG.copyWith(
-                  fontSize: 14,
                   fontWeight: FontWeight.w700,
                   color: AppColors.blue,
                 ),
@@ -1761,7 +1746,6 @@ class _ChatThemeSettingsScreenState
               Text(
                 'Reset ke Mekaar (default)',
                 style: MekaarTypography.bodySM.copyWith(
-                  fontSize: 13,
                   color: textSecondary,
                   fontWeight: FontWeight.w500,
                 ),

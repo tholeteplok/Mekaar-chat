@@ -38,40 +38,21 @@ class SOSActiveScreen extends ConsumerStatefulWidget {
 
     return MekaarBottomSheet.show(
       context: context,
+      title: 'Kirim Pesan Senyap ke Guardian',
+      icon: SolarIconsBold.chatRoundDots,
+      iconColor: Colors.white,
+      backgroundColor: MekaarColors.stealthSurface,
       showDragHandle: true,
       builder: (ctx) => ConstrainedBox(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(ctx).height * 0.90,
         ),
-        child: Container(
-          color: const Color(0xFF0F172A), // Stealth dark slate
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Icon(
-                      SolarIconsBold.chatRoundDots,
-                      color: Colors.white,
-                      size: 20,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Kirim Pesan Senyap ke Guardian',
-                        style: MekaarTypography.labelLG.copyWith(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
                   'Pilih pesan darurat terverifikasi untuk dikirim instan tanpa suara ke seluruh Guardian aktif:',
                   style: MekaarTypography.bodySM.copyWith(
                     color: MekaarColors.stealthTextMuted,
@@ -130,13 +111,12 @@ class SOSActiveScreen extends ConsumerStatefulWidget {
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: MekaarSpacing.sm),
               ],
             ),
           ),
         ),
-      ),
-    );
+      );
   }
 
   @override

@@ -172,5 +172,134 @@ void main() {
         );
       }
     });
+
+    test('Dilarang showModalBottomSheet langsung di luar MekaarBottomSheet', () {
+      final violations = <String>[];
+      final directCallRegex = RegExp(r'(?<![A-Za-z0-9_])showModalBottomSheet\s*<|(?<![A-Za-z0-9_])showModalBottomSheet\s*\(');
+      final dartFiles = Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart'));
+
+      for (final file in dartFiles) {
+        final normalizedPath = file.path.replaceAll('\\', '/');
+        if (normalizedPath == 'lib/core/widgets/mekaar_bottom_sheet.dart') {
+          continue;
+        }
+        final lines = file.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          final trimmed = lines[i].trim();
+          if (trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+          if (directCallRegex.hasMatch(lines[i])) {
+            violations.add('[$normalizedPath:${i + 1}] $trimmed');
+          }
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason: 'Semua bottom sheet wajib memakai MekaarBottomSheet.show:\n'
+            '${violations.join('\n')}',
+      );
+    });
+
+    test('Header MekaarBottomSheet hanya memiliki dua varian resmi: start dan center', () {
+      final content = File('lib/core/widgets/mekaar_bottom_sheet.dart').readAsStringSync();
+      final enumMatch = RegExp(r'enum\s+MekaarSheetHeaderAlignment\s*\{([^}]*)\}').firstMatch(content);
+      expect(enumMatch, isNotNull, reason: 'Enum MekaarSheetHeaderAlignment wajib ada.');
+      final body = enumMatch!.group(1)!
+          .split('\n')
+          .map((l) => l.replaceAll(RegExp(r'//.*'), '').trim())
+          .where((l) => l.isNotEmpty)
+          .join(' ');
+      final variants = body
+          .split(',')
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      expect(
+        variants,
+        equals(['start', 'center']),
+        reason: 'Hanya dua varian resmi yang diizinkan: start dan center.',
+      );
+    });
+
+    test('Dilarang showCloseButton: false tanpa header bersama kecuali pengecualian bernama', () {
+      // Pengecualian bernama sesuai brief: sheet pencarian tambah anggota grup.
+      const namedExceptions = <String>{
+        'lib/features/chat/widgets/add_group_members_sheet.dart',
+      };
+      final violations = <String>[];
+      final closeFalseRegex = RegExp(r'showCloseButton\s*:\s*false');
+
+      final dartFiles = Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart'));
+
+      for (final file in dartFiles) {
+        final normalizedPath = file.path.replaceAll('\\', '/');
+        if (normalizedPath == 'lib/core/widgets/mekaar_bottom_sheet.dart' ||
+            normalizedPath == 'lib/core/widgets/mekaar_update_bottom_sheet.dart' ||
+            namedExceptions.contains(normalizedPath)) {
+          continue;
+        }
+        final lines = file.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          final trimmed = lines[i].trim();
+          if (trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+          if (closeFalseRegex.hasMatch(lines[i])) {
+            violations.add('[$normalizedPath:${i + 1}] $trimmed');
+          }
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason: 'showCloseButton: false tanpa header bersama dilarang di luar pengecualian bernama:\n'
+            '${violations.join('\n')}',
+      );
+    });
+
+    test('Dilarang fontSize literal baru di berkas T3/T4 di luar daftar izin eksplisit', () {
+      const targetFiles = <String>[
+        'lib/core/widgets/mekaar_bottom_sheet.dart',
+        'lib/features/settings/screens/settings_screen.dart',
+        'lib/features/settings/screens/theme_settings_screen.dart',
+        'lib/features/settings/screens/chat_theme_settings_screen.dart',
+        'lib/features/settings/screens/about_mekaar_screen.dart',
+        'lib/features/settings/screens/storage_settings_screen.dart',
+        'lib/features/settings/screens/sound_picker_screen.dart',
+        'lib/features/settings/widgets/settings_tiles.dart',
+      ];
+      // Daftar izin eksplisit untuk skala teks pratinjau dinamis.
+      final allowedLiteralPattern = RegExp(r'fontSize:\s*13\s*\*\s*pref\.textScale');
+      final literalFontSizeRegex = RegExp(r'fontSize:\s*[0-9]');
+      final violations = <String>[];
+
+      for (final path in targetFiles) {
+        final file = File(path);
+        if (!file.existsSync()) continue;
+        final lines = file.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          final line = lines[i];
+          final trimmed = line.trim();
+          if (trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+          if (literalFontSizeRegex.hasMatch(line) &&
+              !allowedLiteralPattern.hasMatch(line)) {
+            violations.add('[$path:${i + 1}] $trimmed');
+          }
+        }
+      }
+
+      expect(
+        violations,
+        isEmpty,
+        reason: 'Ditemukan fontSize literal baru di berkas T3/T4 di luar daftar izin:\n'
+            '${violations.join('\n')}',
+      );
+    });
   });
 }

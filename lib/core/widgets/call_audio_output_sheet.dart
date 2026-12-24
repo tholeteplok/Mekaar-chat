@@ -36,24 +36,17 @@ class CallAudioOutputSheet {
 
     return MekaarBottomSheet.show<CallAudioOutputSelectionResult>(
       context: context,
+      title: 'Output Audio',
+      headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       isDismissible: true,
       enableDrag: true,
       builder: (sheetContext) {
-        final isDark = Theme.of(sheetContext).brightness == Brightness.dark;
+        final isDark = MekaarColors.isDarkContext(sheetContext);
         return Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text(
-              'Output Audio',
-              style: MekaarTypography.headingSM.copyWith(
-                fontWeight: FontWeight.bold,
-                color: MekaarColors.textPrimaryOf(sheetContext),
-              ),
-              textAlign: TextAlign.center,
-            ),
-            const SizedBox(height: 16),
             ...devices.map((device) {
               final isSelected = device.kind == normalizedActive;
               return Padding(

@@ -378,61 +378,20 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
 
     await MekaarBottomSheet.show<void>(
       context: context,
-      padding: const EdgeInsets.fromLTRB(
-        0,
-        MekaarSpacing.md,
-        0,
-        MekaarSpacing.lg,
+      title: targetName,
+      subtitle: targetRole == 'owner'
+          ? 'Pemilik Grup'
+          : targetRole == 'admin'
+              ? 'Admin Grup'
+              : 'Anggota Grup',
+      leading: Avatar(
+        size: MekaarSizes.avatarLg,
+        imageUrl: profile['avatar_url'] as String?,
+        initial: targetName.isNotEmpty ? targetName[0] : 'A',
       ),
       builder: (ctx) => Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-              // Member Header
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Row(
-                  children: [
-                    Avatar(
-                      size: 48,
-                      imageUrl: profile['avatar_url'] as String?,
-                      initial: targetName.isNotEmpty ? targetName[0] : 'A',
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            targetName,
-                            style: MekaarTypography.headingMD.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          Text(
-                            targetRole == 'owner'
-                                ? 'Pemilik Grup'
-                                : targetRole == 'admin'
-                                    ? 'Admin Grup'
-                                    : 'Anggota Grup',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: targetRole == 'owner'
-                                  ? MekaarColors.warnAmber
-                                  : targetRole == 'admin'
-                                      ? MekaarColors.guardianTeal
-                                      : MekaarColors.textMutedOf(ctx),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              const MekaarCardDivider(),
-
               // 1. Direct Chat
               ListTile(
                 leading: const Icon(SolarIconsOutline.chatRoundDots, size: 22),

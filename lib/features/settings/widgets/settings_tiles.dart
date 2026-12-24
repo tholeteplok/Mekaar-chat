@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/widgets/custom_card.dart';
+import '../../../core/widgets/mekaar_card_divider.dart';
 import '../../../core/widgets/mekaar_icon_badge.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
@@ -19,24 +22,65 @@ class SettingsTopBar extends MekaarTopBar {
     super.trailing,
     super.actions,
     super.showBackButton = true,
-    super.padding = const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    super.padding = const EdgeInsets.symmetric(
+      horizontal: MekaarSpacing.lg,
+      vertical: MekaarSpacing.sm,
+    ),
   });
 }
 
-/// Hairline divider halus konsisten untuk daftar pengaturan tanpa kartu.
-class SettingsDivider extends StatelessWidget {
-  const SettingsDivider({super.key, this.indent = 78});
+/// Kartu kelompok baris pengaturan terpusat.
+/// Menggunakan [CustomCard] sebagai wadah tunggal per seksi dengan [MekaarCardDivider]
+/// antarbaris, tanpa membuat kartu terpisah untuk setiap baris.
+class SettingsGroupCard extends StatelessWidget {
+  const SettingsGroupCard({
+    super.key,
+    required this.children,
+    this.margin = const EdgeInsets.symmetric(horizontal: MekaarSpacing.xl),
+    this.dividerIndent,
+  });
 
-  final double indent;
+  final List<Widget> children;
+  final EdgeInsetsGeometry margin;
+  final double? dividerIndent;
 
   @override
   Widget build(BuildContext context) {
-    return Divider(
-      height: 1,
-      thickness: 0.8,
+    final items = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      if (i > 0) {
+        items.add(MekaarCardDivider(indent: dividerIndent));
+      }
+      items.add(children[i]);
+    }
+    return CustomCard(
+      margin: margin,
+      padding: EdgeInsets.zero,
+      borderRadius: MekaarRadius.card,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: items,
+      ),
+    );
+  }
+}
+
+/// Hairline divider halus konsisten di dalam kartu pengaturan (berbasis [MekaarCardDivider]).
+class SettingsDivider extends StatelessWidget {
+  const SettingsDivider({
+    super.key,
+    this.indent = 56,
+    this.endIndent = MekaarSpacing.lg,
+  });
+
+  final double indent;
+  final double endIndent;
+
+  @override
+  Widget build(BuildContext context) {
+    return MekaarCardDivider(
       indent: indent,
-      endIndent: 0,
-      color: MekaarColors.borderOf(context).withValues(alpha: 0.35),
+      endIndent: endIndent,
     );
   }
 }
@@ -50,7 +94,12 @@ class SettingsSectionHeader extends StatelessWidget {
     this.subtitle,
     this.trailing,
     this.titleColor,
-    this.padding = const EdgeInsets.only(left: 20, right: 20, top: 22, bottom: 6),
+    this.padding = const EdgeInsets.only(
+      left: MekaarSpacing.xl + MekaarSpacing.xs,
+      right: MekaarSpacing.xl,
+      top: MekaarSpacing.xl,
+      bottom: MekaarSpacing.sm,
+    ),
   });
 
   final String title;
@@ -76,7 +125,7 @@ class SettingsSectionHeader extends StatelessWidget {
 class SettingsSwitchTile extends StatelessWidget {
   const SettingsSwitchTile({
     super.key,
-    required this.icon,
+    this.icon,
     required this.title,
     this.subtitle,
     required this.value,
@@ -86,7 +135,7 @@ class SettingsSwitchTile extends StatelessWidget {
     this.isDestructive = false,
   });
 
-  final IconData icon;
+  final IconData? icon;
   final String title;
   final String? subtitle;
   final bool value;
@@ -128,69 +177,77 @@ class SettingsSwitchTile extends StatelessWidget {
       onTap: handleToggleTap,
       child: InkWell(
         onTap: handleToggleTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 11),
-          child: Row(
-            children: [
-              // Icon Badge dengan background tint lembut & padding proporsional tipis
-              MekaarIconBadge(
-                circle: true,
-                size: 38,
-                iconSize: 22,
-                icon: icon,
-                color: effectiveIconColor,
-                backgroundColor: effectiveIconBgColor,
-              ),
-              const SizedBox(width: 14),
-              // Title & Subtitle
-              Expanded(
-                child: ExcludeSemantics(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        title,
-                        style: MekaarTypography.bodyMD.copyWith(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w600,
-                          color: isDestructive
-                              ? MekaarColors.errorTextOf(context)
-                              : MekaarColors.textPrimaryOf(context),
-                        ),
-                      ),
-                      if (subtitle != null && subtitle!.isNotEmpty) ...[
-                        const SizedBox(height: 2),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(
+            minHeight: MekaarSizes.touchTargetMin,
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: MekaarSpacing.lg,
+              vertical: MekaarSpacing.md,
+            ),
+            child: Row(
+              children: [
+                if (icon != null) ...[
+                  MekaarIconBadge(
+                    circle: true,
+                    size: MekaarSizes.avatarMd,
+                    iconSize: MekaarSizes.iconMd,
+                    icon: icon!,
+                    color: effectiveIconColor,
+                    backgroundColor: effectiveIconBgColor,
+                  ),
+                  const SizedBox(width: MekaarSpacing.md),
+                ],
+                // Title & Subtitle
+                Expanded(
+                  child: ExcludeSemantics(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                         Text(
-                          subtitle!,
-                          style: MekaarTypography.subtitle.copyWith(
-                            color: MekaarColors.textSecondaryOf(context),
+                          title,
+                          style: MekaarTypography.bodyMD.copyWith(
+                            fontWeight: FontWeight.w600,
+                            color: isDestructive
+                                ? MekaarColors.errorTextOf(context)
+                                : MekaarColors.textPrimaryOf(context),
                           ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
                         ),
+                        if (subtitle != null && subtitle!.isNotEmpty) ...[
+                          const SizedBox(height: MekaarSpacing.xxs),
+                          Text(
+                            subtitle!,
+                            style: MekaarTypography.subtitle.copyWith(
+                              color: MekaarColors.textSecondaryOf(context),
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 12),
-              ExcludeSemantics(
-                child: Switch.adaptive(
-                  value: value,
-                  onChanged: onChanged == null
-                      ? null
-                      : (val) {
-                          HapticService.trigger(MekaarHapticIntent.selection);
-                          onChanged!(val);
-                        },
-                  activeThumbColor: themePrimary,
-                  activeTrackColor: themePrimary.withValues(alpha: 0.35),
-                  inactiveThumbColor: MekaarColors.textMutedOf(context),
-                  inactiveTrackColor: MekaarColors.surface2Of(context),
+                const SizedBox(width: MekaarSpacing.md),
+                ExcludeSemantics(
+                  child: Switch.adaptive(
+                    value: value,
+                    onChanged: onChanged == null
+                        ? null
+                        : (val) {
+                            HapticService.trigger(MekaarHapticIntent.selection);
+                            onChanged!(val);
+                          },
+                    activeThumbColor: themePrimary,
+                    activeTrackColor: themePrimary.withValues(alpha: 0.35),
+                    inactiveThumbColor: MekaarColors.textMutedOf(context),
+                    inactiveTrackColor: MekaarColors.surface2Of(context),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -203,7 +260,7 @@ class SettingsSwitchTile extends StatelessWidget {
 class SettingsNavTile extends StatelessWidget {
   const SettingsNavTile({
     super.key,
-    required this.icon,
+    this.icon,
     required this.title,
     this.subtitle,
     required this.onTap,
@@ -214,7 +271,7 @@ class SettingsNavTile extends StatelessWidget {
     this.isDestructive = false,
   });
 
-  final IconData icon;
+  final IconData? icon;
   final String title;
   final String? subtitle;
   final VoidCallback onTap;
@@ -239,74 +296,81 @@ class SettingsNavTile extends StatelessWidget {
         HapticService.trigger(MekaarHapticIntent.selection);
         onTap();
       },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-        child: Row(
-          children: [
-            // Icon Badge dengan background tint lembut & padding proporsional tipis
-            MekaarIconBadge(
-              circle: true,
-              size: 38,
-              iconSize: 22,
-              icon: icon,
-              color: effectiveIconColor,
-              backgroundColor: effectiveIconBgColor,
-            ),
-            const SizedBox(width: 14),
-            // Title & Subtitle
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    title,
-                    style: MekaarTypography.bodyMD.copyWith(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: isDestructive
-                          ? MekaarColors.sosRed
-                          : MekaarColors.textPrimaryOf(context),
-                    ),
-                  ),
-                  if (subtitle != null && subtitle!.isNotEmpty) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      subtitle!,
-                      style: MekaarTypography.subtitle.copyWith(
-                        color: MekaarColors.textSecondaryOf(context),
-                      ),
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
-            // Trailing status & arrow squircle
-            if (trailing != null)
-              trailing!
-            else ...[
-              if (valueText != null && valueText!.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: Text(
-                    valueText!,
-                    style: MekaarTypography.bodySM.copyWith(
-                      fontSize: 13,
-                      color: MekaarColors.textMutedOf(context),
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minHeight: MekaarSizes.touchTargetMin,
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.lg,
+            vertical: MekaarSpacing.md,
+          ),
+          child: Row(
+            children: [
+              if (icon != null) ...[
+                MekaarIconBadge(
+                  circle: true,
+                  size: MekaarSizes.avatarMd,
+                  iconSize: MekaarSizes.iconMd,
+                  icon: icon!,
+                  color: effectiveIconColor,
+                  backgroundColor: effectiveIconBgColor,
                 ),
-              Icon(
-                SolarIconsOutline.altArrowRight,
-                size: 18,
-                color: MekaarColors.textMutedOf(context),
+                const SizedBox(width: MekaarSpacing.md),
+              ],
+              // Title & Subtitle
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: MekaarTypography.bodyMD.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: isDestructive
+                            ? MekaarColors.sosRed
+                            : MekaarColors.textPrimaryOf(context),
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: MekaarSpacing.xxs),
+                      Text(
+                        subtitle!,
+                        style: MekaarTypography.subtitle.copyWith(
+                          color: MekaarColors.textSecondaryOf(context),
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ],
+                  ],
+                ),
               ),
+              const SizedBox(width: MekaarSpacing.sm),
+              // Trailing status & arrow squircle
+              if (trailing != null)
+                trailing!
+              else ...[
+                if (valueText != null && valueText!.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(right: MekaarSpacing.sm),
+                    child: Text(
+                      valueText!,
+                      style: MekaarTypography.bodySM.copyWith(
+                        color: MekaarColors.textMutedOf(context),
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                Icon(
+                  SolarIconsOutline.altArrowRight,
+                  size: MekaarSizes.iconSm,
+                  color: MekaarColors.textMutedOf(context),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

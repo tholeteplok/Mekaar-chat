@@ -1361,52 +1361,20 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
 
     MekaarBottomSheet.show(
       context: context,
+      title: name,
+      subtitle: memberCount > 0 ? '$memberCount Anggota' : null,
+      leading: Avatar(
+        imageUrl: avatarUrl,
+        initial: avatar,
+        isGuardian: false,
+        size: MekaarSizes.avatarMd,
+      ),
       showDragHandle: true,
       builder: (ctx) {
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                child: Row(
-                  children: [
-                    Avatar(
-                      imageUrl: avatarUrl,
-                      initial: avatar,
-                      isGuardian: false,
-                      size: 40,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name,
-                            style: MekaarTypography.bodyMD.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (memberCount > 0)
-                            Text(
-                              '$memberCount Anggota',
-                              style: MekaarTypography.caption.copyWith(
-                                color: MekaarColors.textSecondaryOf(context),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
               ListTile(
                 leading: const Icon(
                   SolarIconsOutline.chatRoundDots,
@@ -1986,40 +1954,19 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
 
     MekaarBottomSheet.show(
       context: context,
+      title: name,
+      leading: Avatar(
+        imageUrl: contact.avatarUrl,
+        initial: avatar,
+        isGuardian: isGuardian,
+        size: MekaarSizes.avatarMd,
+      ),
       showDragHandle: true,
       builder: (ctx) {
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 8,
-                ),
-                child: Row(
-                  children: [
-                    Avatar(
-                      imageUrl: contact.avatarUrl,
-                      initial: avatar,
-                      isGuardian: isGuardian,
-                      size: 40,
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        name,
-                        style: MekaarTypography.bodyMD.copyWith(
-                          fontWeight: FontWeight.bold,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const Divider(height: 1),
               ListTile(
                 leading: const Icon(
                   SolarIconsOutline.chatRoundDots,

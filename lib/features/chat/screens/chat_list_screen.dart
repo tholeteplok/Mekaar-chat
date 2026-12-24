@@ -643,65 +643,19 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
 
     MekaarBottomSheet.show(
       context: context,
+      title: chatName,
+      subtitle: room['lastMessage'] as String? ?? 'Tidak ada pesan',
+      leading: Avatar(
+        initial: chatAvatar.isNotEmpty ? chatAvatar : chatName[0],
+        imageUrl: chatAvatarUrl,
+        size: MekaarSizes.iconBadge,
+        isGuardian: isGuardian,
+      ),
       showDragHandle: true,
       builder: (sheetCtx) => Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Header info obrolan
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 8),
-            child: Row(
-              children: [
-                Avatar(
-                  initial: chatAvatar.isNotEmpty ? chatAvatar : chatName[0],
-                  imageUrl: chatAvatarUrl,
-                  size: 44,
-                  isGuardian: isGuardian,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          if (isGroup) ...[
-                            const Icon(
-                              MekaarIcons.groupsOutline,
-                              size: 16,
-                              color: MekaarColors.softCoral,
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Expanded(
-                            child: Text(
-                              chatName,
-                              style: MekaarTypography.headingSM.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                      Text(
-                        room['lastMessage'] as String? ?? 'Tidak ada pesan',
-                        style: MekaarTypography.bodySM.copyWith(
-                          color: MekaarColors.textMutedOf(context),
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const Divider(height: 1),
-
           // 1. Tandai Sudah Dibaca
           if (unreadCount > 0)
             ListTile(
