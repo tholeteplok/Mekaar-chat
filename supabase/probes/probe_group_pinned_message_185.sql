@@ -56,7 +56,8 @@ BEGIN
     (v_owner,    'p185_o_' || left(v_owner::TEXT, 8),    'p185_o_' || v_owner::TEXT    || '@example.test', 'dummy_pin', 'dev-o', 1),
     (v_admin,    'p185_a_' || left(v_admin::TEXT, 8),    'p185_a_' || v_admin::TEXT    || '@example.test', 'dummy_pin', 'dev-a', 1),
     (v_member,   'p185_m_' || left(v_member::TEXT, 8),   'p185_m_' || v_member::TEXT   || '@example.test', 'dummy_pin', 'dev-m', 1),
-    (v_outsider, 'p185_x_' || left(v_outsider::TEXT, 8), 'p185_x_' || v_outsider::TEXT || '@example.test', 'dummy_pin', 'dev-x', 1);
+    (v_outsider, 'p185_x_' || left(v_outsider::TEXT, 8), 'p185_x_' || v_outsider::TEXT || '@example.test', 'dummy_pin', 'dev-x', 1)
+  ON CONFLICT (id) DO NOTHING;
 
   INSERT INTO public.chat_rooms (id, room_type, name, created_by)
   VALUES (v_room, 'group', 'Probe Pin 185', v_owner);
