@@ -21,6 +21,7 @@ import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/bubbles/themed_bubble_container.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
+import '../../../core/widgets/mekaar_phone_mockup.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
 import '../../../core/widgets/mekaar_sliding_segment_bar.dart';
@@ -108,12 +109,24 @@ class _ChatThemeSettingsScreenState
   final ImagePicker _picker = ImagePicker();
   final ScrollController _presetScrollController = ScrollController();
 
+  static const double _wideBreakpoint = 600;
+
   int _activePresetScrollIndex = 0;
   int _selectedTabIndex = 0; // 0: Bentuk Gelembung, 1: Warna, 2: Font, 3: Wallpaper
   int _selectedFontCategoryIndex = 0; // 0: Modern & Clean, 1: Playful & Komik
   bool _isOutgoingColorTab =
       true; // Sub-tab warna: true = Keluar (Saya), false = Masuk (Teman)
   bool _enableGradient = false;
+  MekaarPreviewCameraMode _cameraMode = MekaarPreviewCameraMode.full;
+
+  void _applyCameraTrigger(MekaarPreviewCameraTrigger trigger) {
+    final next = resolvePreviewCameraMode(trigger);
+    if (_cameraMode != next) {
+      setState(() {
+        _cameraMode = next;
+      });
+    }
+  }
 
   @override
   void initState() {
@@ -148,6 +161,7 @@ class _ChatThemeSettingsScreenState
       requestFullMetadata: false,
     );
     if (image != null) {
+      _applyCameraTrigger(MekaarPreviewCameraTrigger.wallpaperChanged);
       await ref
           .read(chatThemeProvider.notifier)
           .setWallpaper(WallpaperType.customImage, value: image.path);
@@ -166,6 +180,35 @@ class _ChatThemeSettingsScreenState
     return Color(cleaned.length == 6 ? 0xFF000000 | val : val);
   }
 
+  Widget _buildFallbackWithNeutralMockup(Widget stateView) {
+    final isDark = MekaarColors.isDarkContext(context);
+    return Column(
+      children: [
+        const SettingsTopBar(title: 'Tema & Wallpaper Chat'),
+        Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.xl,
+            vertical: MekaarSpacing.sm,
+          ),
+          child: Center(
+            child: MekaarPhoneMockup(
+              isDark: isDark,
+              width: 132,
+              height: 210,
+              child: const Center(
+                child: Icon(
+                  SolarIconsOutline.palette,
+                  size: MekaarSizes.iconLg,
+                ),
+              ),
+            ),
+          ),
+        ),
+        Expanded(child: stateView),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final themeState = ref.watch(chatThemeProvider);
@@ -174,17 +217,21 @@ class _ChatThemeSettingsScreenState
       flat: true,
       body: SafeArea(
         child: themeState.when(
-          loading: () => const MekaarStateView(
-            pose: MikaPose.neutral,
-            title: 'Memuat Tema Chat',
-            message: 'Sedang mengambil pengaturan tema & wallpaper Anda...',
+          loading: () => _buildFallbackWithNeutralMockup(
+            const MekaarStateView(
+              pose: MikaPose.neutral,
+              title: 'Memuat Tema Chat',
+              message: 'Sedang mengambil pengaturan tema & wallpaper Anda...',
+            ),
           ),
-          error: (err, _) => MekaarStateView(
-            pose: ErrorResolver.resolvePose(err),
-            title: 'Gagal Memuat Tema Chat',
-            message: ErrorResolver.resolve(err),
-            actionLabel: 'Coba Lagi',
-            onAction: () => ref.invalidate(chatThemeProvider),
+          error: (err, _) => _buildFallbackWithNeutralMockup(
+            MekaarStateView(
+              pose: ErrorResolver.resolvePose(err),
+              title: 'Gagal Memuat Tema Chat',
+              message: ErrorResolver.resolve(err),
+              actionLabel: 'Coba Lagi',
+              onAction: () => ref.invalidate(chatThemeProvider),
+            ),
           ),
           data: (chatPref) => _buildContent(context, chatPref),
         ),
@@ -204,101 +251,175 @@ class _ChatThemeSettingsScreenState
         // ── 1. Header Terpusat (SettingsTopBar) ──
         const SettingsTopBar(title: 'Tema & Wallpaper Chat'),
 
-        // ── 2. Kartu Live Preview Statis (Pinned di Atas — Zero Occlusion) ──
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 2, 16, 6),
-          child: _buildLivePreviewCard(
-            context,
-            chatPref,
-            cardBg,
-            cardBorderColor,
-            textPrimary,
-            textSecondary,
-          ),
-        ),
-
-        // ── 3. Content Scrollable di Bawah Live Preview ──
+        // ── 2. Layout Responsif Dua Kolom (Lebar) / Mockup di Atas (Sempit) ──
         Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // ── PRESET UTAMA — 1 KLIK ──
-                MekaarSectionHeader(
-                  title: 'Preset Tema',
-                  padding: const EdgeInsets.only(left: 4, top: 4, bottom: 8),
-                  trailing: Text(
-                    'Geser & pilih',
-                    style: MekaarTypography.caption.copyWith(
-                      color: textSecondary.withValues(alpha: 0.8),
-                      fontWeight: FontWeight.w600,
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final isWide = constraints.maxWidth >= _wideBreakpoint;
+              final controlsScrollable = SingleChildScrollView(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: MekaarSpacing.lg,
+                  vertical: MekaarSpacing.sm,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    // ── PRESET UTAMA — 1 KLIK ──
+                    MekaarSectionHeader(
+                      title: 'Preset Tema',
+                      padding: const EdgeInsets.only(
+                        left: MekaarSpacing.xs,
+                        top: MekaarSpacing.xs,
+                        bottom: MekaarSpacing.sm,
+                      ),
+                      trailing: Text(
+                        'Geser & pilih',
+                        style: MekaarTypography.caption.copyWith(
+                          color: textSecondary.withValues(alpha: 0.8),
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
                     ),
+
+                    // Carousel 8 Kartu Preset Horizontal
+                    _buildPresetCarousel(
+                      context,
+                      chatPref,
+                      cardBg,
+                      cardBorderColor,
+                      textPrimary,
+                      textSecondary,
+                    ),
+                    const SizedBox(height: MekaarSpacing.sm),
+
+                    // Dot Indikator Carousel Penanda Posisi
+                    _buildCarouselDotIndicators(textSecondary),
+                    const SizedBox(height: MekaarSpacing.xl),
+
+                    // ── KUSTOMISASI LANJUTAN (Segmented Control Terpusat) ──
+                    const MekaarSectionHeader(
+                      title: 'Kustomisasi Lanjutan',
+                      padding: EdgeInsets.only(
+                        left: MekaarSpacing.xs,
+                        top: MekaarSpacing.md,
+                        bottom: MekaarSpacing.sm,
+                      ),
+                    ),
+
+                    // Segmented Control Terpusat (MekaarSlidingSegmentBar)
+                    MekaarSlidingSegmentBar(
+                      margin: EdgeInsets.zero,
+                      height: 42,
+                      tabs: const ['Bentuk', 'Warna', 'Font', 'Wallpaper'],
+                      selectedIndex: _selectedTabIndex,
+                      onTabSelected: (index) {
+                        setState(() {
+                          _selectedTabIndex = index;
+                        });
+                        switch (index) {
+                          case 0:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabShape,
+                            );
+                            break;
+                          case 1:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabColor,
+                            );
+                            break;
+                          case 2:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabFont,
+                            );
+                            break;
+                          case 3:
+                            _applyCameraTrigger(
+                              MekaarPreviewCameraTrigger.tabWallpaper,
+                            );
+                            break;
+                        }
+                      },
+                    ),
+                    const SizedBox(height: MekaarSpacing.md),
+
+                    // Panel Inline Berdasarkan Tab Aktif
+                    _buildInlineTabContent(
+                      context,
+                      chatPref,
+                      cardBg,
+                      cardBorderColor,
+                      textPrimary,
+                      textSecondary,
+                    ),
+                    const SizedBox(height: MekaarSpacing.lg),
+
+                    // ── Ukuran Teks Chat Slider ──
+                    _buildTextScaleCard(
+                      context,
+                      chatPref,
+                      cardBg,
+                      cardBorderColor,
+                      textPrimary,
+                      textSecondary,
+                    ),
+                    const SizedBox(height: MekaarSpacing.xl),
+
+                    // ── Tombol Reset ke Mekaar (Default) ──
+                    _buildResetButton(context, textSecondary),
+                    const SizedBox(height: MekaarSpacing.xxl),
+                  ],
+                ),
+              );
+
+              final previewCard = _buildLivePreviewCard(
+                context,
+                chatPref,
+                cardBg,
+                cardBorderColor,
+                textPrimary,
+                textSecondary,
+                compact: !isWide,
+              );
+
+              if (isWide) {
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(flex: 3, child: controlsScrollable),
+                    Expanded(
+                      flex: 2,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(
+                          MekaarSpacing.xs,
+                          MekaarSpacing.sm,
+                          MekaarSpacing.lg,
+                          MekaarSpacing.lg,
+                        ),
+                        child: Align(
+                          alignment: Alignment.topCenter,
+                          child: previewCard,
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }
+
+              return Column(
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      MekaarSpacing.lg,
+                      MekaarSpacing.xxs,
+                      MekaarSpacing.lg,
+                      MekaarSpacing.xs,
+                    ),
+                    child: previewCard,
                   ),
-                ),
-
-                // Carousel 8 Kartu Preset Horizontal
-                _buildPresetCarousel(
-                  context,
-                  chatPref,
-                  cardBg,
-                  cardBorderColor,
-                  textPrimary,
-                  textSecondary,
-                ),
-                const SizedBox(height: 8),
-
-                // Dot Indikator Carousel Penanda Posisi
-                _buildCarouselDotIndicators(textSecondary),
-                const SizedBox(height: 18),
-
-                // ── KUSTOMISASI LANJUTAN (Segmented Control Terpusat) ──
-                const MekaarSectionHeader(
-                  title: 'Kustomisasi Lanjutan',
-                  padding: EdgeInsets.only(left: 4, top: 12, bottom: 8),
-                ),
-
-                // Segmented Control Terpusat (MekaarSlidingSegmentBar)
-                MekaarSlidingSegmentBar(
-                  margin: EdgeInsets.zero,
-                  height: 42,
-                  tabs: const ['Bentuk', 'Warna', 'Font', 'Wallpaper'],
-                  selectedIndex: _selectedTabIndex,
-                  onTabSelected: (index) {
-                    setState(() {
-                      _selectedTabIndex = index;
-                    });
-                  },
-                ),
-                const SizedBox(height: 12),
-
-                // Panel Inline Berdasarkan Tab Aktif
-                _buildInlineTabContent(
-                  context,
-                  chatPref,
-                  cardBg,
-                  cardBorderColor,
-                  textPrimary,
-                  textSecondary,
-                ),
-                const SizedBox(height: 14),
-
-                // ── Ukuran Teks Chat Slider ──
-                _buildTextScaleCard(
-                  context,
-                  chatPref,
-                  cardBg,
-                  cardBorderColor,
-                  textPrimary,
-                  textSecondary,
-                ),
-                const SizedBox(height: 18),
-
-                // ── Tombol Reset ke Mekaar (Default) ──
-                _buildResetButton(context, textSecondary),
-                const SizedBox(height: 24),
-              ],
-            ),
+                  Expanded(child: controlsScrollable),
+                ],
+              );
+            },
           ),
         ),
       ],
@@ -315,8 +436,9 @@ class _ChatThemeSettingsScreenState
     Color cardBg,
     Color borderColor,
     Color textPrimary,
-    Color textSecondary,
-  ) {
+    Color textSecondary, {
+    bool compact = false,
+  }) {
     final activeFontFamily = pref.effectiveFontFamily;
     final outgoingSpec = ChatPresetResolver.getBubbleSpec(
       pref,
@@ -332,173 +454,158 @@ class _ChatThemeSettingsScreenState
     );
     final roomThemeSpec = ChatPresetResolver.getRoomThemeSpec(pref, context);
     final isDark = MekaarColors.isDarkContext(context);
+    final isZoomed = _cameraMode == MekaarPreviewCameraMode.bubbleZoom;
 
-    final headerIconColor = roomThemeSpec.iconColor;
-    final headerTextColor = roomThemeSpec.textColor;
-    final headerSubtitleColor = roomThemeSpec.subtitleColor;
+    final statusLabel = pref.preset == ChatThemePreset.custom
+        ? 'Kustom Aktif'
+        : 'Preset Aktif';
+    final cameraLabel = isZoomed ? 'Zoom Gelembung' : 'Layar Penuh';
 
-    return Container(
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(MekaarRadius.card),
-        border: Border.all(color: borderColor, width: 1),
-      ),
-      padding: const EdgeInsets.all(10),
+    final phoneMockup = MekaarPhoneMockup(
+      isDark: isDark,
+      width: compact ? 140 : 196,
+      height: compact ? 248 : 352,
+      viewportColor: isDark ? AppColors.darkBlue : AppColors.lightBlue,
       child: Column(
         children: [
           // Mini Header Toolbar
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+            padding: const EdgeInsets.symmetric(
+              horizontal: MekaarSpacing.xs,
+              vertical: MekaarSpacing.xxs,
+            ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Row(
-                  children: [
-                    Icon(
-                      MekaarIcons.back,
-                      size: 18,
-                      color: headerIconColor,
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      width: 26,
-                      height: 26,
-                      decoration: const BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: AppColors.blue,
-                      ),
-                      child: const Center(
-                        child: Text(
-                          'M',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Pratinjau Langsung',
-                          style: MekaarTypography.bodyMD.copyWith(
-                            fontWeight: FontWeight.w700,
-                            color: headerTextColor,
-                          ),
-                        ),
-                        Text(
-                          pref.preset == ChatThemePreset.custom
-                              ? 'Kustom Aktif'
-                              : 'Online',
-                          style: MekaarTypography.caption.copyWith(
-                            color: headerSubtitleColor,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ],
+                Icon(
+                  MekaarIcons.back,
+                  size: 12,
+                  color: roomThemeSpec.iconColor,
                 ),
-                Row(
-                  children: [
-                    Icon(
-                      SolarIconsOutline.videocamera,
-                      size: 18,
-                      color: headerIconColor,
+                const SizedBox(width: MekaarSpacing.xxs),
+                Container(
+                  width: MekaarSpacing.lg,
+                  height: MekaarSpacing.lg,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: AppColors.blue,
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    'M',
+                    style: MekaarTypography.caption.copyWith(
+                      color: Colors.white,
                     ),
-                    const SizedBox(width: 10),
-                    Icon(
-                      SolarIconsOutline.phoneRounded,
-                      size: 18,
-                      color: headerIconColor,
+                  ),
+                ),
+                const SizedBox(width: MekaarSpacing.xs),
+                Expanded(
+                  child: Text(
+                    'Pratinjau',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: MekaarTypography.labelSM.copyWith(
+                      color: roomThemeSpec.textColor,
                     ),
-                    const SizedBox(width: 10),
-                    Icon(
-                      SolarIconsOutline.menuDots,
-                      size: 18,
-                      color: headerIconColor,
-                    ),
-                  ],
+                  ),
+                ),
+                Icon(
+                  SolarIconsOutline.videocamera,
+                  size: 11,
+                  color: roomThemeSpec.iconColor,
+                ),
+                const SizedBox(width: MekaarSpacing.xs),
+                Icon(
+                  SolarIconsOutline.phoneRounded,
+                  size: 11,
+                  color: roomThemeSpec.iconColor,
                 ),
               ],
             ),
           ),
 
-          // Wallpaper Canvas Preview Box
-          Container(
-            height: 126,
-            decoration: BoxDecoration(borderRadius: BorderRadius.circular(MekaarRadius.base)),
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(MekaarRadius.base),
-              child: Stack(
-                children: [
-                  ChatPresetResolver.buildWallpaper(pref, context),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 10,
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                      children: [
-                        // Pesan Masuk
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: ThemedBubbleContainer(
-                            spec: incomingSpec,
-                            isMe: false,
-                            constraints: const BoxConstraints(maxWidth: 240),
-                            child: BubbleContentScrim(
-                              scrimColor: incomingSpec.contentScrimColor,
-                              child: Text(
-                                'Halo! Lokasimu aman terkendali?',
-                                style: incomingSpec.textStyle.copyWith(
-                                  fontSize: 13 * pref.textScale,
+          // Area Wallpaper + Bubble dengan Transform Kamera Halus
+          Expanded(
+            child: ClipRect(
+              child: MekaarPreviewCameraTransform(
+                mode: _cameraMode,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    ChatPresetResolver.buildWallpaper(pref, context),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: MekaarSpacing.xs,
+                        vertical: MekaarSpacing.sm,
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          // Pesan Masuk (kiri)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: ThemedBubbleContainer(
+                              spec: incomingSpec,
+                              isMe: false,
+                              constraints: BoxConstraints(
+                                maxWidth: compact ? 104 : 148,
+                              ),
+                              child: BubbleContentScrim(
+                                scrimColor: incomingSpec.contentScrimColor,
+                                child: Text(
+                                  'Aman terkendali?',
+                                  style: incomingSpec.textStyle.copyWith(
+                                    fontSize: 13 * pref.textScale,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-
-                        // Pesan Keluar
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: ThemedBubbleContainer(
-                            spec: outgoingSpec,
-                            isMe: true,
-                            constraints: const BoxConstraints(maxWidth: 240),
-                            child: BubbleContentScrim(
-                              scrimColor: outgoingSpec.contentScrimColor,
-                              child: Text(
-                                'Aman! Rute pelindung aktif 🛡️',
-                                style: outgoingSpec.textStyle.copyWith(
-                                  fontSize: 13 * pref.textScale,
+                          const SizedBox(height: MekaarSpacing.xs),
+                          // Pesan Keluar (kanan)
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: ThemedBubbleContainer(
+                              spec: outgoingSpec,
+                              isMe: true,
+                              constraints: BoxConstraints(
+                                maxWidth: compact ? 108 : 152,
+                              ),
+                              child: BubbleContentScrim(
+                                scrimColor: outgoingSpec.contentScrimColor,
+                                child: Text(
+                                  'Aman! Rute aktif',
+                                  style: outgoingSpec.textStyle.copyWith(
+                                    fontSize: 13 * pref.textScale,
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
 
           // Mini Composer Input Bar
           Padding(
-            padding: const EdgeInsets.only(top: 8),
+            padding: const EdgeInsets.fromLTRB(
+              MekaarSpacing.xs,
+              MekaarSpacing.xxs,
+              MekaarSpacing.xs,
+              MekaarSpacing.xxs,
+            ),
             child: Row(
               children: [
                 Expanded(
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
+                      horizontal: MekaarSpacing.xs,
+                      vertical: MekaarSpacing.xxs,
                     ),
                     decoration: BoxDecoration(
                       color: isDark
@@ -506,36 +613,20 @@ class _ChatThemeSettingsScreenState
                           : MekaarColors.composerPillLight,
                       borderRadius: BorderRadius.circular(MekaarRadius.pill),
                     ),
-                    child: Row(
-                      children: [
-                        Icon(
-                          SolarIconsOutline.smileCircle,
-                          size: 17,
-                          color: textSecondary.withValues(alpha: 0.7),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Ketik pesan…',
-                            style: MekaarTypography.bodySM.copyWith(
-                              fontSize: 13 * pref.textScale,
-                              color: textPrimary.withValues(alpha: 0.5),
-                            ),
-                          ),
-                        ),
-                        Icon(
-                          SolarIconsOutline.paperclip,
-                          size: 17,
-                          color: textSecondary.withValues(alpha: 0.7),
-                        ),
-                      ],
+                    child: Text(
+                      'Ketik pesan…',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: MekaarTypography.labelMD.copyWith(
+                        color: textPrimary.withValues(alpha: 0.5),
+                      ),
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: MekaarSpacing.xxs),
                 Container(
-                  width: 30,
-                  height: 30,
+                  width: MekaarSpacing.xl,
+                  height: MekaarSpacing.xl,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: roomThemeSpec.primaryAccentColor,
@@ -543,7 +634,7 @@ class _ChatThemeSettingsScreenState
                   child: const Center(
                     child: Icon(
                       SolarIconsOutline.plain,
-                      size: 14,
+                      size: 10,
                       color: Colors.white,
                     ),
                   ),
@@ -553,6 +644,89 @@ class _ChatThemeSettingsScreenState
           ),
         ],
       ),
+    );
+
+    final infoContent = Column(
+      crossAxisAlignment:
+          compact ? CrossAxisAlignment.start : CrossAxisAlignment.center,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.sm,
+            vertical: MekaarSpacing.xs,
+          ),
+          decoration: BoxDecoration(
+            color: AppColors.blue.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(MekaarRadius.pill),
+          ),
+          child: Text(
+            statusLabel,
+            style: MekaarTypography.labelSM.copyWith(
+              color: AppColors.blue,
+            ),
+          ),
+        ),
+        const SizedBox(height: MekaarSpacing.sm),
+        Text(
+          'Pratinjau Langsung',
+          textAlign: compact ? TextAlign.start : TextAlign.center,
+          style: MekaarTypography.headingSM.copyWith(
+            color: textPrimary,
+          ),
+        ),
+        const SizedBox(height: MekaarSpacing.xxs),
+        Text(
+          isZoomed
+              ? 'Fokus ke bentuk, warna, dan font pesan.'
+              : 'Menampilkan wallpaper dan tata letak penuh.',
+          textAlign: compact ? TextAlign.start : TextAlign.center,
+          style: MekaarTypography.bodySM.copyWith(
+            color: textSecondary,
+          ),
+        ),
+        const SizedBox(height: MekaarSpacing.sm),
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.sm,
+            vertical: MekaarSpacing.xxs,
+          ),
+          decoration: BoxDecoration(
+            color: MekaarColors.surfaceOf(context),
+            borderRadius: BorderRadius.circular(MekaarRadius.pill),
+            border: Border.all(color: borderColor),
+          ),
+          child: Text(
+            cameraLabel,
+            style: MekaarTypography.caption.copyWith(
+              color: textSecondary,
+            ),
+          ),
+        ),
+      ],
+    );
+
+    return CustomCard(
+      margin: EdgeInsets.zero,
+      padding: const EdgeInsets.all(MekaarSpacing.md),
+      borderRadius: MekaarRadius.lg,
+      color: MekaarColors.surface2Of(context).withValues(alpha: 0.65),
+      child: compact
+          ? Row(
+              children: [
+                Expanded(child: infoContent),
+                const SizedBox(width: MekaarSpacing.md),
+                phoneMockup,
+              ],
+            )
+          : Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                infoContent,
+                const SizedBox(height: MekaarSpacing.md),
+                phoneMockup,
+              ],
+            ),
     );
   }
 
@@ -645,6 +819,7 @@ class _ChatThemeSettingsScreenState
             onTap: () {
               HapticService.trigger(MekaarHapticIntent.selection);
               notifier.applyPreset(item.preset);
+              _applyCameraTrigger(MekaarPreviewCameraTrigger.presetSelected);
               ref.read(fontFamilyProvider.notifier).setFontFamily(
                 ChatThemePreference.defaultFontForPreset(item.preset),
               );
@@ -919,6 +1094,7 @@ class _ChatThemeSettingsScreenState
                 onTap: () {
                   HapticService.trigger(MekaarHapticIntent.selection);
                   notifier.setBubbleStyle(item.style);
+                  _applyCameraTrigger(MekaarPreviewCameraTrigger.styleChanged);
                 },
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(
@@ -1081,11 +1257,13 @@ class _ChatThemeSettingsScreenState
                         _enableGradient = true;
                       });
                       if (_isOutgoingColorTab) {
+                        _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                         notifier.setCustomOutgoingColors(
                           color1: g.c1,
                           color2: g.c2,
                         );
                       } else {
+                        _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                         notifier.setCustomIncomingColors(
                           color1: g.c1,
                           color2: g.c2,
@@ -1146,11 +1324,13 @@ class _ChatThemeSettingsScreenState
                 _enableGradient = val;
               });
               if (_isOutgoingColorTab) {
+                _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                 notifier.setCustomOutgoingColors(
                   color1: targetC1,
                   color2: val ? (targetC2 ?? '#7F77DD') : null,
                 );
               } else {
+                _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                 notifier.setCustomIncomingColors(
                   color1: targetC1,
                   color2: val ? (targetC2 ?? '#94A3B8') : null,
@@ -1178,11 +1358,13 @@ class _ChatThemeSettingsScreenState
               void selectColor1() {
                 HapticService.trigger(MekaarHapticIntent.selection);
                 if (_isOutgoingColorTab) {
+                  _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                   notifier.setCustomOutgoingColors(
                     color1: hex,
                     color2: isGradActive ? targetC2 : null,
                   );
                 } else {
+                  _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                   notifier.setCustomIncomingColors(
                     color1: hex,
                     color2: isGradActive ? targetC2 : null,
@@ -1258,11 +1440,13 @@ class _ChatThemeSettingsScreenState
                 void selectColor2() {
                   HapticService.trigger(MekaarHapticIntent.selection);
                   if (_isOutgoingColorTab) {
+                    _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                     notifier.setCustomOutgoingColors(
                       color1: targetC1,
                       color2: hex,
                     );
                   } else {
+                    _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                     notifier.setCustomIncomingColors(
                       color1: targetC1,
                       color2: hex,
@@ -1325,6 +1509,7 @@ class _ChatThemeSettingsScreenState
                 onPressed: () {
                   HapticService.trigger(MekaarHapticIntent.selection);
                   notifier.resetCustomBubbleColors();
+                  _applyCameraTrigger(MekaarPreviewCameraTrigger.colorChanged);
                   setState(() {
                     _enableGradient = false;
                   });
@@ -1429,6 +1614,7 @@ class _ChatThemeSettingsScreenState
                 onTap: () {
                   HapticService.trigger(MekaarHapticIntent.selection);
                   ref.read(chatThemeProvider.notifier).setCustomFontFamily(font.key);
+                  _applyCameraTrigger(MekaarPreviewCameraTrigger.fontChanged);
                   notifier.setFontFamily(font.key);
                 },
                 child: ConstrainedBox(
@@ -1574,6 +1760,7 @@ class _ChatThemeSettingsScreenState
                     _pickImageFromGallery();
                   } else {
                     notifier.setWallpaper(item.type);
+                    _applyCameraTrigger(MekaarPreviewCameraTrigger.wallpaperChanged);
                   }
                 },
                 borderRadius: BorderRadius.vertical(
@@ -1713,7 +1900,10 @@ class _ChatThemeSettingsScreenState
               min: 0.8,
               max: 1.4,
               divisions: 6,
-              onChanged: (val) => notifier.setTextScale(val),
+              onChanged: (val) {
+                notifier.setTextScale(val);
+                _applyCameraTrigger(MekaarPreviewCameraTrigger.textScaleChanged);
+              },
             ),
           ),
         ],
@@ -1727,6 +1917,7 @@ class _ChatThemeSettingsScreenState
         onTap: () {
           HapticService.trigger(MekaarHapticIntent.selection);
           ref.read(chatThemeProvider.notifier).resetToDefault();
+          _applyCameraTrigger(MekaarPreviewCameraTrigger.reset);
           setState(() {
             _enableGradient = false;
           });

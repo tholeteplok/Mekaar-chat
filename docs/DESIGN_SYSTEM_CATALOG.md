@@ -85,6 +85,7 @@ Dilarang keras menggunakan widget bawaan Flutter jika padanan sentralnya sudah t
 | **Bilah Aksi Detail Lengket** | Duplikasi `_buildActionHubItem` lokal di layar detail | `MekaarDetailStickyActionBar(...)` & `MekaarDetailStickyActionDelegate(...)` (frosted glass token P1, target `>=48dp`, lengket di bawah header) | `import 'package:mekaar_chat/core/widgets/mekaar_detail_sticky_action_bar.dart';` |
 | **Header Tarik Avatar Detail (1:1)** | Header profil detail statis tanpa tarik 1:1 | `MekaarDetailPullAvatarScaffold(...)` (tarik ke bawah memperbesar avatar 1:1 lebar layar + scrim gelap + tombol kaca adaptif + bilah aksi lengket) | `import 'package:mekaar_chat/core/widgets/mekaar_detail_pull_avatar_header.dart';` |
 | **Media Gambar Kartu "Apa yang Baru"** | `Image.file(...)` ad-hoc tanpa ketuk/semantik | `WhatsNewCardImage(...)` (membuka `FullScreenImageViewer` dengan `FileImage` berkas cache yang sama, `Semantics` tombol dwibahasa, target seluruh area gambar, aman untuk gambar rusak/hilang) | `import 'package:mekaar_chat/core/widgets/whats_new_card_image.dart';` |
+| **Mockup Ponsel Pratinjau Tema** | Bingkai ponsel/viewport ad-hoc di layar fitur | `MekaarPhoneMockup(...)` (murni tampilan `IgnorePointer`, status bar statis, viewport terpotong radius, mendukung `isDark` & transform kamera `MekaarPreviewCameraMode`) | `import 'package:mekaar_chat/core/widgets/mekaar_phone_mockup.dart';` |
 
 ---
 

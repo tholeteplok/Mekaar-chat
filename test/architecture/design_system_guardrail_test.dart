@@ -301,5 +301,50 @@ void main() {
             '${violations.join('\n')}',
       );
     });
+
+    test('Mockup ponsel hanya satu definisi sentral di lib/core/widgets/mekaar_phone_mockup.dart', () {
+      final definitions = <String>[];
+      final frameClassRegex = RegExp(
+        r'class\s+(?:[A-Za-z0-9_]*PhoneMockup|[A-Za-z0-9_]*MiniPhoneFrame)\b',
+      );
+      final dartFiles = Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((file) => file.path.endsWith('.dart'));
+
+      for (final file in dartFiles) {
+        final normalizedPath = file.path.replaceAll('\\', '/');
+        final lines = file.readAsLinesSync();
+        for (var i = 0; i < lines.length; i++) {
+          final trimmed = lines[i].trim();
+          if (trimmed.startsWith('//') || trimmed.startsWith('/*')) continue;
+          if (frameClassRegex.hasMatch(lines[i])) {
+            definitions.add('$normalizedPath:${i + 1}');
+          }
+        }
+      }
+
+      expect(
+        definitions.length,
+        equals(1),
+        reason: 'Hanya boleh ada satu definisi bingkai mockup ponsel sentral:\n'
+            '${definitions.join('\n')}',
+      );
+      expect(
+        definitions.first.startsWith('lib/core/widgets/mekaar_phone_mockup.dart:'),
+        isTrue,
+      );
+    });
+
+    test('Layar tema memakai MekaarPhoneMockup dan pratinjau bubble lewat ThemedBubbleContainer/resolver', () {
+      final globalTheme = File('lib/features/settings/screens/theme_settings_screen.dart').readAsStringSync();
+      final chatTheme = File('lib/features/settings/screens/chat_theme_settings_screen.dart').readAsStringSync();
+
+      expect(globalTheme.contains('MekaarPhoneMockup('), isTrue);
+      expect(chatTheme.contains('MekaarPhoneMockup('), isTrue);
+      expect(chatTheme.contains('ThemedBubbleContainer('), isTrue);
+      expect(chatTheme.contains('ChatPresetResolver.getBubbleSpec('), isTrue);
+      expect(chatTheme.contains('ChatPresetResolver.buildWallpaper('), isTrue);
+    });
   });
 }
