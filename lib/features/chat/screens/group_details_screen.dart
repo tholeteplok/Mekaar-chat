@@ -993,16 +993,19 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                       ),
                     )
                   : null,
-              extraHeaderContent: _canEditGroupInfo
-                  ? IconButton(
-                      tooltip: 'Ubah nama grup',
-                      icon: Icon(
-                        SolarIconsOutline.pen,
-                        size: 16,
-                        color: MekaarColors.textSecondaryOf(context),
+              topBarActions: _canEditGroupInfo
+                  ? [
+                      IconButton(
+                        key: const ValueKey('group_info_header_edit_button'),
+                        tooltip: 'Ubah info grup',
+                        icon: Icon(
+                          SolarIconsOutline.pen,
+                          size: 20,
+                          color: MekaarColors.textPrimaryOf(context),
+                        ),
+                        onPressed: _editGroupInfoDialog,
                       ),
-                      onPressed: _editGroupInfoDialog,
-                    )
+                    ]
                   : null,
               actionItems: _buildGroupActionItems(context),
               bodySlivers: [

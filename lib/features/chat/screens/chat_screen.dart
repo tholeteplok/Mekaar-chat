@@ -1320,10 +1320,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       message: 'Lepas sematan pesan ini untuk semua anggota grup?',
       actions: [
         TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: MekaarColors.accentTextOf(context),
+            textStyle: const TextStyle(fontWeight: FontWeight.w600),
+          ),
           onPressed: () => Navigator.of(context).pop(false),
           child: const Text('Batal'),
         ),
         TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: MekaarColors.textSecondaryOf(context),
+            textStyle: const TextStyle(fontWeight: FontWeight.w500),
+          ),
           onPressed: () => Navigator.of(context).pop(true),
           child: const Text('Lepas'),
         ),
