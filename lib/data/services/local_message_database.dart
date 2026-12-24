@@ -33,6 +33,7 @@ class LocalMessageDatabase {
   static const String _groupSenderKeysTableName = 'group_sender_keys';
   static const String _groupSenderStatesTableName = 'group_sender_states';
   static const String _groupSkippedKeysTableName = 'group_skipped_keys';
+  static const String _roomFilterMetaTableName = 'room_filter_metadata';
   static const int _dbVersion = 10;
   static const int _sqlInChunkSize = 500;
   bool _ftsAvailable = true;
@@ -43,6 +44,8 @@ class LocalMessageDatabase {
   Database? _db;
   Completer<Database>? _dbInitCompleter;
   final Map<String, DateTime> _localLastReadMemory = <String, DateTime>{};
+  final Map<String, ({bool isKnown, DateTime? historyClearedAt})>
+      _roomFilterMetaMemory = {};
   int _roomsCacheGeneration = 0;
   final Map<String, int> _deletedRoomGenerations = <String, int>{};
 
@@ -2224,11 +2227,81 @@ class LocalMessageDatabase {
           await txn.delete('group_membership_tracker');
           await txn.delete('group_skdm_distributed');
         } catch (_) {}
+        try {
+          await txn.delete(_roomFilterMetaTableName);
+        } catch (_) {}
       });
       _deletedRoomGenerations.clear();
+      _roomFilterMetaMemory.clear();
     } catch (e) {
       _logger.w('Gagal mengosongkan LocalMessageDatabase: $e');
     }
+  }
+
+  Future<void> _ensureRoomFilterMetaTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_roomFilterMetaTableName (
+        room_id TEXT PRIMARY KEY,
+        history_cleared_at TEXT,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Membaca metadata filter `history_cleared_at` terakhir yang terkonfirmasi
+  /// untuk [roomId]. Membedakan `isKnown: true, historyClearedAt: null`
+  /// ("diketahui tanpa batas") dari `isKnown: false` ("belum pernah diketahui").
+  Future<({bool isKnown, DateTime? historyClearedAt})>
+      getRoomHistoryClearedMeta(String roomId) async {
+    final mem = _roomFilterMetaMemory[roomId];
+    if (mem != null) return mem;
+    try {
+      final db = await database;
+      await _ensureRoomFilterMetaTable(db);
+      final rows = await db.query(
+        _roomFilterMetaTableName,
+        columns: ['history_cleared_at'],
+        where: 'room_id = ?',
+        whereArgs: [roomId],
+        limit: 1,
+      );
+      if (rows.isEmpty) {
+        return (isKnown: false, historyClearedAt: null);
+      }
+      final raw = rows.first['history_cleared_at'] as String?;
+      final parsed = (raw != null && raw.isNotEmpty)
+          ? DateTime.tryParse(raw)?.toUtc()
+          : null;
+      final meta = (isKnown: true, historyClearedAt: parsed);
+      _roomFilterMetaMemory[roomId] = meta;
+      return meta;
+    } catch (_) {
+      return (isKnown: false, historyClearedAt: null);
+    }
+  }
+
+  /// Menyimpan metadata filter `history_cleared_at` (termasuk `null` yang
+  /// diketahui) agar buka ulang room dapat memancarkan cache lokal tersaring
+  /// tanpa menunggu metadata jaringan terlebih dahulu.
+  Future<void> saveRoomHistoryClearedMeta(
+    String roomId,
+    DateTime? historyClearedAt,
+  ) async {
+    final utc = historyClearedAt?.toUtc();
+    _roomFilterMetaMemory[roomId] = (isKnown: true, historyClearedAt: utc);
+    try {
+      final db = await database;
+      await _ensureRoomFilterMetaTable(db);
+      await db.insert(
+        _roomFilterMetaTableName,
+        {
+          'room_id': roomId,
+          'history_cleared_at': utc?.toIso8601String(),
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (_) {}
   }
 
   // ─────────────────────────────────────────

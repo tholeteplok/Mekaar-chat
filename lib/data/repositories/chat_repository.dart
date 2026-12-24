@@ -472,7 +472,7 @@ class ChatRepository {
   final Map<String, bool> _roomLoadingOlderMessages = {};
   final Map<String, DateTime> _roomOldestCursor = {};
   final Map<String, DateTime?> _roomHistoryClearedAt = {};
-  final Map<String, DateTime> _lastKnownHistoryClearedAt = {};
+  final Map<String, DateTime?> _lastKnownHistoryClearedAt = {};
   final Map<String, _RoomHistoryMetadataStatus> _roomMetadataStatus = {};
   final Map<String, List<Message>> _pendingIngestedByRoom = {};
   final Map<String, Set<String>> _roomHiddenMessageIds = {};
@@ -2839,6 +2839,21 @@ class ChatRepository {
             unawaited(
               GroupKeyDistributionService.instance.syncPendingControlMessages(),
             );
+          } else if (!isGroup &&
+              ProtocolV2Service.instance.isEnabled &&
+              !ProtocolV2Service.instance.isEngineReady) {
+            final hasV2Msgs = msgs.any(
+              (m) =>
+                  m.isEncrypted &&
+                  !m.isDeleted &&
+                  (m.encryptionVersion >= 2 ||
+                      ProtocolV2Service.isV2WireEnvelope(m.content)),
+            );
+            if (hasV2Msgs) {
+              await ProtocolV2Service.instance.waitForInFlightBootstrap(
+                timeout: const Duration(milliseconds: 1500),
+              );
+            }
           }
           // Urutkan kronologis agar dekripsi berantai (Sender Keys) memproses counter secara berurutan
           msgs.sort((a, b) => a.createdAt.compareTo(b.createdAt));
@@ -3245,9 +3260,9 @@ class ChatRepository {
         }
       };
 
-      fetchLatestViaRest = () async {
+      Future<List<Map<String, dynamic>>?> fetchRawLatestRows() async {
         if (controller.isClosed || LocalMessageDatabase.instance.isDecoy) {
-          return false;
+          return null;
         }
         try {
           final rows = await _supabaseService.client
@@ -3257,18 +3272,23 @@ class ChatRepository {
               .order('created_at', ascending: false)
               .limit(100)
               .timeout(const Duration(seconds: 8));
-          if (controller.isClosed) return false;
-          final maps = List<Map<String, dynamic>>.from(rows);
-          if (isProcessing) {
-            pendingBatch = maps;
-            return true;
-          }
-          isProcessing = true;
-          await processBatch(maps);
-          return true;
+          if (controller.isClosed) return null;
+          return List<Map<String, dynamic>>.from(rows);
         } catch (_) {
-          return false;
+          return null;
         }
+      }
+
+      fetchLatestViaRest = () async {
+        final maps = await fetchRawLatestRows();
+        if (maps == null || controller.isClosed) return false;
+        if (isProcessing) {
+          pendingBatch = maps;
+          return true;
+        }
+        isProcessing = true;
+        await processBatch(maps);
+        return true;
       };
 
       Future<bool> loadMetadataAndApplyFilters() async {
@@ -3309,11 +3329,13 @@ class ChatRepository {
             participantRow?['history_cleared_at'],
           );
           historyClearedAt = parsed;
-          if (parsed != null) {
-            _lastKnownHistoryClearedAt[roomId] = parsed;
-          } else {
-            _lastKnownHistoryClearedAt.remove(roomId);
-          }
+          _lastKnownHistoryClearedAt[roomId] = parsed;
+          unawaited(
+            LocalMessageDatabase.instance.saveRoomHistoryClearedMeta(
+              roomId,
+              parsed,
+            ),
+          );
           _roomMetadataStatus[roomId] = _RoomHistoryMetadataStatus.known;
         } else if (_lastKnownHistoryClearedAt.containsKey(roomId)) {
           historyClearedAt = _lastKnownHistoryClearedAt[roomId];
@@ -3405,24 +3427,77 @@ class ChatRepository {
 
       _activeRoomSyncCallbacks[roomId] = runSync;
 
-      // 1. Muat metadata filter (history_cleared_at & hidden_messages) SEBELUM
-      //    memancarkan cache lokal atau fetch/subscribe pesan agar pesan pra-bergabung
-      //    tidak pernah berkedip maupun memicu SKDM request sia-sia.
-      final metaOk = await loadMetadataAndApplyFilters();
-      metadataInitialComplete = true;
+      // 1. Jika metadata filter room sudah pernah diketahui di RAM/SQLite (termasuk
+      //    nilai known-null "tanpa batas"), pancarkan cache lokal tersaring seketika.
+      //    Room yang belum pernah diketahui tetap 100% fail-closed (menunggu server).
+      bool hasKnownPersistedMeta = _lastKnownHistoryClearedAt.containsKey(roomId);
+      if (!hasKnownPersistedMeta) {
+        final persisted = await LocalMessageDatabase.instance
+            .getRoomHistoryClearedMeta(roomId);
+        if (persisted.isKnown) {
+          hasKnownPersistedMeta = true;
+          historyClearedAt = persisted.historyClearedAt;
+          _lastKnownHistoryClearedAt[roomId] = persisted.historyClearedAt;
+        }
+      } else {
+        historyClearedAt = _lastKnownHistoryClearedAt[roomId];
+      }
       if (controller.isClosed) return;
 
-      if (metaOk) {
-        // 2. Pancarkan cache SQLite lokal yang sudah tersaring oleh historyClearedAt
+      if (hasKnownPersistedMeta) {
         await emitLocalCache(
           historyCleared: historyClearedAt,
           hiddenIds: hiddenMsgIds,
         );
         if (controller.isClosed) return;
+      }
 
-        // 3. Baru jalankan REST fetch dan Realtime stream dengan historyClearedAt aktif
-        unawaited(fetchLatestViaRest());
+      // 2. Untuk room yang metadata-nya sudah diketahui (termasuk known-null),
+      //    jalankan fetch metadata filter dan fetch REST mentah secara PARALEL
+      //    (memotong 1 round-trip jaringan) sambil tetap menahan processBatch
+      //    sampai gerbang metadata selesai.
+      //    Untuk room yang belum pernah diketahui (hasKnownPersistedMeta == false),
+      //    pertahankan kontrak fail-closed ketat: jangan fetch/emit sebelum
+      //    metadata server terkonfirmasi.
+      final metaFuture = loadMetadataAndApplyFilters();
+      final Future<List<Map<String, dynamic>>?>? restRowsFuture =
+          hasKnownPersistedMeta ? fetchRawLatestRows() : null;
+      final metaOk = await metaFuture;
+      metadataInitialComplete = true;
+      if (controller.isClosed) return;
+
+      if (metaOk) {
+        if (!hasKnownPersistedMeta) {
+          await emitLocalCache(
+            historyCleared: historyClearedAt,
+            hiddenIds: hiddenMsgIds,
+          );
+          if (controller.isClosed) return;
+        }
+
+        // 3. Proses hasil REST paralel (atau mulai REST baru untuk room yang baru known)
+        //    & pasang Realtime stream.
+        if (restRowsFuture != null) {
+          unawaited(() async {
+            final initialRows = await restRowsFuture;
+            if (controller.isClosed) return;
+            if (initialRows != null) {
+              if (isProcessing) {
+                pendingBatch = initialRows;
+                return;
+              }
+              isProcessing = true;
+              await processBatch(initialRows);
+            } else {
+              await fetchLatestViaRest();
+            }
+          }());
+        } else {
+          unawaited(fetchLatestViaRest());
+        }
         await subscribe();
+      } else if (restRowsFuture != null) {
+        unawaited(restRowsFuture.catchError((_) => null));
       }
 
       if (pendingSyncRequested && !controller.isClosed) {
@@ -3499,11 +3574,13 @@ class ChatRepository {
           );
           historyCleared = parsed;
           _roomHistoryClearedAt[roomId] = parsed;
-          if (parsed != null) {
-            _lastKnownHistoryClearedAt[roomId] = parsed;
-          } else {
-            _lastKnownHistoryClearedAt.remove(roomId);
-          }
+          _lastKnownHistoryClearedAt[roomId] = parsed;
+          unawaited(
+            LocalMessageDatabase.instance.saveRoomHistoryClearedMeta(
+              roomId,
+              parsed,
+            ),
+          );
         } catch (_) {}
       }
     }
