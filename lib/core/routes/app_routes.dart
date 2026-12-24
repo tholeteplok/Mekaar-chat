@@ -66,7 +66,7 @@ import '../constants/motion.dart';
 /// (fade + slide + scale, [MekaarMotion.bounce]) selalu konsisten
 /// dan menghormati [MediaQuery.disableAnimationsOf].
 class MekaarPageRoute extends PageRouteBuilder {
-  MekaarPageRoute({required WidgetBuilder builder})
+  MekaarPageRoute({required WidgetBuilder builder, super.settings})
     : super(
         pageBuilder: (context, animation, secondaryAnimation) =>
             builder(context),
@@ -196,7 +196,10 @@ class AppRoutes {
           ),
         );
       case AppRoutes.splash:
-        return MekaarPageRoute(builder: (_) => const SplashScreen());
+        return MekaarPageRoute(
+          settings: settings,
+          builder: (_) => const SplashScreen(),
+        );
 
       case AppRoutes.onboarding:
         return MekaarPageRoute(builder: (_) => const OnboardingScreen());
@@ -212,7 +215,10 @@ class AppRoutes {
 
       case AppRoutes.pin:
         final isSetup = settings.arguments as bool? ?? false;
-        return MekaarPageRoute(builder: (_) => PinScreen(isSetup: isSetup));
+        return MekaarPageRoute(
+          settings: settings,
+          builder: (_) => PinScreen(isSetup: isSetup),
+        );
 
       case AppRoutes.guestPinSetupGate:
         return MekaarPageRoute(
@@ -225,7 +231,10 @@ class AppRoutes {
         );
 
       case AppRoutes.home:
-        return MekaarPageRoute(builder: (_) => const MainNavigationScreen());
+        return MekaarPageRoute(
+          settings: settings,
+          builder: (_) => const MainNavigationScreen(),
+        );
 
       case AppRoutes.chat:
         final args = settings.arguments as Map<String, dynamic>? ?? {};
@@ -258,6 +267,7 @@ class AppRoutes {
       case AppRoutes.call:
         final args = settings.arguments as Map<String, dynamic>? ?? {};
         return PageRouteBuilder<void>(
+          settings: settings,
           opaque: false,
           barrierColor: Colors.transparent,
           transitionDuration: Duration.zero,

@@ -9,6 +9,7 @@ import 'package:mekaar_chat/core/navigation/app_navigator.dart';
 import 'package:mekaar_chat/core/routes/app_routes.dart';
 import 'package:mekaar_chat/core/widgets/active_call_overlay.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
+import 'package:mekaar_chat/data/services/push_notification_service.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/call_screen.dart';
@@ -437,5 +438,156 @@ void main() {
         },
       );
     }
+  });
+
+  group('Regresi: Minimize Video Call Tidak Hilang & Ongoing Call Bridge', () {
+    testWidgets(
+      'Z-order: mini-PiP tetap terlihat dan dapat diketuk di atas rute baru hasil Navigator.push',
+      (tester) async {
+        late WidgetRef capturedRef;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              chatCallsProvider('room-zorder-1').overrideWith(
+                (ref) => Stream<List<CallModel>>.value(const []),
+              ),
+            ],
+            child: MaterialApp(
+              navigatorKey: AppNavigator.navigatorKey,
+              navigatorObservers: [AppNavigator.observer],
+              builder: (context, child) => ActiveCallOverlay(child: child!),
+              initialRoute: AppRoutes.chat,
+              onGenerateRoute: (_) => MaterialPageRoute<void>(
+                settings: const RouteSettings(name: AppRoutes.chat),
+                builder: (_) => Consumer(
+                  builder: (context, ref, _) {
+                    capturedRef = ref;
+                    return const Scaffold(
+                      body: Center(child: Text('Halaman Awal')),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        capturedRef.read(activeCallOverlayProvider.notifier).startSession(
+              const ActiveCallSession(
+                callId: 'call-zorder-1',
+                roomId: 'room-zorder-1',
+                chatName: 'Budi',
+                callerId: 'u1',
+                receiverId: 'u2',
+                isCaller: true,
+                callType: 'video',
+                sessionKey: 'zorder-s1',
+              ),
+            );
+        await tester.pump();
+        await tester.pump();
+
+        // Minimize panggilan
+        capturedRef.read(activeCallOverlayProvider.notifier).minimize();
+        await tester.pump();
+        expect(find.byType(CallFloatingPipView), findsOneWidget);
+
+        // Dorong rute baru buram (mis. buka obrolan lain atau kembali ke Home)
+        AppNavigator.navigatorKey.currentState!.push(
+          MaterialPageRoute<void>(
+            settings: const RouteSettings(name: AppRoutes.home),
+            builder: (_) => const Scaffold(
+              body: Center(child: Text('Halaman Baru')),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Halaman Baru'), findsOneWidget);
+        expect(find.byType(CallFloatingPipView), findsOneWidget);
+
+        // Ketuk kartu mini-PiP (bukan tengah layar yang tembus sentuhan) → maximize kembali
+        await tester.tap(
+          find.descendant(
+            of: find.byType(CallFloatingPipView),
+            matching: find.byType(Material),
+          ).first,
+        );
+        await tester.pump();
+        expect(
+          capturedRef.read(activeCallOverlayProvider).isMinimized,
+          isFalse,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
+
+    testWidgets(
+      'Ongoing call bridge: onReturnToActiveCall maximize dan onHangupOngoingCall mengakhiri sesi',
+      (tester) async {
+        late WidgetRef capturedRef;
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: [
+              chatCallsProvider('room-bridge-1').overrideWith(
+                (ref) => Stream<List<CallModel>>.value(const []),
+              ),
+            ],
+            child: MaterialApp(
+              navigatorKey: AppNavigator.navigatorKey,
+              builder: (context, child) => ActiveCallOverlay(child: child!),
+              home: Consumer(
+                builder: (context, ref, _) {
+                  capturedRef = ref;
+                  return const Scaffold(body: SizedBox.shrink());
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        capturedRef.read(activeCallOverlayProvider.notifier).startSession(
+              const ActiveCallSession(
+                callId: 'call-bridge-1',
+                roomId: 'room-bridge-1',
+                chatName: 'Siti',
+                callerId: 'u1',
+                receiverId: 'u2',
+                isCaller: true,
+                callType: 'video',
+                sessionKey: 'bridge-s1',
+              ),
+            );
+        await tester.pump();
+        await tester.pump();
+
+        capturedRef.read(activeCallOverlayProvider.notifier).minimize();
+        await tester.pump();
+        expect(capturedRef.read(activeCallOverlayProvider).isMinimized, isTrue);
+
+        // Simulasi ketuk notifikasi panel panggilan berlangsung → maximize
+        PushNotificationService.onReturnToActiveCall?.call();
+        await tester.pump();
+        expect(capturedRef.read(activeCallOverlayProvider).isMinimized, isFalse);
+
+        // Simulasi ketuk tombol "Akhiri" pada notifikasi panel → CallScreen hangup & sesi berakhir
+        PushNotificationService.onHangupOngoingCall?.call();
+        await tester.pump();
+        await tester.pump();
+        expect(
+          capturedRef.read(activeCallOverlayProvider).hasActiveSession,
+          isFalse,
+        );
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   });
 }

@@ -31,15 +31,30 @@ import java.io.FileInputStream
 import java.security.MessageDigest
 
 class MainActivity : FlutterActivity() {
-    private companion object {
-        const val TAG = "MainActivity"
-        const val SECURITY_CHANNEL = "com.mekaar.mekaar_chat/security"
-        const val INSTALLER_CHANNEL = "com.mekaar.mekaar_chat/installer"
-        const val CAPTURE_CHANNEL = "com.mekaar.mekaar_chat/screen_capture"
-        const val WAKELOCK_CHANNEL = "com.mekaar.mekaar_chat/wakelock"
-        const val RINGTONE_CHANNEL = "com.mekaar.mekaar_chat/ringtone_picker"
-        const val CALL_INTENT_CHANNEL = "com.mekaar.mekaar_chat/call_intent"
-        const val REQUEST_CODE_RINGTONE_PICKER = 2001
+    companion object {
+        private const val TAG = "MainActivity"
+        private const val SECURITY_CHANNEL = "com.mekaar.mekaar_chat/security"
+        private const val INSTALLER_CHANNEL = "com.mekaar.mekaar_chat/installer"
+        private const val CAPTURE_CHANNEL = "com.mekaar.mekaar_chat/screen_capture"
+        private const val WAKELOCK_CHANNEL = "com.mekaar.mekaar_chat/wakelock"
+        private const val RINGTONE_CHANNEL = "com.mekaar.mekaar_chat/ringtone_picker"
+        private const val CALL_INTENT_CHANNEL = "com.mekaar.mekaar_chat/call_intent"
+        private const val REQUEST_CODE_RINGTONE_PICKER = 2001
+
+        @Volatile
+        private var activeInstance: MainActivity? = null
+
+        fun dispatchOngoingCallHangup(callId: String?) {
+            val instance = activeInstance ?: return
+            instance.runOnUiThread {
+                try {
+                    instance.callIntentChannel?.invokeMethod(
+                        "onOngoingCallHangup",
+                        mapOf("callId" to callId)
+                    )
+                } catch (_: Exception) {}
+            }
+        }
     }
 
     private var pendingRingtoneResult: MethodChannel.Result? = null
@@ -226,6 +241,27 @@ class MainActivity : FlutterActivity() {
                     "syncCallActive" -> {
                         val active = call.argument<Boolean>("active") ?: false
                         AegisNativeBridge.syncCallActive(this@MainActivity, active)
+                        result.success(true)
+                    }
+                    "startOngoingCallNotification", "updateOngoingCallNotification" -> {
+                        val callId = call.argument<String>("callId")
+                        val roomId = call.argument<String>("roomId")
+                        val callerName = call.argument<String>("callerName")
+                        val callType = call.argument<String>("callType")
+                        val connectedAtMs =
+                            (call.argument<Number>("connectedAtEpochMs"))?.toLong() ?: 0L
+                        MekaarOngoingCallService.startOrUpdate(
+                            context = this@MainActivity,
+                            callId = callId,
+                            roomId = roomId,
+                            callerName = callerName,
+                            callType = callType,
+                            connectedAtEpochMs = connectedAtMs,
+                        )
+                        result.success(true)
+                    }
+                    "stopOngoingCallNotification" -> {
+                        MekaarOngoingCallService.stop(this@MainActivity)
                         result.success(true)
                     }
                     "clearNativeNotificationState" -> {
@@ -976,6 +1012,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        activeInstance = this
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             setRecentsScreenshotEnabled(false)
         }
@@ -993,6 +1030,9 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        if (activeInstance === this) {
+            activeInstance = null
+        }
         disableProximityWakeLock(waitForNoProximity = false)
         super.onDestroy()
     }
@@ -1065,6 +1105,21 @@ class MainActivity : FlutterActivity() {
                 } else {
                     pendingCallIntentData = payload
                 }
+            }
+            return
+        }
+
+        if (action == "com.mekaar.mekaar_chat.ACTION_RETURN_TO_CALL") {
+            val payload: MutableMap<String, Any?> = mutableMapOf(
+                "action" to "return_to_call",
+                "callId" to intentToProcess.getStringExtra("callId"),
+                "roomId" to intentToProcess.getStringExtra("roomId"),
+                "callType" to intentToProcess.getStringExtra("callType")
+            )
+            if (callIntentChannel != null) {
+                callIntentChannel?.invokeMethod("onCallIntent", payload)
+            } else {
+                pendingCallIntentData = payload
             }
             return
         }

@@ -254,6 +254,7 @@ Future<void> _initializeSecondaryServices() async {
   // Reset pengaman cold-start agar bendera panggilan aktif basi akibat force-close tidak membungkam notifikasi.
   // Dijalankan SEBELUM flushColdStartNotificationRoutes agar tidak menimpa panggilan yang baru diangkat dari cold start.
   unawaited(PushNotificationService.syncCallActive(false));
+  unawaited(PushNotificationService.stopOngoingCallNotification());
   flushColdStartNotificationRoutes();
 }
 

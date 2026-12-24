@@ -16,7 +16,9 @@ import androidx.core.app.Person
 object MekaarCallNotificationManager {
     private const val TAG = "MekaarCallNotif"
     const val CALL_CHANNEL_ID = "mekaar_calls_channel_v2"
+    const val ONGOING_CALL_CHANNEL_ID = "mekaar_ongoing_call_channel_v1"
     const val MISSED_CALL_CHANNEL_ID = "mekaar_missed_calls_channel_v2"
+    const val ONGOING_CALL_NOTIFICATION_ID = 490001
     private const val CALL_NOTIFICATION_BASE_ID = 400000
     private const val MISSED_CALL_BASE_ID = 500000
     private const val LEGACY_DART_CALL_ID = 7001
@@ -51,7 +53,21 @@ object MekaarCallNotificationManager {
             }
             notificationManager.createNotificationChannel(callChannel)
 
-            // 2. Channel Panggilan Tak Terjawab (Default Importance)
+            // 2. Channel Panggilan Berlangsung (Low Priority, Silent, Chronometer)
+            val ongoingChannel = NotificationChannel(
+                ONGOING_CALL_CHANNEL_ID,
+                "Panggilan Berlangsung Mekaar",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Notifikasi persisten selama panggilan suara atau video berlangsung"
+                setSound(null, null)
+                enableVibration(false)
+                setShowBadge(false)
+                lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            }
+            notificationManager.createNotificationChannel(ongoingChannel)
+
+            // 3. Channel Panggilan Tak Terjawab (Default Importance)
             val missedChannel = NotificationChannel(
                 MISSED_CALL_CHANNEL_ID,
                 "Panggilan tak terjawab",
@@ -367,5 +383,122 @@ object MekaarCallNotificationManager {
         val notificationManager =
             context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         notificationManager.notify(notificationId, builder.build())
+    }
+
+    fun buildOngoingCallNotification(
+        context: Context,
+        callId: String,
+        roomId: String,
+        rawCallerName: String,
+        callType: String,
+        connectedAtEpochMs: Long,
+        useCallStyle: Boolean,
+    ): android.app.Notification {
+        createChannels(context)
+
+        val isVideo = callType.equals("video", ignoreCase = true)
+        val isAppLocked = AegisNativeBridge.isAppLocked(context)
+        val isVaultLocked = isAppLocked || AegisNativeBridge.isRoomVaultLocked(context, roomId, "")
+        val displayName = if (isVaultLocked) {
+            "Mekaar"
+        } else {
+            val resolvedRoom = AegisNativeBridge.resolveRoomName(context, roomId)
+            when {
+                !resolvedRoom.isNullOrBlank() -> resolvedRoom
+                rawCallerName.isNotBlank() -> rawCallerName
+                else -> "Mekaar"
+            }
+        }
+        val statusText = when {
+            connectedAtEpochMs > 0L && isVideo -> "Panggilan video berlangsung"
+            connectedAtEpochMs > 0L -> "Panggilan suara berlangsung"
+            isVideo -> "Menghubungkan panggilan video..."
+            else -> "Menghubungkan panggilan suara..."
+        }
+
+        // Ketuk notifikasi → kembali ke layar panggilan penuh
+        val returnIntent = Intent(context, MainActivity::class.java).apply {
+            action = "com.mekaar.mekaar_chat.ACTION_RETURN_TO_CALL"
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra("callId", callId)
+            putExtra("roomId", roomId)
+            putExtra("callType", callType)
+            AegisNativeBridge.attachIntentNonce(context, this)
+        }
+        val returnPendingIntent = PendingIntent.getActivity(
+            context,
+            ONGOING_CALL_NOTIFICATION_ID + 1,
+            returnIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        // Tombol "Akhiri" → hentikan service & hangup lewat MainActivity
+        val hangupIntent = Intent(context, MekaarCallActionReceiver::class.java).apply {
+            action = "com.mekaar.mekaar_chat.ACTION_HANGUP_ONGOING_CALL"
+            putExtra("callId", callId)
+            putExtra("roomId", roomId)
+            AegisNativeBridge.attachIntentNonce(context, this)
+        }
+        val hangupPendingIntent = PendingIntent.getBroadcast(
+            context,
+            ONGOING_CALL_NOTIFICATION_ID + 2,
+            hangupIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val builder = NotificationCompat.Builder(context, ONGOING_CALL_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_notif_call)
+            .setContentTitle(displayName)
+            .setContentText(statusText)
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setColor(0xFF136CFC.toInt())
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setContentIntent(returnPendingIntent)
+            .setVisibility(
+                if (isVaultLocked) {
+                    NotificationCompat.VISIBILITY_SECRET
+                } else {
+                    NotificationCompat.VISIBILITY_PUBLIC
+                }
+            )
+
+        if (connectedAtEpochMs > 0L) {
+            builder.setWhen(connectedAtEpochMs)
+            builder.setShowWhen(true)
+            builder.setUsesChronometer(true)
+        }
+
+        if (useCallStyle) {
+            val person = Person.Builder()
+                .setName(displayName)
+                .setImportant(true)
+                .build()
+            builder.setStyle(
+                NotificationCompat.CallStyle.forOngoingCall(
+                    person,
+                    hangupPendingIntent
+                ).setIsVideo(isVideo)
+            )
+        } else {
+            builder.addAction(
+                R.drawable.ic_notif_call,
+                "Akhiri",
+                hangupPendingIntent
+            )
+        }
+
+        return builder.build()
+    }
+
+    fun cancelOngoingCall(context: Context) {
+        try {
+            val notificationManager =
+                context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            notificationManager.cancel(ONGOING_CALL_NOTIFICATION_ID)
+        } catch (_: Exception) {}
     }
 }

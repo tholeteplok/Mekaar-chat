@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../data/services/push_notification_service.dart';
 import '../../features/auth/providers/auto_lock_provider.dart';
 import '../../features/chat/providers/call_state_provider.dart';
 import '../../features/chat/providers/chat_provider.dart';
@@ -12,44 +13,76 @@ import '../navigation/app_navigator.dart';
 import '../routes/app_routes.dart';
 
 /// Host overlay persisten tingkat aplikasi untuk panggilan suara/video aktif.
-/// Merender [CallScreen] ke dalam [OverlayEntry] di `AppNavigator` agar koneksi
-/// WebRTC, rute audio Bluetooth, dan renderer video tidak pernah terputus saat
-/// pengguna meminimalkan layar panggilan untuk membalas obrolan.
+///
+/// Merender [CallScreen] langsung di dalam [Stack] **di atas** `widget.child`
+/// (bukan di dalam `Navigator.overlay`) agar kartu mini-PiP **tidak pernah
+/// terkubur** oleh `Navigator.push` / `pushReplacement` atau bottom sheet baru.
+///
+/// Menggunakan [GlobalKey] yang stabil per sesi sehingga perpindahan antara
+/// layar penuh (memiliki `Navigator` sendiri untuk sheet/tooltip) dan mode
+/// mini-PiP me-reparent [CallScreen] tanpa memutus koneksi WebRTC, rute audio
+/// Bluetooth, maupun renderer video.
 class ActiveCallOverlay extends ConsumerStatefulWidget {
   final Widget child;
 
   const ActiveCallOverlay({super.key, required this.child});
 
+  static GlobalKey<NavigatorState>? _activeCallNavigatorKey;
+
+  /// Menutup sheet/dialog di dalam navigator layar panggilan terlebih dahulu
+  /// sebelum tombol kembali meminimalkan panggilan.
+  static bool maybePopCallSheet() {
+    final nav = _activeCallNavigatorKey?.currentState;
+    if (nav != null && nav.canPop()) {
+      nav.pop();
+      return true;
+    }
+    return false;
+  }
+
   @override
   ConsumerState<ActiveCallOverlay> createState() => _ActiveCallOverlayState();
 }
 
-class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay>
-    with WidgetsBindingObserver {
-  OverlayEntry? _callEntry;
-  String? _entrySessionKey;
+class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay> {
+  String? _sessionKey;
+  GlobalKey? _callScreenKey;
+  GlobalKey<NavigatorState>? _callNavigatorKey;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addObserver(this);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        _syncEntry(ref.read(activeCallOverlayProvider));
-      }
-    });
+    PushNotificationService.onReturnToActiveCall = _handleReturnToActiveCall;
+    PushNotificationService.onHangupOngoingCall = _handleHangupOngoingCall;
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
+  void _handleReturnToActiveCall() {
     if (!mounted) return;
-    if (state == AppLifecycleState.resumed ||
-        state == AppLifecycleState.paused) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _callEntry?.markNeedsBuild();
-        }
-      });
+    ref.read(activeCallOverlayProvider.notifier).maximize();
+  }
+
+  void _handleHangupOngoingCall() {
+    if (!mounted) return;
+    ref.read(activeCallOverlayProvider.notifier).requestHangup();
+  }
+
+  void _ensureKeysForSession(ActiveCallSession? session) {
+    if (session == null) {
+      _sessionKey = null;
+      _callScreenKey = null;
+      if (ActiveCallOverlay._activeCallNavigatorKey == _callNavigatorKey) {
+        ActiveCallOverlay._activeCallNavigatorKey = null;
+      }
+      _callNavigatorKey = null;
+      return;
+    }
+    if (_sessionKey != session.sessionKey) {
+      _sessionKey = session.sessionKey;
+      _callScreenKey = GlobalKey(debugLabel: 'call_${session.sessionKey}');
+      _callNavigatorKey = GlobalKey<NavigatorState>(
+        debugLabel: 'call_nav_${session.sessionKey}',
+      );
+      ActiveCallOverlay._activeCallNavigatorKey = _callNavigatorKey;
     }
   }
 
@@ -69,102 +102,99 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay>
     ref.read(activeCallOverlayProvider.notifier).endSession();
     if (roomId.isNotEmpty) {
       ref.invalidate(chatCallsProvider(roomId));
-      unawaited(ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false));
+      unawaited(
+        ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false),
+      );
     }
-  }
-
-  void _removeEntry() {
-    final existing = _callEntry;
-    _callEntry = null;
-    _entrySessionKey = null;
-    if (existing != null) {
-      try {
-        existing.remove();
-      } catch (_) {}
-    }
-  }
-
-  void _syncEntry(ActiveCallOverlayState next) {
-    final session = next.session;
-    if (session == null) {
-      _removeEntry();
-      return;
-    }
-
-    if (!next.isMinimized) {
-      _dismissKeyboard();
-    }
-
-    if (_callEntry != null && _entrySessionKey == session.sessionKey) {
-      _callEntry?.markNeedsBuild();
-      return;
-    }
-
-    _removeEntry();
-    final overlay = AppNavigator.navigatorKey.currentState?.overlay;
-    if (overlay == null) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _syncEntry(ref.read(activeCallOverlayProvider));
-        }
-      });
-      return;
-    }
-
-    _entrySessionKey = session.sessionKey;
-    _callEntry = OverlayEntry(
-      builder: (_) => Consumer(
-        builder: (overlayContext, entryRef, _) {
-          final currentState = entryRef.watch(activeCallOverlayProvider);
-          final activeSession = currentState.session;
-          if (activeSession == null) {
-            return const SizedBox.shrink();
-          }
-
-          final routeName = AppNavigator.currentRouteName;
-          final isPinRoute =
-              routeName == AppRoutes.pin || routeName == AppRoutes.splash;
-          final isLockScreen =
-              entryRef.read(autoLockControllerProvider).isLockScreenActive;
-          final hideMiniOverlay =
-              currentState.isMinimized && (isPinRoute || isLockScreen);
-
-          return CallScreen(
-            key: ValueKey<String>(activeSession.sessionKey),
-            callId: activeSession.callId,
-            roomId: activeSession.roomId,
-            chatName: activeSession.chatName,
-            callerId: activeSession.callerId,
-            receiverId: activeSession.receiverId,
-            isCaller: activeSession.isCaller,
-            callType: activeSession.callType,
-            isMinimized: currentState.isMinimized,
-            hideMiniOverlay: hideMiniOverlay,
-            onMinimize: () =>
-                entryRef.read(activeCallOverlayProvider.notifier).minimize(),
-            onMaximize: () =>
-                entryRef.read(activeCallOverlayProvider.notifier).maximize(),
-            onCallClosed: () => _handleCallClosed(activeSession.roomId),
-          );
-        },
-      ),
-    );
-    overlay.insert(_callEntry!);
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _removeEntry();
+    if (PushNotificationService.onReturnToActiveCall ==
+        _handleReturnToActiveCall) {
+      PushNotificationService.onReturnToActiveCall = null;
+    }
+    if (PushNotificationService.onHangupOngoingCall ==
+        _handleHangupOngoingCall) {
+      PushNotificationService.onHangupOngoingCall = null;
+    }
+    if (ActiveCallOverlay._activeCallNavigatorKey == _callNavigatorKey) {
+      ActiveCallOverlay._activeCallNavigatorKey = null;
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    ref.listen<ActiveCallOverlayState>(activeCallOverlayProvider, (_, next) {
-      _syncEntry(next);
+    ref.listen<ActiveCallOverlayState>(activeCallOverlayProvider, (prev, next) {
+      if (next.hasActiveSession && !next.isMinimized) {
+        if (prev == null || !prev.hasActiveSession || prev.isMinimized) {
+          _dismissKeyboard();
+        }
+      }
     });
 
-    return widget.child;
+    final currentState = ref.watch(activeCallOverlayProvider);
+    final activeSession = currentState.session;
+    _ensureKeysForSession(activeSession);
+
+    if (activeSession == null ||
+        _callScreenKey == null ||
+        _callNavigatorKey == null) {
+      return widget.child;
+    }
+
+    return ValueListenableBuilder<String?>(
+      valueListenable: AppNavigator.currentRouteNameNotifier,
+      builder: (context, routeName, _) {
+        final isPinRoute =
+            routeName == AppRoutes.pin || routeName == AppRoutes.splash;
+        final isLockScreen =
+            ref.read(autoLockControllerProvider).isLockScreenActive;
+        final hideMiniOverlay =
+            currentState.isMinimized && (isPinRoute || isLockScreen);
+
+        final callWidget = CallScreen(
+          key: _callScreenKey,
+          callId: activeSession.callId,
+          roomId: activeSession.roomId,
+          chatName: activeSession.chatName,
+          callerId: activeSession.callerId,
+          receiverId: activeSession.receiverId,
+          isCaller: activeSession.isCaller,
+          callType: activeSession.callType,
+          isMinimized: currentState.isMinimized,
+          hideMiniOverlay: hideMiniOverlay,
+          onMinimize: () =>
+              ref.read(activeCallOverlayProvider.notifier).minimize(),
+          onMaximize: () =>
+              ref.read(activeCallOverlayProvider.notifier).maximize(),
+          onCallClosed: () => _handleCallClosed(activeSession.roomId),
+        );
+
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            if (currentState.isMinimized)
+              callWidget
+            else
+              Positioned.fill(
+                child: HeroControllerScope.none(
+                  child: Navigator(
+                    key: _callNavigatorKey,
+                    onGenerateRoute: (_) => PageRouteBuilder<void>(
+                      opaque: false,
+                      transitionDuration: Duration.zero,
+                      reverseTransitionDuration: Duration.zero,
+                      pageBuilder: (_, _, _) => callWidget,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
   }
 }

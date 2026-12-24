@@ -426,7 +426,10 @@ object AegisNativeBridge {
                     val isSosChannel = channelId == MekaarSosNotificationManager.SOS_CHANNEL_ID ||
                         channelId == "sos_alerts_channel_v2"
                     val isSosId = sbn.id == 999 || (sbn.id in 60001..(60001 + 0x7FFF))
-                    if (!isSosChannel && !isSosId) {
+                    val isOngoingCall = isCallActive(context) &&
+                        (sbn.id == MekaarCallNotificationManager.ONGOING_CALL_NOTIFICATION_ID ||
+                            channelId == MekaarCallNotificationManager.ONGOING_CALL_CHANNEL_ID)
+                    if (!isSosChannel && !isSosId && !isOngoingCall) {
                         nm.cancel(sbn.tag, sbn.id)
                     }
                 }

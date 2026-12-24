@@ -88,10 +88,12 @@ class ActiveCallSession {
 class ActiveCallOverlayState {
   final ActiveCallSession? session;
   final bool isMinimized;
+  final int hangupRequestCount;
 
   const ActiveCallOverlayState({
     this.session,
     this.isMinimized = false,
+    this.hangupRequestCount = 0,
   });
 
   bool get hasActiveSession => session != null;
@@ -100,10 +102,12 @@ class ActiveCallOverlayState {
     ActiveCallSession? session,
     bool clearSession = false,
     bool? isMinimized,
+    int? hangupRequestCount,
   }) {
     return ActiveCallOverlayState(
       session: clearSession ? null : (session ?? this.session),
       isMinimized: isMinimized ?? this.isMinimized,
+      hangupRequestCount: hangupRequestCount ?? this.hangupRequestCount,
     );
   }
 }
@@ -116,6 +120,14 @@ class ActiveCallOverlayController
 
   void startSession(ActiveCallSession session) {
     unawaited(PushNotificationService.syncCallActive(true));
+    unawaited(
+      PushNotificationService.startOngoingCallNotification(
+        callId: session.callId ?? '',
+        roomId: session.roomId,
+        callerName: session.chatName,
+        callType: session.callType,
+      ),
+    );
     final current = state.session;
     if (current != null &&
         current.matchesTarget(callId: session.callId, roomId: session.roomId)) {
@@ -140,8 +152,14 @@ class ActiveCallOverlayController
     state = state.copyWith(isMinimized: false);
   }
 
+  void requestHangup() {
+    if (!state.hasActiveSession) return;
+    state = state.copyWith(hangupRequestCount: state.hangupRequestCount + 1);
+  }
+
   void endSession() {
     unawaited(PushNotificationService.syncCallActive(false));
+    unawaited(PushNotificationService.stopOngoingCallNotification());
     if (!state.hasActiveSession && !state.isMinimized) return;
     state = const ActiveCallOverlayState();
   }

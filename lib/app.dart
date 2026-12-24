@@ -54,6 +54,9 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
   @override
   Future<bool> didPopRoute() async {
     try {
+      if (ActiveCallOverlay.maybePopCallSheet()) {
+        return true;
+      }
       final overlayState = ref.read(activeCallOverlayProvider);
       if (overlayState.hasActiveSession &&
           !overlayState.isMinimized &&

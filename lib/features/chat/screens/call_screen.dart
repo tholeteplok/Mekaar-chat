@@ -20,6 +20,7 @@ import '../../../core/widgets/screen_protection_widgets.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/push_notification_service.dart';
 import '../../../core/constants/webrtc_config.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import '../../../data/services/webrtc_signaling_service.dart';
@@ -994,6 +995,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _callTimeoutTimer?.cancel();
         _startDurationTimer();
         _startStatsPolling();
+        unawaited(
+          PushNotificationService.updateOngoingCallNotification(
+            callId: _currentCallId ?? widget.callId ?? '',
+            roomId: widget.roomId,
+            callerName: widget.chatName,
+            callType: widget.callType,
+            connectedAtEpochMs: _connectedAt!.millisecondsSinceEpoch,
+          ),
+        );
         if (_myUserId != null && _myUserId!.isNotEmpty) {
           unawaited(signaling.sendMediaState(_myUserId!, micMuted: _isMuted));
         }
@@ -1422,6 +1432,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     NotificationService.cancelIncomingCallNotification(
       callId: _currentCallId ?? widget.callId,
     );
+    unawaited(PushNotificationService.stopOngoingCallNotification());
     HapticService.trigger(MekaarHapticIntent.destructive);
     if (mounted) {
       setState(() {
@@ -1529,6 +1540,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     NotificationService.cancelIncomingCallNotification(
       callId: _currentCallId ?? widget.callId,
     );
+    unawaited(PushNotificationService.stopOngoingCallNotification());
     final signaling = _signaling;
     _connectivitySub?.cancel();
     _connectivitySub = null;
@@ -1609,6 +1621,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(
+      activeCallOverlayProvider.select((s) => s.hangupRequestCount),
+      (prev, next) {
+        if (prev != null && next > prev && !_isEnding && !_isDisposed) {
+          _hangup();
+        }
+      },
+    );
+
     if (widget.isMinimized) {
       if (_shouldHideMiniOverlay()) {
         return const SizedBox.shrink();
@@ -2389,7 +2410,6 @@ class _CallScreenState extends ConsumerState<CallScreen>
       return true;
     }
     try {
-      if (ref.read(authProvider).isDecoyActive) return true;
       if (ref.read(autoLockControllerProvider).isLockScreenActive) return true;
     } catch (_) {}
     return false;

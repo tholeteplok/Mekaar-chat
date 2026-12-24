@@ -17,6 +17,16 @@ class MekaarCallActionReceiver : BroadcastReceiver() {
         val callId = intent.getStringExtra("callId")
         val notificationId = intent.getIntExtra("notificationId", -1)
 
+        if (action == "com.mekaar.mekaar_chat.ACTION_HANGUP_ONGOING_CALL") {
+            if (!AegisNativeBridge.verifyIntentNonce(context, intent)) {
+                AegisNativeBridge.debugLog(context, TAG, "Hangup ongoing call tanpa nonce valid ditolak")
+                return
+            }
+            MekaarOngoingCallService.stop(context)
+            MainActivity.dispatchOngoingCallHangup(callId)
+            return
+        }
+
         AegisNativeBridge.debugLog(context, TAG, "Aksi notifikasi panggilan diproses")
 
         // 1. Cancel Notifikasi Segera

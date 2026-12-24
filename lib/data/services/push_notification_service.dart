@@ -532,6 +532,10 @@ class PushNotificationService {
   static const MethodChannel _callIntentChannel =
       MethodChannel('com.mekaar.mekaar_chat/call_intent');
 
+  /// Callback opsional dari panel notifikasi panggilan berlangsung (return / hangup).
+  static VoidCallback? onReturnToActiveCall;
+  static VoidCallback? onHangupOngoingCall;
+
   static Future<void> _setupNativeCallIntentChannel(
     Function(NotificationRoute route) onNotificationClick,
   ) async {
@@ -541,6 +545,8 @@ class PushNotificationService {
         if (args is Map) {
           _handleCallIntentPayload(Map<String, dynamic>.from(args), onNotificationClick);
         }
+      } else if (call.method == 'onOngoingCallHangup') {
+        onHangupOngoingCall?.call();
       } else if (call.method == 'onMessageIntent') {
         final args = call.arguments;
         if (args is Map) {
@@ -623,6 +629,11 @@ class PushNotificationService {
     final callerName = data['callerName'] as String?;
     final callType = data['callType'] as String? ?? 'voice';
 
+    if (action == 'return_to_call') {
+      onReturnToActiveCall?.call();
+      return;
+    }
+
     if (action == 'decline' && callId != null) {
       _callIntentChannel.invokeMethod('cancelCallNotification', {'callId': callId});
       return;
@@ -671,6 +682,69 @@ class PushNotificationService {
             !e.toString().contains('MissingPluginException')) {
           _logger.w('Gagal menyinkronkan status panggilan aktif ke native: $e');
         }
+      }
+    }
+  }
+
+  /// Menampilkan notifikasi persisten panel panggilan berlangsung (`CallStyle.forOngoingCall`).
+  static Future<void> startOngoingCallNotification({
+    required String callId,
+    required String roomId,
+    required String callerName,
+    required String callType,
+    int? connectedAtEpochMs,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _callIntentChannel.invokeMethod('startOngoingCallNotification', {
+        'callId': callId,
+        'roomId': roomId,
+        'callerName': callerName,
+        'callType': callType,
+        'connectedAtEpochMs': connectedAtEpochMs ?? 0,
+      });
+    } catch (e) {
+      if (e is! MissingPluginException &&
+          !e.toString().contains('MissingPluginException')) {
+        _logger.w('Gagal memulai notifikasi panggilan berlangsung: $e');
+      }
+    }
+  }
+
+  /// Memperbarui notifikasi panel panggilan berlangsung (mis. saat tersambung & mulai chronometer).
+  static Future<void> updateOngoingCallNotification({
+    required String callId,
+    required String roomId,
+    required String callerName,
+    required String callType,
+    int? connectedAtEpochMs,
+  }) async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _callIntentChannel.invokeMethod('updateOngoingCallNotification', {
+        'callId': callId,
+        'roomId': roomId,
+        'callerName': callerName,
+        'callType': callType,
+        'connectedAtEpochMs': connectedAtEpochMs ?? 0,
+      });
+    } catch (e) {
+      if (e is! MissingPluginException &&
+          !e.toString().contains('MissingPluginException')) {
+        _logger.w('Gagal memperbarui notifikasi panggilan berlangsung: $e');
+      }
+    }
+  }
+
+  /// Menghentikan Foreground Service & menghapus notifikasi panggilan berlangsung.
+  static Future<void> stopOngoingCallNotification() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    try {
+      await _callIntentChannel.invokeMethod('stopOngoingCallNotification');
+    } catch (e) {
+      if (e is! MissingPluginException &&
+          !e.toString().contains('MissingPluginException')) {
+        _logger.w('Gagal menghentikan notifikasi panggilan berlangsung: $e');
       }
     }
   }

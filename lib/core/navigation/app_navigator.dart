@@ -8,8 +8,14 @@ class AppNavigator {
 
   static BuildContext? get currentContext => navigatorKey.currentContext;
 
+  /// Notifier reaktif nama rute yang sedang aktif di puncak navigator stack.
+  static final ValueNotifier<String?> currentRouteNameNotifier =
+      ValueNotifier<String?>(null);
+
   /// Nama rute yang sedang aktif di puncak navigator stack
-  static String? currentRouteName;
+  static String? get currentRouteName => currentRouteNameNotifier.value;
+  static set currentRouteName(String? value) =>
+      currentRouteNameNotifier.value = value;
 
   /// Observer untuk melacak rute aktif secara otomatis
   static final NavigatorObserver observer = _AppNavigatorObserver();
