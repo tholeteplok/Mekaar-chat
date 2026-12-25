@@ -6,11 +6,15 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/widgets/mekaar_diagnostic_sample_sheet.dart';
 import '../../../core/widgets/mekaar_privacy_consent_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../../core/widgets/mekaar_terms_sheet.dart';
+import '../../../core/widgets/mekaar_toggle_controls.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_wordmark.dart';
+import '../../settings/providers/privacy_provider.dart';
 import '../providers/auth_provider.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -27,6 +31,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _usernameController = TextEditingController();
   bool _isLogin = true;
   bool _obscurePassword = true;
+  bool _acceptedTerms = false;
 
   @override
   void dispose() {
@@ -47,6 +52,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (_isLogin) {
       success = await ref.read(authProvider.notifier).login(email, password);
     } else {
+      if (!_acceptedTerms) {
+        MekaarSnackbar.warning(
+          context,
+          'Setujui Syarat Layanan & Privasi terlebih dahulu untuk mendaftar.',
+        );
+        return;
+      }
       // Tampilkan Privacy Consent Bottom Sheet sebelum registrasi akun baru
       final consented =
           await MekaarPrivacyConsentBottomSheet.show(context: context);
@@ -379,9 +391,75 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           alignment: Alignment.centerLeft,
                           child: Text(
                             'Password minimal harus 6 karakter.',
-                            style: TextStyle(
+                            style: MekaarTypography.caption.copyWith(
                               color: textSecondary,
-                              fontSize: 12,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        MekaarCheckboxTile(
+                          key: const ValueKey('auth_terms_checkbox'),
+                          value: _acceptedTerms,
+                          onChanged: (v) =>
+                              setState(() => _acceptedTerms = v),
+                          label: 'Saya menyetujui Syarat Layanan & Privasi',
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton(
+                            key: const ValueKey('auth_terms_link'),
+                            onPressed: () => MekaarTermsSheet.show(context),
+                            child: Text(
+                              'Baca Syarat Layanan & Privasi',
+                              style: MekaarTypography.caption.copyWith(
+                                color: AppColors.blue,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Kirim log diagnostik (opsional)',
+                                style: MekaarTypography.bodySM.copyWith(
+                                  color: textPrimary,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                            Switch(
+                              key: const ValueKey('auth_diagnostics_switch'),
+                              value: ref.watch(diagnosticsOptInProvider),
+                              onChanged: (v) => ref
+                                  .read(diagnosticsOptInProvider.notifier)
+                                  .setEnabled(v),
+                            ),
+                          ],
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Metadata agregat panggilan & chat tanpa isi atau identitas.',
+                            style: MekaarTypography.caption.copyWith(
+                              color: textSecondary,
+                            ),
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: TextButton(
+                            key: const ValueKey('auth_diagnostics_sample_button'),
+                            onPressed: () =>
+                                MekaarDiagnosticSampleSheet.show(context),
+                            child: Text(
+                              'Lihat contoh data',
+                              style: MekaarTypography.caption.copyWith(
+                                color: AppColors.blue,
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
                           ),
                         ),

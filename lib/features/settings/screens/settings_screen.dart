@@ -14,6 +14,7 @@ import '../../../core/widgets/mekaar_tab_header.dart';
 import '../../../core/widgets/mekaar_header_search_button.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mika_illustration.dart';
+import '../../../core/widgets/mekaar_diagnostic_sample_sheet.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_custom_duration_picker_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -475,6 +476,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             subtitle: MekaarCopy.aboutSubtitle,
             onTap: () => Navigator.pushNamed(context, AppRoutes.about),
           ),
+          SettingsSwitchTile(
+            key: const ValueKey('settings_diagnostics_switch'),
+            icon: SolarIconsOutline.graphNew,
+            title: 'Kirim Log Diagnostik',
+            subtitle: 'Metadata agregat panggilan & chat (tanpa isi/identitas)',
+            value: ref.watch(diagnosticsOptInProvider),
+            onChanged: (v) =>
+                ref.read(diagnosticsOptInProvider.notifier).setEnabled(v),
+          ),
+          SettingsNavTile(
+            key: const ValueKey('settings_diagnostics_sample_button'),
+            icon: SolarIconsOutline.documentText,
+            title: 'Lihat contoh data',
+            subtitle: 'Tinjau persis metadata panggilan & chat sebelum aktif',
+            onTap: () => MekaarDiagnosticSampleSheet.show(context),
+          ),
           ],
         ),
       ],
@@ -842,6 +859,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         icon: SolarIconsOutline.infoCircle,
         iconColor: null,
         onTap: () => Navigator.pushNamed(context, AppRoutes.about),
+      ),
+      (
+        title: 'Kirim Log Diagnostik',
+        subtitle: 'Metadata agregat panggilan & chat (opt-in)',
+        keywords: 'diagnostik log panggilan chat metadata telemetri',
+        icon: SolarIconsOutline.graphNew,
+        iconColor: null,
+        onTap: () {
+          final current = ref.read(diagnosticsOptInProvider);
+          ref.read(diagnosticsOptInProvider.notifier).setEnabled(!current);
+        },
       ),
     ];
 

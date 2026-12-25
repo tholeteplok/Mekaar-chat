@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import 'core/services/opt_in_diagnostics_service.dart';
 import 'core/routes/app_routes.dart';
 import 'core/constants/themes.dart';
 import 'core/constants/typography.dart';
@@ -186,6 +187,8 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       } catch (_) {}
       // Catat timestamp background untuk evaluasi Auto-Lock Timeout
       ref.read(autoLockControllerProvider).onAppPaused();
+      // Kirim ringkasan agregat chat bila switch opt-in aktif & sesi Master terbuka (fire-and-forget)
+      unawaited(OptInDiagnosticsService.instance.flushChatDiagnostics());
 
       // Opsi B: Tutup engine Protokol v2 (zeroize penuh hingga CryptoStore Rust) lalu
       // hapus seluruh kunci kriptografi slot dari memori fisik RAM saat background/detached.

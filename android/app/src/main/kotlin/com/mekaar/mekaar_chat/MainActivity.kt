@@ -1,6 +1,7 @@
 package com.mekaar.mekaar_chat
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.DownloadManager
 import android.content.ClipData
 import android.content.ClipDescription
@@ -94,6 +95,16 @@ class MainActivity : FlutterActivity() {
                 "clearClipboard" -> {
                     clearPrimaryClipboard()
                     result.success(true)
+                }
+                "getTotalRamBytes" -> {
+                    val am = getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    val memInfo = ActivityManager.MemoryInfo()
+                    if (am != null) {
+                        am.getMemoryInfo(memInfo)
+                        result.success(memInfo.totalMem)
+                    } else {
+                        result.success(null)
+                    }
                 }
                 else -> result.notImplemented()
             }

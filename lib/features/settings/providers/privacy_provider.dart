@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../data/models/user_model.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -303,6 +305,40 @@ final groupInvitationModeProvider =
     StateNotifierProvider<GroupInvitationModeNotifier, String>((ref) {
   final repo = ref.watch(authRepositoryPrivacyProvider);
   return GroupInvitationModeNotifier(repo, ref);
+});
+
+/// Provider preferensi opt-in tunggal untuk log diagnostik Panggilan + Chat.
+class DiagnosticsOptInNotifier extends StateNotifier<bool> {
+  static const String key = 'opt_in_diagnostics_enabled';
+
+  DiagnosticsOptInNotifier() : super(false) {
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getBool(key) ?? false;
+      if (mounted) {
+        state = saved;
+      }
+      OptInDiagnosticsService.instance.setOptIn(saved);
+    } catch (_) {}
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    state = enabled;
+    OptInDiagnosticsService.instance.setOptIn(enabled);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(key, enabled);
+    } catch (_) {}
+  }
+}
+
+final diagnosticsOptInProvider =
+    StateNotifierProvider<DiagnosticsOptInNotifier, bool>((ref) {
+  return DiagnosticsOptInNotifier();
 });
 
 /// Provider untuk mengontrol fitur Sembunyikan Cuplikan Pesan (Stealth Preview).
