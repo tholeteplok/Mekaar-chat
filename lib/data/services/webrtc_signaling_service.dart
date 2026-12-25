@@ -46,9 +46,49 @@ class WebRtcSignalingError implements Exception {
 bool isFatalWebRtcSignalingError(Object error) =>
     error is WebRtcSignalingError && error.isFatal;
 
+/// Status video pengirim secara efemeral untuk dikirim melalui sinyal `media_state`.
+/// Nilai kawat (`wireValue`) tidak memuat isi media atau metadata server.
+enum CallVideoMediaState {
+  active('active'),
+  pausedWeakSignal('paused_weak_signal'),
+  cameraOff('camera_off');
+
+  final String wireValue;
+  const CallVideoMediaState(this.wireValue);
+
+  static CallVideoMediaState? fromWireValue(Object? raw) {
+    if (raw is! String) return null;
+    for (final state in CallVideoMediaState.values) {
+      if (state.wireValue == raw) return state;
+    }
+    return null;
+  }
+}
+
 class WebRtcSignalingService {
   /// Sumber tunggal topik kanal signaling panggilan.
   static String callChannelTopic(String callId) => 'room_call:$callId';
+
+  static const int defaultVideoCaptureWidth = 1280;
+  static const int defaultVideoCaptureHeight = 720;
+  static const int defaultVideoCaptureFrameRate = 30;
+
+  /// Menyusun constraint `getUserMedia` panggilan 1:1 (720p 16:9 @ 30 fps).
+  /// Menggunakan angka bulat langsung (bukan `{'ideal': int}`) agar diterima
+  /// oleh parser Android (`GetUserMediaImpl`) dan iOS (`FlutterRTCMediaStream`).
+  static Map<String, dynamic> buildMediaConstraints({
+    required bool videoEnabled,
+  }) => <String, dynamic>{
+    'audio': true,
+    'video': videoEnabled
+        ? <String, dynamic>{
+            'width': defaultVideoCaptureWidth,
+            'height': defaultVideoCaptureHeight,
+            'frameRate': defaultVideoCaptureFrameRate,
+            'facingMode': 'user',
+          }
+        : false,
+  };
 
   final SupabaseClient _client;
   RealtimeChannel? _channel;
@@ -116,6 +156,7 @@ class WebRtcSignalingService {
   Function(String reason)? onIceRestartFailed;
   Function(String? combinedFingerprint)? onDtlsFingerprintReady;
   Function(bool micMuted)? onRemoteMediaStateChanged;
+  Function(CallVideoMediaState videoState)? onRemoteVideoStateChanged;
   Function()? onHangup;
   Function(Object error)? onError;
 
@@ -185,6 +226,7 @@ class WebRtcSignalingService {
   String? _remoteDtlsFingerprint;
   String? _lastEmittedCombinedFingerprint;
   bool _remoteMicMuted = false;
+  CallVideoMediaState _remoteVideoState = CallVideoMediaState.active;
 
   // Kualitas video adaptif & penjaga serialisasi setParameters
   int _currentVideoQualityLevel = 0;
@@ -200,10 +242,23 @@ class WebRtcSignalingService {
   /// Status bisu mikrofon lawan bicara secara efemeral (T1, tidak disimpan).
   bool get remoteMicMuted => _remoteMicMuted;
 
-  /// Mengirim status mikrofon lokal (`media_state`) ke lawan bicara via broadcast kanal.
-  Future<void> sendMediaState(String myUserId, {required bool micMuted}) async {
+  /// Status video lawan bicara secara efemeral (aktif / dijeda sinyal lemah / kamera mati).
+  CallVideoMediaState get remoteVideoState => _remoteVideoState;
+
+  /// Mengirim status mikrofon lokal (dan status video opsional) melalui broadcast `media_state`.
+  /// Saat [videoState] bernilai `null`, field `videoState` tidak disertakan agar tetap
+  /// kompatibel dengan klien/tes panggilan suara lama.
+  Future<void> sendMediaState(
+    String myUserId, {
+    required bool micMuted,
+    CallVideoMediaState? videoState,
+  }) async {
     if (_isCleaningUp || _isCleanedUp) return;
-    await _sendSignal(myUserId, 'media_state', {'micMuted': micMuted});
+    final data = <String, dynamic>{
+      'micMuted': micMuted,
+      if (videoState != null) 'videoState': videoState.wireValue,
+    };
+    await _sendSignal(myUserId, 'media_state', data);
   }
 
   @visibleForTesting
@@ -216,6 +271,14 @@ class WebRtcSignalingService {
     _remoteMicMuted = micMuted;
     if (!_isCleaningUp && !_isCleanedUp) {
       onRemoteMediaStateChanged?.call(micMuted);
+    }
+  }
+
+  @visibleForTesting
+  void handleRemoteVideoStateForTest(CallVideoMediaState videoState) {
+    _remoteVideoState = videoState;
+    if (!_isCleaningUp && !_isCleanedUp) {
+      onRemoteVideoStateChanged?.call(videoState);
     }
   }
 
@@ -295,17 +358,7 @@ class WebRtcSignalingService {
        _channelSubscribeMaxRetries = channelSubscribeMaxRetries;
 
   Future<void> initMedia(bool videoEnabled) async {
-    final Map<String, dynamic> mediaConstraints = {
-      'audio': true,
-      'video': videoEnabled
-          ? {
-              'width': {'ideal': 640},
-              'height': {'ideal': 480},
-              'frameRate': {'ideal': 30},
-              'facingMode': 'user',
-            }
-          : false,
-    };
+    final mediaConstraints = buildMediaConstraints(videoEnabled: videoEnabled);
 
     try {
       localStream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
@@ -338,17 +391,26 @@ class WebRtcSignalingService {
       return;
     }
     _tracksAttached = true;
+    final videoSpec = CallSenderQualityController.ladder[_currentVideoQualityLevel];
     for (final track in stream.getTracks()) {
       final sender = await connection.addTrack(track, stream);
       try {
         final params = sender.parameters;
         final encodings = params.encodings;
         if (encodings != null && encodings.isNotEmpty) {
-          final targetPriority = track.kind == 'audio'
+          final isAudio = track.kind == 'audio';
+          final targetPriority = isAudio
               ? RTCPriorityType.high
               : RTCPriorityType.low;
           for (final enc in encodings) {
             enc.priority = targetPriority;
+            enc.networkPriority = targetPriority;
+            if (!isAudio) {
+              enc.active = videoSpec.videoActive;
+              enc.maxBitrate = videoSpec.maxBitrate;
+              enc.maxFramerate = videoSpec.maxFramerate;
+              enc.scaleResolutionDownBy = videoSpec.scaleResolutionDownBy;
+            }
           }
           await sender.setParameters(params);
         }
@@ -391,6 +453,7 @@ class WebRtcSignalingService {
             enc.maxFramerate = spec.maxFramerate;
             enc.scaleResolutionDownBy = spec.scaleResolutionDownBy;
             enc.priority = RTCPriorityType.low;
+            enc.networkPriority = RTCPriorityType.low;
           }
           await sender.setParameters(params);
         }
@@ -958,10 +1021,22 @@ class WebRtcSignalingService {
 
         case 'media_state':
           if (data != null) {
-            final muted = data['micMuted'] == true;
-            _remoteMicMuted = muted;
-            if (!_isCleaningUp && !_isCleanedUp) {
-              onRemoteMediaStateChanged?.call(muted);
+            if (data.containsKey('micMuted')) {
+              final muted = data['micMuted'] == true;
+              _remoteMicMuted = muted;
+              if (!_isCleaningUp && !_isCleanedUp) {
+                onRemoteMediaStateChanged?.call(muted);
+              }
+            }
+            if (data.containsKey('videoState')) {
+              final parsedVideoState =
+                  CallVideoMediaState.fromWireValue(data['videoState']);
+              if (parsedVideoState != null) {
+                _remoteVideoState = parsedVideoState;
+                if (!_isCleaningUp && !_isCleanedUp) {
+                  onRemoteVideoStateChanged?.call(parsedVideoState);
+                }
+              }
             }
           }
           break;
@@ -1102,6 +1177,7 @@ class WebRtcSignalingService {
         _isIceRestartInProgress = false;
         _hasPendingIceRestart = false;
         _iceRestartAttempts = 0;
+        unawaited(applyVideoQualityLevel(_currentVideoQualityLevel));
         onCallStateChange?.call('connected');
         break;
       case RTCIceConnectionState.RTCIceConnectionStateFailed:
@@ -1379,6 +1455,7 @@ class WebRtcSignalingService {
     _remoteDtlsFingerprint = null;
     _lastEmittedCombinedFingerprint = null;
     _remoteMicMuted = false;
+    _remoteVideoState = CallVideoMediaState.active;
     _currentVideoQualityLevel = 0;
     _isApplyingVideoQuality = false;
     _pendingVideoQualityLevel = null;

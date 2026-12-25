@@ -137,6 +137,44 @@ bool isCallStatusReconnectingState(String state) {
   return normalized == 'disconnected' || normalized == 'reconnecting';
 }
 
+/// Menentukan status video lokal yang dikirim ke lawan bicara melalui `media_state`.
+CallVideoMediaState resolveLocalVideoMediaState({
+  required bool isVideoCall,
+  required bool isVideoOn,
+  required bool isAppInBackground,
+  required bool isVideoPausedByWeakSignal,
+}) {
+  if (!isVideoCall) return CallVideoMediaState.active;
+  if (!isVideoOn || isAppInBackground) return CallVideoMediaState.cameraOff;
+  if (isVideoPausedByWeakSignal) return CallVideoMediaState.pausedWeakSignal;
+  return CallVideoMediaState.active;
+}
+
+/// Polling statistik inbound tetap berjalan selama panggilan video terhubung
+/// meskipun kamera lokal sedang dimatikan pengguna.
+bool shouldRunInboundVideoStatsPolling({
+  required bool isVideoCall,
+  required bool isConnected,
+  required bool isEnding,
+  required bool isDisposed,
+}) => isVideoCall && isConnected && !isEnding && !isDisposed;
+
+/// Polling adaptasi outbound hanya berjalan saat kamera lokal aktif di foreground.
+bool shouldRunOutboundVideoStatsPolling({
+  required bool isVideoCall,
+  required bool isConnected,
+  required bool isVideoOn,
+  required bool isAppInBackground,
+  required bool isEnding,
+  required bool isDisposed,
+}) =>
+    isVideoCall &&
+    isConnected &&
+    isVideoOn &&
+    !isAppInBackground &&
+    !isEnding &&
+    !isDisposed;
+
 /// Pengelola penempelan stream remote untuk [CallScreen] (Temuan #16).
 /// Menyimpan stream tertunda saat renderer belum siap dan menempelkan ulang
 /// saat panggilan mencapai status `connected`.
@@ -265,6 +303,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
   bool _remoteMicMuted = false;
   bool _isWeakConnection = false;
   bool _isVideoPausedByWeakSignal = false;
+  CallVideoMediaState _remoteVideoState = CallVideoMediaState.active;
+  bool _isAppInBackground = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _statsPollTimer;
   int _statsPollGeneration = 0;
@@ -523,40 +563,83 @@ class _CallScreenState extends ConsumerState<CallScreen>
     });
   }
 
+  void _sendCurrentMediaState() {
+    final userId = _myUserId;
+    if (userId == null || userId.isEmpty) return;
+    final videoState = _isVideoCall
+        ? resolveLocalVideoMediaState(
+            isVideoCall: _isVideoCall,
+            isVideoOn: _isVideoOn,
+            isAppInBackground: _isAppInBackground,
+            isVideoPausedByWeakSignal: _isVideoPausedByWeakSignal,
+          )
+        : null;
+    unawaited(
+      _signaling?.sendMediaState(
+        userId,
+        micMuted: _isMuted,
+        videoState: videoState,
+      ),
+    );
+  }
+
   void _startStatsPolling() {
-    if (!_isVideoCall || !_isConnected || _isEnding || _isDisposed || !_isVideoOn) {
+    if (!shouldRunInboundVideoStatsPolling(
+      isVideoCall: _isVideoCall,
+      isConnected: _isConnected,
+      isEnding: _isEnding,
+      isDisposed: _isDisposed,
+    )) {
       return;
     }
     _statsPollTimer?.cancel();
     final myGen = ++_statsPollGeneration;
     _statsPollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (!mounted ||
-          _isEnding ||
-          _isDisposed ||
-          !_isVideoCall ||
-          !_isVideoOn ||
+          !shouldRunInboundVideoStatsPolling(
+            isVideoCall: _isVideoCall,
+            isConnected: _isConnected,
+            isEnding: _isEnding,
+            isDisposed: _isDisposed,
+          ) ||
           myGen != _statsPollGeneration) {
         _stopStatsPolling();
         return;
       }
       final reports = await _signaling?.getPeerStats();
       if (!mounted ||
-          _isEnding ||
-          _isDisposed ||
-          !_isVideoCall ||
-          !_isVideoOn ||
+          !shouldRunInboundVideoStatsPolling(
+            isVideoCall: _isVideoCall,
+            isConnected: _isConnected,
+            isEnding: _isEnding,
+            isDisposed: _isDisposed,
+          ) ||
           myGen != _statsPollGeneration) {
         return;
       }
       if (reports == null || reports.isEmpty) return;
-      final sample = CallConnectionQualityEvaluator.extractVideoInboundSample(
-        reports,
-      );
-      if (sample != null) {
-        final nextWeak = _qualityEvaluator.evaluate(sample);
-        if (mounted && nextWeak != _isWeakConnection) {
-          setState(() => _isWeakConnection = nextWeak);
+
+      if (_remoteVideoState == CallVideoMediaState.active) {
+        final sample = CallConnectionQualityEvaluator.extractVideoInboundSample(
+          reports,
+        );
+        if (sample != null) {
+          final nextWeak = _qualityEvaluator.evaluate(sample);
+          if (mounted && nextWeak != _isWeakConnection) {
+            setState(() => _isWeakConnection = nextWeak);
+          }
         }
+      }
+
+      if (!shouldRunOutboundVideoStatsPolling(
+        isVideoCall: _isVideoCall,
+        isConnected: _isConnected,
+        isVideoOn: _isVideoOn,
+        isAppInBackground: _isAppInBackground,
+        isEnding: _isEnding,
+        isDisposed: _isDisposed,
+      )) {
+        return;
       }
 
       final outboundSample = CallSenderQualityController.extractOutboundSample(
@@ -566,10 +649,20 @@ class _CallScreenState extends ConsumerState<CallScreen>
         final prevLevel = _senderQualityController.currentLevel;
         final nextLevel = _senderQualityController.evaluate(outboundSample);
         if (nextLevel != prevLevel) {
-          unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
           final nextPaused = nextLevel >= 4;
-          if (mounted && nextPaused != _isVideoPausedByWeakSignal) {
-            setState(() => _isVideoPausedByWeakSignal = nextPaused);
+          final shouldEnableLocalTrack =
+              _isVideoOn && !_isAppInBackground && !nextPaused;
+          for (final track in _signaling?.localStream?.getVideoTracks() ?? []) {
+            track.enabled = shouldEnableLocalTrack;
+          }
+          unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
+          if (nextPaused != _isVideoPausedByWeakSignal) {
+            if (mounted) {
+              setState(() => _isVideoPausedByWeakSignal = nextPaused);
+            } else {
+              _isVideoPausedByWeakSignal = nextPaused;
+            }
+            _sendCurrentMediaState();
           }
         }
       }
@@ -965,10 +1058,23 @@ class _CallScreenState extends ConsumerState<CallScreen>
       });
     };
     _remoteMicMuted = signaling.remoteMicMuted;
+    _remoteVideoState = signaling.remoteVideoState;
     signaling.onRemoteMediaStateChanged = (muted) {
       if (!mounted || _isDisposed) return;
       setState(() {
         _remoteMicMuted = muted;
+      });
+    };
+    signaling.onRemoteVideoStateChanged = (videoState) {
+      if (!mounted || _isDisposed) return;
+      if (videoState != CallVideoMediaState.active) {
+        _qualityEvaluator.reset();
+      }
+      setState(() {
+        _remoteVideoState = videoState;
+        if (videoState != CallVideoMediaState.active) {
+          _isWeakConnection = false;
+        }
       });
     };
 
@@ -1011,9 +1117,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             connectedAtEpochMs: _connectedAt!.millisecondsSinceEpoch,
           ),
         );
-        if (_myUserId != null && _myUserId!.isNotEmpty) {
-          unawaited(signaling.sendMediaState(_myUserId!, micMuted: _isMuted));
-        }
+        _sendCurrentMediaState();
         if (_currentCallId != null && !widget.isCaller) {
           unawaited(
             ref
@@ -1224,11 +1328,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       setState(() => _isMuted = nextMuted);
       HapticService.trigger(MekaarHapticIntent.selection);
     }
-    if (_myUserId != null && _myUserId!.isNotEmpty) {
-      unawaited(
-        _signaling?.sendMediaState(_myUserId!, micMuted: nextMuted),
-      );
-    }
+    _sendCurrentMediaState();
   }
 
   Future<void> _onAudioOutputTapped() async {
@@ -1366,19 +1466,45 @@ class _CallScreenState extends ConsumerState<CallScreen>
     if (videoTracks.isEmpty) {
       return;
     }
-    final enabled = !videoTracks.first.enabled;
+    final enabled = !_isVideoOn;
+    if (!enabled) {
+      for (final track in videoTracks) {
+        track.enabled = false;
+      }
+      if (mounted) {
+        setState(() {
+          _isVideoOn = false;
+          _isVideoPausedByWeakSignal = false;
+        });
+        HapticService.trigger(MekaarHapticIntent.selection);
+      } else {
+        _isVideoOn = false;
+        _isVideoPausedByWeakSignal = false;
+      }
+      _sendCurrentMediaState();
+      return;
+    }
+
+    final syncedLevel = _senderQualityController.syncOnCameraEnabled();
+    final shouldEnableTracks = !_isAppInBackground;
     for (final track in videoTracks) {
-      track.enabled = enabled;
+      track.enabled = shouldEnableTracks;
     }
     if (mounted) {
-      setState(() => _isVideoOn = enabled);
-      if (enabled && _isConnected) {
-        _startStatsPolling();
-      } else if (!enabled) {
-        _stopStatsPolling();
-      }
+      setState(() {
+        _isVideoOn = true;
+        _isVideoPausedByWeakSignal = false;
+      });
       HapticService.trigger(MekaarHapticIntent.selection);
+    } else {
+      _isVideoOn = true;
+      _isVideoPausedByWeakSignal = false;
     }
+    unawaited(_signaling?.applyVideoQualityLevel(syncedLevel));
+    if (_isConnected && _statsPollTimer == null) {
+      _startStatsPolling();
+    }
+    _sendCurrentMediaState();
   }
 
   Future<void> _switchCamera() async {
@@ -1558,12 +1684,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
       signaling.onRemoteStream = null;
       signaling.onDtlsFingerprintReady = null;
       signaling.onRemoteMediaStateChanged = null;
+      signaling.onRemoteVideoStateChanged = null;
       signaling.onCallStateChange = null;
       signaling.onIceRestartFailed = null;
       signaling.onHangup = null;
       await signaling.cleanUp();
     }
     _remoteMicMuted = false;
+    _remoteVideoState = CallVideoMediaState.active;
+    _isAppInBackground = false;
     _senderQualityController.reset();
     _isVideoPausedByWeakSignal = false;
     if (_localRendererInitialized) {
@@ -1585,19 +1714,29 @@ class _CallScreenState extends ConsumerState<CallScreen>
       case AppLifecycleState.paused:
         // Hanya jeda kamera lokal saat app benar-benar di background (paused),
         // bukan saat inactive (notifikasi/dialog sistem) agar layar lawan tidak hitam.
+        _isAppInBackground = true;
         for (final track in localStream.getVideoTracks()) {
           track.enabled = false;
         }
+        _sendCurrentMediaState();
         break;
       case AppLifecycleState.inactive:
         break;
       case AppLifecycleState.resumed:
+        _isAppInBackground = false;
         // Restore local video tracks when app returns to foreground if video was enabled
-        if (_isVideoOn) {
+        // and not currently paused due to weak signal (level 4).
+        if (_isVideoOn && !_isVideoPausedByWeakSignal) {
           for (final track in localStream.getVideoTracks()) {
             track.enabled = true;
           }
+          unawaited(
+            _signaling?.applyVideoQualityLevel(
+              _senderQualityController.currentLevel,
+            ),
+          );
         }
+        _sendCurrentMediaState();
         break;
       default:
         break;
@@ -1650,6 +1789,10 @@ class _CallScreenState extends ConsumerState<CallScreen>
         .valueOrNull;
     final media = MediaQuery.of(context);
     final controlsVisible = _controlsVisibleFor(context);
+    final showRemoteVideo =
+        _isVideoCall &&
+        _hasRemoteVideoTrack &&
+        _remoteVideoState == CallVideoMediaState.active;
     const selfViewSize = Size(120, 160);
     final selfViewInsets = EdgeInsets.only(
       left: media.padding.left,
@@ -1713,7 +1856,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             ),
 
             // 1. Lapisan Background (Stream video penuh atau Background Blur Dinamis)
-            if (_isVideoCall && _hasRemoteVideoTrack)
+            if (showRemoteVideo)
               Positioned.fill(
                 child: Semantics(
                   button: _canHideControls,
@@ -1743,7 +1886,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
               ),
 
             // Gradient overlay halus jika video aktif
-            if (_isVideoCall && _hasRemoteVideoTrack)
+            if (showRemoteVideo)
               Positioned.fill(
                 child: IgnorePointer(
                   child: AnimatedOpacity(
@@ -1855,7 +1998,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             ),
 
             // Pill status pemulihan jaringan di atas video aktif (Celah #2 + Celah #3)
-            if (_isVideoCall && _hasRemoteVideoTrack && _isReconnecting)
+            if (showRemoteVideo && _isReconnecting)
               Positioned(
                 top: 64,
                 left: 20,
@@ -1905,7 +2048,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
               ),
 
             // Chip info lawan bicara mematikan mikrofon di atas video aktif (T1)
-            if (_isVideoCall && _hasRemoteVideoTrack && _remoteMicMuted)
+            if (showRemoteVideo && _remoteMicMuted)
               Positioned(
                 top: _isReconnecting ? 106 : 64,
                 left: 20,
@@ -1921,7 +2064,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             if (_isVideoCall && _isWeakConnection)
               Positioned(
                 top: (_isReconnecting ? 106 : 64) +
-                    (_hasRemoteVideoTrack && _remoteMicMuted ? 42 : 0),
+                    (showRemoteVideo && _remoteMicMuted ? 42 : 0),
                 left: 20,
                 right: 20,
                 child: const SafeArea(
@@ -1933,7 +2076,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             if (_isVideoCall && _isVideoOn && _isVideoPausedByWeakSignal)
               Positioned(
                 top: (_isReconnecting ? 106 : 64) +
-                    (_hasRemoteVideoTrack && _remoteMicMuted ? 42 : 0) +
+                    (showRemoteVideo && _remoteMicMuted ? 42 : 0) +
                     (_isWeakConnection ? 42 : 0),
                 left: 20,
                 right: 20,
@@ -1962,7 +2105,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
               ),
 
             // 3. Konten Utama: Avatar, Status, Nama (Hanya tampil jika bukan video penuh)
-            if (!_isVideoCall || !_hasRemoteVideoTrack)
+            if (!showRemoteVideo)
               Positioned(
                 top: 110,
                 left: 20,
@@ -2057,6 +2200,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
                         letterSpacing: 0.4,
                       ),
                     ),
+                    if (_isVideoCall &&
+                        _hasRemoteVideoTrack &&
+                        _remoteVideoState != CallVideoMediaState.active) ...[
+                      const SizedBox(height: 12),
+                      CallRemoteVideoPlaceholder(
+                        chatName: widget.chatName,
+                        videoState: _remoteVideoState,
+                      ),
+                    ],
                     if (_remoteMicMuted) ...[
                       const SizedBox(height: 12),
                       CallRemoteMutedChip(chatName: widget.chatName),
@@ -2066,7 +2218,10 @@ class _CallScreenState extends ConsumerState<CallScreen>
               ),
 
             // 4. Video PiP Self-View (dapat digeser & snap sudut) & Flip Camera
-            if (_isVideoCall && _isVideoOn && _localRenderer.srcObject != null) ...[
+            if (_isVideoCall &&
+                _isVideoOn &&
+                !_isVideoPausedByWeakSignal &&
+                _localRenderer.srcObject != null) ...[
               Positioned(
                 left: resolvedSelfViewOffset.dx,
                 top: resolvedSelfViewOffset.dy,
@@ -2853,6 +3008,69 @@ class CallWeakConnectionChip extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Placeholder jujur saat video lawan bicara dijeda karena sinyal lemah
+/// atau kamera dimatikan (termasuk saat aplikasi lawan ke background).
+/// Tidak mengumumkan sebagai live region agar jumlah live region utama CallScreen tetap 3.
+class CallRemoteVideoPlaceholder extends StatelessWidget {
+  final String chatName;
+  final CallVideoMediaState videoState;
+
+  const CallRemoteVideoPlaceholder({
+    super.key,
+    required this.chatName,
+    required this.videoState,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isPaused = videoState == CallVideoMediaState.pausedWeakSignal;
+    final message = isPaused
+        ? 'Video $chatName dijeda sementara karena sinyal lemah'
+        : 'Kamera $chatName dimatikan';
+
+    return Semantics(
+      excludeSemantics: true,
+      label: message,
+      child: Container(
+        key: const Key('call_remote_video_placeholder'),
+        padding: const EdgeInsets.symmetric(
+          horizontal: MekaarSpacing.md,
+          vertical: MekaarSpacing.xs,
+        ),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.62),
+          borderRadius: BorderRadius.circular(MekaarRadius.pill),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.16),
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            isPaused
+                ? MekaarIcons.weakSignalWidget(size: 14, color: Colors.white)
+                : MekaarIcons.videocamOffWidget(size: 14, color: Colors.white),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                message,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: MekaarTypography.caption.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );
