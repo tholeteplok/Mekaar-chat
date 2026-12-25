@@ -18,6 +18,7 @@ import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/wakelock_service.dart';
+import '../../../data/services/webrtc_signaling_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
 import '../providers/call_state_provider.dart';
@@ -126,7 +127,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     try {
       final client = ref.read(supabaseServiceProvider).client;
       final myUserId = ref.read(authProvider).user?.id ?? '';
-      final channelTopic = 'room_call:${widget.callId}';
+      final channelTopic = WebRtcSignalingService.callChannelTopic(widget.callId);
       _signalingChannel = client.channel(channelTopic);
 
       void sendRingingSignal() {

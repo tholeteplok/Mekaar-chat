@@ -1071,12 +1071,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       if (!mounted || _isDisposed || _isEnding) {
         return;
       }
-      final message = error.toString().toLowerCase();
-      final isFatal =
-          message.contains('subscribe') ||
-          message.contains('ice') ||
-          message.contains('gagal');
-      if (!isFatal) {
+      if (!isFatalWebRtcSignalingError(error)) {
         debugPrint('[CallScreen] Non-fatal signaling error: $error');
         return;
       }

@@ -7,7 +7,49 @@ import '../../core/constants/webrtc_config.dart';
 import '../../core/utils/call_e2ee_helper.dart';
 import '../../features/chat/utils/call_sender_quality_controller.dart';
 
+/// Kode galat terstruktur signaling WebRTC untuk memisahkan error fatal
+/// dan non-fatal tanpa pencocokan substring pesan.
+enum WebRtcSignalingErrorCode {
+  channelSubscribeRetry,
+  channelSubscribeFailed,
+  channelDisconnected,
+  addCandidateFailed,
+  sendSignalFailed,
+  signalHandlingFailed,
+  mediaInitFailed,
+  signalingStartFailed,
+  offerCreationFailed,
+}
+
+/// Galat signaling WebRTC bertipe dengan flag [isFatal] eksplisit.
+class WebRtcSignalingError implements Exception {
+  final WebRtcSignalingErrorCode code;
+  final bool isFatal;
+  final String message;
+  final Object? cause;
+
+  const WebRtcSignalingError({
+    required this.code,
+    required this.isFatal,
+    required this.message,
+    this.cause,
+  });
+
+  @override
+  String toString() =>
+      'WebRtcSignalingError(code: ${code.name}, isFatal: $isFatal, message: $message'
+      '${cause != null ? ', cause: $cause' : ''})';
+}
+
+/// Menentukan apakah galat signaling bersifat fatal secara terstruktur
+/// (tanpa pencocokan substring pesan).
+bool isFatalWebRtcSignalingError(Object error) =>
+    error is WebRtcSignalingError && error.isFatal;
+
 class WebRtcSignalingService {
+  /// Sumber tunggal topik kanal signaling panggilan.
+  static String callChannelTopic(String callId) => 'room_call:$callId';
+
   final SupabaseClient _client;
   RealtimeChannel? _channel;
   RTCPeerConnection? _peerConnection;
@@ -46,8 +88,8 @@ class WebRtcSignalingService {
   Timer? _retryTimer;
   int _retryCount = 0;
   static const int _maxRetries = 6;
-  static const int _channelSubscribeMaxRetries = 2;
-  static const Duration _channelRetryDelay = Duration(seconds: 2);
+  final int _channelSubscribeMaxRetries;
+  final Duration _channelRetryDelay;
 
   // ICE Restart state & single-flight guard
   final Duration _iceDisconnectedGrace;
@@ -91,17 +133,24 @@ class WebRtcSignalingService {
   int get iceRestartAttempts => _iceRestartAttempts;
 
   @visibleForTesting
+  Future<RTCPeerConnection> Function(Map<String, dynamic> configuration)?
+  createPeerConnectionOverride;
+
+  @visibleForTesting
+  String? get activeChannelTopic => _activeChannelTopic;
+
+  @visibleForTesting
   void configureSessionForTest({
     required RTCPeerConnection peerConnection,
     required String myUserId,
     required bool isCaller,
-    String channelTopic = 'call_room_test',
+    String? channelTopic,
     bool everConnected = true,
   }) {
     _peerConnection = peerConnection;
     _activeUserId = myUserId;
     _isCaller = isCaller;
-    _activeChannelTopic = channelTopic;
+    _activeChannelTopic = channelTopic ?? callChannelTopic('test');
     _everConnected = everConnected;
     _hasCreatedOffer = isCaller && everConnected;
     _hasReceivedAnswer = isCaller && everConnected;
@@ -116,8 +165,16 @@ class WebRtcSignalingService {
   ) => _handleSignal(payload, myUserId, isCaller);
 
   @visibleForTesting
+  void handleConnectionStateForTest(RTCPeerConnectionState state) =>
+      _handleConnectionState(state);
+
+  @visibleForTesting
   void handleIceConnectionStateForTest(RTCIceConnectionState state) =>
       _handleIceConnectionState(state);
+
+  @visibleForTesting
+  Future<void> ensureSignalingChannelReadyForTest() =>
+      _ensureSignalingChannelReady();
 
   @visibleForTesting
   void markChannelDisconnectedForTest(bool disconnected) {
@@ -227,11 +284,15 @@ class WebRtcSignalingService {
     Duration iceRestartAttemptTimeout = const Duration(seconds: 8),
     Duration iceRestartRetryDelay = const Duration(seconds: 2),
     int maxIceRestartAttempts = 3,
+    Duration channelRetryDelay = const Duration(seconds: 2),
+    int channelSubscribeMaxRetries = 2,
   }) : _configuration = configuration ?? WebRtcConfig.buildIceConfiguration(),
        _iceDisconnectedGrace = iceDisconnectedGrace,
        _iceRestartAttemptTimeout = iceRestartAttemptTimeout,
        _iceRestartRetryDelay = iceRestartRetryDelay,
-       _maxIceRestartAttempts = maxIceRestartAttempts;
+       _maxIceRestartAttempts = maxIceRestartAttempts,
+       _channelRetryDelay = channelRetryDelay,
+       _channelSubscribeMaxRetries = channelSubscribeMaxRetries;
 
   Future<void> initMedia(bool videoEnabled) async {
     final Map<String, dynamic> mediaConstraints = {
@@ -254,7 +315,14 @@ class WebRtcSignalingService {
       await _attachLocalTracksIfReady();
       await _processDeferredOfferIfReady();
     } catch (error) {
-      _emitError(error);
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.mediaInitFailed,
+          isFatal: true,
+          message: 'Gagal menyiapkan media panggilan',
+          cause: error,
+        ),
+      );
       rethrow;
     }
   }
@@ -356,7 +424,14 @@ class WebRtcSignalingService {
     try {
       await _processOfferData(connection, uid, offer);
     } catch (error) {
-      _emitError(error);
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.signalHandlingFailed,
+          isFatal: false,
+          message: 'Gagal memproses offer tertunda',
+          cause: error,
+        ),
+      );
     }
   }
 
@@ -444,8 +519,10 @@ class WebRtcSignalingService {
       );
       _activeUserId = myUserId;
       _isCaller = isCaller;
-      _activeChannelTopic = 'call_room_$roomId';
-      _peerConnection = await createPeerConnection(_configuration);
+      final channelTopic = callChannelTopic(callId);
+      _activeChannelTopic = channelTopic;
+      final pcFactory = createPeerConnectionOverride ?? createPeerConnection;
+      _peerConnection = await pcFactory(_configuration);
       await _attachLocalTracksIfReady();
 
       _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
@@ -484,8 +561,7 @@ class WebRtcSignalingService {
         _handleIceConnectionState(state);
       };
 
-      // Topik dispesifikkan ke ID panggilan unik (room_call:$callId)
-      final channelTopic = 'room_call:$callId';
+      // Topik dispesifikkan ke ID panggilan unik melalui sumber tunggal callChannelTopic
       _channel = _client.channel(channelTopic);
 
       _channel!.onBroadcast(
@@ -516,7 +592,16 @@ class WebRtcSignalingService {
         _startHandshakeRetry(myUserId, 'joined', {});
       }
     } catch (error) {
-      _emitError(error);
+      if (error is! WebRtcSignalingError) {
+        _emitError(
+          WebRtcSignalingError(
+            code: WebRtcSignalingErrorCode.signalingStartFailed,
+            isFatal: true,
+            message: 'Gagal memulai signaling panggilan',
+            cause: error,
+          ),
+        );
+      }
       rethrow;
     }
   }
@@ -562,8 +647,9 @@ class WebRtcSignalingService {
   Future<void> _subscribeChannelWithRetry(
     String channelTopic,
     String myUserId,
-    bool isCaller,
-  ) async {
+    bool isCaller, {
+    bool isReconnect = false,
+  }) async {
     Object? lastError;
 
     for (int attempt = 0; attempt <= _channelSubscribeMaxRetries; attempt++) {
@@ -573,8 +659,9 @@ class WebRtcSignalingService {
 
       // Jika bukan percobaan pertama, tunggu sebelum retry
       if (attempt > 0) {
-        // Bersihkan channel lama dan buat ulang dengan config yang sama
+        // Bersihkan channel lama dan buat ulang dengan topik yang sama
         final oldChannel = _channel;
+        _channel = null;
         if (oldChannel != null) {
           try {
             await oldChannel.unsubscribe();
@@ -600,8 +687,18 @@ class WebRtcSignalingService {
         );
       }
 
+      final currentChannel = _channel;
+      if (currentChannel == null || _isCleaningUp || _isCleanedUp) {
+        return;
+      }
+
       final subscribed = Completer<void>();
-      _channel!.subscribe((status, [error]) {
+      currentChannel.subscribe((status, [error]) {
+        if (!identical(_channel, currentChannel) ||
+            _isCleaningUp ||
+            _isCleanedUp) {
+          return;
+        }
         if (status == RealtimeSubscribeStatus.subscribed) {
           if (!subscribed.isCompleted) {
             subscribed.complete();
@@ -615,29 +712,53 @@ class WebRtcSignalingService {
           if (!subscribed.isCompleted) {
             subscribed.completeError(failure);
           } else {
-            _emitError(failure);
+            _isChannelDisconnected = true;
+            _emitError(
+              WebRtcSignalingError(
+                code: WebRtcSignalingErrorCode.channelDisconnected,
+                isFatal: false,
+                message: 'Kanal panggilan terputus sementara (${status.name})',
+                cause: error,
+              ),
+            );
           }
         }
       });
 
       try {
         await subscribed.future;
+        if (_isCleaningUp || _isCleanedUp) return;
+        _isChannelDisconnected = false;
         return; // Berhasil subscribe
       } catch (e) {
+        if (_isCleaningUp || _isCleanedUp) return;
         lastError = e;
         if (attempt < _channelSubscribeMaxRetries) {
           _emitError(
-            StateError(
-              'Subscribe kanal gagal (percobaan ${attempt + 1}/${_channelSubscribeMaxRetries + 1}), retry...',
+            WebRtcSignalingError(
+              code: WebRtcSignalingErrorCode.channelSubscribeRetry,
+              isFatal: false,
+              message:
+                  'Percobaan ulang berlangganan kanal (${attempt + 1}/${_channelSubscribeMaxRetries + 1})',
+              cause: e,
             ),
           );
         }
       }
     }
 
+    if (_isCleaningUp || _isCleanedUp) return;
+
     // Semua percobaan gagal
-    throw lastError ??
-        StateError('Gagal berlangganan kanal panggilan setelah retry');
+    final err = WebRtcSignalingError(
+      code: WebRtcSignalingErrorCode.channelSubscribeFailed,
+      isFatal: !isReconnect,
+      message:
+          'Gagal berlangganan kanal panggilan setelah ${_channelSubscribeMaxRetries + 1} percobaan',
+      cause: lastError,
+    );
+    _emitError(err);
+    throw err;
   }
 
   /// Pemicu manual pembentukan Offer (dipanggil jika DB status = 'answered' tetapi broadcast 'joined' terlewati)
@@ -667,7 +788,14 @@ class WebRtcSignalingService {
       _startHandshakeRetry(myUserId, 'offer', offerData);
       _retransmitLocalCandidates(myUserId);
     } catch (error) {
-      _emitError(error);
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.offerCreationFailed,
+          isFatal: false,
+          message: 'Gagal membuat offer SDP',
+          cause: error,
+        ),
+      );
     }
   }
 
@@ -803,7 +931,18 @@ class WebRtcSignalingService {
               data['sdpMLineIndex'],
             );
             if (_remoteDescriptionSet) {
-              await connection.addCandidate(candidate);
+              try {
+                await connection.addCandidate(candidate);
+              } catch (error) {
+                _emitError(
+                  WebRtcSignalingError(
+                    code: WebRtcSignalingErrorCode.addCandidateFailed,
+                    isFatal: false,
+                    message: 'Gagal menambahkan kandidat ICE',
+                    cause: error,
+                  ),
+                );
+              }
             } else {
               _pendingCandidates.add(candidate);
             }
@@ -828,7 +967,14 @@ class WebRtcSignalingService {
           break;
       }
     } catch (error) {
-      _emitError(error);
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.signalHandlingFailed,
+          isFatal: false,
+          message: 'Gagal memproses sinyal WebRTC',
+          cause: error,
+        ),
+      );
     }
   }
 
@@ -880,10 +1026,22 @@ class WebRtcSignalingService {
       try {
         await connection.addCandidate(candidate);
       } catch (error) {
-        _emitError(error);
+        _emitError(
+          WebRtcSignalingError(
+            code: WebRtcSignalingErrorCode.addCandidateFailed,
+            isFatal: false,
+            message: 'Gagal menerapkan kandidat ICE tertunda',
+            cause: error,
+          ),
+        );
       }
     }
   }
+
+  bool get _isIceRestartPendingOrActive =>
+      _isIceRestartInProgress ||
+      (_iceDisconnectedGraceTimer?.isActive ?? false) ||
+      (_iceRestartRetryTimer?.isActive ?? false);
 
   void _handleConnectionState(RTCPeerConnectionState state) {
     debugPrint('📡 [WebRTC ConnectionState] state=${state.name}');
@@ -892,16 +1050,33 @@ class WebRtcSignalingService {
     }
     switch (state) {
       case RTCPeerConnectionState.RTCPeerConnectionStateConnected:
+        if (_isIceRestartInProgress) {
+          onCallStateChange!('reconnecting');
+          break;
+        }
         _retryTimer?.cancel();
         onCallStateChange!('connected');
         break;
       case RTCPeerConnectionState.RTCPeerConnectionStateDisconnected:
-        onCallStateChange!('disconnected');
+        onCallStateChange!(
+          (_isIceRestartPendingOrActive || _everConnected)
+              ? 'reconnecting'
+              : 'disconnected',
+        );
         break;
       case RTCPeerConnectionState.RTCPeerConnectionStateFailed:
-        onCallStateChange!('failed');
+        if (_isIceRestartPendingOrActive) {
+          onCallStateChange!('reconnecting');
+        } else if (_everConnected &&
+            _iceRestartAttempts < _maxIceRestartAttempts) {
+          onCallStateChange!('reconnecting');
+          unawaited(_triggerIceRestart(immediate: true));
+        } else {
+          onCallStateChange!('failed');
+        }
         break;
       case RTCPeerConnectionState.RTCPeerConnectionStateClosed:
+        _cancelIceRestartTimers();
         onCallStateChange!('closed');
         break;
       case RTCPeerConnectionState.RTCPeerConnectionStateNew:
@@ -930,6 +1105,10 @@ class WebRtcSignalingService {
         onCallStateChange?.call('connected');
         break;
       case RTCIceConnectionState.RTCIceConnectionStateFailed:
+        if (_isIceRestartPendingOrActive) {
+          onCallStateChange?.call('reconnecting');
+          break;
+        }
         if (_everConnected && _iceRestartAttempts < _maxIceRestartAttempts) {
           onCallStateChange?.call('reconnecting');
           unawaited(_triggerIceRestart(immediate: true));
@@ -995,13 +1174,35 @@ class WebRtcSignalingService {
     final topic = _activeChannelTopic;
     final uid = _activeUserId;
     if (topic == null || uid == null || _isCleaningUp || _isCleanedUp) return;
-    _channel ??= _client.channel(topic);
-    try {
-      await _subscribeChannelWithRetry(topic, uid, _isCaller);
-      _isChannelDisconnected = false;
-    } catch (e) {
-      debugPrint('⚠️ [WebRTC ICE Restart] Gagal menyambung ulang kanal sinyal: $e');
+    if (_isChannelDisconnected && _channel != null) {
+      final oldChannel = _channel;
+      _channel = null;
+      if (oldChannel != null) {
+        try {
+          await oldChannel.unsubscribe();
+        } catch (_) {}
+        try {
+          await _client.removeChannel(oldChannel);
+        } catch (_) {}
+      }
     }
+    if (_isCleaningUp || _isCleanedUp) return;
+    if (_channel == null) {
+      _channel = _client.channel(topic);
+      _channel!.onBroadcast(
+        event: 'signal',
+        callback: (payload) async {
+          await _handleSignal(payload, uid, _isCaller);
+        },
+      );
+    }
+    await _subscribeChannelWithRetry(
+      topic,
+      uid,
+      _isCaller,
+      isReconnect: true,
+    );
+    _isChannelDisconnected = false;
   }
 
   Future<void> _triggerIceRestart({required bool immediate}) async {
@@ -1126,7 +1327,14 @@ class WebRtcSignalingService {
         },
       );
     } catch (error) {
-      _emitError(error);
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.sendSignalFailed,
+          isFatal: false,
+          message: 'Gagal mengirim sinyal broadcast',
+          cause: error,
+        ),
+      );
     }
   }
 
