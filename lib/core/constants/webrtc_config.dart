@@ -7,7 +7,9 @@ class WebRtcConfig {
 
   static const String _turnUrl = String.fromEnvironment('TURN_URL');
   static const String _turnUsername = String.fromEnvironment('TURN_USERNAME');
-  static const String _turnCredential = String.fromEnvironment('TURN_CREDENTIAL');
+  static const String _turnCredential = String.fromEnvironment(
+    'TURN_CREDENTIAL',
+  );
 
   @visibleForTesting
   static int Function()? clockOverride;
@@ -133,6 +135,54 @@ class WebRtcConfig {
     return 'static';
   }
 
+  /// Ukuran kolam kandidat ICE kecil untuk mempercepat gathering pada Android/desktop
+  /// (diabaikan aman di iOS oleh `flutter_webrtc` 1.8.0).
+  static const int defaultIceCandidatePoolSize = 2;
+
+  /// Daftar STUN ringkas (1 Google + 1 Cloudflare) untuk menghindari paket UDP gathering mubazir.
+  static const List<String> defaultStunUrls = <String>[
+    'stun:stun.l.google.com:19302',
+    'stun:stun.cloudflare.com:3478',
+  ];
+
+  /// Mengurutkan URL TURN agar UDP didahulukan sebelum TCP lalu TLS (`turns:`),
+  /// tanpa pernah membuang URL fallback TCP/TLS. Bila [stripStun] bernilai `true`,
+  /// entri `stun:` ikut disaring (mis. untuk mode Anti-IP Leak `relayOnly`).
+  static List<String> prioritizeUdpTurnUrls(
+    List<String> urls, {
+    bool stripStun = false,
+  }) {
+    final turnUdp = <String>[];
+    final turnTcp = <String>[];
+    final turnsTls = <String>[];
+    final others = <String>[];
+
+    for (final raw in urls) {
+      final trimmed = raw.trim();
+      if (trimmed.isEmpty) continue;
+      final lower = trimmed.toLowerCase();
+      if (lower.startsWith('stun:')) {
+        if (!stripStun) {
+          others.add(trimmed);
+        }
+        continue;
+      }
+      if (lower.startsWith('turns:')) {
+        turnsTls.add(trimmed);
+      } else if (lower.startsWith('turn:')) {
+        if (lower.contains('transport=tcp')) {
+          turnTcp.add(trimmed);
+        } else {
+          turnUdp.add(trimmed);
+        }
+      } else {
+        others.add(trimmed);
+      }
+    }
+
+    return <String>[...turnUdp, ...turnTcp, ...turnsTls, ...others];
+  }
+
   /// Membangun konfigurasi ICE servers terpusat.
   /// Prioritas: Cloudflare dynamic TURN > TURN statis (`--dart-define`) > fallback openrelay.
   /// Jika [relayOnly] bernilai true, hanya jalur TURN relay yang diizinkan
@@ -142,17 +192,7 @@ class WebRtcConfig {
     Map<String, dynamic>? dynamicTurn,
   }) {
     final iceServers = <Map<String, dynamic>>[
-      if (!relayOnly)
-        {
-          'urls': [
-            'stun:stun.l.google.com:19302',
-            'stun:stun1.l.google.com:19302',
-            'stun:stun2.l.google.com:19302',
-            'stun:stun3.l.google.com:19302',
-            'stun:stun4.l.google.com:19302',
-            'stun:stun.cloudflare.com:3478',
-          ],
-        },
+      if (!relayOnly) {'urls': List<String>.from(defaultStunUrls)},
     ];
 
     final effectiveDynamicTurn = dynamicTurn ?? _activeDynamicTurnEntry;
@@ -160,9 +200,32 @@ class WebRtcConfig {
       setDynamicTurnEntry(dynamicTurn);
     }
 
+    Map<String, dynamic>? normalizedDynamicEntry;
     if (effectiveDynamicTurn != null) {
-      // Prioritas 1: TURN Cloudflare dinamis hasil cetak Edge Function.
-      iceServers.add(effectiveDynamicTurn);
+      final rawUrls = effectiveDynamicTurn['urls'];
+      final List<String> extractedUrls;
+      if (rawUrls is List) {
+        extractedUrls = rawUrls
+            .map((e) => e?.toString() ?? '')
+            .toList(growable: false);
+      } else if (rawUrls is String) {
+        extractedUrls = <String>[rawUrls];
+      } else {
+        extractedUrls = const <String>[];
+      }
+      final prioritized = prioritizeUdpTurnUrls(
+        extractedUrls,
+        stripStun: relayOnly,
+      );
+      if (prioritized.isNotEmpty) {
+        normalizedDynamicEntry = Map<String, dynamic>.from(effectiveDynamicTurn)
+          ..['urls'] = prioritized;
+      }
+    }
+
+    if (normalizedDynamicEntry != null) {
+      // Prioritas 1: TURN Cloudflare dinamis hasil cetak Edge Function (UDP lebih dulu).
+      iceServers.add(normalizedDynamicEntry);
     } else if (_turnUrl.isNotEmpty) {
       // Prioritas 2: TURN statis dari --dart-define (UDP default + fallback TCP).
       iceServers.add({
@@ -195,6 +258,7 @@ class WebRtcConfig {
     final config = <String, dynamic>{
       'iceServers': iceServers,
       'sdpSemantics': 'unified-plan',
+      'iceCandidatePoolSize': defaultIceCandidatePoolSize,
     };
 
     if (relayOnly) {

@@ -16,6 +16,7 @@ import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/turn_credentials_service.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/wakelock_service.dart';
 import '../../../data/services/webrtc_signaling_service.dart';
@@ -112,6 +113,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     _watchCallCancelledByCaller();
     _broadcastDeviceRinging();
     _markCallRingingInDb();
+    TurnCredentialsService.prewarm();
   }
 
   /// Memperbarui status panggilan di Supabase dari 'calling' -> 'ringing'

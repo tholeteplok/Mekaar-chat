@@ -11,6 +11,7 @@ import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/data/services/alarm_service.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
 import 'package:mekaar_chat/data/services/push_notification_service.dart';
+import 'package:mekaar_chat/data/services/turn_credentials_service.dart';
 import 'package:mekaar_chat/features/chat/providers/message_notification_listener.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
@@ -566,6 +567,7 @@ void handleNotificationRoute(
           }
           return;
         }
+        TurnCredentialsService.prewarm();
         try {
           final authState = container.read(authProvider);
           if (authState.isDecoyActive) {

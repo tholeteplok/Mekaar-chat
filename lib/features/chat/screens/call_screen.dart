@@ -982,6 +982,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
 
       final cachedTurn = TurnCredentialsService.cachedEntry;
+      final hadInFlightPrewarm =
+          cachedTurn == null && TurnCredentialsService.hasInFlightFetch;
       int? turnFetchMs;
       final Map<String, dynamic>? dynamicTurn;
       if (cachedTurn != null) {
@@ -1023,6 +1025,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         turnSource: WebRtcConfig.describeTurnSource(rtcConfiguration),
         turnFetchOutcome: turnFetchOutcome,
         turnFetchMs: turnFetchMs,
+        turnPrewarmJoined: hadInFlightPrewarm && dynamicTurn != null,
         relayOnly: isRelayOnly,
         captureProfile: _isVideoCall
             ? '${WebRtcSignalingService.defaultVideoCaptureWidth}x${WebRtcSignalingService.defaultVideoCaptureHeight}@${WebRtcSignalingService.defaultVideoCaptureFrameRate}'

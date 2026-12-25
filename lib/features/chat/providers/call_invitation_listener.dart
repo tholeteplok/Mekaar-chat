@@ -12,6 +12,7 @@ import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
 import '../../../data/services/push_notification_service.dart';
+import '../../../data/services/turn_credentials_service.dart';
 import 'chat_provider.dart';
 import 'call_state_provider.dart';
 import 'private_vault_provider.dart';
@@ -320,6 +321,7 @@ class CallInvitationListener {
     if (policyAction == LockedNotificationAction.suppressSilent) {
       return;
     }
+    TurnCredentialsService.prewarm();
 
     final isMasked =
         isVaultLocked || policyAction == LockedNotificationAction.showGeneric;

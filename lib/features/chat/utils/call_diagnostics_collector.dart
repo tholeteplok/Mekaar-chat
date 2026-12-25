@@ -154,6 +154,7 @@ class CallDiagnosticsSnapshot {
   final String turnSource;
   final String turnFetchOutcome;
   final int? turnFetchMs;
+  final bool turnPrewarmJoined;
   final bool relayOnly;
   final String captureProfile;
   final String? degradationPreference;
@@ -183,6 +184,7 @@ class CallDiagnosticsSnapshot {
     this.turnSource = 'unknown',
     this.turnFetchOutcome = 'unknown',
     this.turnFetchMs,
+    this.turnPrewarmJoined = false,
     this.relayOnly = false,
     this.captureProfile = 'unknown',
     this.degradationPreference,
@@ -216,6 +218,7 @@ class CallDiagnosticsCollector {
   String _turnSource = 'unknown';
   String _turnFetchOutcome = 'unknown';
   int? _turnFetchMs;
+  bool _turnPrewarmJoined = false;
   bool _relayOnly = false;
   String _captureProfile = 'unknown';
   String? _degradationPreference;
@@ -257,6 +260,7 @@ class CallDiagnosticsCollector {
     required String turnSource,
     required String turnFetchOutcome,
     int? turnFetchMs,
+    bool turnPrewarmJoined = false,
     required bool relayOnly,
     required String captureProfile,
   }) {
@@ -264,6 +268,7 @@ class CallDiagnosticsCollector {
     _turnSource = turnSource;
     _turnFetchOutcome = turnFetchOutcome;
     _turnFetchMs = turnFetchMs;
+    _turnPrewarmJoined = turnPrewarmJoined;
     _relayOnly = relayOnly;
     _captureProfile = captureProfile;
     _rebuildMetadataSnapshot();
@@ -363,6 +368,7 @@ class CallDiagnosticsCollector {
     _turnSource = 'unknown';
     _turnFetchOutcome = 'unknown';
     _turnFetchMs = null;
+    _turnPrewarmJoined = false;
     _relayOnly = false;
     _captureProfile = 'unknown';
     _degradationPreference = null;
@@ -524,6 +530,7 @@ class CallDiagnosticsCollector {
       turnSource: _turnSource,
       turnFetchOutcome: _turnFetchOutcome,
       turnFetchMs: _turnFetchMs,
+      turnPrewarmJoined: _turnPrewarmJoined,
       relayOnly: _relayOnly,
       captureProfile: _captureProfile,
       degradationPreference: _degradationPreference,
@@ -555,6 +562,7 @@ class CallDiagnosticsCollector {
       ..writeln('turnSource=${s.turnSource}')
       ..writeln('turnFetchOutcome=${s.turnFetchOutcome}')
       ..writeln('turnFetchMs=${s.turnFetchMs ?? '-'}')
+      ..writeln('turnPrewarmJoined=${s.turnPrewarmJoined}')
       ..writeln('relayOnly=${s.relayOnly}')
       ..writeln('degradationPreference=${s.degradationPreference ?? '-'}')
       ..writeln('connectedElapsedSec=${connectedSec ?? '-'}')
@@ -690,6 +698,7 @@ class CallDiagnosticsCollector {
       turnSource: _turnSource,
       turnFetchOutcome: _turnFetchOutcome,
       turnFetchMs: _turnFetchMs,
+      turnPrewarmJoined: _turnPrewarmJoined,
       relayOnly: _relayOnly,
       captureProfile: _captureProfile,
       degradationPreference: _degradationPreference,

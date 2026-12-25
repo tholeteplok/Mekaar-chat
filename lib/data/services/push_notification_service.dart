@@ -20,6 +20,7 @@ import '../repositories/device_repository.dart';
 import '../repositories/notification_preferences_repository.dart';
 import '../repositories/private_contact_repository.dart';
 import 'device_command_handler.dart';
+import 'turn_credentials_service.dart';
 
 /// Top-level background message handler dipanggil oleh Firebase Messaging OS
 /// saat aplikasi di-background atau ditutup (terminated state).
@@ -429,6 +430,7 @@ class PushNotificationService {
           if (callAction == LockedNotificationAction.suppressSilent) {
             return;
           }
+          TurnCredentialsService.prewarm();
 
           // Dedup: cek apakah call sudah dinotifikasi dari jalur Realtime
           final dedupKey = _getDedupKey(type, data);

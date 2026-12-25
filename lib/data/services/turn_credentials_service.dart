@@ -42,6 +42,15 @@ class TurnCredentialsService {
   static Map<String, dynamic>? get cachedEntry =>
       _isCacheFresh ? _cachedEntry : null;
 
+  static bool get hasInFlightFetch => _inFlightFetch != null;
+
+  /// Memanaskan kredensial TURN di latar belakang secara idempoten (fire-and-forget).
+  /// Tidak pernah melempar exception dan menumpang `_inFlightFetch` jika sudah berjalan.
+  static void prewarm() {
+    if (_isCacheFresh || _inFlightFetch != null) return;
+    unawaited(fetchIceServerEntry().then<void>((_) {}, onError: (_) {}));
+  }
+
   static bool get _isCacheFresh {
     if (_cachedEntry == null) return false;
     return _nowEpoch() < _cachedExpiresAtEpoch - staleMarginSeconds;
@@ -72,7 +81,9 @@ class TurnCredentialsService {
     try {
       return await _inFlightFetch!.timeout(timeout);
     } catch (e) {
-      debugPrint('TurnCredentialsService: timeout/gagal menunggu kredensial TURN ($e)');
+      debugPrint(
+        'TurnCredentialsService: timeout/gagal menunggu kredensial TURN ($e)',
+      );
       return null;
     }
   }
@@ -95,7 +106,9 @@ class TurnCredentialsService {
       return parsed.entry;
     } catch (e) {
       // Diam seperti pola fallback push: tidak memblokir alur panggilan.
-      debugPrint('TurnCredentialsService: gagal mengambil kredensial TURN ($e)');
+      debugPrint(
+        'TurnCredentialsService: gagal mengambil kredensial TURN ($e)',
+      );
       return null;
     }
   }
@@ -162,9 +175,11 @@ class TurnCredentialsService {
 
     if (expiresAtEpoch <= nowEpoch) return null;
 
+    final prioritizedUrls = WebRtcConfig.prioritizeUdpTurnUrls(urls);
+
     return (
       entry: <String, dynamic>{
-        'urls': urls,
+        'urls': prioritizedUrls,
         'username': username,
         'credential': credential,
       },
