@@ -144,9 +144,9 @@ class CallRepository {
             'and(sender_id.eq.$userId,receiver_id.eq.$otherUserId),and(sender_id.eq.$otherUserId,receiver_id.eq.$userId)',
           )
           .eq('status', 'accepted')
-          .maybeSingle();
+          .limit(1);
 
-      return response != null;
+      return (response as List).isNotEmpty;
     } catch (e, st) {
       debugPrint('CallRepository._isChatApprovedForCall warning: $e\n$st');
       // Fallback: Jika query pengecekan client-side gagal tapi roomId valid,

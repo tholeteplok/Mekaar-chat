@@ -14,7 +14,8 @@ enum E2eeRoomStatus {
   v2ReadyFallback,
   v2BootstrapFailed,
   v2IdentityFrozen,
-  v2DowngradeBlocked;
+  v2DowngradeBlocked,
+  v2PendingApproval;
 
   bool get isE2ee =>
       this == E2eeRoomStatus.ready ||
@@ -37,6 +38,8 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
         .addListener(_onProtocolV2StateChanged);
     ProtocolV2Service.instance.fallbackPrekeyPeersNotifier
         .addListener(_onProtocolV2StateChanged);
+    ProtocolV2Service.instance.pendingApprovalPeersNotifier
+        .addListener(_onProtocolV2StateChanged);
     initializeRoomSecurity();
   }
 
@@ -47,6 +50,8 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     ProtocolV2Service.instance.frozenVerifiedPeersNotifier
         .removeListener(_onProtocolV2StateChanged);
     ProtocolV2Service.instance.fallbackPrekeyPeersNotifier
+        .removeListener(_onProtocolV2StateChanged);
+    ProtocolV2Service.instance.pendingApprovalPeersNotifier
         .removeListener(_onProtocolV2StateChanged);
     super.dispose();
   }
@@ -70,6 +75,9 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
     if (peerUserId != null && v2.isPeerFrozen(peerUserId)) {
       return E2eeRoomStatus.v2IdentityFrozen;
+    }
+    if (peerUserId != null && v2.isPeerPendingApproval(peerUserId)) {
+      return E2eeRoomStatus.v2PendingApproval;
     }
     if (peerUserId != null && v2.didPeerUseFallbackPrekey(peerUserId)) {
       return E2eeRoomStatus.v2ReadyFallback;
@@ -104,6 +112,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
         state == E2eeRoomStatus.v2BootstrapFailed ||
         state == E2eeRoomStatus.v2IdentityFrozen ||
         state == E2eeRoomStatus.v2DowngradeBlocked ||
+        state == E2eeRoomStatus.v2PendingApproval ||
         state == E2eeRoomStatus.preparing) {
       initializeRoomSecurity(
         encryptionVersion: encryptionVersion,
@@ -183,6 +192,21 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
                 _encryptionVersion >= 2 &&
                 !ProtocolV2Service.instance.isEngineReady))) {
       await ProtocolV2Service.instance.retryBootstrap();
+      if (mounted) {
+        state = _resolveDirectV2Status(_peerUserId);
+      }
+      return;
+    }
+    if (!isGroup &&
+        state == E2eeRoomStatus.v2PendingApproval &&
+        _peerUserId != null &&
+        _peerUserId!.isNotEmpty) {
+      ProtocolV2Service.instance.clearPeerPendingApproval(_peerUserId!);
+      try {
+        await ProtocolV2Service.instance.ensurePeerSession(
+          peerUserId: _peerUserId!,
+        );
+      } catch (_) {}
       if (mounted) {
         state = _resolveDirectV2Status(_peerUserId);
       }

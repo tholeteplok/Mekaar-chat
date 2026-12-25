@@ -4,9 +4,11 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/services/chat_request_coordination_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../data/repositories/chat_request_repository.dart';
 
 class SendChatInviteDialog extends ConsumerStatefulWidget {
   final String receiverId;
@@ -46,6 +48,32 @@ class _SendChatInviteDialogState extends ConsumerState<SendChatInviteDialog> {
   final _noteController = TextEditingController();
   bool _isSending = false;
   String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkAlreadyAcceptedRelation();
+    });
+  }
+
+  Future<void> _checkAlreadyAcceptedRelation() async {
+    if (!mounted) return;
+    final gate = ref.read(sessionVisibilityGateProvider);
+    if (gate.isUserHiddenInSession(widget.receiverId)) return;
+    final bool alreadyContact;
+    try {
+      alreadyContact = await ref
+          .read(chatRequestRepositoryProvider)
+          .hasAcceptedRelation(widget.receiverId);
+    } catch (_) {
+      return;
+    }
+    if (alreadyContact && mounted) {
+      MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+      Navigator.pop(context, false);
+    }
+  }
 
   @override
   void dispose() {
@@ -130,8 +158,17 @@ class _SendChatInviteDialogState extends ConsumerState<SendChatInviteDialog> {
         context,
         'Permintaan chat terkirim ke @${widget.receiverUsername}. Menunggu persetujuan.',
       );
+    } on AlreadyContactException {
+      if (!mounted) return;
+      MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+      Navigator.pop(context, false);
     } catch (e) {
       if (!mounted) return;
+      if (ChatRequestCoordinationService.isAlreadyContactError(e)) {
+        MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+        Navigator.pop(context, false);
+        return;
+      }
       MekaarSnackbar.error(
         context,
         'Gagal mengirim undangan: ${ErrorResolver.resolve(e)}',

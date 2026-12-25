@@ -1723,23 +1723,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 isBurnOnExit: _burnOnExit,
                 flushNow: true,
               );
-          MekaarSnackbar.error(
-            context,
-            'Gagal mengirim pesan: ${ErrorResolver.resolve(e)}',
-          );
+          if (e is ProtocolV2PendingApprovalException ||
+              ProtocolV2Service.isPendingApprovalBundleError(e)) {
+            MekaarSnackbar.info(context, ErrorResolver.resolve(e));
+          } else {
+            MekaarSnackbar.error(
+              context,
+              'Gagal mengirim pesan: ${ErrorResolver.resolve(e)}',
+            );
+          }
         } else {
           _pendingFailedSend = recovery.buffered;
-          MekaarSnackbar.error(
-            context,
-            'Gagal mengirim pesan: ${ErrorResolver.resolve(e)}. Teks gagal tersimpan sementara.',
-            duration: const Duration(seconds: 6),
-            actionLabel: 'Pulihkan',
-            onAction: () {
-              if (mounted) {
-                _restorePendingFailedSend();
-              }
-            },
-          );
+          if (e is ProtocolV2PendingApprovalException ||
+              ProtocolV2Service.isPendingApprovalBundleError(e)) {
+            MekaarSnackbar.info(context, ErrorResolver.resolve(e));
+          } else {
+            MekaarSnackbar.error(
+              context,
+              'Gagal mengirim pesan: ${ErrorResolver.resolve(e)}. Teks gagal tersimpan sementara.',
+              duration: const Duration(seconds: 6),
+              actionLabel: 'Pulihkan',
+              onAction: () {
+                if (mounted) {
+                  _restorePendingFailedSend();
+                }
+              },
+            );
+          }
         }
       }
     }

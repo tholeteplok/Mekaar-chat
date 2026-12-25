@@ -6,6 +6,8 @@ import 'package:solar_icons/solar_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/colors.dart';
 import '../widgets/mika_illustration.dart';
+import '../../data/repositories/chat_request_repository.dart';
+import '../../data/services/protocol_v2_service.dart';
 
 /// ErrorResolver — Resolusi pesan error teknis menjadi bahasa manusia yang ramah,
 /// dengan tetap menyertakan kode alias error ringkas (misal: `[ERR_TIMEOUT]`)
@@ -71,6 +73,14 @@ class ErrorResolver {
     if (errStr.contains('sudah mengirim permintaan chat sebelumnya')) {
       return 'Anda sudah mengirim permintaan chat sebelumnya. Tunggu persetujuan.';
     }
+    if (error is AlreadyContactException ||
+        errStr.contains('sudah menjadi kontak')) {
+      return 'Sudah menjadi kontak';
+    }
+    if (error is ProtocolV2PendingApprovalException ||
+        ProtocolV2Service.isPendingApprovalBundleError(error)) {
+      return 'Menunggu persetujuan penerima. Pesan baru dapat dikirim setelah undangan diterima.';
+    }
 
     // 1. Timeout / Realtime subscribe timeout
     if (errStr.contains('timedout') ||
@@ -133,6 +143,10 @@ class ErrorResolver {
   /// - Retry berulang -> angry (5) "kesal, terus gagal"
   static MikaPose resolvePose(dynamic error) {
     if (error == null) return MikaPose.huft;
+    if (error is ProtocolV2PendingApprovalException ||
+        ProtocolV2Service.isPendingApprovalBundleError(error)) {
+      return MikaPose.ask;
+    }
     final errStr = error.toString().toLowerCase();
 
     if (errStr.contains('permission') ||

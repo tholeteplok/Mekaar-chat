@@ -24,6 +24,16 @@ class DuplicateChatRequestException implements Exception {
   String toString() => message;
 }
 
+/// Exception bertipe ketika kedua pengguna sudah memiliki relasi diterima / kontak.
+class AlreadyContactException implements Exception {
+  final String message;
+
+  const AlreadyContactException([this.message = 'Sudah menjadi kontak']);
+
+  @override
+  String toString() => message;
+}
+
 class ChatRequestRepository {
   final SupabaseService _supabaseService;
   final BlockRepository _blockRepository;
@@ -32,6 +42,92 @@ class ChatRequestRepository {
   ChatRequestRepository(this._supabaseService, this._blockRepository);
 
   SupabaseClient get _client => _supabaseService.client;
+
+  /// Memeriksa apakah relasi chat dengan [otherUserId] sudah diterima:
+  /// - `chat_requests` berstatus `accepted` dua arah,
+  /// - kontak bilateral (`user_contacts` kedua arah), atau
+  /// - peserta aktif pada room `normal` bersama.
+  Future<bool> hasAcceptedRelation(String otherUserId) async {
+    final currentUserId = _supabaseService.currentUserId;
+    if (currentUserId == null ||
+        currentUserId.isEmpty ||
+        otherUserId.isEmpty ||
+        currentUserId == otherUserId) {
+      return false;
+    }
+
+    try {
+      final rpcRes = await _client.rpc(
+        'has_accepted_chat_relation',
+        params: {'p_other_user_id': otherUserId},
+      );
+      if (rpcRes is bool) return rpcRes;
+    } catch (e) {
+      final msg = e.toString();
+      final isMissingRpc =
+          msg.contains('42883') ||
+          msg.contains('PGRST202') ||
+          msg.contains('Could not find the function');
+      if (!isMissingRpc) {
+        _log.w('ChatRequestRepository: has_accepted_chat_relation gagal: $e');
+        return false;
+      }
+    }
+
+    try {
+      // Fallback bila migrasi 188 belum terpasang (hindari maybeSingle agar 2 baris accepted tidak false negatif)
+      final acceptedRows = await _client
+          .from('chat_requests')
+          .select('id')
+          .or(
+            'and(sender_id.eq.$currentUserId,receiver_id.eq.$otherUserId),and(sender_id.eq.$otherUserId,receiver_id.eq.$currentUserId)',
+          )
+          .eq('status', 'accepted')
+          .limit(1);
+      if ((acceptedRows as List).isNotEmpty) return true;
+
+      final myContact = await _client
+          .from('user_contacts')
+          .select('user_id')
+          .eq('user_id', currentUserId)
+          .eq('contact_user_id', otherUserId)
+          .limit(1);
+      final peerContact = await _client
+          .from('user_contacts')
+          .select('user_id')
+          .eq('user_id', otherUserId)
+          .eq('contact_user_id', currentUserId)
+          .limit(1);
+      if ((myContact as List).isNotEmpty && (peerContact as List).isNotEmpty) {
+        return true;
+      }
+
+      final myNormalRooms = await _client
+          .from('room_participants')
+          .select('room_id, chat_rooms!inner(room_type)')
+          .eq('profile_id', currentUserId)
+          .isFilter('deleted_at', null)
+          .eq('chat_rooms.room_type', 'normal');
+      final roomIds = (myNormalRooms as List)
+          .map((r) => r['room_id'] as String?)
+          .whereType<String>()
+          .toList();
+      if (roomIds.isNotEmpty) {
+        final shared = await _client
+            .from('room_participants')
+            .select('room_id')
+            .inFilter('room_id', roomIds)
+            .eq('profile_id', otherUserId)
+            .isFilter('deleted_at', null)
+            .limit(1);
+        if ((shared as List).isNotEmpty) return true;
+      }
+      return false;
+    } catch (e) {
+      _log.w('ChatRequestRepository: fallback hasAcceptedRelation gagal: $e');
+      return false;
+    }
+  }
 
   /// Kirim Permintaan Chat baru dengan keterangan undangan (min 10 karakter)
   Future<ChatRequest> sendChatRequest({
@@ -48,6 +144,11 @@ class ChatRequestRepository {
 
     if (invitationNote.trim().isEmpty) {
       throw Exception('Keterangan undangan tidak boleh kosong');
+    }
+
+    // Lapis kedua: jangan pernah buat pending baru bila relasi sudah diterima
+    if (await hasAcceptedRelation(receiverId)) {
+      throw const AlreadyContactException();
     }
 
     // Cegah duplikasi permintaan pending aktif (< 7 hari) ke penerima yang sama
@@ -92,9 +193,9 @@ class ChatRequestRepository {
         .eq('receiver_id', receiverId)
         .eq('status', 'pending')
         .gte('created_at', cutoffIso)
-        .maybeSingle();
+        .limit(1);
 
-    return existing != null;
+    return (existing as List).isNotEmpty;
   }
 
   /// Ambil daftar Permintaan Chat Masuk yang masih 'pending'
@@ -375,25 +476,20 @@ class ChatRequestRepository {
     if (currentUserId == null) return false;
 
     try {
-      // 1. Cek mode proteksi target user
+      // 1. Cek relasi yang sudah diterima (tanpa maybeSingle agar 2 baris accepted aman)
+      if (await hasAcceptedRelation(otherUserId)) return true;
+
+      // 2. Belum ada relasi diterima — cek mode proteksi target user
       final profileResponse = await _client
           .from('public_profiles')
           .select('chat_invitation_mode')
           .eq('id', otherUserId)
           .maybeSingle();
 
-      final mode = profileResponse?['chat_invitation_mode'] as String? ?? 'approved_only';
-      if (mode == 'everyone') return true;
-
-      // 2. Mode 'approved_only' — cek apakah ada chat_request yang accepted
-      final response = await _client
-          .from('chat_requests')
-          .select('status')
-          .or('and(sender_id.eq.$currentUserId,receiver_id.eq.$otherUserId),and(sender_id.eq.$otherUserId,receiver_id.eq.$currentUserId)')
-          .eq('status', 'accepted')
-          .maybeSingle();
-
-      return response != null;
+      final mode =
+          profileResponse?['chat_invitation_mode'] as String? ??
+          'approved_only';
+      return mode == 'everyone';
     } catch (_) {
       return false; // Safe-fail: tolak akses saat error
     }

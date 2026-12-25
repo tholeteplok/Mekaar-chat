@@ -112,6 +112,7 @@ void _refreshChatRequests(WidgetRef ref) {
   ref.invalidate(outgoingRealRequestsProvider);
   ref.invalidate(pendingGroupInvitationsProvider);
   ref.invalidate(chatRequestsOverviewProvider);
+  ref.invalidate(pendingRequestsCountStreamProvider);
 }
 
 /// Layar Daftar Permintaan Chat (Masuk & Terkirim)

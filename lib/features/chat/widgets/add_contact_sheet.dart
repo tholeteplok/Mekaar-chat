@@ -14,6 +14,7 @@ import '../providers/chat_provider.dart';
 import '../providers/private_vault_provider.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
+import '../../../core/widgets/mekaar_snackbar.dart';
 import 'private_vault_dialogs.dart';
 import 'send_chat_invite_dialog.dart';
 
@@ -134,8 +135,17 @@ class _AddContactSheetContentState
         return;
       }
 
-      // Cek proteksi undangan chat
+      // Cek relasi sudah diterima sebelum undangan/tambah kontak (agar tidak ubah alias/buat pending)
       final chatReqRepo = ref.read(chatRequestRepositoryProvider);
+      final alreadyContact = await chatReqRepo.hasAcceptedRelation(targetUserId);
+      if (!mounted) return;
+      if (alreadyContact) {
+        MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+        Navigator.pop(context);
+        return;
+      }
+
+      // Cek proteksi undangan chat
       final isApproved = await chatReqRepo.isChatApproved(
         profile['id'] as String,
       );

@@ -73,6 +73,23 @@ class ProtocolV2IdentityFreezeException implements Exception {
       'ProtocolV2IdentityFreezeException($peerUserId): $message';
 }
 
+/// Exception khusus ketika target `approved_only` belum menerima undangan sehingga
+/// klaim bundle v2 ditolak server (F-4) — bukan error bundle generik.
+class ProtocolV2PendingApprovalException implements Exception {
+  final String peerUserId;
+  final String message;
+
+  const ProtocolV2PendingApprovalException({
+    required this.peerUserId,
+    this.message =
+        'Menunggu persetujuan penerima sebelum percakapan terenkripsi dapat dimulai.',
+  });
+
+  @override
+  String toString() =>
+      'ProtocolV2PendingApprovalException($peerUserId): $message';
+}
+
 enum ProtocolV2BootstrapPhase { idle, running, ready, failed }
 
 class ProtocolV2BootstrapState {
@@ -600,11 +617,35 @@ class ProtocolV2Service {
   final ValueNotifier<Set<String>> fallbackPrekeyPeersNotifier =
       ValueNotifier(const <String>{});
 
+  /// Himpunan `peerUserId` (`approved_only`) yang menolak klaim bundle v2 karena
+  /// undangan belum diterima (F-4).
+  final ValueNotifier<Set<String>> pendingApprovalPeersNotifier =
+      ValueNotifier(const <String>{});
+
   bool isPeerFrozen(String peerUserId) =>
       frozenVerifiedPeersNotifier.value.contains(peerUserId);
 
   bool didPeerUseFallbackPrekey(String peerUserId) =>
       fallbackPrekeyPeersNotifier.value.contains(peerUserId);
+
+  bool isPeerPendingApproval(String peerUserId) =>
+      pendingApprovalPeersNotifier.value.contains(peerUserId);
+
+  void clearPeerPendingApproval(String peerUserId) =>
+      _setPeerPendingApproval(peerUserId, false);
+
+  static bool isPendingApprovalBundleError(Object error) {
+    if (error is ProtocolV2PendingApprovalException) return true;
+    if (error is PostgrestException && error.code == '42501') {
+      final msg = error.message.toLowerCase();
+      if (msg.contains('rate limit')) return false;
+      return msg.contains('tanpa relasi aktif') ||
+          msg.contains('tidak diizinkan mengklaim bundle') ||
+          msg.contains('persetujuan penerima') ||
+          msg.contains('tanpa relasi sah');
+    }
+    return false;
+  }
 
   void _setPeerFrozen(String peerUserId, bool frozen) {
     final current = frozenVerifiedPeersNotifier.value;
@@ -623,6 +664,16 @@ class ProtocolV2Service {
     } else if (!usedFallback && current.contains(peerUserId)) {
       final next = Set<String>.from(current)..remove(peerUserId);
       fallbackPrekeyPeersNotifier.value = next;
+    }
+  }
+
+  void _setPeerPendingApproval(String peerUserId, bool pending) {
+    final current = pendingApprovalPeersNotifier.value;
+    if (pending && !current.contains(peerUserId)) {
+      pendingApprovalPeersNotifier.value = {...current, peerUserId};
+    } else if (!pending && current.contains(peerUserId)) {
+      final next = Set<String>.from(current)..remove(peerUserId);
+      pendingApprovalPeersNotifier.value = next;
     }
   }
 
@@ -777,6 +828,7 @@ class ProtocolV2Service {
     _peerIdentityCache.clear();
     frozenVerifiedPeersNotifier.value = const <String>{};
     fallbackPrekeyPeersNotifier.value = const <String>{};
+    pendingApprovalPeersNotifier.value = const <String>{};
     if (resetBootstrapState) {
       bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
     }
@@ -1079,7 +1131,17 @@ class ProtocolV2Service {
     bool forceAcceptVerifiedChange = false,
   }) async {
     final h = _requireHandle;
-    final claimed = await _transport.claimPrekeyBundle(peerUserId);
+    final Map<String, dynamic> claimed;
+    try {
+      claimed = await _transport.claimPrekeyBundle(peerUserId);
+    } catch (e) {
+      if (isPendingApprovalBundleError(e)) {
+        _setPeerPendingApproval(peerUserId, true);
+        throw ProtocolV2PendingApprovalException(peerUserId: peerUserId);
+      }
+      rethrow;
+    }
+    _setPeerPendingApproval(peerUserId, false);
     final normalized = normalizeClaimedBundleForRust(claimed);
     final identity = normalized['identity'] as Map<String, dynamic>;
     final xBytes = (identity['x25519'] as List).cast<int>();

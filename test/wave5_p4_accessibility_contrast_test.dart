@@ -1350,7 +1350,9 @@ void main() {
           final chipSurface = MekaarColors.frostedSurfaceOf(chipContext);
           final chipTextInk = MekaarColors.textPrimaryOf(chipContext);
           final chipAccentInk = switch (status) {
-            E2eeRoomStatus.preparing || E2eeRoomStatus.negotiating =>
+            E2eeRoomStatus.preparing ||
+            E2eeRoomStatus.negotiating ||
+            E2eeRoomStatus.v2PendingApproval =>
               MekaarColors.frostedAccentOf(chipContext),
             E2eeRoomStatus.peerMissingKey ||
             E2eeRoomStatus.groupServerEncrypted ||

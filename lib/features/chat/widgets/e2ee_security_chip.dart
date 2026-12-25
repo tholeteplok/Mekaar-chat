@@ -5,6 +5,7 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
@@ -216,6 +217,24 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
           actionWidget = _buildActionButton(
             label: 'Coba Lagi',
             icon: SolarIconsOutline.restart,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              widget.onRetry!();
+            },
+          );
+        }
+        break;
+
+      case E2eeRoomStatus.v2PendingApproval:
+        iconData = MekaarIcons.timer;
+        accentColor = MekaarColors.frostedAccentOf(context);
+        message = 'Menunggu persetujuan penerima';
+        showSpinner = false;
+        if (widget.onRetry != null) {
+          actionWidget = _buildActionButton(
+            label: 'Coba Lagi',
+            icon: MekaarIcons.restart,
             color: accentColor,
             onPressed: () {
               HapticService.trigger(MekaarHapticIntent.selection);

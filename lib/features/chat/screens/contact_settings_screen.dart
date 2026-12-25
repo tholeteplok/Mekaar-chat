@@ -33,6 +33,7 @@ import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/repositories/report_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
+import '../../../data/repositories/chat_request_repository.dart';
 
 class ContactSettingsScreen extends ConsumerStatefulWidget {
   final String roomId;
@@ -225,9 +226,11 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       return;
     }
 
-    // 2. Jika belum ada direct room, patuhi aturan chat_invitation_mode
-    final contacts = ref.read(userContactsProvider).valueOrNull ?? const [];
-    final isContact = contacts.any((c) => c.contactUserId == widget.otherUserId);
+    // 2. Jika belum ada direct room, patuhi aturan chat_invitation_mode & relasi diterima
+    final isContact = await ref
+        .read(chatRequestRepositoryProvider)
+        .hasAcceptedRelation(widget.otherUserId);
+    if (!mounted) return;
 
     if (!isContact) {
       if (_chatInvitationMode == 'qr_only') {
@@ -488,6 +491,15 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
             onTap: () async {
               HapticService.trigger(MekaarHapticIntent.selection);
               try {
+                final alreadyContact = await ref
+                    .read(chatRequestRepositoryProvider)
+                    .hasAcceptedRelation(widget.otherUserId);
+                if (alreadyContact) {
+                  if (context.mounted) {
+                    MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+                  }
+                  return;
+                }
                 await ref
                     .read(userContactsProvider.notifier)
                     .addContact(widget.otherUserId);

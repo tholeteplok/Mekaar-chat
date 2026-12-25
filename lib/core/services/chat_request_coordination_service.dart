@@ -9,6 +9,7 @@ import 'pseudo_pending_request_store.dart';
 import 'session_visibility_gate.dart';
 
 typedef HasActiveRealOutgoingPendingFn = Future<bool> Function(String receiverId);
+typedef HasAcceptedRelationFn = Future<bool> Function(String otherUserId);
 typedef SendRealChatRequestFn = Future<ChatRequest> Function({
   required String receiverId,
   required String invitationNote,
@@ -16,26 +17,32 @@ typedef SendRealChatRequestFn = Future<ChatRequest> Function({
 });
 
 /// Layanan koordinasi bersama antara permintaan chat sungguhan dan pending semu:
-/// - Pemeriksaan duplikasi lintas jenis sebelum membuat pending baru (dialog/QR).
+/// - Pemeriksaan relasi diterima dan duplikasi lintas jenis sebelum membuat pending baru (dialog/QR).
 /// - Promosi pending semu menjadi pending sungguhan di sesi Master saat kontak
 ///   ditampilkan kembali dari vault atau saat layar Permintaan Chat dibuka.
 class ChatRequestCoordinationService {
   final SessionVisibilityGate _gate;
   final PseudoPendingRequestStore _pseudoStore;
   final String? _currentUserId;
+  final HasAcceptedRelationFn _hasAcceptedRelation;
   final HasActiveRealOutgoingPendingFn _hasActiveRealOutgoingPending;
   final SendRealChatRequestFn _sendRealChatRequest;
   final Logger _log = Logger();
+
+  static Future<bool> _defaultHasAcceptedRelation(String _) async => false;
 
   ChatRequestCoordinationService({
     required SessionVisibilityGate gate,
     required PseudoPendingRequestStore pseudoStore,
     required String? currentUserId,
+    HasAcceptedRelationFn? hasAcceptedRelation,
     required HasActiveRealOutgoingPendingFn hasActiveRealOutgoingPending,
     required SendRealChatRequestFn sendRealChatRequest,
   }) : _gate = gate,
        _pseudoStore = pseudoStore,
        _currentUserId = currentUserId,
+       _hasAcceptedRelation =
+           hasAcceptedRelation ?? _defaultHasAcceptedRelation,
        _hasActiveRealOutgoingPending = hasActiveRealOutgoingPending,
        _sendRealChatRequest = sendRealChatRequest;
 
@@ -49,6 +56,7 @@ class ChatRequestCoordinationService {
       gate: gate,
       pseudoStore: pseudoStore,
       currentUserId: currentUserId,
+      hasAcceptedRelation: repository.hasAcceptedRelation,
       hasActiveRealOutgoingPending: repository.hasActiveOutgoingPending,
       sendRealChatRequest: repository.sendChatRequest,
     );
@@ -62,8 +70,14 @@ class ChatRequestCoordinationService {
     return msg.contains(PseudoPendingRequestStore.duplicatePendingError);
   }
 
+  /// Mengidentifikasi apakah [error] berarti kedua pihak sudah menjadi kontak / relasi diterima.
+  static bool isAlreadyContactError(Object error) {
+    if (error is AlreadyContactException) return true;
+    return error.toString().toLowerCase().contains('sudah menjadi kontak');
+  }
+
   /// Mengirim permintaan obrolan baru (pending sungguhan atau pending semu)
-  /// dengan pemeriksaan duplikasi lintas jenis terlebih dahulu.
+  /// dengan pemeriksaan relasi diterima dan duplikasi lintas jenis terlebih dahulu.
   Future<ChatRequest> sendOrCreatePendingRequest({
     required String receiverId,
     required String invitationNote,
@@ -85,6 +99,13 @@ class ChatRequestCoordinationService {
       throw Exception('Keterangan undangan tidak boleh kosong');
     }
 
+    final isHiddenInSession = _gate.isUserHiddenInSession(receiverId);
+
+    // 0. Penjaga relasi-sudah-diterima (dilewati khusus kontak vault di sesi Guest agar anti-oracle)
+    if (!isHiddenInSession && await _hasAcceptedRelation(receiverId)) {
+      throw const AlreadyContactException();
+    }
+
     // 1. Cek duplikasi pada pending semu aktif milik akun ini
     if (await _pseudoStore.hasActivePendingFor(
       receiverId,
@@ -101,7 +122,7 @@ class ChatRequestCoordinationService {
 
     // 3. Buat pending semu untuk kontak tersembunyi di sesi Guest,
     //    atau permintaan sungguhan untuk target lainnya.
-    if (_gate.isUserHiddenInSession(receiverId)) {
+    if (isHiddenInSession) {
       return _pseudoStore.createPseudoPending(
         senderId: senderId,
         receiverId: receiverId,
@@ -147,6 +168,10 @@ class ChatRequestCoordinationService {
           receiverId: candidate.receiverId,
           now: now,
           onPromote: (pseudo) async {
+            // Bila relasi sudah diterima, hapus pending semu tanpa mengirim pending baru.
+            if (await _hasAcceptedRelation(pseudo.receiverId)) {
+              return pseudo;
+            }
             if (await _hasActiveRealOutgoingPending(pseudo.receiverId)) {
               return pseudo;
             }
@@ -157,7 +182,7 @@ class ChatRequestCoordinationService {
                 viaQrCode: pseudo.viaQrCode,
               );
             } catch (e) {
-              if (isDuplicateError(e)) {
+              if (isDuplicateError(e) || isAlreadyContactError(e)) {
                 return pseudo;
               }
               rethrow;

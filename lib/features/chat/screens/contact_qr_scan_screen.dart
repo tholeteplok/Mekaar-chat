@@ -4,12 +4,14 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/services/chat_request_coordination_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mika_illustration.dart';
+import '../../../data/repositories/chat_request_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../settings/providers/block_provider.dart';
 import '../providers/chat_provider.dart';
@@ -18,10 +20,10 @@ class ContactQrScanScreen extends ConsumerStatefulWidget {
   const ContactQrScanScreen({super.key});
 
   /// Menangani target pindai QR yang sudah lolos cek diri sendiri/blokir/ditemukan:
-  /// seluruh target (kontak vault, kontak baru, dan kontak terlihat) di sesi
-  /// Master maupun Guest berakhir seragam dengan status `pending` (semu hanya
-  /// untuk kontak vault di sesi Guest, sungguhan untuk selebihnya), menampilkan
-  /// snackbar yang sama, dan menutup pemindai tanpa membuka room atau dialog vault.
+  /// bila target terlihat sudah memiliki relasi diterima, tampilkan pemberitahuan
+  /// "Sudah menjadi kontak" tanpa membuat permintaan baru. Untuk selebihnya
+  /// (termasuk kontak vault di sesi Guest agar anti-oracle), berakhir seragam
+  /// dengan status `pending` (semu hanya untuk kontak vault di sesi Guest).
   @visibleForTesting
   static Future<void> handleResolvedTargetScan(
     BuildContext context,
@@ -31,6 +33,20 @@ class ContactQrScanScreen extends ConsumerStatefulWidget {
     String? targetAvatarUrl,
   }) async {
     try {
+      final gate = ref.read(sessionVisibilityGateProvider);
+      if (!gate.isUserHiddenInSession(targetUserId)) {
+        final alreadyContact = await ref
+            .read(chatRequestRepositoryProvider)
+            .hasAcceptedRelation(targetUserId);
+        if (alreadyContact) {
+          if (context.mounted) {
+            MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+            Navigator.pop(context);
+          }
+          return;
+        }
+      }
+
       await ref
           .read(chatRequestCoordinationServiceProvider)
           .sendOrCreatePendingRequest(
@@ -47,8 +63,18 @@ class ContactQrScanScreen extends ConsumerStatefulWidget {
         );
         Navigator.pop(context);
       }
+    } on AlreadyContactException {
+      if (context.mounted) {
+        MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+        Navigator.pop(context);
+      }
     } catch (e) {
       if (context.mounted) {
+        if (ChatRequestCoordinationService.isAlreadyContactError(e)) {
+          MekaarSnackbar.info(context, 'Sudah menjadi kontak');
+          Navigator.pop(context);
+          return;
+        }
         MekaarSnackbar.error(
           context,
           'Gagal mengirim undangan: ${ErrorResolver.resolve(e)}',

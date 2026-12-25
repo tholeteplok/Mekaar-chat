@@ -147,6 +147,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
+      ref.invalidate(pendingRequestsCountStreamProvider);
       _checkForAppUpdate(initialDelay: const Duration(milliseconds: 800));
     }
   }
@@ -1178,7 +1179,11 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                         onTap: () => Navigator.pushNamed(
                           context,
                           AppRoutes.chatRequests,
-                        ),
+                        ).then((_) {
+                          if (mounted) {
+                            ref.invalidate(pendingRequestsCountStreamProvider);
+                          }
+                        }),
                         borderRadius: BorderRadius.circular(MekaarRadius.md),
                         child: MekaarBanner(
                           color: AppColors.blue,
@@ -1240,8 +1245,10 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                         setState(() => _isRefreshing = r);
                       }
                     },
-                    onRefresh: () =>
-                        ref.read(chatRoomsProvider.notifier).refreshRooms(),
+                    onRefresh: () {
+                      ref.invalidate(pendingRequestsCountStreamProvider);
+                      return ref.read(chatRoomsProvider.notifier).refreshRooms();
+                    },
                     child: chatRoomsState.when(
                       data: (_) => _buildChatList(visibleRooms),
                       loading: () => const ChatListSkeleton(),

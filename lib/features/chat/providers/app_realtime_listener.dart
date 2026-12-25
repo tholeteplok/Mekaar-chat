@@ -3,12 +3,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
 import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../screens/chat_requests_screen.dart';
 import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/password_change_alert_listener.dart';
@@ -409,7 +411,7 @@ class AppRealtimeListener {
   }
 
   /// Handler realtime `chat_requests` UPDATE agar pengirim & penerima langsung
-  /// menyegarkan daftar kontak dan daftar obrolan saat permintaan disetujui.
+  /// menyegarkan banner, daftar permintaan, kontak, dan daftar obrolan saat status berubah.
   void handleChatRequestUpdate(PostgresChangePayload payload) {
     final userId = _ref.read(supabaseServiceProvider).currentUserId;
     if (userId == null || LocalMessageDatabase.instance.isDecoy) return;
@@ -417,8 +419,23 @@ class AppRealtimeListener {
     final status = record['status'] as String?;
     final senderId = record['sender_id'] as String?;
     final receiverId = record['receiver_id'] as String?;
-    if (status != 'accepted') return;
     if (senderId != userId && receiverId != userId) return;
+    if (!const {'accepted', 'rejected', 'blocked', 'expired'}.contains(status)) {
+      return;
+    }
+
+    _ref.invalidate(pendingRequestsCountStreamProvider);
+    _ref.invalidate(incomingRequestsProvider);
+    _ref.invalidate(outgoingRealRequestsProvider);
+    _ref.invalidate(chatRequestsOverviewProvider);
+
+    if (status != 'accepted') return;
+
+    final peerId = senderId == userId ? receiverId : senderId;
+    if (peerId != null && peerId.isNotEmpty) {
+      ProtocolV2Service.instance.clearPeerPendingApproval(peerId);
+    }
+
     _log.i(
       '[REALTIME] chat_requests disetujui terdeteksi, menyegarkan kontak & daftar obrolan...',
     );
@@ -444,8 +461,13 @@ class AppRealtimeListener {
     if (ownerId != userId) return;
     _log.i(
       '[REALTIME] Perubahan user_contacts terdeteksi '
-      '(event: ${payload.eventType.name}), menyegarkan kontak & daftar obrolan...',
+      '(event: ${payload.eventType.name}), menyegarkan kontak, banner & daftar obrolan...',
     );
+    // Bila event realtime chat_requests hilang, perubahan user_contacts tetap menyegarkan banner.
+    _ref.invalidate(pendingRequestsCountStreamProvider);
+    _ref.invalidate(incomingRequestsProvider);
+    _ref.invalidate(outgoingRealRequestsProvider);
+    _ref.invalidate(chatRequestsOverviewProvider);
     unawaited(
       _ref.read(userContactsProvider.notifier).refreshContacts(
             forceLoading: false,
