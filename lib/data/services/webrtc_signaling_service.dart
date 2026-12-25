@@ -82,6 +82,18 @@ class WebRtcSignalingService {
         defaultValue: 'maintain-framerate',
       );
 
+  /// Plafon bitrate sender audio (Opus) agar suara terlindungi tanpa mencuri
+  /// jalur video pada uplink sempit. Tidak mengubah SDP (FEC/DTX tetap default).
+  static const int audioMaxBitrateBps = 32000;
+
+  /// Menetapkan prioritas tinggi dan plafon bitrate pada encoding audio.
+  /// Lewat `RTCRtpEncoding` standar, bukan edit SDP.
+  static void configureAudioEncoding(RTCRtpEncoding encoding) {
+    encoding.priority = RTCPriorityType.high;
+    encoding.networkPriority = RTCPriorityType.high;
+    encoding.maxBitrate = audioMaxBitrateBps;
+  }
+
   /// Preferensi urutan codec video untuk uji A/B (default `auto` = tanpa perubahan).
   /// Override: `--dart-define=CALL_VIDEO_CODEC_PREFERENCE=vp8_first|h264_first`.
   static const String defaultVideoCodecPreferenceDefine =
@@ -542,6 +554,10 @@ class WebRtcSignalingService {
             params.degradationPreference = _videoDegradationPreference;
           }
           for (final enc in targetEncodings) {
+            if (isAudio) {
+              configureAudioEncoding(enc);
+              continue;
+            }
             enc.priority = targetPriority;
             enc.networkPriority = targetPriority;
             if (!isAudio) {

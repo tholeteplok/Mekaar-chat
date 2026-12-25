@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+import 'package:mekaar_chat/data/services/webrtc_signaling_service.dart';
 import 'package:mekaar_chat/features/chat/utils/call_codec_policy.dart';
 import 'package:mekaar_chat/features/chat/utils/call_diagnostics_collector.dart';
 
@@ -12,6 +13,7 @@ List<String> _mimes(List<RTCRtpCodecCapability> l) =>
     l.map((e) => e.mimeType).toList();
 
 void main() {
+  audioCapTests();
   final caps = [
     _c('video/VP8'),
     _c('video/rtx'),
@@ -169,5 +171,30 @@ void main() {
         expect(RegExp(r'\.getStats\(').allMatches(src).length, 1);
       },
     );
+  });
+}
+
+void audioCapTests() {
+  group('Tahap 3b — plafon audio Opus', () {
+    test('audio_encoding_prioritas_tinggi_dengan_plafon_32kbps', () {
+      final enc = RTCRtpEncoding(maxBitrate: 510000);
+      WebRtcSignalingService.configureAudioEncoding(enc);
+      expect(WebRtcSignalingService.audioMaxBitrateBps, 32000);
+      expect(enc.maxBitrate, 32000);
+      expect(enc.priority, RTCPriorityType.high);
+      expect(enc.networkPriority, RTCPriorityType.high);
+      // Serialisasi nyata ke native.
+      expect(enc.toMap()['maxBitrate'], 32000);
+    });
+
+    test('plafon_audio_tidak_melebihi_tangga_video_dan_tanpa_edit_sdp', () {
+      expect(WebRtcSignalingService.audioMaxBitrateBps, lessThan(80000));
+      final src = File(
+        'lib/data/services/webrtc_signaling_service.dart',
+      ).readAsStringSync();
+      expect(src, contains('configureAudioEncoding(enc)'));
+      expect(src.contains('useinbandfec='), isFalse);
+      expect(src.contains('usedtx='), isFalse);
+    });
   });
 }
