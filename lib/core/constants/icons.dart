@@ -213,6 +213,9 @@ class MekaarIcons {
   /// Rute audio headset kabel (perangkat, Bold)
   static const audioWiredHeadset = SolarIconsBold.headphonesRound;
 
+  /// Mode hemat data panggilan (transfer data dua arah, Outline)
+  static const dataSaver = SolarIconsOutline.transferVertical;
+
   /// Putar
   static const play = SolarIconsOutline.play;
 

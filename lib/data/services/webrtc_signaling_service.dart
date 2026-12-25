@@ -208,6 +208,7 @@ class WebRtcSignalingService {
   Function(String? combinedFingerprint)? onDtlsFingerprintReady;
   Function(bool micMuted)? onRemoteMediaStateChanged;
   Function(CallVideoMediaState videoState)? onRemoteVideoStateChanged;
+  Function(CallVideoQualityRequest request)? onRemoteVideoQualityRequest;
   Function()? onHangup;
   Function(Object error)? onError;
 
@@ -341,11 +342,29 @@ class WebRtcSignalingService {
     }
   }
 
+  /// Mengirim permintaan plafon kualitas video efemeral ke lawan bicara.
+  Future<void> sendVideoQualityRequest(
+    String myUserId,
+    CallVideoQualityRequest request,
+  ) async {
+    if (_isCleaningUp || _isCleanedUp) return;
+    await _sendSignal(myUserId, 'video_quality_request', request.toSignalData());
+  }
+
   @visibleForTesting
   void handleRemoteVideoStateForTest(CallVideoMediaState videoState) {
     _remoteVideoState = videoState;
     if (!_isCleaningUp && !_isCleanedUp) {
       onRemoteVideoStateChanged?.call(videoState);
+    }
+  }
+
+  @visibleForTesting
+  void handleRemoteVideoQualityRequestForTest(
+    CallVideoQualityRequest request,
+  ) {
+    if (!_isCleaningUp && !_isCleanedUp) {
+      onRemoteVideoQualityRequest?.call(request);
     }
   }
 
@@ -1149,6 +1168,15 @@ class WebRtcSignalingService {
                   onRemoteVideoStateChanged?.call(parsedVideoState);
                 }
               }
+            }
+          }
+          break;
+
+        case 'video_quality_request':
+          if (data != null) {
+            final parsedRequest = CallVideoQualityRequest.fromSignalData(data);
+            if (parsedRequest != null && !_isCleaningUp && !_isCleanedUp) {
+              onRemoteVideoQualityRequest?.call(parsedRequest);
             }
           }
           break;

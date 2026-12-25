@@ -1,4 +1,89 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
+
+/// Permintaan plafon kualitas video efemeral dari penerima (`video_quality_request`).
+/// Tidak memuat data media, alamat IP, SDP, atau metadata yang disimpan di server.
+@immutable
+class CallVideoQualityRequest {
+  static const int minBitrateKbps = 80;
+  static const int maxBitrateKbpsBound = 1500;
+  static const int minTtlMs = 2000;
+  static const int maxTtlMs = 15000;
+  static const int defaultTtlMs = 10000;
+
+  static const Set<String> allowedReasons = {
+    'receiver_freeze',
+    'receiver_loss',
+    'receiver_jitter',
+    'receiver_low_bitrate',
+    'receiver_data_saver',
+  };
+
+  final int maxBitrateKbps;
+  final int? maxFramerate;
+  final int ttlMs;
+  final String reason;
+
+  const CallVideoQualityRequest({
+    required this.maxBitrateKbps,
+    this.maxFramerate,
+    this.ttlMs = defaultTtlMs,
+    required this.reason,
+  });
+
+  Map<String, dynamic> toSignalData() => <String, dynamic>{
+    'maxBitrateKbps': maxBitrateKbps.clamp(minBitrateKbps, maxBitrateKbpsBound),
+    if (maxFramerate != null) 'maxFramerate': maxFramerate!.clamp(10, 30),
+    'ttlMs': ttlMs.clamp(minTtlMs, maxTtlMs),
+    'reason': allowedReasons.contains(reason) ? reason : 'receiver_loss',
+  };
+
+  static CallVideoQualityRequest? fromSignalData(Map<String, dynamic>? data) {
+    if (data == null) return null;
+    final rawBitrate = data['maxBitrateKbps'];
+    int? parsedBitrate;
+    if (rawBitrate is int) {
+      parsedBitrate = rawBitrate;
+    } else if (rawBitrate is num) {
+      parsedBitrate = rawBitrate.round();
+    } else if (rawBitrate is String) {
+      parsedBitrate = int.tryParse(rawBitrate);
+    }
+    if (parsedBitrate == null || parsedBitrate <= 0) return null;
+
+    final rawFps = data['maxFramerate'];
+    int? parsedFps;
+    if (rawFps is int) {
+      parsedFps = rawFps;
+    } else if (rawFps is num) {
+      parsedFps = rawFps.round();
+    } else if (rawFps is String) {
+      parsedFps = int.tryParse(rawFps);
+    }
+
+    final rawTtl = data['ttlMs'];
+    int parsedTtl = defaultTtlMs;
+    if (rawTtl is int) {
+      parsedTtl = rawTtl;
+    } else if (rawTtl is num) {
+      parsedTtl = rawTtl.round();
+    } else if (rawTtl is String) {
+      parsedTtl = int.tryParse(rawTtl) ?? defaultTtlMs;
+    }
+
+    final rawReason = data['reason']?.toString() ?? '';
+    final sanitizedReason = allowedReasons.contains(rawReason)
+        ? rawReason
+        : 'receiver_loss';
+
+    return CallVideoQualityRequest(
+      maxBitrateKbps: parsedBitrate.clamp(minBitrateKbps, maxBitrateKbpsBound),
+      maxFramerate: parsedFps?.clamp(10, 30),
+      ttlMs: parsedTtl.clamp(minTtlMs, maxTtlMs),
+      reason: sanitizedReason,
+    );
+  }
+}
 
 /// Sampel statistik arah kirim (outbound) untuk penyesuaian kualitas video pengirim.
 /// Tidak pernah membaca `inbound-rtp` (arah terima).
@@ -125,9 +210,22 @@ class CallSenderQualityController {
   static const int wifiInitialLevel = 1;
   static const int conservativeInitialLevel = 2;
   static const int lowMotionSafeLevel = 4;
+  static const int dataSaverMaxLevel = 4;
 
   static int get lowestActiveLevel => ladder.length - 2;
   static int get pausedLevel => ladder.length - 1;
+
+  /// Mengembalikan indeks tingkat terendah (indeks terbesar di `0..lowestActiveLevel`)
+  /// yang plafon videonya tidak melebihi [maxBitrateKbps].
+  static int levelForMaxBitrateKbps(int maxBitrateKbps) {
+    final maxBps = maxBitrateKbps * 1000;
+    for (var i = 0; i <= lowestActiveLevel; i++) {
+      if (ladder[i].maxBitrate <= maxBps) {
+        return i;
+      }
+    }
+    return lowestActiveLevel;
+  }
 
   static const double audioBitrateReserveKbps = 48.0;
   static const double safeVideoBitrateFraction = 0.85;
@@ -190,6 +288,11 @@ class CallSenderQualityController {
   final Duration _climbCooldown;
   final Duration _pausedRecoveryCooldown;
 
+  bool _dataSaverEnabled;
+  int? _remoteRequestFloorLevel;
+  DateTime? _remoteRequestExpiresAt;
+  int? _remoteRequestMaxBitrateKbps;
+
   int _initialLevel;
   int _level;
   int _consecutiveBad = 0;
@@ -200,14 +303,38 @@ class CallSenderQualityController {
 
   CallSenderQualityController({
     int initialLevel = 0,
+    bool dataSaverEnabled = false,
     DateTime Function()? clock,
     Duration climbCooldown = const Duration(seconds: 6),
     Duration pausedRecoveryCooldown = const Duration(seconds: 10),
   }) : _clock = clock ?? DateTime.now,
        _climbCooldown = climbCooldown,
        _pausedRecoveryCooldown = pausedRecoveryCooldown,
+       _dataSaverEnabled = dataSaverEnabled,
        _initialLevel = initialLevel.clamp(0, lowestActiveLevel),
-       _level = initialLevel.clamp(0, lowestActiveLevel);
+       _level = (initialLevel.clamp(0, lowestActiveLevel) <
+               (dataSaverEnabled ? dataSaverMaxLevel : 0))
+           ? dataSaverMaxLevel
+           : initialLevel.clamp(0, lowestActiveLevel);
+
+  int get _dataSaverFloorLevel => _dataSaverEnabled ? dataSaverMaxLevel : 0;
+
+  bool get dataSaverEnabled => _dataSaverEnabled;
+
+  bool get hasActiveRemoteRequest =>
+      _remoteRequestExpiresAt != null &&
+      _clock().isBefore(_remoteRequestExpiresAt!);
+
+  int? get activeRemoteRequestMaxBitrateKbps =>
+      hasActiveRemoteRequest ? _remoteRequestMaxBitrateKbps : null;
+
+  int get _activeRemoteFloorLevel =>
+      hasActiveRemoteRequest ? (_remoteRequestFloorLevel ?? 0) : 0;
+
+  int get _effectiveMinLevel =>
+      _dataSaverFloorLevel > _activeRemoteFloorLevel
+          ? _dataSaverFloorLevel
+          : _activeRemoteFloorLevel;
 
   int get currentLevel => _level;
   CallVideoQualitySpec get currentSpec => ladder[_level];
@@ -215,10 +342,20 @@ class CallSenderQualityController {
   int get consecutiveBadCount => _consecutiveBad;
   String? get lastTransitionReason => _lastTransitionReason;
 
+  void _clearExpiredRemoteRequestIfNeeded() {
+    final expiresAt = _remoteRequestExpiresAt;
+    if (expiresAt != null && !_clock().isBefore(expiresAt)) {
+      _remoteRequestFloorLevel = null;
+      _remoteRequestExpiresAt = null;
+      _remoteRequestMaxBitrateKbps = null;
+    }
+  }
+
   /// Menyetel tingkat awal panggilan sebelum media dikirimkan.
   void configureInitialLevel(int level) {
     _initialLevel = level.clamp(0, lowestActiveLevel);
-    _level = _initialLevel;
+    final floor = _effectiveMinLevel;
+    _level = _initialLevel < floor ? floor : _initialLevel;
     _consecutiveBad = 0;
     _consecutiveGood = 0;
     _enteredPausedAt = null;
@@ -226,8 +363,60 @@ class CallSenderQualityController {
     _lastTransitionReason = null;
   }
 
+  /// Mengaktifkan atau menonaktifkan pembatasan mode hemat data (`250 kbps`).
+  /// Saat dinonaktifkan, tingkat dipertahankan agar pemulihan naik bertahap.
+  int setDataSaverEnabled(bool enabled) {
+    _dataSaverEnabled = enabled;
+    if (enabled) {
+      if (_level < dataSaverMaxLevel) {
+        _level = dataSaverMaxLevel;
+        _consecutiveGood = 0;
+        _consecutiveBad = 0;
+        _lastDegradedAt = _clock();
+        _lastTransitionReason = 'data_saver_on';
+      }
+    } else {
+      _consecutiveGood = 0;
+      _lastTransitionReason = 'data_saver_off';
+    }
+    return _level;
+  }
+
+  /// Menerapkan permintaan plafon kualitas efemeral dari penerima (`video_quality_request`).
+  /// Tingkat dijangkar agar saat permintaan kedaluwarsa, pengirim naik bertahap lewat
+  /// histeresis tangga lokal dan tidak melompat langsung ke kualitas tinggi sebelumnya.
+  int applyRemoteQualityRequest(CallVideoQualityRequest request) {
+    final reqLevel = levelForMaxBitrateKbps(
+      request.maxBitrateKbps,
+    ).clamp(0, lowestActiveLevel);
+    final now = _clock();
+    final clampedTtlMs = request.ttlMs.clamp(
+      CallVideoQualityRequest.minTtlMs,
+      CallVideoQualityRequest.maxTtlMs,
+    );
+    _remoteRequestFloorLevel = reqLevel;
+    _remoteRequestMaxBitrateKbps = request.maxBitrateKbps.clamp(
+      CallVideoQualityRequest.minBitrateKbps,
+      CallVideoQualityRequest.maxBitrateKbpsBound,
+    );
+    _remoteRequestExpiresAt = now.add(Duration(milliseconds: clampedTtlMs));
+
+    if (_level < reqLevel) {
+      _level = reqLevel;
+      _consecutiveGood = 0;
+      _consecutiveBad = 0;
+      _lastDegradedAt = now;
+      _lastTransitionReason = 'remote_request_${request.reason}';
+    }
+    return _level;
+  }
+
   void reset() {
-    _level = _initialLevel;
+    _remoteRequestFloorLevel = null;
+    _remoteRequestExpiresAt = null;
+    _remoteRequestMaxBitrateKbps = null;
+    final floor = _dataSaverFloorLevel;
+    _level = _initialLevel < floor ? floor : _initialLevel;
     _consecutiveBad = 0;
     _consecutiveGood = 0;
     _enteredPausedAt = null;
@@ -237,16 +426,20 @@ class CallSenderQualityController {
 
   /// Menyinkronkan state adaptif saat pengguna menyalakan kembali kamera lokal.
   /// Jika sebelumnya berada di tingkat jeda, aktifkan lagi pada tingkat aktif terendah.
-  /// Selain itu pastikan tidak melompat lebih tinggi dari plafon awal aman jaringan.
+  /// Selain itu pastikan tidak melompat lebih tinggi dari plafon awal aman jaringan
+  /// maupun batas aktif hemat data / permintaan penerima.
   int syncOnCameraEnabled({bool isCellularOrUnknown = false}) {
+    _clearExpiredRemoteRequestIfNeeded();
     if (_level >= pausedLevel) {
       _level = lowestActiveLevel;
     } else {
       final safeFloor = initialLevelForNetwork(
         isWifiOrEthernet: !isCellularOrUnknown,
       );
-      if (_level < safeFloor) {
-        _level = safeFloor;
+      final effectiveFloor =
+          safeFloor > _effectiveMinLevel ? safeFloor : _effectiveMinLevel;
+      if (_level < effectiveFloor) {
+        _level = effectiveFloor;
       }
     }
     _consecutiveBad = 0;
@@ -263,6 +456,7 @@ class CallSenderQualityController {
     bool isCellularOrUnknown = false,
     String reason = 'ice_restart_hold',
   }) {
+    _clearExpiredRemoteRequestIfNeeded();
     _consecutiveBad = 0;
     _consecutiveGood = 0;
     if (_level < pausedLevel) {
@@ -271,6 +465,9 @@ class CallSenderQualityController {
       }
       if (isCellularOrUnknown && _level < conservativeInitialLevel) {
         _level = conservativeInitialLevel;
+      }
+      if (_level < _effectiveMinLevel) {
+        _level = _effectiveMinLevel;
       }
       _level = _level.clamp(0, lowestActiveLevel);
     }
@@ -284,10 +481,12 @@ class CallSenderQualityController {
   /// - Bitrate tersedia yang menyempit langsung menurunkan ke tingkat aman dalam 1 sampel.
   /// - Sampel sangat buruk (loss > 8% atau RTT > 500 ms) langsung turun 2 tingkat.
   /// - 2 sampel buruk sedang (loss > 5%, RTT > 400 ms, atau jitter > 60 ms) turun 1 tingkat.
-  /// - Naik 1 tingkat membutuhkan 4 sampel baik berurutan + headroom bitrate + climb cooldown.
+  /// - Naik 1 tingkat membutuhkan 4 sampel baik berurutan + headroom bitrate + climb cooldown,
+  ///   dan dibatasi oleh mode hemat data serta permintaan penerima yang masih aktif.
   /// - Pemulihan dari tingkat jeda memakai sinyal hidup (audio/candidate-pair) + cooldown.
   int evaluate(SenderOutboundStatsSample sample) {
     _lastTransitionReason = null;
+    _clearExpiredRemoteRequestIfNeeded();
     if (_level >= pausedLevel) {
       return _evaluatePausedRecovery(sample);
     }
@@ -379,8 +578,8 @@ class CallSenderQualityController {
       return _level;
     }
 
-    // D. Naik lambat anti-osilasi.
-    if (_level > 0) {
+    // D. Naik lambat anti-osilasi (dibatasi plafon efektif hemat data / permintaan penerima).
+    if (_level > _effectiveMinLevel) {
       final targetLevel = _level - 1;
       final nextCapKbps = ladder[targetLevel].maxBitrate / 1000.0;
       final hasBitrateHeadroom =

@@ -20,6 +20,8 @@ class CallE2eeBadge extends StatelessWidget {
   final String chatName;
   final String? sdpFingerprint;
   final String? Function()? diagnosticsSummaryBuilder;
+  final bool? isCallDataSaverEnabled;
+  final ValueChanged<bool>? onToggleCallDataSaver;
 
   const CallE2eeBadge({
     super.key,
@@ -29,6 +31,8 @@ class CallE2eeBadge extends StatelessWidget {
     required this.chatName,
     this.sdpFingerprint,
     this.diagnosticsSummaryBuilder,
+    this.isCallDataSaverEnabled,
+    this.onToggleCallDataSaver,
   });
 
   @override
@@ -184,6 +188,80 @@ class CallE2eeBadge extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 24),
+              if (onToggleCallDataSaver != null) ...[
+                Builder(
+                  builder: (switchCtx) {
+                    var currentEnabled = isCallDataSaverEnabled ?? false;
+                    return StatefulBuilder(
+                      builder: (innerCtx, setLocalState) {
+                        return Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: MekaarSpacing.md,
+                            vertical: MekaarSpacing.sm,
+                          ),
+                          decoration: BoxDecoration(
+                            color: MekaarColors.surfaceOf(innerCtx),
+                            borderRadius: BorderRadius.circular(
+                              MekaarRadius.md,
+                            ),
+                            border: Border.all(
+                              color: MekaarColors.dividerOf(innerCtx),
+                            ),
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(
+                                MekaarIcons.dataSaver,
+                                size: 20,
+                                color: MekaarColors.guardianTeal,
+                              ),
+                              const SizedBox(width: MekaarSpacing.sm),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Hemat data panggilan ini',
+                                      style: MekaarTypography.bodySM.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                        color: MekaarColors.textPrimaryOf(
+                                          innerCtx,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Batasi video hingga 250 kbps dua arah. Suara tetap prioritas.',
+                                      style: MekaarTypography.caption.copyWith(
+                                        color: MekaarColors.textSecondaryOf(
+                                          innerCtx,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Switch.adaptive(
+                                key: const Key('call_sheet_data_saver_switch'),
+                                value: currentEnabled,
+                                onChanged: (value) {
+                                  HapticService.trigger(
+                                    MekaarHapticIntent.selection,
+                                  );
+                                  setLocalState(() => currentEnabled = value);
+                                  onToggleCallDataSaver!(value);
+                                },
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    );
+                  },
+                ),
+                const SizedBox(height: MekaarSpacing.sm),
+              ],
               if (diagnosticsSummaryBuilder != null) ...[
                 SizedBox(
                   width: double.infinity,

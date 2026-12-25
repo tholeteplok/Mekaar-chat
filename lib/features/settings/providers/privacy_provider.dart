@@ -403,3 +403,57 @@ final relayCallsOnlyProvider =
 
 /// Alias untuk relayCallsOnlyProvider
 final relayCallsProvider = relayCallsOnlyProvider;
+
+/// Provider untuk mengontrol Mode Hemat Data Panggilan (250 kbps dua arah).
+/// Saat aktif, plafon video awal & maksimum dibatasi ke tingkat hemat data
+/// sementara prioritas dan kejernihan suara tetap dijaga penuh.
+class CallDataSaverNotifier extends StateNotifier<bool> {
+  static const String key = 'call_data_saver_enabled';
+  final SharedPreferences? _prefs;
+  Future<bool>? _loadFuture;
+  bool _hasExplicitUpdate = false;
+
+  CallDataSaverNotifier([this._prefs]) : super(false) {
+    if (_prefs != null) {
+      state = _prefs.getBool(key) ?? false;
+      _loadFuture = Future<bool>.value(state);
+    } else {
+      _loadFuture = _load();
+    }
+  }
+
+  Future<bool> _load() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getBool(key) ?? false;
+    if (!_hasExplicitUpdate) {
+      if (mounted) state = saved;
+      return saved;
+    }
+    return state;
+  }
+
+  /// Memastikan preferensi hemat data dari [SharedPreferences] sudah dimuat sebelum dibaca.
+  Future<bool> ensureLoaded() async {
+    if (_prefs != null) {
+      return state;
+    }
+    return _loadFuture ??= _load();
+  }
+
+  Future<void> toggle() async {
+    await setEnabled(!state);
+  }
+
+  Future<void> setEnabled(bool enabled) async {
+    _hasExplicitUpdate = true;
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    if (mounted) state = enabled;
+    _loadFuture = Future<bool>.value(enabled);
+    await prefs.setBool(key, enabled);
+  }
+}
+
+final callDataSaverProvider =
+    StateNotifierProvider<CallDataSaverNotifier, bool>((ref) {
+  return CallDataSaverNotifier();
+});

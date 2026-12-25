@@ -16,6 +16,7 @@ import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/services/local_storage_usage_service.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../providers/privacy_provider.dart';
 import '../widgets/settings_tiles.dart';
 
 /// Layar Penyimpanan & Data untuk memantau rincian cache media lokal,
@@ -469,6 +470,22 @@ class _StorageSettingsScreenState
                 ),
               ],
             ),
+          ),
+
+          const SizedBox(height: MekaarSpacing.lg),
+          const SettingsDivider(indent: 20),
+          const SettingsSectionHeader(
+            title: MekaarCopy.storageCallsSectionTitle,
+          ),
+          SettingsSwitchTile(
+            key: const ValueKey('storage_call_data_saver_tile'),
+            icon: MekaarIcons.dataSaver,
+            iconColor: MekaarColors.guardianTeal,
+            title: MekaarCopy.callDataSaverTitle,
+            subtitle: MekaarCopy.callDataSaverSubtitle,
+            value: ref.watch(callDataSaverProvider),
+            onChanged: (value) =>
+                ref.read(callDataSaverProvider.notifier).setEnabled(value),
           ),
         ],
       ),

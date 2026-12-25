@@ -330,6 +330,10 @@ abstract final class MekaarCopy {
   static const String storageServerRetentionTitle = 'Retensi Media Server';
   static const String storageServerRetentionSubtitle =
       'Berkas media di server otomatis dibersihkan setelah 7 hari (atau seketika saat pesan ditarik untuk semua) demi keamanan dan efisiensi ruang.';
+  static const String storageCallsSectionTitle = 'Panggilan';
+  static const String callDataSaverTitle = 'Hemat Data Panggilan';
+  static const String callDataSaverSubtitle =
+      'Batasi video panggilan hingga 250 kbps dua arah saat sinyal terbatas. Suara tetap prioritas.';
   static const String settingsSearchHint = 'Cari pengaturan...';
   static const String settingsSearchEmptyTitle = 'Pengaturan Tidak Ditemukan';
   static const String settingsSearchEmptyMessage =

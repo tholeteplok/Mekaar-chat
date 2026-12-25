@@ -828,6 +828,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         onTap: () => Navigator.pushNamed(context, AppRoutes.storageSettings),
       ),
       (
+        title: MekaarCopy.callDataSaverTitle,
+        subtitle: MekaarCopy.callDataSaverSubtitle,
+        keywords: 'hemat data panggilan kuota video sinyal lemah 250',
+        icon: MekaarIcons.dataSaver,
+        iconColor: MekaarColors.guardianTeal,
+        onTap: () => Navigator.pushNamed(context, AppRoutes.storageSettings),
+      ),
+      (
         title: MekaarCopy.aboutTitle,
         subtitle: MekaarCopy.aboutSubtitle,
         keywords: 'tentang informasi versi lisensi',

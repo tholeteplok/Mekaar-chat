@@ -33,6 +33,7 @@ import '../providers/call_state_provider.dart';
 import '../providers/chat_provider.dart';
 import '../utils/call_sender_quality_controller.dart';
 import '../utils/call_connection_quality_evaluator.dart';
+import '../utils/call_receiver_quality_advisor.dart';
 import '../utils/call_diagnostics_collector.dart';
 import '../utils/call_audio_output_helper.dart';
 import '../widgets/call_e2ee_badge.dart';
@@ -45,6 +46,11 @@ import '../../../core/constants/icons.dart';
 bool isWifiOrEthernetConnectivity(List<ConnectivityResult> results) =>
     results.contains(ConnectivityResult.wifi) ||
     results.contains(ConnectivityResult.ethernet);
+
+/// Menentukan apakah konektivitas aktif merupakan jaringan seluler murni.
+bool isCellularConnectivity(List<ConnectivityResult> results) =>
+    results.contains(ConnectivityResult.mobile) &&
+    !isWifiOrEthernetConnectivity(results);
 
 /// Memformat durasi panggilan dalam detik menjadi `MM:SS` (konsisten dengan tampilan lama).
 String formatCallDurationClock(int totalSeconds) {
@@ -322,12 +328,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
   CallVideoMediaState _remoteVideoState = CallVideoMediaState.active;
   bool _isAppInBackground = false;
   bool _isCurrentNetworkCellularOrUnknown = true;
+  bool _isCurrentNetworkCellular = false;
+  bool _isCallDataSaverActive = false;
+  bool _showDataSaverSuggestion = false;
   bool _hasRecordedDegradationPreference = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _statsPollTimer;
   int _statsPollGeneration = 0;
   final CallConnectionQualityEvaluator _qualityEvaluator =
       CallConnectionQualityEvaluator();
+  final CallReceiverQualityAdvisor _receiverQualityAdvisor =
+      CallReceiverQualityAdvisor();
+  final CallDataSaverSuggestionTracker _dataSaverSuggestionTracker =
+      CallDataSaverSuggestionTracker();
   final CallSenderQualityController _senderQualityController =
       CallSenderQualityController();
   final CallDiagnosticsCollector _diagnosticsCollector =
@@ -688,6 +701,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
             if (mounted && nextWeak != _isWeakConnection) {
               setState(() => _isWeakConnection = nextWeak);
             }
+            final req = _receiverQualityAdvisor.evaluate(
+              sample,
+              dataSaverEnabled: _isCallDataSaverActive,
+            );
+            final myUid = _myUserId;
+            if (req != null && myUid != null && myUid.isNotEmpty) {
+              unawaited(_signaling?.sendVideoQualityRequest(myUid, req));
+              _diagnosticsCollector.recordLocalQualityRequestSent();
+            }
           }
         }
 
@@ -705,32 +727,32 @@ class _CallScreenState extends ConsumerState<CallScreen>
             final prevLevel = _senderQualityController.currentLevel;
             final nextLevel = _senderQualityController.evaluate(outboundSample);
             if (nextLevel != prevLevel) {
-              _diagnosticsCollector.recordLadderTransition(
-                fromLevel: prevLevel,
-                toLevel: nextLevel,
+              _applySenderQualityLevelChange(
+                prevLevel: prevLevel,
+                nextLevel: nextLevel,
                 reason:
                     _senderQualityController.lastTransitionReason ??
                     (nextLevel > prevLevel ? 'degrade' : 'recover'),
               );
-              final nextPaused =
-                  nextLevel >= CallSenderQualityController.pausedLevel;
-              final shouldEnableLocalTrack =
-                  _isVideoOn && !_isAppInBackground && !nextPaused;
-              for (final track
-                  in _signaling?.localStream?.getVideoTracks() ?? []) {
-                track.enabled = shouldEnableLocalTrack;
-              }
-              unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
-              if (nextPaused != _isVideoPausedByWeakSignal) {
-                if (mounted) {
-                  setState(() => _isVideoPausedByWeakSignal = nextPaused);
-                } else {
-                  _isVideoPausedByWeakSignal = nextPaused;
-                }
-                _sendCurrentMediaState();
-              }
             }
           }
+        }
+
+        _diagnosticsCollector.recordRemoteQualityCap(
+          _senderQualityController.activeRemoteRequestMaxBitrateKbps,
+        );
+        final shouldSuggest = _dataSaverSuggestionTracker.evaluate(
+          isVideoCall: _isVideoCall,
+          isConnected: _isConnected,
+          isCellular: _isCurrentNetworkCellular,
+          isDataSaverActive: _isCallDataSaverActive,
+          isSignalWeak:
+              _isWeakConnection ||
+              _senderQualityController.currentLevel >=
+                  CallSenderQualityController.lowMotionSafeLevel,
+        );
+        if (mounted && shouldSuggest != _showDataSaverSuggestion) {
+          setState(() => _showDataSaverSuggestion = shouldSuggest);
         }
       }
 
@@ -754,11 +776,81 @@ class _CallScreenState extends ConsumerState<CallScreen>
     });
   }
 
+  void _applySenderQualityLevelChange({
+    required int prevLevel,
+    required int nextLevel,
+    required String reason,
+  }) {
+    _diagnosticsCollector.recordLadderTransition(
+      fromLevel: prevLevel,
+      toLevel: nextLevel,
+      reason: reason,
+    );
+    final nextPaused = nextLevel >= CallSenderQualityController.pausedLevel;
+    final shouldEnableLocalTrack =
+        _isVideoOn && !_isAppInBackground && !nextPaused;
+    for (final track in _signaling?.localStream?.getVideoTracks() ?? []) {
+      track.enabled = shouldEnableLocalTrack;
+    }
+    unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
+    if (nextPaused != _isVideoPausedByWeakSignal) {
+      if (mounted) {
+        setState(() => _isVideoPausedByWeakSignal = nextPaused);
+      } else {
+        _isVideoPausedByWeakSignal = nextPaused;
+      }
+      _sendCurrentMediaState();
+    }
+  }
+
+  /// Mengaktifkan atau menonaktifkan mode hemat data khusus untuk sesi panggilan ini saja
+  /// (tidak mengubah preferensi permanen di Pengaturan).
+  void _setCallDataSaverForSession(bool enabled) {
+    if (_isDisposed || _isEnding) return;
+    if (mounted) {
+      setState(() {
+        _isCallDataSaverActive = enabled;
+        if (enabled) {
+          _dataSaverSuggestionTracker.dismiss();
+          _showDataSaverSuggestion = false;
+        }
+      });
+    } else {
+      _isCallDataSaverActive = enabled;
+      if (enabled) {
+        _dataSaverSuggestionTracker.dismiss();
+        _showDataSaverSuggestion = false;
+      }
+    }
+    _diagnosticsCollector.setDataSaverEnabled(enabled);
+    final prevLevel = _senderQualityController.currentLevel;
+    final nextLevel = _senderQualityController.setDataSaverEnabled(enabled);
+    if (nextLevel != prevLevel) {
+      _applySenderQualityLevelChange(
+        prevLevel: prevLevel,
+        nextLevel: nextLevel,
+        reason: _senderQualityController.lastTransitionReason ??
+            (enabled ? 'data_saver_on' : 'data_saver_off'),
+      );
+    }
+    final myUid = _myUserId;
+    if (enabled &&
+        _isVideoCall &&
+        _isConnected &&
+        myUid != null &&
+        myUid.isNotEmpty) {
+      final req = _receiverQualityAdvisor.buildImmediateDataSaverRequest();
+      unawaited(_signaling?.sendVideoQualityRequest(myUid, req));
+      _diagnosticsCollector.recordLocalQualityRequestSent();
+    }
+  }
+
   void _stopStatsPolling() {
     _statsPollGeneration++;
     _statsPollTimer?.cancel();
     _statsPollTimer = null;
     _qualityEvaluator.reset();
+    _receiverQualityAdvisor.reset();
     if (mounted && _isWeakConnection) {
       setState(() => _isWeakConnection = false);
     } else {
@@ -935,21 +1027,32 @@ class _CallScreenState extends ConsumerState<CallScreen>
             ? '${WebRtcSignalingService.defaultVideoCaptureWidth}x${WebRtcSignalingService.defaultVideoCaptureHeight}@${WebRtcSignalingService.defaultVideoCaptureFrameRate}'
             : 'audio',
       );
+      final persistedDataSaver =
+          await ref.read(callDataSaverProvider.notifier).ensureLoaded();
+      if (_isDisposed || _isEnding) {
+        _cleanUp();
+        return;
+      }
+      _isCallDataSaverActive = _isVideoCall && persistedDataSaver;
+      _diagnosticsCollector.setDataSaverEnabled(_isCallDataSaverActive);
       List<ConnectivityResult> initialConnectivity = const [];
       try {
         initialConnectivity = await Connectivity().checkConnectivity();
       } catch (_) {}
       final isWifiOrEth = isWifiOrEthernetConnectivity(initialConnectivity);
       _isCurrentNetworkCellularOrUnknown = !isWifiOrEth;
+      _isCurrentNetworkCellular = isCellularConnectivity(initialConnectivity);
       final initialVideoLevel =
           CallSenderQualityController.initialLevelForNetwork(
             isWifiOrEthernet: isWifiOrEth,
           );
+      _senderQualityController.setDataSaverEnabled(_isCallDataSaverActive);
       _senderQualityController.configureInitialLevel(initialVideoLevel);
+      final effectiveInitialLevel = _senderQualityController.currentLevel;
       final signaling = WebRtcSignalingService(
         Supabase.instance.client,
         configuration: rtcConfiguration,
-        initialVideoQualityLevel: initialVideoLevel,
+        initialVideoQualityLevel: effectiveInitialLevel,
       );
       _signaling = signaling;
       _configureSignaling(signaling);
@@ -1186,6 +1289,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       if (!mounted || _isDisposed) return;
       if (videoState != CallVideoMediaState.active) {
         _qualityEvaluator.reset();
+        _receiverQualityAdvisor.resetBaseline();
       }
       setState(() {
         _remoteVideoState = videoState;
@@ -1193,6 +1297,27 @@ class _CallScreenState extends ConsumerState<CallScreen>
           _isWeakConnection = false;
         }
       });
+    };
+
+    signaling.onRemoteVideoQualityRequest = (request) {
+      if (!mounted || _isDisposed || _isEnding || !_isVideoCall) return;
+      final prevLevel = _senderQualityController.currentLevel;
+      final nextLevel = _senderQualityController.applyRemoteQualityRequest(
+        request,
+      );
+      _diagnosticsCollector.recordRemoteQualityCap(
+        request.maxBitrateKbps,
+        receivedNew: true,
+      );
+      if (nextLevel != prevLevel) {
+        _applySenderQualityLevelChange(
+          prevLevel: prevLevel,
+          nextLevel: nextLevel,
+          reason:
+              _senderQualityController.lastTransitionReason ??
+              'remote_request_${request.reason}',
+        );
+      }
     };
 
     signaling.onCallStateChange = (state) {
@@ -1254,6 +1379,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
           ),
         );
         _sendCurrentMediaState();
+        final myUid = _myUserId;
+        if (_isVideoCall &&
+            _isCallDataSaverActive &&
+            myUid != null &&
+            myUid.isNotEmpty) {
+          final req = _receiverQualityAdvisor.buildImmediateDataSaverRequest();
+          unawaited(signaling.sendVideoQualityRequest(myUid, req));
+          _diagnosticsCollector.recordLocalQualityRequestSent();
+        }
         if (_currentCallId != null && !widget.isCaller) {
           unawaited(
             ref
@@ -1303,6 +1437,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     signaling.onIceRestartOrNetworkChanged = (reason) {
       if (!mounted || _isDisposed || _isEnding || !_isVideoCall) return;
       _qualityEvaluator.resetBaselineKeepWeakState();
+      _receiverQualityAdvisor.resetBaseline();
       final prevLevel = _senderQualityController.currentLevel;
       final holdReason = reason.startsWith('network_change')
           ? 'network_change'
@@ -1327,6 +1462,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _isCurrentNetworkCellularOrUnknown = !isWifiOrEthernetConnectivity(
         results,
       );
+      _isCurrentNetworkCellular = isCellularConnectivity(results);
       final sig = results.map((r) => r.name).toList()..sort();
       _signaling?.notifyNetworkChanged(sig.isEmpty ? 'none' : sig.join('+'));
     });
@@ -1855,6 +1991,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       signaling.onDtlsFingerprintReady = null;
       signaling.onRemoteMediaStateChanged = null;
       signaling.onRemoteVideoStateChanged = null;
+      signaling.onRemoteVideoQualityRequest = null;
       signaling.onCallStateChange = null;
       signaling.onIceRestartFailed = null;
       signaling.onIceRestartOrNetworkChanged = null;
@@ -1865,7 +2002,13 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _remoteVideoState = CallVideoMediaState.active;
     _isAppInBackground = false;
     _isCurrentNetworkCellularOrUnknown = true;
+    _isCurrentNetworkCellular = false;
+    _isCallDataSaverActive = false;
+    _showDataSaverSuggestion = false;
     _hasRecordedDegradationPreference = false;
+    _receiverQualityAdvisor.reset();
+    _dataSaverSuggestionTracker.reset();
+    _senderQualityController.setDataSaverEnabled(false);
     _senderQualityController.reset();
     _diagnosticsCollector.reset();
     _isVideoPausedByWeakSignal = false;
@@ -2159,6 +2302,12 @@ class _CallScreenState extends ConsumerState<CallScreen>
                                 diagnosticsSummaryBuilder: () =>
                                     _diagnosticsCollector
                                         .toSanitizedReportText(),
+                                isCallDataSaverEnabled: _isVideoCall
+                                    ? _isCallDataSaverActive
+                                    : null,
+                                onToggleCallDataSaver: _isVideoCall
+                                    ? _setCallDataSaverForSession
+                                    : null,
                               ),
                             ],
                           ),
@@ -2266,22 +2415,68 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 child: SafeArea(
                   child: Center(
                     child: Container(
+                      key: const Key('call_sender_audio_only_chip'),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 6,
+                        horizontal: MekaarSpacing.md,
+                        vertical: MekaarSpacing.xs,
                       ),
                       decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: const Text(
-                        'Video dijeda sementara karena sinyal lemah',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w500,
+                        color: Colors.black.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(MekaarRadius.lg),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.16),
+                          width: 1,
                         ),
                       ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            'Mode audio saja sementara • Sinyal lemah',
+                            textAlign: TextAlign.center,
+                            style: MekaarTypography.caption.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            'Suara tetap aktif • Video pulih bertahap',
+                            textAlign: TextAlign.center,
+                            style: MekaarTypography.caption.copyWith(
+                              color: Colors.white70,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+
+            // Saran opsional hemat data saat seluler lemah bertahan (tanpa blur / tanpa pengumuman berulang)
+            if (_isVideoCall &&
+                _showDataSaverSuggestion &&
+                !_isCallDataSaverActive)
+              Positioned(
+                top: (_isReconnecting ? 106 : 64) +
+                    (showRemoteVideo && _remoteMicMuted ? 42 : 0) +
+                    (_isWeakConnection ? 42 : 0) +
+                    (_isVideoOn && _isVideoPausedByWeakSignal ? 56 : 0),
+                left: 20,
+                right: 20,
+                child: SafeArea(
+                  child: Center(
+                    child: CallDataSaverSuggestionBanner(
+                      onAccept: () => _setCallDataSaverForSession(true),
+                      onDismiss: () {
+                        _dataSaverSuggestionTracker.dismiss();
+                        if (mounted) {
+                          setState(() => _showDataSaverSuggestion = false);
+                        } else {
+                          _showDataSaverSuggestion = false;
+                        }
+                      },
                     ),
                   ),
                 ),
@@ -3234,10 +3429,12 @@ class CallRemoteVideoPlaceholder extends StatelessWidget {
     final message = isPaused
         ? 'Video $chatName dijeda sementara karena sinyal lemah'
         : 'Kamera $chatName dimatikan';
+    const pausedSubtext =
+        'Suara tetap aktif • Video akan pulih bertahap saat sinyal membaik';
 
     return Semantics(
       excludeSemantics: true,
-      label: message,
+      label: isPaused ? '$message. $pausedSubtext' : message,
       child: Container(
         key: const Key('call_remote_video_placeholder'),
         padding: const EdgeInsets.symmetric(
@@ -3245,8 +3442,10 @@ class CallRemoteVideoPlaceholder extends StatelessWidget {
           vertical: MekaarSpacing.xs,
         ),
         decoration: BoxDecoration(
-          color: Colors.black.withValues(alpha: 0.62),
-          borderRadius: BorderRadius.circular(MekaarRadius.pill),
+          color: Colors.black.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(
+            isPaused ? MekaarRadius.lg : MekaarRadius.pill,
+          ),
           border: Border.all(
             color: Colors.white.withValues(alpha: 0.16),
             width: 1,
@@ -3260,19 +3459,128 @@ class CallRemoteVideoPlaceholder extends StatelessWidget {
                 : MekaarIcons.videocamOffWidget(size: 14, color: Colors.white),
             const SizedBox(width: 6),
             Flexible(
-              child: Text(
-                message,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: MekaarTypography.caption.copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    message,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.center,
+                    style: MekaarTypography.caption.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (isPaused) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      pausedSubtext,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: MekaarTypography.caption.copyWith(
+                        color: Colors.white70,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// Banner saran opsional mode hemat data untuk panggilan seluler sinyal lemah.
+/// Tidak memakai `BackdropFilter` agar ringan pada perangkat kelas bawah.
+class CallDataSaverSuggestionBanner extends StatelessWidget {
+  final VoidCallback onAccept;
+  final VoidCallback onDismiss;
+
+  const CallDataSaverSuggestionBanner({
+    super.key,
+    required this.onAccept,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('call_data_saver_suggestion_banner'),
+      padding: const EdgeInsets.symmetric(
+        horizontal: MekaarSpacing.md,
+        vertical: MekaarSpacing.sm,
+      ),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.80),
+        borderRadius: BorderRadius.circular(MekaarRadius.lg),
+        border: Border.all(
+          color: MekaarColors.guardianTeal.withValues(alpha: 0.45),
+          width: 1,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            MekaarIcons.dataSaver,
+            size: 18,
+            color: MekaarColors.guardianTeal,
+          ),
+          const SizedBox(width: MekaarSpacing.sm),
+          Flexible(
+            child: Text(
+              'Sinyal seluler lemah. Hemat data panggilan ini (250 kbps)?',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: MekaarTypography.caption.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: MekaarSpacing.sm),
+          TextButton(
+            key: const Key('call_data_saver_suggestion_accept'),
+            style: TextButton.styleFrom(
+              foregroundColor: MekaarColors.guardianTeal,
+              padding: const EdgeInsets.symmetric(
+                horizontal: MekaarSpacing.sm,
+                vertical: MekaarSpacing.xs,
+              ),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: onAccept,
+            child: Text(
+              'Aktifkan',
+              style: MekaarTypography.caption.copyWith(
+                color: MekaarColors.guardianTeal,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          TextButton(
+            key: const Key('call_data_saver_suggestion_dismiss'),
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white70,
+              padding: const EdgeInsets.symmetric(
+                horizontal: MekaarSpacing.xs,
+                vertical: MekaarSpacing.xs,
+              ),
+              minimumSize: const Size(0, 32),
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            onPressed: onDismiss,
+            child: Text(
+              'Tutup',
+              style: MekaarTypography.caption.copyWith(color: Colors.white70),
+            ),
+          ),
+        ],
       ),
     );
   }

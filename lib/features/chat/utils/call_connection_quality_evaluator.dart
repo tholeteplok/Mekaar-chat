@@ -10,6 +10,9 @@ class VideoInboundStatsSample {
   final int bytesReceived;
   final double jitterMs;
   final int? ssrc;
+  final int? freezeCount;
+  final double? totalFreezesDurationSec;
+  final int? framesDecoded;
 
   const VideoInboundStatsSample({
     required this.timestampMs,
@@ -18,6 +21,9 @@ class VideoInboundStatsSample {
     required this.bytesReceived,
     required this.jitterMs,
     this.ssrc,
+    this.freezeCount,
+    this.totalFreezesDurationSec,
+    this.framesDecoded,
   });
 }
 
@@ -142,6 +148,12 @@ class CallConnectionQualityEvaluator {
       final rawJitter = _toDouble(values['jitter']);
       final jitterMs = rawJitter <= 10.0 ? rawJitter * 1000.0 : rawJitter;
       final ssrc = _toNullableInt(values['ssrc']);
+      final freezeCount = _toNullableInt(values['freezeCount']);
+      final rawFreezesDur = values['totalFreezesDuration'];
+      final totalFreezesDurationSec = rawFreezesDur != null
+          ? _toDouble(rawFreezesDur)
+          : null;
+      final framesDecoded = _toNullableInt(values['framesDecoded']);
 
       return VideoInboundStatsSample(
         timestampMs: ts,
@@ -150,6 +162,9 @@ class CallConnectionQualityEvaluator {
         bytesReceived: bytes,
         jitterMs: jitterMs,
         ssrc: ssrc,
+        freezeCount: freezeCount,
+        totalFreezesDurationSec: totalFreezesDurationSec,
+        framesDecoded: framesDecoded,
       );
     }
     return null;

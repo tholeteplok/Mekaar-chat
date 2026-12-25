@@ -163,6 +163,10 @@ class CallDiagnosticsSnapshot {
   final int? connectedElapsedSec;
   final int iceRestartCount;
   final int? lastIceRestartElapsedSec;
+  final bool dataSaverEnabled;
+  final int? remoteQualityCapKbps;
+  final int remoteQualityRequestsSent;
+  final int remoteQualityRequestsReceived;
   final List<CallLadderTransitionEvent> transitions;
 
   const CallDiagnosticsSnapshot({
@@ -187,6 +191,10 @@ class CallDiagnosticsSnapshot {
     this.connectedElapsedSec,
     this.iceRestartCount = 0,
     this.lastIceRestartElapsedSec,
+    this.dataSaverEnabled = false,
+    this.remoteQualityCapKbps,
+    this.remoteQualityRequestsSent = 0,
+    this.remoteQualityRequestsReceived = 0,
     this.transitions = const <CallLadderTransitionEvent>[],
   });
 }
@@ -212,6 +220,10 @@ class CallDiagnosticsCollector {
   String? _localOpusFmtp;
   String? _remoteOpusFmtp;
   int _currentLadderLevel = 0;
+  bool _dataSaverEnabled = false;
+  int? _remoteQualityCapKbps;
+  int _remoteQualityRequestsSent = 0;
+  int _remoteQualityRequestsReceived = 0;
 
   final List<CallLadderTransitionEvent> _transitions =
       <CallLadderTransitionEvent>[];
@@ -313,6 +325,27 @@ class CallDiagnosticsCollector {
     _rebuildMetadataSnapshot();
   }
 
+  void setDataSaverEnabled(bool enabled) {
+    _dataSaverEnabled = enabled;
+    _rebuildMetadataSnapshot();
+  }
+
+  void recordRemoteQualityCap(
+    int? maxBitrateKbps, {
+    bool receivedNew = false,
+  }) {
+    if (receivedNew) {
+      _remoteQualityRequestsReceived++;
+    }
+    _remoteQualityCapKbps = maxBitrateKbps;
+    _rebuildMetadataSnapshot();
+  }
+
+  void recordLocalQualityRequestSent() {
+    _remoteQualityRequestsSent++;
+    _rebuildMetadataSnapshot();
+  }
+
   void reset() {
     _sessionStartedAt = null;
     _connectedAt = null;
@@ -327,6 +360,10 @@ class CallDiagnosticsCollector {
     _localOpusFmtp = null;
     _remoteOpusFmtp = null;
     _currentLadderLevel = 0;
+    _dataSaverEnabled = false;
+    _remoteQualityCapKbps = null;
+    _remoteQualityRequestsSent = 0;
+    _remoteQualityRequestsReceived = 0;
     _transitions.clear();
     _prevOutboundVideoSsrc = null;
     _prevOutboundVideoTsMs = null;
@@ -486,6 +523,10 @@ class CallDiagnosticsCollector {
       connectedElapsedSec: _connectedElapsedSec(),
       iceRestartCount: _iceRestartCount,
       lastIceRestartElapsedSec: _lastIceRestartElapsedSec(),
+      dataSaverEnabled: _dataSaverEnabled,
+      remoteQualityCapKbps: _remoteQualityCapKbps,
+      remoteQualityRequestsSent: _remoteQualityRequestsSent,
+      remoteQualityRequestsReceived: _remoteQualityRequestsReceived,
       transitions: List<CallLadderTransitionEvent>.unmodifiable(_transitions),
     );
     return _latest;
@@ -507,6 +548,11 @@ class CallDiagnosticsCollector {
       ..writeln('degradationPreference=${s.degradationPreference ?? '-'}')
       ..writeln('connectedElapsedSec=${connectedSec ?? '-'}')
       ..writeln('currentLadderLevel=${s.currentLadderLevel}')
+      ..writeln('dataSaverEnabled=${s.dataSaverEnabled}')
+      ..writeln('remoteQualityCapKbps=${s.remoteQualityCapKbps ?? '-'}')
+      ..writeln(
+        'remoteQualityReqSent=${s.remoteQualityRequestsSent} received=${s.remoteQualityRequestsReceived}',
+      )
       ..writeln('iceRestartCount=${s.iceRestartCount}')
       ..writeln('lastIceRestartElapsedSec=${lastRestartSec ?? '-'}')
       ..writeln('[Codecs]')
@@ -641,6 +687,10 @@ class CallDiagnosticsCollector {
       connectedElapsedSec: _connectedElapsedSec(),
       iceRestartCount: _iceRestartCount,
       lastIceRestartElapsedSec: _lastIceRestartElapsedSec(),
+      dataSaverEnabled: _dataSaverEnabled,
+      remoteQualityCapKbps: _remoteQualityCapKbps,
+      remoteQualityRequestsSent: _remoteQualityRequestsSent,
+      remoteQualityRequestsReceived: _remoteQualityRequestsReceived,
       transitions: List<CallLadderTransitionEvent>.unmodifiable(_transitions),
     );
   }
