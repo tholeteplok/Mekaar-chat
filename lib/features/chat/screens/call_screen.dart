@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -44,6 +45,14 @@ import '../../../core/constants/icons.dart';
 bool isWifiOrEthernetConnectivity(List<ConnectivityResult> results) =>
     results.contains(ConnectivityResult.wifi) ||
     results.contains(ConnectivityResult.ethernet);
+
+/// Memformat durasi panggilan dalam detik menjadi `MM:SS` (konsisten dengan tampilan lama).
+String formatCallDurationClock(int totalSeconds) {
+  final safe = totalSeconds < 0 ? 0 : totalSeconds;
+  final m = (safe ~/ 60).toString().padLeft(2, '0');
+  final s = (safe % 60).toString().padLeft(2, '0');
+  return '$m:$s';
+}
 
 /// Menentukan visibilitas kontrol panggilan sambil menghormati mode
 /// pembaca layar ([accessibleNavigation]) agar kontrol tidak terkunci.
@@ -355,6 +364,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
   Timer? _callingHandshakeTimer;
   Timer? _statusPollingTimer;
   Timer? _durationTimer;
+  final ValueNotifier<int> _callDurationSeconds = ValueNotifier<int>(0);
   DateTime? _connectedAt;
   bool _isFrontCamera = true;
   bool _isSwitchingCamera = false;
@@ -366,14 +376,6 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
   String get _displayCallStatus =>
       _connectedAt != null ? 'Terhubung' : _callStatus;
-
-  String get _formattedCallDuration {
-    if (_connectedAt == null) return '';
-    final seconds = DateTime.now().difference(_connectedAt!).inSeconds;
-    final m = (seconds ~/ 60).toString().padLeft(2, '0');
-    final s = (seconds % 60).toString().padLeft(2, '0');
-    return ' ($m:$s)';
-  }
 
   bool get _isVideoCall => widget.callType == 'video';
 
@@ -565,12 +567,25 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
   void _startDurationTimer() {
     _durationTimer?.cancel();
+    final connectedAt = _connectedAt;
+    if (connectedAt == null) return;
+    _callDurationSeconds.value = DateTime.now()
+        .difference(connectedAt)
+        .inSeconds
+        .clamp(0, 1 << 30);
     _durationTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted || _isEnding || _isDisposed || _connectedAt == null) {
+      final activeConnectedAt = _connectedAt;
+      if (!mounted ||
+          _isEnding ||
+          _isDisposed ||
+          activeConnectedAt == null) {
         _durationTimer?.cancel();
         return;
       }
-      setState(() {});
+      _callDurationSeconds.value = DateTime.now()
+          .difference(activeConnectedAt)
+          .inSeconds
+          .clamp(0, 1 << 30);
     });
   }
 
@@ -1854,6 +1869,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _senderQualityController.reset();
     _diagnosticsCollector.reset();
     _isVideoPausedByWeakSignal = false;
+    if (!_isDisposed) {
+      _callDurationSeconds.value = 0;
+    }
     if (_localRendererInitialized) {
       _localRenderer.srcObject = null;
     }
@@ -1906,12 +1924,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _isDisposed = true;
+    _durationTimer?.cancel();
+    _durationTimer = null;
     _statsPollTimer?.cancel();
     _statsPollTimer = null;
     _statsPollGeneration++;
     _connectivitySub?.cancel();
     _connectivitySub = null;
     _cleanUp();
+    _callDurationSeconds.dispose();
     if (_localRendererInitialized) {
       _localRenderer.dispose();
       _localRendererInitialized = false;
@@ -2335,13 +2356,16 @@ class _CallScreenState extends ConsumerState<CallScreen>
                                   ),
                                 ),
                               ),
-                              if (_formattedCallDuration.isNotEmpty)
-                                Text(
-                                  _formattedCallDuration,
-                                  style: const TextStyle(
-                                    fontSize: 15,
-                                    color: Colors.white70,
-                                    letterSpacing: 0.3,
+                              if (_connectedAt != null)
+                                ValueListenableBuilder<int>(
+                                  valueListenable: _callDurationSeconds,
+                                  builder: (context, seconds, _) => Text(
+                                    ' (${formatCallDurationClock(seconds)})',
+                                    style: const TextStyle(
+                                      fontSize: 15,
+                                      color: Colors.white70,
+                                      letterSpacing: 0.3,
+                                    ),
                                   ),
                                 ),
                             ],
@@ -2763,6 +2787,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
       chatName: widget.chatName,
       avatarUrl: _avatarUrl,
       statusText: _miniStatusText,
+      durationSecondsListenable:
+          _connectedAt != null ? _callDurationSeconds : null,
       remoteRenderer: _remoteRenderer,
       isEnding: _isEnding,
       onMaximize: () {
@@ -2829,6 +2855,7 @@ class CallFloatingPipView extends StatefulWidget {
   final String chatName;
   final String? avatarUrl;
   final String statusText;
+  final ValueListenable<int>? durationSecondsListenable;
   final RTCVideoRenderer? remoteRenderer;
   final bool isEnding;
   final VoidCallback? onMaximize;
@@ -2839,6 +2866,7 @@ class CallFloatingPipView extends StatefulWidget {
     required this.isVideoCall,
     required this.chatName,
     required this.statusText,
+    this.durationSecondsListenable,
     this.avatarUrl,
     this.remoteRenderer,
     this.isEnding = false,
@@ -2996,16 +3024,13 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
                     color: Colors.black.withValues(alpha: 0.65),
                     borderRadius: BorderRadius.circular(MekaarRadius.sm),
                   ),
-                  child: Text(
-                    widget.statusText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: MekaarTypography.caption.copyWith(
+                  child: _buildStatusText(
+                    MekaarTypography.caption.copyWith(
                       color: Colors.white,
                       fontSize: 11,
                       fontWeight: FontWeight.w600,
                     ),
+                    textAlign: TextAlign.center,
                   ),
                 ),
               ),
@@ -3059,11 +3084,8 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
                         fontWeight: FontWeight.bold,
                       ),
                     ),
-                    Text(
-                      widget.statusText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: MekaarTypography.caption.copyWith(
+                    _buildStatusText(
+                      MekaarTypography.caption.copyWith(
                         color: Colors.white70,
                         fontSize: 11,
                       ),
@@ -3123,9 +3145,32 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
       ),
     );
   }
+
+  Widget _buildStatusText(TextStyle style, {TextAlign? textAlign}) {
+    final listenable = widget.durationSecondsListenable;
+    if (listenable == null) {
+      return Text(
+        widget.statusText,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: textAlign,
+        style: style,
+      );
+    }
+    return ValueListenableBuilder<int>(
+      valueListenable: listenable,
+      builder: (context, seconds, _) => Text(
+        formatCallDurationClock(seconds),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        textAlign: textAlign,
+        style: style,
+      ),
+    );
+  }
 }
 
-/// Chip frosted glass indikator "Koneksi lemah" khusus panggilan video.
+/// Chip ringan indikator "Koneksi lemah" khusus panggilan video (tanpa blur GPU).
 class CallWeakConnectionChip extends StatelessWidget {
   const CallWeakConnectionChip({super.key});
 
@@ -3136,40 +3181,34 @@ class CallWeakConnectionChip extends StatelessWidget {
       liveRegion: true,
       excludeSemantics: true,
       label: message,
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(MekaarRadius.pill),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-          child: Container(
-            key: const Key('call_weak_connection_chip'),
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.62),
-              borderRadius: BorderRadius.circular(MekaarRadius.pill),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.16),
-                width: 1,
+      child: Container(
+        key: const Key('call_weak_connection_chip'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(MekaarRadius.pill),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.16),
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            MekaarIcons.weakSignalWidget(size: 14, color: Colors.white),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                message,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: MekaarTypography.caption.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                MekaarIcons.weakSignalWidget(size: 14, color: Colors.white),
-                const SizedBox(width: 6),
-                Flexible(
-                  child: Text(
-                    message,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: MekaarTypography.caption.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+          ],
         ),
       ),
     );
