@@ -8,7 +8,7 @@
 -- Skenario yang diuji:
 -- 01_publish_and_claim_otk_pool      : F-1 publish & claim mengembalikan key_id + signature
 -- 02_f4_stranger_claim_blocked       : F-4 pihak asing ditolak 42501
--- 03_f4_pending_chat_request_allowed : F-4 pengirim undangan pending boleh claim
+-- 03_f4_pending_chat_request_denied  : F-4 pengirim undangan pending ditolak 42501
 -- 04_f4_blocked_user_denied          : F-4 user terblokir ditolak 42501 walau ada kontak/request
 -- 05_blindspot1_epoch_bump_serial_reset : BS#1 epoch naik mengizinkan serial=1; rollback ditolak
 -- 06_blindspot2_old_device_otk_purged   : BS#2 ganti device menghapus OTK tak terpakai dev lama
@@ -76,6 +76,10 @@ BEGIN
     (v_blocked,  'w1_x_' || left(v_blocked::TEXT, 8),  'w1_x_' || v_blocked::TEXT  || '@example.test', repeat('0', 64))
   ON CONFLICT (id) DO NOTHING;
 
+  UPDATE public.profiles
+  SET chat_invitation_mode = 'approved_only'
+  WHERE id = v_bob;
+
   -- Bob registrasi perangkat v2 & publish bundle + 2 OTK bertanda tangan
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_bob, 'role', 'authenticated')::TEXT, true);
   PERFORM public.register_device_v2('dev-bob-1', NULL, 'Bob Phone 1', 'android', '2.16.6');
@@ -90,9 +94,9 @@ BEGIN
     jsonb_build_object('key_id', 'fb:bob-1', 'public_key', v_dummy_pk, 'signature', v_dummy_sg)
   );
 
-  -- ── 01: Alice & Bob kontak -> publish & claim mengembalikan key_id + signature
+  -- ── 01: Alice & Bob kontak bilateral -> publish & claim mengembalikan key_id + signature
   INSERT INTO public.user_contacts (user_id, contact_user_id)
-  VALUES (v_alice, v_bob);
+  VALUES (v_alice, v_bob), (v_bob, v_alice);
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_alice, 'role', 'authenticated')::TEXT, true);
   v_res := public.claim_v2_prekey_bundle(v_bob);
@@ -121,25 +125,26 @@ BEGIN
     );
   END;
 
-  -- ── 03: Pengirim chat_requests pending boleh claim (sesi pertama undangan) ─
+  -- ── 03: Pengirim chat_requests pending ditolak 42501 oleh F-4 (migrasi 188) ─
   INSERT INTO public.chat_requests (sender_id, receiver_id, invitation_note, status)
   VALUES (v_stranger, v_bob, 'probe wave1', 'pending');
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_stranger, 'role', 'authenticated')::TEXT, true);
   BEGIN
-    v_res := public.claim_v2_prekey_bundle(v_bob);
-    INSERT INTO _probe_results VALUES (
-      '03_f4_pending_chat_request_allowed', 'PASS',
-      'key_id=' || COALESCE(v_res->'olm_otk'->>'key_id', 'null')
-    );
+    PERFORM public.claim_v2_prekey_bundle(v_bob);
+    INSERT INTO _probe_results VALUES ('03_f4_pending_chat_request_denied', 'FAIL', 'should have raised 42501');
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
-    INSERT INTO _probe_results VALUES ('03_f4_pending_chat_request_allowed', 'FAIL', 'sqlstate=' || v_sqlstate);
+    INSERT INTO _probe_results VALUES (
+      '03_f4_pending_chat_request_denied',
+      CASE WHEN v_sqlstate = '42501' THEN 'PASS' ELSE 'FAIL' END,
+      'sqlstate=' || v_sqlstate
+    );
   END;
 
-  -- ── 04: User terblokir ditolak 42501 meski memiliki kontak/request ─────────
+  -- ── 04: User terblokir ditolak 42501 meski memiliki kontak bilateral/request ─
   INSERT INTO public.user_contacts (user_id, contact_user_id)
-  VALUES (v_blocked, v_bob);
+  VALUES (v_blocked, v_bob), (v_bob, v_blocked);
   INSERT INTO public.user_blocks (blocker_id, blocked_id)
   VALUES (v_bob, v_blocked);
 
@@ -302,7 +307,7 @@ BEGIN
       v_caller120, 'w1_c_' || left(v_caller120::TEXT, 8), 'w1_c_' || v_caller120::TEXT || '@example.test', repeat('0', 64)
     ) ON CONFLICT (id) DO NOTHING;
     INSERT INTO public.user_contacts (user_id, contact_user_id)
-    VALUES (v_caller120, v_target120);
+    VALUES (v_caller120, v_target120), (v_target120, v_caller120);
 
     PERFORM set_config('request.jwt.claims', json_build_object('sub', v_caller120, 'role', 'authenticated')::TEXT, true);
     v_res := public.claim_v2_prekey_bundle(v_target120);
@@ -338,7 +343,7 @@ BEGIN
     v_rl_caller, 'w1_rl_' || left(v_rl_caller::TEXT, 8), 'w1_rl_' || v_rl_caller::TEXT || '@example.test', repeat('0', 64)
   ) ON CONFLICT (id) DO NOTHING;
   INSERT INTO public.user_contacts (user_id, contact_user_id)
-  VALUES (v_rl_caller, v_target120);
+  VALUES (v_rl_caller, v_target120), (v_target120, v_rl_caller);
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_rl_caller, 'role', 'authenticated')::TEXT, true);
   FOR v_i IN 1..10 LOOP
@@ -430,7 +435,9 @@ BEGIN
   ON CONFLICT (id) DO NOTHING;
   INSERT INTO public.user_contacts (user_id, contact_user_id) VALUES
     (v_s1, v_target_rc),
-    (v_s2, v_target_rc);
+    (v_target_rc, v_s1),
+    (v_s2, v_target_rc),
+    (v_target_rc, v_s2);
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_target_rc, 'role', 'authenticated')::TEXT, true);
   PERFORM public.register_device_v2('dev-rc', NULL, 'Race Target', 'android', '2.16.6');
