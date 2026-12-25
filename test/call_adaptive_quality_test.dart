@@ -69,7 +69,7 @@ void main() {
       const good = SenderOutboundStatsSample(
         fractionLost: 0.005,
         rttMs: 80.0,
-        availableOutgoingBitrateKbps: 1000.0,
+        availableOutgoingBitrateKbps: 2200.0,
       );
       for (var i = 0; i < 5; i++) {
         expect(evalWithTick(good), 0);
@@ -112,8 +112,8 @@ void main() {
       expect(extracted.rttMs, closeTo(450.0, 0.01));
       expect(extracted.availableOutgoingBitrateKbps, closeTo(120.0, 0.01));
 
-      // 4. Tangga turun 0 -> 1 -> 2 -> 3 -> 4 (masing-masing 2 sampel buruk berurutan)
-      // Trigger A: fractionLost > 0.05 (0 -> 1)
+      // 4. Tangga turun 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> 6 -> 7 (jeda)
+      // Trigger A: fractionLost > 0.05 (2 sampel berurutan -> turun 1 tingkat)
       const badLoss = SenderOutboundStatsSample(fractionLost: 0.06, rttMs: 100);
       expect(evalWithTick(badLoss), 0);
       expect(evalWithTick(badLoss), 1);
@@ -122,7 +122,6 @@ void main() {
       const middle = SenderOutboundStatsSample(
         fractionLost: 0.03,
         rttMs: 300,
-        availableOutgoingBitrateKbps: 250,
       );
       expect(evalWithTick(badLoss), 1); // 1 sampel buruk
       expect(evalWithTick(middle), 1); // reset oleh histeresis
@@ -134,17 +133,18 @@ void main() {
       expect(evalWithTick(badRtt), 2);
       expect(evalWithTick(badRtt), 3);
 
-      // Trigger C: availableOutgoingBitrate < 150 kbps (3 -> 4)
+      // Trigger C: availableOutgoingBitrate < 180 kbps langsung lompat ke tingkat aktif terendah (6),
+      // lalu sampel tercekik berikutnya masuk jeda (7).
       const badBitrate = SenderOutboundStatsSample(
         fractionLost: 0.0,
         rttMs: 100,
         availableOutgoingBitrateKbps: 140,
       );
-      expect(evalWithTick(badBitrate), 3);
-      expect(evalWithTick(badBitrate), 4);
+      expect(evalWithTick(badBitrate), CallSenderQualityController.lowestActiveLevel);
+      expect(evalWithTick(badBitrate), CallSenderQualityController.pausedLevel);
       expect(controller.currentSpec.videoActive, isFalse);
 
-      // 5. Terapkan ke WebRtcSignalingService: tingkat 4 hanya nonaktifkan video, audio tetap high & active
+      // 5. Terapkan ke WebRtcSignalingService: tingkat jeda hanya nonaktifkan video, audio tetap high & active
       final audioSender = _FakeRtpSender(
         _FakeTrack('audio'),
         RTCRtpParameters(
@@ -163,7 +163,11 @@ void main() {
       );
       final pc = _FakePeerConnection([audioSender, videoSender]);
       final signaling = WebRtcSignalingService(
-        SupabaseClient('https://example.supabase.co', 'anon'),
+        SupabaseClient(
+          'https://example.supabase.co',
+          'anon',
+          authOptions: const AuthClientOptions(autoRefreshToken: false),
+        ),
       );
       signaling.reconnectChannelOverride = () async {};
       signaling.sendSignalOverride = (_, _, _) async {};
@@ -173,12 +177,22 @@ void main() {
         isCaller: true,
       );
 
-      await signaling.applyVideoQualityLevel(4);
+      await signaling.applyVideoQualityLevel(
+        CallSenderQualityController.pausedLevel,
+      );
       expect(videoSender.parameters.encodings!.single.active, isFalse);
-      expect(videoSender.parameters.encodings!.single.maxBitrate, 120000);
+      expect(videoSender.parameters.encodings!.single.maxBitrate, 80000);
       expect(
         videoSender.parameters.encodings!.single.scaleResolutionDownBy,
-        6.0,
+        5.0,
+      );
+      expect(
+        videoSender.parameters.degradationPreference,
+        RTCDegradationPreference.MAINTAIN_FRAMERATE,
+      );
+      expect(
+        videoSender.parameters.toMap()['degradationPreference'],
+        'maintain-framerate',
       );
       expect(audioSender.parameters.encodings!.single.active, isTrue);
       expect(
@@ -195,14 +209,33 @@ void main() {
         RTCIceConnectionState.RTCIceConnectionStateConnected,
       );
       await Future<void>.delayed(Duration.zero);
-      expect(signaling.currentVideoQualityLevel, 4);
+      expect(
+        signaling.currentVideoQualityLevel,
+        CallSenderQualityController.pausedLevel,
+      );
 
-      // 6. Pemulihan bertahap 4 -> 3 -> 2 -> 1 -> 0 (lewat cooldown 10 dtk keluar tingkat 4)
+      // 6. Pemulihan bertahap 7 -> 6 -> 5 -> 4 -> 3 -> 2 -> 1 -> 0
+      const strongGood = SenderOutboundStatsSample(
+        fractionLost: 0.005,
+        rttMs: 80.0,
+        availableOutgoingBitrateKbps: 2200.0,
+      );
       now = now.add(const Duration(seconds: 10));
-      for (final expectedNext in const [3, 2, 1, 0]) {
-        expect(evalWithTick(good), expectedNext + 1);
-        expect(evalWithTick(good), expectedNext + 1);
-        expect(evalWithTick(good), expectedNext);
+      // Keluar dari jeda (7 -> 6) butuh 3 sampel baik setelah cooldown 10 detik
+      expect(evalWithTick(strongGood), CallSenderQualityController.pausedLevel);
+      expect(evalWithTick(strongGood), CallSenderQualityController.pausedLevel);
+      expect(
+        evalWithTick(strongGood),
+        CallSenderQualityController.lowestActiveLevel,
+      );
+
+      // Naik tiap tingkat aktif (6 -> 5 -> ... -> 0) butuh 4 sampel baik + cooldown 6 detik
+      for (final expectedNext in const [5, 4, 3, 2, 1, 0]) {
+        now = now.add(const Duration(seconds: 6));
+        expect(evalWithTick(strongGood), expectedNext + 1);
+        expect(evalWithTick(strongGood), expectedNext + 1);
+        expect(evalWithTick(strongGood), expectedNext + 1);
+        expect(evalWithTick(strongGood), expectedNext);
       }
 
       await signaling.applyVideoQualityLevel(0);

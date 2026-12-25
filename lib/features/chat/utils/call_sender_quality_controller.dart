@@ -30,7 +30,7 @@ class SenderOutboundStatsSample {
            hasVideoRemoteFeedback ?? (fractionLost != null && rttMs != null);
 }
 
-/// Konfigurasi encoding video untuk setiap tingkat tangga kualitas adaptif (0..4).
+/// Konfigurasi encoding video untuk setiap tingkat tangga kualitas adaptif (0..7).
 class CallVideoQualitySpec {
   final int level;
 
@@ -50,16 +50,18 @@ class CallVideoQualitySpec {
   });
 }
 
-/// Pengendali kualitas video pengirim bertangga (0..4) dengan histeresis
-/// untuk memprioritaskan kejernihan suara di atas video saat sinyal melemah.
+/// Pengendali kualitas video pengirim bertangga halus (0..7) dengan reaksi turun
+/// cepat dan naik lambat untuk memprioritaskan kejernihan suara serta gerak wajah.
 ///
-/// Skala resolusi disesuaikan terhadap capture 1280×720 (16:9) agar resolusi
-/// tiap tingkat di bawah tingkat 0 tidak melebihi batas sebelumnya:
+/// Skala resolusi disesuaikan terhadap capture 1280×720 (16:9):
 /// - Tingkat 0: 1.500 kbps, skala 1.0 (~1280×720), 30 fps, video aktif
-/// - Tingkat 1: 600 kbps, skala 3.0 (~427×240), 24 fps, video aktif
-/// - Tingkat 2: 300 kbps, skala 4.0 (~320×180), 15 fps, video aktif
-/// - Tingkat 3: 120 kbps, skala 6.0 (~213×120), 10 fps, video aktif
-/// - Tingkat 4: 120 kbps, skala 6.0 (~213×120), 10 fps, video dijeda
+/// - Tingkat 1: 900 kbps, skala 1.5 (~853×480), 30 fps, video aktif (awal Wi-Fi/Ethernet)
+/// - Tingkat 2: 600 kbps, skala 2.0 (~640×360), 24 fps, video aktif (awal seluler/tak dikenal)
+/// - Tingkat 3: 400 kbps, skala 2.5 (~512×288), 20 fps, video aktif
+/// - Tingkat 4: 250 kbps, skala 3.0 (~427×240), 18 fps, video aktif
+/// - Tingkat 5: 140 kbps, skala 4.0 (~320×180), 15 fps, video aktif
+/// - Tingkat 6: 80 kbps, skala 5.0 (~256×144), 12 fps, video aktif (terendah aktif)
+/// - Tingkat 7: 80 kbps, skala 5.0 (~256×144), 10 fps, video dijeda
 class CallSenderQualityController {
   static const List<CallVideoQualitySpec> ladder = [
     CallVideoQualitySpec(
@@ -71,134 +73,350 @@ class CallSenderQualityController {
     ),
     CallVideoQualitySpec(
       level: 1,
-      maxBitrate: 600000,
-      scaleResolutionDownBy: 3.0,
-      maxFramerate: 24,
+      maxBitrate: 900000,
+      scaleResolutionDownBy: 1.5,
+      maxFramerate: 30,
       videoActive: true,
     ),
     CallVideoQualitySpec(
       level: 2,
-      maxBitrate: 300000,
+      maxBitrate: 600000,
+      scaleResolutionDownBy: 2.0,
+      maxFramerate: 24,
+      videoActive: true,
+    ),
+    CallVideoQualitySpec(
+      level: 3,
+      maxBitrate: 400000,
+      scaleResolutionDownBy: 2.5,
+      maxFramerate: 20,
+      videoActive: true,
+    ),
+    CallVideoQualitySpec(
+      level: 4,
+      maxBitrate: 250000,
+      scaleResolutionDownBy: 3.0,
+      maxFramerate: 18,
+      videoActive: true,
+    ),
+    CallVideoQualitySpec(
+      level: 5,
+      maxBitrate: 140000,
       scaleResolutionDownBy: 4.0,
       maxFramerate: 15,
       videoActive: true,
     ),
     CallVideoQualitySpec(
-      level: 3,
-      maxBitrate: 120000,
-      scaleResolutionDownBy: 6.0,
-      maxFramerate: 10,
+      level: 6,
+      maxBitrate: 80000,
+      scaleResolutionDownBy: 5.0,
+      maxFramerate: 12,
       videoActive: true,
     ),
     CallVideoQualitySpec(
-      level: 4,
-      maxBitrate: 120000,
-      scaleResolutionDownBy: 6.0,
+      level: 7,
+      maxBitrate: 80000,
+      scaleResolutionDownBy: 5.0,
       maxFramerate: 10,
       videoActive: false,
     ),
   ];
 
-  final DateTime Function() _clock;
-  final Duration _level4RecoveryCooldown;
+  static const int wifiInitialLevel = 1;
+  static const int conservativeInitialLevel = 2;
+  static const int lowMotionSafeLevel = 4;
 
-  int _level = 0;
+  static int get lowestActiveLevel => ladder.length - 2;
+  static int get pausedLevel => ladder.length - 1;
+
+  static const double audioBitrateReserveKbps = 48.0;
+  static const double safeVideoBitrateFraction = 0.85;
+  static const double climbHeadroomFactor = 1.15;
+  static const int samplesToClimb = 4;
+
+  /// Menentukan tingkat awal berdasarkan jenis jaringan.
+  static int initialLevelForNetwork({required bool isWifiOrEthernet}) =>
+      isWifiOrEthernet ? wifiInitialLevel : conservativeInitialLevel;
+
+  /// Menghitung anggaran aman bitrate video setelah menyisihkan cadangan audio.
+  static double safeVideoBudgetKbps(double availableOutgoingBitrateKbps) {
+    final afterAudio = availableOutgoingBitrateKbps - audioBitrateReserveKbps;
+    if (afterAudio <= 0) return 0.0;
+    return afterAudio * safeVideoBitrateFraction;
+  }
+
+  /// Menghitung tingkat aman terendah (indeks terbesar di `0..lowestActiveLevel`)
+  /// yang plafon videonya tidak melebihi kapasitas aman bitrate tersedia.
+  static int requiredLevelForAvailableBitrate(
+    double availableOutgoingBitrateKbps,
+  ) {
+    final budget = safeVideoBudgetKbps(availableOutgoingBitrateKbps);
+    var budgetLevel = lowestActiveLevel;
+    for (var i = 0; i <= lowestActiveLevel; i++) {
+      if ((ladder[i].maxBitrate / 1000.0) <= budget) {
+        budgetLevel = i;
+        break;
+      }
+    }
+
+    var sweepFloor = 0;
+    if (availableOutgoingBitrateKbps < 180.0) {
+      sweepFloor = lowestActiveLevel;
+    } else if (availableOutgoingBitrateKbps < 350.0) {
+      sweepFloor = 4;
+    } else if (availableOutgoingBitrateKbps < 700.0) {
+      sweepFloor = 2;
+    }
+
+    final target = budgetLevel > sweepFloor ? budgetLevel : sweepFloor;
+    return target.clamp(0, lowestActiveLevel);
+  }
+
+  /// Menentukan interval polling statistik adaptif (500 ms saat lemah/degradasi, 1 detik saat sehat).
+  static Duration nextStatsPollInterval({
+    required bool isWeakConnection,
+    required int currentLevel,
+    required int consecutiveBadSamples,
+  }) {
+    if (isWeakConnection ||
+        currentLevel >= lowMotionSafeLevel ||
+        consecutiveBadSamples > 0) {
+      return const Duration(milliseconds: 500);
+    }
+    return const Duration(seconds: 1);
+  }
+
+  final DateTime Function() _clock;
+  final Duration _climbCooldown;
+  final Duration _pausedRecoveryCooldown;
+
+  int _initialLevel;
+  int _level;
   int _consecutiveBad = 0;
   int _consecutiveGood = 0;
-  DateTime? _enteredLevel4At;
+  DateTime? _enteredPausedAt;
+  DateTime? _lastDegradedAt;
+  String? _lastTransitionReason;
 
   CallSenderQualityController({
+    int initialLevel = 0,
     DateTime Function()? clock,
-    Duration level4RecoveryCooldown = const Duration(seconds: 10),
+    Duration climbCooldown = const Duration(seconds: 6),
+    Duration pausedRecoveryCooldown = const Duration(seconds: 10),
   }) : _clock = clock ?? DateTime.now,
-       _level4RecoveryCooldown = level4RecoveryCooldown;
+       _climbCooldown = climbCooldown,
+       _pausedRecoveryCooldown = pausedRecoveryCooldown,
+       _initialLevel = initialLevel.clamp(0, lowestActiveLevel),
+       _level = initialLevel.clamp(0, lowestActiveLevel);
 
   int get currentLevel => _level;
   CallVideoQualitySpec get currentSpec => ladder[_level];
+  bool get isPaused => _level >= pausedLevel;
+  int get consecutiveBadCount => _consecutiveBad;
+  String? get lastTransitionReason => _lastTransitionReason;
 
-  void reset() {
-    _level = 0;
+  /// Menyetel tingkat awal panggilan sebelum media dikirimkan.
+  void configureInitialLevel(int level) {
+    _initialLevel = level.clamp(0, lowestActiveLevel);
+    _level = _initialLevel;
     _consecutiveBad = 0;
     _consecutiveGood = 0;
-    _enteredLevel4At = null;
+    _enteredPausedAt = null;
+    _lastDegradedAt = null;
+    _lastTransitionReason = null;
+  }
+
+  void reset() {
+    _level = _initialLevel;
+    _consecutiveBad = 0;
+    _consecutiveGood = 0;
+    _enteredPausedAt = null;
+    _lastDegradedAt = null;
+    _lastTransitionReason = null;
   }
 
   /// Menyinkronkan state adaptif saat pengguna menyalakan kembali kamera lokal.
-  /// Jika sebelumnya berada di tingkat 4 (dijeda sinyal lemah), turunkan ke
-  /// tingkat aktif aman (tingkat 3) agar video langsung terkirim kembali tanpa
-  /// melompat ke plafon 1.500 kbps.
-  int syncOnCameraEnabled() {
-    if (_level >= 4) {
-      _level = 3;
+  /// Jika sebelumnya berada di tingkat jeda, aktifkan lagi pada tingkat aktif terendah.
+  /// Selain itu pastikan tidak melompat lebih tinggi dari plafon awal aman jaringan.
+  int syncOnCameraEnabled({bool isCellularOrUnknown = false}) {
+    if (_level >= pausedLevel) {
+      _level = lowestActiveLevel;
+    } else {
+      final safeFloor = initialLevelForNetwork(
+        isWifiOrEthernet: !isCellularOrUnknown,
+      );
+      if (_level < safeFloor) {
+        _level = safeFloor;
+      }
     }
     _consecutiveBad = 0;
     _consecutiveGood = 0;
-    _enteredLevel4At = null;
+    _enteredPausedAt = null;
+    _lastDegradedAt = _clock();
+    _lastTransitionReason = 'camera_enabled';
     return _level;
   }
 
-  /// Mengevaluasi sampel arah kirim dan mengembalikan tingkat terbaru (0..4).
-  /// Turun 1 tingkat setelah 2 sampel buruk berurutan; naik 1 tingkat setelah
-  /// 3 sampel baik berurutan. Zona tengah mempertahankan tingkat (histeresis).
+  /// Menahan atau menurunkan kualitas saat ICE restart atau pindah jaringan
+  /// agar sampel baik pertama tidak langsung melompat ke kualitas tinggi.
+  int onIceRestartOrNetworkChange({
+    bool isCellularOrUnknown = false,
+    String reason = 'ice_restart_hold',
+  }) {
+    _consecutiveBad = 0;
+    _consecutiveGood = 0;
+    if (_level < pausedLevel) {
+      if (_level < lowMotionSafeLevel) {
+        _level = _level + 1;
+      }
+      if (isCellularOrUnknown && _level < conservativeInitialLevel) {
+        _level = conservativeInitialLevel;
+      }
+      _level = _level.clamp(0, lowestActiveLevel);
+    }
+    _lastDegradedAt = _clock();
+    _lastTransitionReason = reason;
+    return _level;
+  }
+
+  /// Mengevaluasi sampel arah kirim dan mengembalikan tingkat terbaru (0..7).
   ///
-  /// Sampel tanpa umpan balik `remote-inbound-rtp` video tidak pernah dihitung
-  /// baik pada tingkat 0..3. Pada tingkat 4, pemulihan memakai sinyal yang tetap
-  /// hidup (audio `remote-inbound-rtp` dan/atau `candidate-pair` dengan RTT &
-  /// bitrate) disertai jendela cooldown minimum agar tidak berosilasi.
+  /// - Bitrate tersedia yang menyempit langsung menurunkan ke tingkat aman dalam 1 sampel.
+  /// - Sampel sangat buruk (loss > 8% atau RTT > 500 ms) langsung turun 2 tingkat.
+  /// - 2 sampel buruk sedang (loss > 5%, RTT > 400 ms, atau jitter > 60 ms) turun 1 tingkat.
+  /// - Naik 1 tingkat membutuhkan 4 sampel baik berurutan + headroom bitrate + climb cooldown.
+  /// - Pemulihan dari tingkat jeda memakai sinyal hidup (audio/candidate-pair) + cooldown.
   int evaluate(SenderOutboundStatsSample sample) {
-    if (_level == 4) {
-      return _evaluateLevel4Recovery(sample);
+    _lastTransitionReason = null;
+    if (_level >= pausedLevel) {
+      return _evaluatePausedRecovery(sample);
     }
 
     final videoLost = sample.fractionLost;
     final videoRtt = sample.rttMs;
-    final isBad =
-        (sample.hasVideoRemoteFeedback &&
-            ((videoLost != null && videoLost > 0.05) ||
-                (videoRtt != null && videoRtt > 400.0))) ||
-        (sample.availableOutgoingBitrateKbps != null &&
-            sample.availableOutgoingBitrateKbps! < 150.0);
+    final avail = sample.availableOutgoingBitrateKbps;
+    final budgetKbps = avail != null ? safeVideoBudgetKbps(avail) : null;
+    final bitrateCapLevel = avail != null
+        ? requiredLevelForAvailableBitrate(avail)
+        : null;
+    final isBitrateCriticallyStarved =
+        budgetKbps != null &&
+        budgetKbps < (ladder[lowestActiveLevel].maxBitrate / 1000.0);
 
-    final isGood =
+    final isSevere =
         sample.hasVideoRemoteFeedback &&
-        videoLost != null &&
-        videoRtt != null &&
-        videoLost < 0.02 &&
-        videoRtt < 250.0 &&
-        (sample.availableOutgoingBitrateKbps == null ||
-            sample.availableOutgoingBitrateKbps! >= 400.0);
+        ((videoLost != null && videoLost > 0.08) ||
+            (videoRtt != null && videoRtt > 500.0));
+    final isModerateLossOrRtt =
+        sample.hasVideoRemoteFeedback &&
+        ((videoLost != null && videoLost > 0.05) ||
+            (videoRtt != null && videoRtt > 400.0));
+    final isHighJitter =
+        sample.hasVideoRemoteFeedback && sample.jitterMs > 60.0;
 
-    if (isBad) {
+    // A. Penurunan cepat (1 sampel) saat tingkat aktif masih di atas terendah aktif.
+    if (_level < lowestActiveLevel) {
+      int? immediateTarget;
+      String? immediateReason;
+      if (bitrateCapLevel != null && bitrateCapLevel > _level) {
+        immediateTarget = bitrateCapLevel;
+        immediateReason = 'degrade_bitrate_cap';
+      }
+      if (isSevere) {
+        final severeTarget = (_level + 2).clamp(0, lowestActiveLevel);
+        if (immediateTarget == null || severeTarget > immediateTarget) {
+          immediateTarget = severeTarget;
+          immediateReason = 'degrade_severe';
+        }
+      }
+      if (immediateTarget != null) {
+        _level = immediateTarget;
+        _consecutiveGood = 0;
+        _consecutiveBad = isBitrateCriticallyStarved ? 1 : 0;
+        _lastDegradedAt = _clock();
+        _lastTransitionReason = immediateReason;
+        return _level;
+      }
+    }
+
+    // B. Tingkat aktif terendah tetap buruk/tercekik -> jeda setelah 2 sampel berurutan.
+    if (_level == lowestActiveLevel &&
+        (isSevere ||
+            isModerateLossOrRtt ||
+            isHighJitter ||
+            isBitrateCriticallyStarved)) {
       _consecutiveBad++;
       _consecutiveGood = 0;
       if (_consecutiveBad >= 2) {
-        if (_level < 4) {
-          _level++;
-          if (_level == 4) {
-            _enteredLevel4At = _clock();
-          }
-        }
+        final now = _clock();
+        _level = pausedLevel;
+        _enteredPausedAt = now;
+        _lastDegradedAt = now;
         _consecutiveBad = 0;
+        _lastTransitionReason = isBitrateCriticallyStarved
+            ? 'degrade_bitrate_cap'
+            : (isSevere
+                  ? 'degrade_severe'
+                  : (isHighJitter && !isModerateLossOrRtt
+                        ? 'degrade_jitter'
+                        : 'degrade_loss_rtt'));
       }
-    } else if (isGood) {
-      _consecutiveGood++;
-      _consecutiveBad = 0;
-      if (_consecutiveGood >= 3) {
-        if (_level > 0) {
-          _level--;
-        }
-        _consecutiveGood = 0;
-      }
-    } else {
-      // Zona tengah (histeresis) atau tanpa umpan balik RTCP video
-      _consecutiveBad = 0;
-      _consecutiveGood = 0;
+      return _level;
     }
 
+    // C. Penurunan sedang (2 sampel berurutan -> turun 1 tingkat).
+    if (_level < lowestActiveLevel && (isModerateLossOrRtt || isHighJitter)) {
+      _consecutiveBad++;
+      _consecutiveGood = 0;
+      if (_consecutiveBad >= 2) {
+        _level = (_level + 1).clamp(0, lowestActiveLevel);
+        _consecutiveBad = 0;
+        _lastDegradedAt = _clock();
+        _lastTransitionReason = (isHighJitter && !isModerateLossOrRtt)
+            ? 'degrade_jitter'
+            : 'degrade_loss_rtt';
+      }
+      return _level;
+    }
+
+    // D. Naik lambat anti-osilasi.
+    if (_level > 0) {
+      final targetLevel = _level - 1;
+      final nextCapKbps = ladder[targetLevel].maxBitrate / 1000.0;
+      final hasBitrateHeadroom =
+          avail == null ||
+          (budgetKbps! >= nextCapKbps * climbHeadroomFactor &&
+              bitrateCapLevel! <= targetLevel);
+      final isGood =
+          sample.hasVideoRemoteFeedback &&
+          videoLost != null &&
+          videoRtt != null &&
+          videoLost < 0.02 &&
+          videoRtt < 250.0 &&
+          sample.jitterMs < 35.0 &&
+          hasBitrateHeadroom;
+      if (isGood) {
+        _consecutiveBad = 0;
+        _consecutiveGood++;
+        final cooldownElapsed =
+            _lastDegradedAt == null ||
+            _clock().difference(_lastDegradedAt!) >= _climbCooldown;
+        if (_consecutiveGood >= samplesToClimb && cooldownElapsed) {
+          _level = targetLevel;
+          _consecutiveGood = 0;
+          _lastTransitionReason = 'recover';
+        }
+        return _level;
+      }
+    }
+
+    // E. Zona histeresis atau tanpa umpan balik RTCP video.
+    _consecutiveBad = 0;
+    _consecutiveGood = 0;
     return _level;
   }
 
-  int _evaluateLevel4Recovery(SenderOutboundStatsSample sample) {
+  int _evaluatePausedRecovery(SenderOutboundStatsSample sample) {
     final hasAudioFeedback =
         sample.audioRttMs != null || sample.audioFractionLost != null;
     final hasPairFeedback =
@@ -215,7 +433,7 @@ class CallSenderQualityController {
           (sample.candidatePairRttMs == null ||
               sample.candidatePairRttMs! < 250.0) &&
           (sample.availableOutgoingBitrateKbps == null ||
-              sample.availableOutgoingBitrateKbps! >= 400.0);
+              sample.availableOutgoingBitrateKbps! >= 180.0);
     } else if (sample.hasVideoRemoteFeedback &&
         sample.fractionLost != null &&
         sample.rttMs != null) {
@@ -223,7 +441,7 @@ class CallSenderQualityController {
           sample.fractionLost! < 0.02 &&
           sample.rttMs! < 250.0 &&
           (sample.availableOutgoingBitrateKbps == null ||
-              sample.availableOutgoingBitrateKbps! >= 400.0);
+              sample.availableOutgoingBitrateKbps! >= 180.0);
     } else {
       liveAllGood = false;
     }
@@ -235,13 +453,16 @@ class CallSenderQualityController {
     }
 
     _consecutiveGood++;
+    final now = _clock();
     final cooldownElapsed =
-        _enteredLevel4At == null ||
-        _clock().difference(_enteredLevel4At!) >= _level4RecoveryCooldown;
+        _enteredPausedAt == null ||
+        now.difference(_enteredPausedAt!) >= _pausedRecoveryCooldown;
     if (_consecutiveGood >= 3 && cooldownElapsed) {
-      _level = 3;
+      _level = lowestActiveLevel;
       _consecutiveGood = 0;
-      _enteredLevel4At = null;
+      _enteredPausedAt = null;
+      _lastDegradedAt = now;
+      _lastTransitionReason = 'recover';
     }
     return _level;
   }

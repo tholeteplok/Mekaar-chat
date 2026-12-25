@@ -113,10 +113,23 @@ void main() {
 
   group('Commit 2 — Kualitas dasar (B1, B2, B5, B6)', () {
     test('tingkat_nol_plafon_angka_tidak_null', () async {
-      // Semua tingkat tangga wajib memiliki maxBitrate eksplisit non-null
-      expect(CallSenderQualityController.ladder, hasLength(5));
-      for (final spec in CallSenderQualityController.ladder) {
+      // Semua tingkat tangga wajib memiliki maxBitrate eksplisit non-null dan monoton turun
+      expect(CallSenderQualityController.ladder, hasLength(8));
+      expect(CallSenderQualityController.lowestActiveLevel, 6);
+      expect(CallSenderQualityController.pausedLevel, 7);
+      for (var i = 0; i < CallSenderQualityController.ladder.length; i++) {
+        final spec = CallSenderQualityController.ladder[i];
+        expect(spec.level, i);
         expect(spec.maxBitrate, greaterThan(0));
+        if (i > 0) {
+          final prev = CallSenderQualityController.ladder[i - 1];
+          expect(spec.maxBitrate, lessThanOrEqualTo(prev.maxBitrate));
+          expect(
+            spec.scaleResolutionDownBy,
+            greaterThanOrEqualTo(prev.scaleResolutionDownBy),
+          );
+          expect(spec.maxFramerate, lessThanOrEqualTo(prev.maxFramerate));
+        }
       }
 
       // Tingkat 0 = 1.500 kbps, skala 1.0 (~1280x720)
@@ -125,22 +138,12 @@ void main() {
       expect(l0.scaleResolutionDownBy, 1.0);
       expect(l0.maxFramerate, 30);
 
-      // Resolusi 720p tiap tingkat di bawah 0 tidak lebih besar dari basis lama (427x320, 320x240, 213x160)
-      final oldBounds = {
-        1: (427.0, 320.0),
-        2: (320.0, 240.0),
-        3: (213.0, 160.0),
-        4: (213.0, 160.0),
-      };
-      for (final entry in oldBounds.entries) {
-        final spec = CallSenderQualityController.ladder[entry.key];
-        final w = 1280.0 / spec.scaleResolutionDownBy;
-        final h = 720.0 / spec.scaleResolutionDownBy;
-        expect(w, lessThanOrEqualTo(entry.value.$1 + 0.5));
-        expect(h, lessThanOrEqualTo(entry.value.$2 + 0.5));
-      }
+      // Tingkat 6 = 80 kbps aktif terendah; tingkat 7 = jeda
+      expect(CallSenderQualityController.ladder[6].maxBitrate, 80000);
+      expect(CallSenderQualityController.ladder[6].videoActive, isTrue);
+      expect(CallSenderQualityController.ladder[7].videoActive, isFalse);
 
-      // Bukti via fake sender mirip native Android/iOS: turun ke 1 (600 kbps) lalu pulih ke 0 -> benar-benar 1.500 kbps
+      // Bukti via fake sender mirip native Android/iOS: turun ke 2 (600 kbps) lalu pulih ke 0 -> benar-benar 1.500 kbps
       final videoSender = _NativeMirrorRtpSender(
         _FakeTrack('video'),
         RTCRtpParameters(
@@ -167,11 +170,15 @@ void main() {
         isCaller: true,
       );
 
-      await signaling.applyVideoQualityLevel(1);
+      await signaling.applyVideoQualityLevel(2);
       expect(videoSender.nativeMaxBitrateBps, 600000);
-      expect(videoSender.nativeScaleDownBy, 3.0);
+      expect(videoSender.nativeScaleDownBy, 2.0);
       expect(videoSender.nativeMaxFramerate, 24);
       expect(videoSender.nativeNetworkPriority, RTCPriorityType.low);
+      expect(
+        videoSender.parameters.toMap()['degradationPreference'],
+        'maintain-framerate',
+      );
 
       await signaling.applyVideoQualityLevel(0);
       expect(videoSender.nativeMaxBitrateBps, 1500000);
@@ -382,9 +389,8 @@ void main() {
 
       // Pada tingkat 1, sampel hanya candidate-pair bitrate tinggi tanpa remote-inbound-rtp video -> TIDAK naik
       const bad = SenderOutboundStatsSample(fractionLost: 0.1, rttMs: 500);
-      evalWithTick(bad);
-      evalWithTick(bad);
-      expect(controller.currentLevel, 1);
+      evalWithTick(bad); // severe drop: 0 -> 2
+      expect(controller.currentLevel, 2);
 
       final bitrateOnlyReports = [
         StatsReport('pair-1', 'candidate-pair', 2000, {
@@ -398,19 +404,22 @@ void main() {
       expect(bitrateOnly.fractionLost, isNull);
       expect(bitrateOnly.rttMs, isNull);
       for (var i = 0; i < 6; i++) {
-        expect(evalWithTick(bitrateOnly), 1);
+        expect(evalWithTick(bitrateOnly), 2);
       }
 
-      // Dorong sampai tingkat 4
+      // Dorong sampai tingkat jeda (7)
       for (var i = 0; i < 6; i++) {
         evalWithTick(bad);
       }
-      expect(controller.currentLevel, 4);
+      expect(controller.currentLevel, CallSenderQualityController.pausedLevel);
 
-      // Setelah melewati cooldown, bitrate-only TANPA RTT/audio tetap TIDAK menaikkan tingkat 4
+      // Setelah melewati cooldown, bitrate-only TANPA RTT/audio tetap TIDAK menaikkan tingkat jeda
       now = now.add(const Duration(seconds: 20));
       for (var i = 0; i < 6; i++) {
-        expect(evalWithTick(bitrateOnly), 4);
+        expect(
+          evalWithTick(bitrateOnly),
+          CallSenderQualityController.pausedLevel,
+        );
       }
     });
 
@@ -418,21 +427,21 @@ void main() {
       var now = DateTime.utc(2026, 12, 25, 12, 0, 0);
       final controller = CallSenderQualityController(
         clock: () => now,
-        level4RecoveryCooldown: const Duration(seconds: 10),
+        pausedRecoveryCooldown: const Duration(seconds: 10),
       );
       int evalWithTick(SenderOutboundStatsSample sample) {
         now = now.add(const Duration(seconds: 2));
         return controller.evaluate(sample);
       }
 
-      // Masuk ke tingkat 4
+      // Masuk ke tingkat jeda (7)
       const bad = SenderOutboundStatsSample(fractionLost: 0.12, rttMs: 600);
       for (var i = 0; i < 8; i++) {
         evalWithTick(bad);
       }
-      expect(controller.currentLevel, 4);
+      expect(controller.currentLevel, CallSenderQualityController.pausedLevel);
 
-      // Matriks 1: tanpa remote-inbound-rtp video, namun candidate-pair buruk -> tetap 4
+      // Matriks 1: tanpa remote-inbound-rtp video, namun candidate-pair buruk -> tetap jeda
       final badPairSample = CallSenderQualityController.extractOutboundSample([
         StatsReport('t1', 'transport', 2000, {
           'selectedCandidatePairId': 'pair-good-prio',
@@ -451,10 +460,13 @@ void main() {
       ])!;
       expect(badPairSample.availableOutgoingBitrateKbps, closeTo(120.0, 0.01));
       for (var i = 0; i < 6; i++) {
-        expect(evalWithTick(badPairSample), 4);
+        expect(
+          evalWithTick(badPairSample),
+          CallSenderQualityController.pausedLevel,
+        );
       }
 
-      // Matriks 2: RTT audio buruk walau candidate-pair sehat -> tetap 4
+      // Matriks 2: RTT audio buruk walau candidate-pair sehat -> tetap jeda
       final badAudioRtt = CallSenderQualityController.extractOutboundSample([
         StatsReport('audio-r', 'remote-inbound-rtp', 2000, {
           'kind': 'audio',
@@ -468,19 +480,26 @@ void main() {
         }),
       ])!;
       for (var i = 0; i < 4; i++) {
-        expect(evalWithTick(badAudioRtt), 4);
+        expect(
+          evalWithTick(badAudioRtt),
+          CallSenderQualityController.pausedLevel,
+        );
       }
 
-      // Matriks 3: cooldown belum lewat -> 3 sampel sehat belum menaikkan tingkat 4
+      // Matriks 3: cooldown belum lewat -> 3 sampel sehat belum menaikkan tingkat jeda
       final freshController = CallSenderQualityController(
         clock: () => now,
-        level4RecoveryCooldown: const Duration(seconds: 10),
+        pausedRecoveryCooldown: const Duration(seconds: 10),
       );
-      for (var i = 0; i < 8; i++) {
+      while (freshController.currentLevel <
+          CallSenderQualityController.pausedLevel) {
         now = now.add(const Duration(seconds: 2));
         freshController.evaluate(bad);
       }
-      expect(freshController.currentLevel, 4);
+      expect(
+        freshController.currentLevel,
+        CallSenderQualityController.pausedLevel,
+      );
 
       final healthyLiveWithStaleVideoBad =
           CallSenderQualityController.extractOutboundSample([
@@ -502,14 +521,20 @@ void main() {
         }),
       ])!;
 
-      // 3 sampel pada +2, +4, +6 detik (< 10 dtk cooldown) -> tetap 4
+      // 3 sampel pada +2, +4, +6 detik (< 10 dtk cooldown) -> tetap jeda
       for (var i = 0; i < 3; i++) {
         now = now.add(const Duration(seconds: 2));
-        expect(freshController.evaluate(healthyLiveWithStaleVideoBad), 4);
+        expect(
+          freshController.evaluate(healthyLiveWithStaleVideoBad),
+          CallSenderQualityController.pausedLevel,
+        );
       }
-      // Setelah melewati cooldown (>= 10 dtk) -> pulih 4 -> 3 (tidak langsung 0)
+      // Setelah melewati cooldown (>= 10 dtk) -> pulih ke tingkat aktif terendah (6, tidak langsung 0)
       now = now.add(const Duration(seconds: 4));
-      expect(freshController.evaluate(healthyLiveWithStaleVideoBad), 3);
+      expect(
+        freshController.evaluate(healthyLiveWithStaleVideoBad),
+        CallSenderQualityController.lowestActiveLevel,
+      );
     });
 
     test('kamera_mati_polling_inbound_tetap_jalan', () {
@@ -574,7 +599,7 @@ void main() {
       for (var i = 0; i < 8; i++) {
         controller.evaluate(bad);
       }
-      expect(controller.currentLevel, 4);
+      expect(controller.currentLevel, CallSenderQualityController.pausedLevel);
 
       final videoTrack = _FakeTrack('video');
       final videoSender = _NativeMirrorRtpSender(
@@ -592,19 +617,24 @@ void main() {
         isCaller: true,
       );
 
-      await signaling.applyVideoQualityLevel(4);
+      await signaling.applyVideoQualityLevel(
+        CallSenderQualityController.pausedLevel,
+      );
       expect(videoSender.nativeActive, isFalse);
 
       // Kamera dinyalakan kembali: sinkronisasi langsung tanpa menunggu evaluasi polling berikutnya
       final syncedLevel = controller.syncOnCameraEnabled();
-      expect(syncedLevel, 3);
+      expect(syncedLevel, CallSenderQualityController.lowestActiveLevel);
       videoTrack.enabled = true;
       await signaling.applyVideoQualityLevel(syncedLevel);
 
       expect(videoSender.nativeActive, isTrue);
-      expect(videoSender.nativeMaxBitrateBps, 120000);
-      expect(videoSender.nativeScaleDownBy, 6.0);
-      expect(signaling.currentVideoQualityLevel, 3);
+      expect(videoSender.nativeMaxBitrateBps, 80000);
+      expect(videoSender.nativeScaleDownBy, 5.0);
+      expect(
+        signaling.currentVideoQualityLevel,
+        CallSenderQualityController.lowestActiveLevel,
+      );
 
       await signaling.cleanUp();
     });
@@ -629,13 +659,15 @@ void main() {
         isCaller: true,
       );
 
-      // 1. Masuk tingkat 4 -> pausedWeakSignal
-      const bad = SenderOutboundStatsSample(fractionLost: 0.2, rttMs: 500);
+      // 1. Masuk tingkat jeda -> pausedWeakSignal
+      const bad = SenderOutboundStatsSample(fractionLost: 0.2, rttMs: 550);
       for (var i = 0; i < 8; i++) {
         controller.evaluate(bad);
       }
-      expect(controller.currentLevel, 4);
-      await signaling.applyVideoQualityLevel(4);
+      expect(controller.currentLevel, CallSenderQualityController.pausedLevel);
+      await signaling.applyVideoQualityLevel(
+        CallSenderQualityController.pausedLevel,
+      );
       videoTrack.enabled = false;
       await signaling.sendMediaState(
         'caller-1',
@@ -660,7 +692,7 @@ void main() {
         ),
       );
 
-      // 3. Pengguna menyalakan kembali kamera -> active + tingkat 3 + enc.active=true
+      // 3. Pengguna menyalakan kembali kamera -> active + tingkat aktif terendah (6) + enc.active=true
       final synced = controller.syncOnCameraEnabled();
       videoTrack.enabled = true;
       await signaling.applyVideoQualityLevel(synced);
@@ -681,7 +713,7 @@ void main() {
       );
       expect(videoSender.nativeActive, isTrue);
       expect(videoTrack.enabled, isTrue);
-      expect(videoSender.nativeMaxBitrateBps, 120000);
+      expect(videoSender.nativeMaxBitrateBps, 80000);
 
       await signaling.cleanUp();
     });

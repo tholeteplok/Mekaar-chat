@@ -39,6 +39,12 @@ import '../../auth/providers/auth_provider.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/constants/icons.dart';
 
+/// Menentukan apakah konektivitas aktif termasuk Wi-Fi atau Ethernet
+/// untuk pemilihan plafon awal kualitas video.
+bool isWifiOrEthernetConnectivity(List<ConnectivityResult> results) =>
+    results.contains(ConnectivityResult.wifi) ||
+    results.contains(ConnectivityResult.ethernet);
+
 /// Menentukan visibilitas kontrol panggilan sambil menghormati mode
 /// pembaca layar ([accessibleNavigation]) agar kontrol tidak terkunci.
 bool resolveCallControlsVisibility({
@@ -306,6 +312,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
   bool _isVideoPausedByWeakSignal = false;
   CallVideoMediaState _remoteVideoState = CallVideoMediaState.active;
   bool _isAppInBackground = false;
+  bool _isCurrentNetworkCellularOrUnknown = true;
+  bool _hasRecordedDegradationPreference = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
   Timer? _statsPollTimer;
   int _statsPollGeneration = 0;
@@ -597,7 +605,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
     }
     _statsPollTimer?.cancel();
     final myGen = ++_statsPollGeneration;
-    _statsPollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+    _scheduleNextStatsPoll(
+      myGen,
+      CallSenderQualityController.nextStatsPollInterval(
+        isWeakConnection: _isWeakConnection,
+        currentLevel: _senderQualityController.currentLevel,
+        consecutiveBadSamples: _senderQualityController.consecutiveBadCount,
+      ),
+    );
+  }
+
+  void _scheduleNextStatsPoll(int myGen, Duration delay) {
+    _statsPollTimer?.cancel();
+    _statsPollTimer = Timer(delay, () async {
       if (!mounted ||
           !shouldRunInboundVideoStatsPolling(
             isVideoCall: _isVideoCall,
@@ -620,72 +640,101 @@ class _CallScreenState extends ConsumerState<CallScreen>
           myGen != _statsPollGeneration) {
         return;
       }
-      if (reports == null || reports.isEmpty) return;
 
-      _diagnosticsCollector.ingestStats(reports);
-      final sig = _signaling;
-      if (sig != null) {
-        _diagnosticsCollector.setOpusFmtp(
-          local: sig.lastLocalOpusFmtp,
-          remote: sig.lastRemoteOpusFmtp,
-        );
-        _diagnosticsCollector.recordIceRestart(
-          totalAttempts: sig.totalIceRestartsTriggered,
-          timestamp: sig.lastIceRestartAt,
-        );
-      }
-
-      if (_remoteVideoState == CallVideoMediaState.active) {
-        final sample = CallConnectionQualityEvaluator.extractVideoInboundSample(
-          reports,
-        );
-        if (sample != null) {
-          final nextWeak = _qualityEvaluator.evaluate(sample);
-          if (mounted && nextWeak != _isWeakConnection) {
-            setState(() => _isWeakConnection = nextWeak);
-          }
-        }
-      }
-
-      if (!shouldRunOutboundVideoStatsPolling(
-        isVideoCall: _isVideoCall,
-        isConnected: _isConnected,
-        isVideoOn: _isVideoOn,
-        isAppInBackground: _isAppInBackground,
-        isEnding: _isEnding,
-        isDisposed: _isDisposed,
-      )) {
-        return;
-      }
-
-      final outboundSample = CallSenderQualityController.extractOutboundSample(
-        reports,
-      );
-      if (outboundSample != null) {
-        final prevLevel = _senderQualityController.currentLevel;
-        final nextLevel = _senderQualityController.evaluate(outboundSample);
-        if (nextLevel != prevLevel) {
-          _diagnosticsCollector.recordLadderTransition(
-            fromLevel: prevLevel,
-            toLevel: nextLevel,
-            reason: nextLevel > prevLevel ? 'degrade' : 'recover',
+      if (reports != null && reports.isNotEmpty) {
+        _diagnosticsCollector.ingestStats(reports);
+        final sig = _signaling;
+        if (sig != null) {
+          _diagnosticsCollector.setOpusFmtp(
+            local: sig.lastLocalOpusFmtp,
+            remote: sig.lastRemoteOpusFmtp,
           );
-          final nextPaused = nextLevel >= 4;
-          final shouldEnableLocalTrack =
-              _isVideoOn && !_isAppInBackground && !nextPaused;
-          for (final track in _signaling?.localStream?.getVideoTracks() ?? []) {
-            track.enabled = shouldEnableLocalTrack;
-          }
-          unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
-          if (nextPaused != _isVideoPausedByWeakSignal) {
-            if (mounted) {
-              setState(() => _isVideoPausedByWeakSignal = nextPaused);
-            } else {
-              _isVideoPausedByWeakSignal = nextPaused;
-            }
-            _sendCurrentMediaState();
+          _diagnosticsCollector.recordIceRestart(
+            totalAttempts: sig.totalIceRestartsTriggered,
+            timestamp: sig.lastIceRestartAt,
+          );
+          if (!_hasRecordedDegradationPreference) {
+            unawaited(
+              sig.getActiveVideoDegradationPreference().then((pref) {
+                if (pref != null && !_isDisposed && !_isCleanedUp) {
+                  _hasRecordedDegradationPreference = true;
+                  _diagnosticsCollector.setDegradationPreference(pref);
+                }
+              }),
+            );
           }
         }
+
+        if (_remoteVideoState == CallVideoMediaState.active) {
+          final sample =
+              CallConnectionQualityEvaluator.extractVideoInboundSample(reports);
+          if (sample != null) {
+            final nextWeak = _qualityEvaluator.evaluate(sample);
+            if (mounted && nextWeak != _isWeakConnection) {
+              setState(() => _isWeakConnection = nextWeak);
+            }
+          }
+        }
+
+        if (shouldRunOutboundVideoStatsPolling(
+          isVideoCall: _isVideoCall,
+          isConnected: _isConnected,
+          isVideoOn: _isVideoOn,
+          isAppInBackground: _isAppInBackground,
+          isEnding: _isEnding,
+          isDisposed: _isDisposed,
+        )) {
+          final outboundSample =
+              CallSenderQualityController.extractOutboundSample(reports);
+          if (outboundSample != null) {
+            final prevLevel = _senderQualityController.currentLevel;
+            final nextLevel = _senderQualityController.evaluate(outboundSample);
+            if (nextLevel != prevLevel) {
+              _diagnosticsCollector.recordLadderTransition(
+                fromLevel: prevLevel,
+                toLevel: nextLevel,
+                reason:
+                    _senderQualityController.lastTransitionReason ??
+                    (nextLevel > prevLevel ? 'degrade' : 'recover'),
+              );
+              final nextPaused =
+                  nextLevel >= CallSenderQualityController.pausedLevel;
+              final shouldEnableLocalTrack =
+                  _isVideoOn && !_isAppInBackground && !nextPaused;
+              for (final track
+                  in _signaling?.localStream?.getVideoTracks() ?? []) {
+                track.enabled = shouldEnableLocalTrack;
+              }
+              unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
+              if (nextPaused != _isVideoPausedByWeakSignal) {
+                if (mounted) {
+                  setState(() => _isVideoPausedByWeakSignal = nextPaused);
+                } else {
+                  _isVideoPausedByWeakSignal = nextPaused;
+                }
+                _sendCurrentMediaState();
+              }
+            }
+          }
+        }
+      }
+
+      if (mounted &&
+          shouldRunInboundVideoStatsPolling(
+            isVideoCall: _isVideoCall,
+            isConnected: _isConnected,
+            isEnding: _isEnding,
+            isDisposed: _isDisposed,
+          ) &&
+          myGen == _statsPollGeneration) {
+        _scheduleNextStatsPoll(
+          myGen,
+          CallSenderQualityController.nextStatsPollInterval(
+            isWeakConnection: _isWeakConnection,
+            currentLevel: _senderQualityController.currentLevel,
+            consecutiveBadSamples: _senderQualityController.consecutiveBadCount,
+          ),
+        );
       }
     });
   }
@@ -871,9 +920,21 @@ class _CallScreenState extends ConsumerState<CallScreen>
             ? '${WebRtcSignalingService.defaultVideoCaptureWidth}x${WebRtcSignalingService.defaultVideoCaptureHeight}@${WebRtcSignalingService.defaultVideoCaptureFrameRate}'
             : 'audio',
       );
+      List<ConnectivityResult> initialConnectivity = const [];
+      try {
+        initialConnectivity = await Connectivity().checkConnectivity();
+      } catch (_) {}
+      final isWifiOrEth = isWifiOrEthernetConnectivity(initialConnectivity);
+      _isCurrentNetworkCellularOrUnknown = !isWifiOrEth;
+      final initialVideoLevel =
+          CallSenderQualityController.initialLevelForNetwork(
+            isWifiOrEthernet: isWifiOrEth,
+          );
+      _senderQualityController.configureInitialLevel(initialVideoLevel);
       final signaling = WebRtcSignalingService(
         Supabase.instance.client,
         configuration: rtcConfiguration,
+        initialVideoQualityLevel: initialVideoLevel,
       );
       _signaling = signaling;
       _configureSignaling(signaling);
@@ -1161,6 +1222,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
         unawaited(
           signaling.getActiveVideoDegradationPreference().then((pref) {
             if (!_isDisposed && !_isCleanedUp) {
+              if (pref != null) {
+                _hasRecordedDegradationPreference = true;
+              }
               _diagnosticsCollector.setDegradationPreference(pref);
             }
           }),
@@ -1221,9 +1285,33 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _finishCall(reason);
     };
 
+    signaling.onIceRestartOrNetworkChanged = (reason) {
+      if (!mounted || _isDisposed || _isEnding || !_isVideoCall) return;
+      _qualityEvaluator.resetBaselineKeepWeakState();
+      final prevLevel = _senderQualityController.currentLevel;
+      final holdReason = reason.startsWith('network_change')
+          ? 'network_change'
+          : 'ice_restart_hold';
+      final nextLevel = _senderQualityController.onIceRestartOrNetworkChange(
+        isCellularOrUnknown: _isCurrentNetworkCellularOrUnknown,
+        reason: holdReason,
+      );
+      if (nextLevel != prevLevel) {
+        _diagnosticsCollector.recordLadderTransition(
+          fromLevel: prevLevel,
+          toLevel: nextLevel,
+          reason: holdReason,
+        );
+      }
+      unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
+    };
+
     _connectivitySub?.cancel();
     _connectivitySub = Connectivity().onConnectivityChanged.listen((results) {
       if (!mounted || _isDisposed || _isEnding) return;
+      _isCurrentNetworkCellularOrUnknown = !isWifiOrEthernetConnectivity(
+        results,
+      );
       final sig = results.map((r) => r.name).toList()..sort();
       _signaling?.notifyNetworkChanged(sig.isEmpty ? 'none' : sig.join('+'));
     });
@@ -1543,7 +1631,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
     }
 
     final prevLevel = _senderQualityController.currentLevel;
-    final syncedLevel = _senderQualityController.syncOnCameraEnabled();
+    final syncedLevel = _senderQualityController.syncOnCameraEnabled(
+      isCellularOrUnknown: _isCurrentNetworkCellularOrUnknown,
+    );
     if (syncedLevel != prevLevel) {
       _diagnosticsCollector.recordLadderTransition(
         fromLevel: prevLevel,
@@ -1752,12 +1842,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
       signaling.onRemoteVideoStateChanged = null;
       signaling.onCallStateChange = null;
       signaling.onIceRestartFailed = null;
+      signaling.onIceRestartOrNetworkChanged = null;
       signaling.onHangup = null;
       await signaling.cleanUp();
     }
     _remoteMicMuted = false;
     _remoteVideoState = CallVideoMediaState.active;
     _isAppInBackground = false;
+    _isCurrentNetworkCellularOrUnknown = true;
+    _hasRecordedDegradationPreference = false;
     _senderQualityController.reset();
     _diagnosticsCollector.reset();
     _isVideoPausedByWeakSignal = false;
@@ -1791,7 +1884,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       case AppLifecycleState.resumed:
         _isAppInBackground = false;
         // Restore local video tracks when app returns to foreground if video was enabled
-        // and not currently paused due to weak signal (level 4).
+        // and not currently paused due to weak signal (tingkat jeda).
         if (_isVideoOn && !_isVideoPausedByWeakSignal) {
           for (final track in localStream.getVideoTracks()) {
             track.enabled = true;
@@ -2141,7 +2234,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 ),
               ),
 
-            // Keterangan video dijeda sementara saat tingkat adaptif 4 (prioritas suara)
+            // Keterangan video dijeda sementara saat tingkat jeda (prioritas suara)
             if (_isVideoCall && _isVideoOn && _isVideoPausedByWeakSignal)
               Positioned(
                 top: (_isReconnecting ? 106 : 64) +

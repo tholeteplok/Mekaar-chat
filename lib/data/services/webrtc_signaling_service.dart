@@ -73,6 +73,45 @@ class WebRtcSignalingService {
   static const int defaultVideoCaptureHeight = 720;
   static const int defaultVideoCaptureFrameRate = 30;
 
+  /// Nilai `--dart-define` untuk uji A/B `degradationPreference` pada sender video.
+  /// Default: `maintain-framerate` (override: `--dart-define=CALL_VIDEO_DEGRADATION_PREFERENCE=balanced`).
+  static const String defaultVideoDegradationPreferenceDefine =
+      String.fromEnvironment(
+        'CALL_VIDEO_DEGRADATION_PREFERENCE',
+        defaultValue: 'maintain-framerate',
+      );
+
+  /// Memetakan nilai string konfigurasi ke enum [RTCDegradationPreference].
+  static RTCDegradationPreference resolveVideoDegradationPreference(
+    String raw,
+  ) {
+    final normalized = raw.trim().toLowerCase();
+    switch (normalized) {
+      case 'balanced':
+        return RTCDegradationPreference.BALANCED;
+      case 'maintain-resolution':
+      case 'maintain_resolution':
+        return RTCDegradationPreference.MAINTAIN_RESOLUTION;
+      case 'maintain-framerate':
+      case 'maintain_framerate':
+      default:
+        return RTCDegradationPreference.MAINTAIN_FRAMERATE;
+    }
+  }
+
+  /// Melindungi lapisan simulcast: jika sender memiliki lebih dari satu encoding
+  /// dengan `rid` non-kosong, kembalikan daftar kosong agar parameter tidak disamakan.
+  static List<RTCRtpEncoding> selectSingleStreamVideoEncodings(
+    List<RTCRtpEncoding> encodings,
+  ) {
+    if (encodings.length <= 1) return encodings;
+    final hasSimulcastRid = encodings.any(
+      (e) => e.rid != null && e.rid!.isNotEmpty,
+    );
+    if (hasSimulcastRid) return const [];
+    return <RTCRtpEncoding>[encodings.first];
+  }
+
   /// Menyusun constraint `getUserMedia` panggilan 1:1 (720p 16:9 @ 30 fps).
   /// Menggunakan angka bulat langsung (bukan `{'ideal': int}`) agar diterima
   /// oleh parser Android (`GetUserMediaImpl`) dan iOS (`FlutterRTCMediaStream`).
@@ -97,6 +136,7 @@ class WebRtcSignalingService {
   MediaStream? remoteStream;
 
   final Map<String, dynamic> _configuration;
+  final RTCDegradationPreference _videoDegradationPreference;
 
   final List<RTCIceCandidate> _pendingCandidates = <RTCIceCandidate>[];
   final List<Map<String, dynamic>> _myLocalCandidates =
@@ -143,6 +183,7 @@ class WebRtcSignalingService {
   bool _isIceRestartInProgress = false;
   bool _hasPendingIceRestart = false;
   bool _isChannelDisconnected = false;
+  bool _hasNotifiedHoldForCurrentRestart = false;
   int _iceRestartAttempts = 0;
   int _totalIceRestartsTriggered = 0;
   DateTime? _lastIceRestartAt;
@@ -156,11 +197,14 @@ class WebRtcSignalingService {
   bool get isRelayOnly => _configuration['iceTransportPolicy'] == 'relay';
   int get totalIceRestartsTriggered => _totalIceRestartsTriggered;
   DateTime? get lastIceRestartAt => _lastIceRestartAt;
+  RTCDegradationPreference get configuredVideoDegradationPreference =>
+      _videoDegradationPreference;
 
   Function(MediaStream stream)? onLocalStream;
   Function(MediaStream stream)? onRemoteStream;
   Function(String state)? onCallStateChange;
   Function(String reason)? onIceRestartFailed;
+  Function(String reason)? onIceRestartOrNetworkChanged;
   Function(String? combinedFingerprint)? onDtlsFingerprintReady;
   Function(bool micMuted)? onRemoteMediaStateChanged;
   Function(CallVideoMediaState videoState)? onRemoteVideoStateChanged;
@@ -245,6 +289,22 @@ class WebRtcSignalingService {
   int get currentVideoQualityLevel => _currentVideoQualityLevel;
   String? get lastLocalOpusFmtp => _lastLocalOpusFmtp;
   String? get lastRemoteOpusFmtp => _lastRemoteOpusFmtp;
+
+  /// Menyetel tingkat awal kualitas video sebelum track pertama dipasang.
+  void setInitialVideoQualityLevel(int level) {
+    _currentVideoQualityLevel = level.clamp(
+      0,
+      CallSenderQualityController.lowestActiveLevel,
+    );
+  }
+
+  void _notifyQualityHoldOnce(String reason) {
+    if (_hasNotifiedHoldForCurrentRestart || _isCleaningUp || _isCleanedUp) {
+      return;
+    }
+    _hasNotifiedHoldForCurrentRestart = true;
+    onIceRestartOrNetworkChanged?.call(reason);
+  }
 
   /// Status bisu mikrofon lawan bicara secara efemeral (T1, tidak disimpan).
   bool get remoteMicMuted => _remoteMicMuted;
@@ -350,6 +410,8 @@ class WebRtcSignalingService {
   WebRtcSignalingService(
     this._client, {
     Map<String, dynamic>? configuration,
+    RTCDegradationPreference? videoDegradationPreference,
+    int initialVideoQualityLevel = 0,
     Duration iceDisconnectedGrace = const Duration(seconds: 3),
     Duration iceRestartAttemptTimeout = const Duration(seconds: 8),
     Duration iceRestartRetryDelay = const Duration(seconds: 2),
@@ -357,6 +419,15 @@ class WebRtcSignalingService {
     Duration channelRetryDelay = const Duration(seconds: 2),
     int channelSubscribeMaxRetries = 2,
   }) : _configuration = configuration ?? WebRtcConfig.buildIceConfiguration(),
+       _videoDegradationPreference =
+           videoDegradationPreference ??
+           resolveVideoDegradationPreference(
+             defaultVideoDegradationPreferenceDefine,
+           ),
+       _currentVideoQualityLevel = initialVideoQualityLevel.clamp(
+         0,
+         CallSenderQualityController.pausedLevel,
+       ),
        _iceDisconnectedGrace = iceDisconnectedGrace,
        _iceRestartAttemptTimeout = iceRestartAttemptTimeout,
        _iceRestartRetryDelay = iceRestartRetryDelay,
@@ -398,7 +469,11 @@ class WebRtcSignalingService {
       return;
     }
     _tracksAttached = true;
-    final videoSpec = CallSenderQualityController.ladder[_currentVideoQualityLevel];
+    final videoSpec =
+        CallSenderQualityController.ladder[_currentVideoQualityLevel.clamp(
+          0,
+          CallSenderQualityController.pausedLevel,
+        )];
     for (final track in stream.getTracks()) {
       final sender = await connection.addTrack(track, stream);
       try {
@@ -409,7 +484,14 @@ class WebRtcSignalingService {
           final targetPriority = isAudio
               ? RTCPriorityType.high
               : RTCPriorityType.low;
-          for (final enc in encodings) {
+          final targetEncodings = isAudio
+              ? encodings
+              : selectSingleStreamVideoEncodings(encodings);
+          if (targetEncodings.isEmpty) continue;
+          if (!isAudio) {
+            params.degradationPreference = _videoDegradationPreference;
+          }
+          for (final enc in targetEncodings) {
             enc.priority = targetPriority;
             enc.networkPriority = targetPriority;
             if (!isAudio) {
@@ -427,10 +509,11 @@ class WebRtcSignalingService {
     }
   }
 
-  /// Menyesuaikan parameter encoding video pengirim berdasarkan tingkat tangga (0..4)
-  /// secara serial (tanpa `setParameters` tumpang tindih). Audio tidak pernah disentuh.
+  /// Menyesuaikan parameter encoding video pengirim berdasarkan tingkat tangga (0..7)
+  /// secara serial (tanpa `setParameters` tumpang tindih). Audio tidak pernah disentuh
+  /// dan lapisan simulcast (dengan `rid`) tidak pernah disamakan.
   Future<void> applyVideoQualityLevel(int level) async {
-    final clamped = level.clamp(0, 4);
+    final clamped = level.clamp(0, CallSenderQualityController.pausedLevel);
     _currentVideoQualityLevel = clamped;
     if (_isCleaningUp || _isCleanedUp) return;
 
@@ -449,12 +532,16 @@ class WebRtcSignalingService {
 
         final spec = CallSenderQualityController.ladder[targetLevel];
         final senders = await connection.getSenders();
+        if (_isCleaningUp || _isCleanedUp) break;
         for (final sender in senders) {
           if (sender.track?.kind != 'video') continue;
           final params = sender.parameters;
           final encodings = params.encodings;
           if (encodings == null || encodings.isEmpty) continue;
-          for (final enc in encodings) {
+          final targetEncodings = selectSingleStreamVideoEncodings(encodings);
+          if (targetEncodings.isEmpty) continue;
+          params.degradationPreference = _videoDegradationPreference;
+          for (final enc in targetEncodings) {
             enc.active = spec.videoActive;
             enc.maxBitrate = spec.maxBitrate;
             enc.maxFramerate = spec.maxFramerate;
@@ -1096,6 +1183,9 @@ class WebRtcSignalingService {
     }
 
     _lastRemoteOfferSdp = incomingSdp;
+    if (_everConnected) {
+      _notifyQualityHoldOnce('remote_ice_restart');
+    }
     _myLocalCandidates.clear();
     await connection.setRemoteDescription(
       RTCSessionDescription(data['sdp'], data['type']),
@@ -1201,6 +1291,7 @@ class WebRtcSignalingService {
         _cancelIceRestartTimers();
         _isIceRestartInProgress = false;
         _hasPendingIceRestart = false;
+        _hasNotifiedHoldForCurrentRestart = false;
         _iceRestartAttempts = 0;
         unawaited(applyVideoQualityLevel(_currentVideoQualityLevel));
         onCallStateChange?.call('connected');
@@ -1246,6 +1337,7 @@ class WebRtcSignalingService {
     _lastNetworkSignature = networkSignature;
 
     if (!_everConnected) return;
+    _notifyQualityHoldOnce('network_change:$networkSignature');
     _isChannelDisconnected = true;
     onCallStateChange?.call('reconnecting');
     if (networkSignature == 'none') {
@@ -1326,6 +1418,7 @@ class WebRtcSignalingService {
     _iceRestartAttempts++;
     _totalIceRestartsTriggered++;
     _lastIceRestartAt = DateTime.now();
+    _notifyQualityHoldOnce('ice_restart');
     onCallStateChange?.call('reconnecting');
 
     try {
@@ -1466,6 +1559,7 @@ class WebRtcSignalingService {
     _lastRemoteOfferSdp = null;
     _lastNetworkSignature = null;
     _isChannelDisconnected = false;
+    _hasNotifiedHoldForCurrentRestart = false;
 
     _pendingCandidates.clear();
     _myLocalCandidates.clear();

@@ -48,6 +48,15 @@ class CallConnectionQualityEvaluator {
     _consecutiveGood = 0;
   }
 
+  /// Menghapus sampel pembanding dan hitungan beruntun tanpa mengubah status
+  /// `isWeak` saat ICE restart atau pindah jaringan agar delta lama tidak
+  /// mencemari evaluasi pasca-restart.
+  void resetBaselineKeepWeakState() {
+    _previous = null;
+    _consecutiveBad = 0;
+    _consecutiveGood = 0;
+  }
+
   /// Mengevaluasi [sample] terbaru terhadap sampel sebelumnya dan mengembalikan
   /// status `isWeak` terkini.
   bool evaluate(VideoInboundStatsSample sample) {
