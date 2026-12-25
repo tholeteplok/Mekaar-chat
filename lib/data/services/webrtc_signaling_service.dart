@@ -208,6 +208,7 @@ class WebRtcSignalingService {
   int _iceRestartAttempts = 0;
   int _totalIceRestartsTriggered = 0;
   DateTime? _lastIceRestartAt;
+  RTCIceConnectionState? _lastIceConnectionState;
   String? _lastNetworkSignature;
   String? _lastRemoteOfferSdp;
   Timer? _iceDisconnectedGraceTimer;
@@ -218,6 +219,27 @@ class WebRtcSignalingService {
   bool get isRelayOnly => _configuration['iceTransportPolicy'] == 'relay';
   int get totalIceRestartsTriggered => _totalIceRestartsTriggered;
   DateTime? get lastIceRestartAt => _lastIceRestartAt;
+
+  /// `true` hanya ketika ICE sedang `disconnected` menunggu timer grace dan belum restart.
+  bool get isIceDisconnectedWaitingGrace =>
+      !_isCleaningUp &&
+      !_isCleanedUp &&
+      _everConnected &&
+      _lastIceConnectionState ==
+          RTCIceConnectionState.RTCIceConnectionStateDisconnected &&
+      !_isIceRestartInProgress &&
+      (_iceDisconnectedGraceTimer?.isActive ?? false);
+
+  /// Mempercepat ICE restart saat `disconnected` bila media masuk terbukti berhenti.
+  /// No-op total jika ICE tidak sedang menunggu grace (mis. `connected` walau bitrate rendah).
+  bool accelerateDisconnectedIceRestartIfPending() {
+    if (!isIceDisconnectedWaitingGrace) return false;
+    _iceDisconnectedGraceTimer?.cancel();
+    _iceDisconnectedGraceTimer = null;
+    unawaited(_triggerIceRestart(immediate: true));
+    return true;
+  }
+
   RTCDegradationPreference get configuredVideoDegradationPreference =>
       _videoDegradationPreference;
 
@@ -1390,6 +1412,7 @@ class WebRtcSignalingService {
   }
 
   void _handleIceConnectionState(RTCIceConnectionState state) {
+    _lastIceConnectionState = state;
     debugPrint(
       '📡 [WebRTC IceConnectionState] state=${state.name} '
       '(turnSource=${WebRtcConfig.describeTurnSource(_configuration)}, '
@@ -1667,6 +1690,7 @@ class WebRtcSignalingService {
     _iceRestartAttempts = 0;
     _totalIceRestartsTriggered = 0;
     _lastIceRestartAt = null;
+    _lastIceConnectionState = null;
     _everConnected = false;
     _lastRemoteOfferSdp = null;
     _lastNetworkSignature = null;

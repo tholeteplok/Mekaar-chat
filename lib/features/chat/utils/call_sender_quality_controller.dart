@@ -270,13 +270,15 @@ class CallSenderQualityController {
     return target.clamp(0, lowestActiveLevel);
   }
 
-  /// Menentukan interval polling statistik adaptif (500 ms saat lemah/degradasi, 1 detik saat sehat).
+  /// Menentukan interval polling statistik adaptif (500 ms saat lemah/degradasi/reconnecting, 1 detik saat sehat).
   static Duration nextStatsPollInterval({
     required bool isWeakConnection,
     required int currentLevel,
     required int consecutiveBadSamples,
+    bool isReconnecting = false,
   }) {
-    if (isWeakConnection ||
+    if (isReconnecting ||
+        isWeakConnection ||
         currentLevel >= lowMotionSafeLevel ||
         consecutiveBadSamples > 0) {
       return const Duration(milliseconds: 500);

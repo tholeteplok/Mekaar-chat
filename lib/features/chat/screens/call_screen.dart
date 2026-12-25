@@ -34,6 +34,7 @@ import '../providers/chat_provider.dart';
 import '../utils/call_sender_quality_controller.dart';
 import '../utils/call_connection_quality_evaluator.dart';
 import '../utils/call_receiver_quality_advisor.dart';
+import '../utils/call_ice_recovery_policy.dart';
 import '../utils/call_diagnostics_collector.dart';
 import '../utils/call_audio_output_helper.dart';
 import '../widgets/call_e2ee_badge.dart';
@@ -341,6 +342,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       CallReceiverQualityAdvisor();
   final CallDataSaverSuggestionTracker _dataSaverSuggestionTracker =
       CallDataSaverSuggestionTracker();
+  final CallMediaStallDetector _mediaStallDetector = CallMediaStallDetector();
   final CallSenderQualityController _senderQualityController =
       CallSenderQualityController();
   final CallDiagnosticsCollector _diagnosticsCollector =
@@ -755,6 +757,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
         if (mounted && shouldSuggest != _showDataSaverSuggestion) {
           setState(() => _showDataSaverSuggestion = shouldSuggest);
         }
+        final activeSig = _signaling;
+        if (activeSig != null && activeSig.isIceDisconnectedWaitingGrace) {
+          if (_mediaStallDetector.evaluate(reports)) {
+            activeSig.accelerateDisconnectedIceRestartIfPending();
+            _mediaStallDetector.reset();
+          }
+        } else {
+          _mediaStallDetector.reset();
+        }
       }
 
       if (mounted &&
@@ -771,6 +782,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             isWeakConnection: _isWeakConnection,
             currentLevel: _senderQualityController.currentLevel,
             consecutiveBadSamples: _senderQualityController.consecutiveBadCount,
+            isReconnecting: _isReconnecting,
           ),
         );
       }
@@ -1354,6 +1366,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _callTimeoutTimer?.cancel();
         _startDurationTimer();
         _startStatsPolling();
+        _mediaStallDetector.reset();
         _diagnosticsCollector.recordConnected();
         _diagnosticsCollector.setCodecPreference(
           signaling.codecPreferenceSummary,
@@ -1445,6 +1458,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       if (!mounted || _isDisposed || _isEnding || !_isVideoCall) return;
       _qualityEvaluator.resetBaselineKeepWeakState();
       _receiverQualityAdvisor.resetBaseline();
+      _mediaStallDetector.reset();
       final prevLevel = _senderQualityController.currentLevel;
       final holdReason = reason.startsWith('network_change')
           ? 'network_change'
@@ -2014,6 +2028,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _showDataSaverSuggestion = false;
     _hasRecordedDegradationPreference = false;
     _receiverQualityAdvisor.reset();
+    _mediaStallDetector.reset();
     _dataSaverSuggestionTracker.reset();
     _senderQualityController.setDataSaverEnabled(false);
     _senderQualityController.reset();

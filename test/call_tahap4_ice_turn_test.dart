@@ -2,9 +2,90 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:mekaar_chat/core/constants/webrtc_config.dart';
 import 'package:mekaar_chat/data/services/turn_credentials_service.dart';
+import 'package:mekaar_chat/data/services/webrtc_signaling_service.dart';
 import 'package:mekaar_chat/features/chat/utils/call_diagnostics_collector.dart';
+import 'package:mekaar_chat/features/chat/utils/call_ice_recovery_policy.dart';
+import 'package:mekaar_chat/features/chat/utils/call_sender_quality_controller.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _FakeVideoTrack extends Fake implements MediaStreamTrack {
+  @override
+  final String? kind = 'video';
+}
+
+class _FakeVideoSender extends Fake implements RTCRtpSender {
+  @override
+  final MediaStreamTrack? track = _FakeVideoTrack();
+
+  @override
+  RTCRtpParameters parameters = RTCRtpParameters(
+    encodings: <RTCRtpEncoding>[RTCRtpEncoding(maxBitrate: 1500000)],
+  );
+
+  int setParametersCalls = 0;
+  final List<int?> recordedMaxBitrates = <int?>[];
+
+  @override
+  Future<bool> setParameters(RTCRtpParameters parameters) async {
+    setParametersCalls++;
+    final map = parameters.toMap();
+    final encodings = map['encodings'] as List<dynamic>;
+    final first = encodings.first as Map<String, dynamic>;
+    recordedMaxBitrates.add(first['maxBitrate'] as int?);
+    this.parameters = parameters;
+    return true;
+  }
+}
+
+class _FakePeerConnection extends Fake implements RTCPeerConnection {
+  final List<RTCRtpSender> _senders;
+  int restartIceCalls = 0;
+  int createOfferCalls = 0;
+
+  _FakePeerConnection({List<RTCRtpSender>? senders})
+    : _senders = senders ?? const <RTCRtpSender>[];
+
+  @override
+  Future<List<RTCRtpSender>> getSenders() async => _senders;
+
+  @override
+  Future<void> restartIce() async {
+    restartIceCalls++;
+  }
+
+  @override
+  Future<RTCSessionDescription> createOffer([
+    Map<String, dynamic>? constraints,
+  ]) async {
+    createOfferCalls++;
+    return RTCSessionDescription('v=0\no=- 1 2 IN IP4 127.0.0.1\n', 'offer');
+  }
+
+  @override
+  Future<void> setLocalDescription(RTCSessionDescription description) async {}
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+StatsReport _inboundReport({
+  required String id,
+  required String kind,
+  required int ssrc,
+  required int bytes,
+  required int packets,
+}) => StatsReport(id, 'inbound-rtp', 1000, <String, dynamic>{
+  'kind': kind,
+  'ssrc': ssrc,
+  'bytesReceived': bytes,
+  'packetsReceived': packets,
+});
 
 List<String> _flattenUrls(Map<String, dynamic> config) {
   final servers = config['iceServers'] as List<Map<String, dynamic>>;
@@ -316,5 +397,353 @@ void main() {
         );
       },
     );
+  });
+
+  group('Tahap 4b — Percepatan ICE restart saat disconnected & media berhenti', () {
+    test(
+      'disconnected_dengan_media_berhenti_mempercepat_ice_restart_sebelum_grace',
+      () async {
+        final dummyClient = SupabaseClient(
+          'https://example.supabase.co',
+          'anon',
+        );
+        final pc = _FakePeerConnection();
+        final service = WebRtcSignalingService(
+          dummyClient,
+          iceDisconnectedGrace: const Duration(seconds: 3),
+          iceRestartAttemptTimeout: const Duration(milliseconds: 200),
+        );
+        service.reconnectChannelOverride = () async {};
+        service.sendSignalOverride = (_, _, _) async {};
+        service.configureSessionForTest(
+          peerConnection: pc,
+          myUserId: 'caller-1',
+          isCaller: true,
+          everConnected: true,
+        );
+
+        final detector = CallMediaStallDetector();
+
+        service.handleIceConnectionStateForTest(
+          RTCIceConnectionState.RTCIceConnectionStateDisconnected,
+        );
+        expect(service.isIceDisconnectedWaitingGrace, isTrue);
+
+        final frozenReports = <StatsReport>[
+          _inboundReport(
+            id: 'a1',
+            kind: 'audio',
+            ssrc: 101,
+            bytes: 5000,
+            packets: 50,
+          ),
+          _inboundReport(
+            id: 'v1',
+            kind: 'video',
+            ssrc: 202,
+            bytes: 90000,
+            packets: 120,
+          ),
+        ];
+        // Sampel 1: baseline
+        expect(detector.evaluate(frozenReports), isFalse);
+        // Sampel 2: 0 byte/paket pertama (belum cukup)
+        expect(detector.evaluate(frozenReports), isFalse);
+        expect(detector.consecutiveStallSamples, equals(1));
+        // Sampel 3: 0 byte/paket ke-2 -> stall terkonfirmasi
+        expect(detector.evaluate(frozenReports), isTrue);
+
+        expect(service.accelerateDisconnectedIceRestartIfPending(), isTrue);
+        await Future<void>.delayed(Duration.zero);
+        expect(pc.restartIceCalls, equals(1));
+        expect(pc.createOfferCalls, equals(1));
+        expect(service.isIceDisconnectedWaitingGrace, isFalse);
+
+        // Pemanggilan ulang saat sudah restart menjadi no-op
+        expect(service.accelerateDisconnectedIceRestartIfPending(), isFalse);
+        await service.cleanUp();
+      },
+    );
+
+    test(
+      'disconnected_tetapi_audio_masih_mengalir_tidak_mempercepat_restart',
+      () async {
+        final dummyClient = SupabaseClient(
+          'https://example.supabase.co',
+          'anon',
+        );
+        final pc = _FakePeerConnection();
+        final service = WebRtcSignalingService(
+          dummyClient,
+          iceDisconnectedGrace: const Duration(seconds: 3),
+        );
+        service.reconnectChannelOverride = () async {};
+        service.sendSignalOverride = (_, _, _) async {};
+        service.configureSessionForTest(
+          peerConnection: pc,
+          myUserId: 'caller-1',
+          isCaller: true,
+          everConnected: true,
+        );
+
+        final detector = CallMediaStallDetector();
+        service.handleIceConnectionStateForTest(
+          RTCIceConnectionState.RTCIceConnectionStateDisconnected,
+        );
+        expect(service.isIceDisconnectedWaitingGrace, isTrue);
+
+        // Video 0 byte (mis. dijeda/kamera mati), tetapi audio tetap mengalir
+        expect(
+          detector.evaluate(<StatsReport>[
+            _inboundReport(
+              id: 'a1',
+              kind: 'audio',
+              ssrc: 101,
+              bytes: 1000,
+              packets: 10,
+            ),
+            _inboundReport(
+              id: 'v1',
+              kind: 'video',
+              ssrc: 202,
+              bytes: 50000,
+              packets: 80,
+            ),
+          ]),
+          isFalse,
+        );
+        expect(
+          detector.evaluate(<StatsReport>[
+            _inboundReport(
+              id: 'a1',
+              kind: 'audio',
+              ssrc: 101,
+              bytes: 1400,
+              packets: 14,
+            ),
+            _inboundReport(
+              id: 'v1',
+              kind: 'video',
+              ssrc: 202,
+              bytes: 50000,
+              packets: 80,
+            ),
+          ]),
+          isFalse,
+        );
+        expect(
+          detector.evaluate(<StatsReport>[
+            _inboundReport(
+              id: 'a1',
+              kind: 'audio',
+              ssrc: 101,
+              bytes: 1800,
+              packets: 18,
+            ),
+            _inboundReport(
+              id: 'v1',
+              kind: 'video',
+              ssrc: 202,
+              bytes: 50000,
+              packets: 80,
+            ),
+          ]),
+          isFalse,
+        );
+        expect(detector.consecutiveStallSamples, equals(0));
+        expect(pc.restartIceCalls, equals(0));
+        expect(service.isIceDisconnectedWaitingGrace, isTrue);
+        await service.cleanUp();
+      },
+    );
+
+    test(
+      'connected_bitrate_rendah_atau_freeze_tidak_pernah_memicu_ice_restart',
+      () async {
+        final dummyClient = SupabaseClient(
+          'https://example.supabase.co',
+          'anon',
+        );
+        final pc = _FakePeerConnection();
+        final service = WebRtcSignalingService(
+          dummyClient,
+          iceDisconnectedGrace: const Duration(seconds: 3),
+        );
+        service.reconnectChannelOverride = () async {};
+        service.sendSignalOverride = (_, _, _) async {};
+        service.configureSessionForTest(
+          peerConnection: pc,
+          myUserId: 'caller-1',
+          isCaller: true,
+          everConnected: true,
+        );
+
+        service.handleIceConnectionStateForTest(
+          RTCIceConnectionState.RTCIceConnectionStateConnected,
+        );
+        expect(service.isIceDisconnectedWaitingGrace, isFalse);
+        expect(service.accelerateDisconnectedIceRestartIfPending(), isFalse);
+        expect(pc.restartIceCalls, equals(0));
+        expect(service.totalIceRestartsTriggered, equals(0));
+        await service.cleanUp();
+      },
+    );
+
+    test('ssrc_atau_counter_reset_saat_disconnected_mereset_baseline', () {
+      final detector = CallMediaStallDetector();
+
+      expect(
+        detector.evaluate(<StatsReport>[
+          _inboundReport(
+            id: 'a1',
+            kind: 'audio',
+            ssrc: 101,
+            bytes: 5000,
+            packets: 50,
+          ),
+        ]),
+        isFalse,
+      );
+      expect(
+        detector.evaluate(<StatsReport>[
+          _inboundReport(
+            id: 'a1',
+            kind: 'audio',
+            ssrc: 101,
+            bytes: 5000,
+            packets: 50,
+          ),
+        ]),
+        isFalse,
+      );
+      expect(detector.consecutiveStallSamples, equals(1));
+
+      // Counter turun -> reset baseline, bukan stall
+      expect(
+        detector.evaluate(<StatsReport>[
+          _inboundReport(
+            id: 'a1',
+            kind: 'audio',
+            ssrc: 101,
+            bytes: 200,
+            packets: 2,
+          ),
+        ]),
+        isFalse,
+      );
+      expect(detector.consecutiveStallSamples, equals(0));
+
+      // SSRC baru -> reset baseline, bukan stall
+      expect(
+        detector.evaluate(<StatsReport>[
+          _inboundReport(
+            id: 'a2',
+            kind: 'audio',
+            ssrc: 999,
+            bytes: 200,
+            packets: 2,
+          ),
+        ]),
+        isFalse,
+      );
+      expect(detector.consecutiveStallSamples, equals(0));
+    });
+
+    test(
+      'pasca_restart_tingkat_rendah_ditahan_diterapkan_ulang_dan_pulih_bertahap',
+      () async {
+        var now = DateTime.utc(2026, 12, 25, 18, 0, 0);
+        final controller = CallSenderQualityController(
+          initialLevel: 0,
+          clock: () => now,
+          climbCooldown: const Duration(seconds: 6),
+        );
+        final heldLevel = controller.onIceRestartOrNetworkChange(
+          isCellularOrUnknown: true,
+          reason: 'ice_restart_hold',
+        );
+        expect(
+          heldLevel,
+          greaterThanOrEqualTo(
+            CallSenderQualityController.conservativeInitialLevel,
+          ),
+        );
+
+        final sender = _FakeVideoSender();
+        final pc = _FakePeerConnection(senders: <RTCRtpSender>[sender]);
+        final dummyClient = SupabaseClient(
+          'https://example.supabase.co',
+          'anon',
+        );
+        final service = WebRtcSignalingService(dummyClient);
+        service.configureSessionForTest(
+          peerConnection: pc,
+          myUserId: 'caller-1',
+          isCaller: true,
+          everConnected: true,
+        );
+        await service.applyVideoQualityLevel(heldLevel);
+        final callsBeforeReconnect = sender.setParametersCalls;
+
+        service.handleIceConnectionStateForTest(
+          RTCIceConnectionState.RTCIceConnectionStateConnected,
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(sender.setParametersCalls, greaterThan(callsBeforeReconnect));
+        expect(
+          sender.recordedMaxBitrates.last,
+          equals(CallSenderQualityController.ladder[heldLevel].maxBitrate),
+        );
+
+        // Sampel baik pertama tidak langsung melompat ke level 0
+        const good = SenderOutboundStatsSample(
+          fractionLost: 0.005,
+          rttMs: 65,
+          jitterMs: 10,
+          availableOutgoingBitrateKbps: 2500,
+        );
+        now = now.add(const Duration(seconds: 1));
+        expect(controller.evaluate(good), equals(heldLevel));
+        now = now.add(const Duration(seconds: 6));
+        controller.evaluate(good);
+        now = now.add(const Duration(seconds: 1));
+        controller.evaluate(good);
+        now = now.add(const Duration(seconds: 1));
+        final climbed = controller.evaluate(good);
+        expect(climbed, greaterThanOrEqualTo(heldLevel - 1));
+        expect(climbed, greaterThan(0));
+
+        // Polling dipercepat 500 ms saat reconnecting meski sebelumnya sehat
+        expect(
+          CallSenderQualityController.nextStatsPollInterval(
+            isWeakConnection: false,
+            currentLevel: 0,
+            consecutiveBadSamples: 0,
+            isReconnecting: true,
+          ),
+          equals(const Duration(milliseconds: 500)),
+        );
+        await service.cleanUp();
+      },
+    );
+
+    test('guardrail_struktural_call_screen_dan_signaling_tetap_utuh', () {
+      final callScreenSrc = File(
+        'lib/features/chat/screens/call_screen.dart',
+      ).readAsStringSync();
+      expect(
+        RegExp(r'liveRegion:\s*true').allMatches(callScreenSrc).length,
+        equals(3),
+      );
+      expect(callScreenSrc.contains('.getStats('), isFalse);
+
+      final signalingSrc = File(
+        'lib/data/services/webrtc_signaling_service.dart',
+      ).readAsStringSync();
+      expect(
+        RegExp(r'\.getStats\(').allMatches(signalingSrc).length,
+        equals(1),
+      );
+    });
   });
 }
