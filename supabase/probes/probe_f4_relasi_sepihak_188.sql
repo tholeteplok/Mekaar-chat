@@ -1,9 +1,9 @@
 -- ==============================================================================
 -- Probe SQL Live: Migrasi 188 (F-4 Relasi Sepihak, RLS chat_requests, Direct Room)
 --
--- Aman dijalankan di Supabase SQL Editor atau `psql` sesudah migrasi 188
--- diterapkan. Seluruh mutasi uji dibungkus BEGIN ... ROLLBACK sehingga tidak
--- meninggalkan data kotor.
+-- Aman dijalankan di Supabase SQL Editor atau `psql` sesudah migrasi 188 dan
+-- migrasi 189 diterapkan. Seluruh mutasi uji dibungkus BEGIN ... ROLLBACK
+-- sehingga tidak meninggalkan data kotor.
 --
 -- Skenario:
 -- 01_tanpa_relasi_ditolak
@@ -20,6 +20,11 @@
 -- 12_helper_pasangan_arbitrer_ditolak
 -- 13_dua_pending_pasangan_sama_ditolak_constraint
 -- 14_interleaving_claim_bersamaan_terima_dan_blokir
+-- 15_overload_2_argumen_ditolak_authenticated
+-- 16_sesama_anggota_grup_aktif_direct_room_berhasil
+-- 17_undangan_grup_pending_direct_room_ditolak
+-- 18_anggota_grup_keluar_direct_room_ditolak
+-- 19_delete_chat_requests_matrix_tiga_aktor
 -- ==============================================================================
 
 BEGIN;
@@ -32,78 +37,104 @@ CREATE TEMP TABLE _probe_188_results (
 
 DO $$
 DECLARE
-  v_alice       UUID := gen_random_uuid();
-  v_bob         UUID := gen_random_uuid();
-  v_stranger    UUID := gen_random_uuid();
-  v_everyone    UUID := gen_random_uuid();
-  v_group_peer  UUID := gen_random_uuid();
-  v_inv_peer    UUID := gen_random_uuid();
-  v_blocked     UUID := gen_random_uuid();
-  v_oneway_ab   UUID := gen_random_uuid();
-  v_oneway_ba   UUID := gen_random_uuid();
-  v_race_peer   UUID := gen_random_uuid();
-  v_group_room  UUID := gen_random_uuid();
-  v_old_dm      UUID := gen_random_uuid();
-  v_req_id      UUID := gen_random_uuid();
-  v_dup_req_id  UUID := gen_random_uuid();
-  v_race_req_id UUID := gen_random_uuid();
-  v_room_id     UUID;
-  v_res         JSONB;
-  v_sqlstate    TEXT;
-  v_st2         TEXT;
-  v_st3         TEXT;
-  v_status      TEXT;
-  v_rows        INT;
-  v_otk_before  INT;
-  v_otk_after   INT;
-  v_otk_b1      INT;
-  v_otk_a1      INT;
-  v_uc_before   INT;
-  v_uc_after    INT;
-  v_rp_before   INT;
-  v_rp_after    INT;
-  v_ok_rev      BOOLEAN;
-  v_ok_arb1     BOOLEAN;
-  v_ok_arb2     BOOLEAN;
-  v_ok_rel1     BOOLEAN;
-  v_ok_rel2     BOOLEAN;
-  v_ok_rel3     BOOLEAN;
-  v_dummy_pk    TEXT := encode(convert_to(repeat('A', 32), 'UTF8'), 'base64');
-  v_dummy_pq    TEXT := encode(convert_to(repeat('B', 64), 'UTF8'), 'base64');
-  v_dummy_sg    TEXT := encode(convert_to(repeat('C', 64), 'UTF8'), 'base64');
+  v_alice         UUID := gen_random_uuid();
+  v_bob           UUID := gen_random_uuid();
+  v_stranger      UUID := gen_random_uuid();
+  v_everyone      UUID := gen_random_uuid();
+  v_group_peer    UUID := gen_random_uuid();
+  v_inv_peer      UUID := gen_random_uuid();
+  v_blocked       UUID := gen_random_uuid();
+  v_oneway_ab     UUID := gen_random_uuid();
+  v_oneway_ba     UUID := gen_random_uuid();
+  v_race_peer     UUID := gen_random_uuid();
+  v_ex_group_peer UUID := gen_random_uuid();
+  v_kick_peer     UUID := gen_random_uuid();
+  v_group_room    UUID := gen_random_uuid();
+  v_old_dm        UUID := gen_random_uuid();
+  v_old_grp_dm    UUID := gen_random_uuid();
+  v_req_id        UUID := gen_random_uuid();
+  v_dup_req_id    UUID := gen_random_uuid();
+  v_race_req_id   UUID := gen_random_uuid();
+  v_del_pend_id   UUID := gen_random_uuid();
+  v_room_id       UUID;
+  v_res           JSONB;
+  v_sqlstate      TEXT;
+  v_st2           TEXT;
+  v_st3           TEXT;
+  v_st4           TEXT;
+  v_st5           TEXT;
+  v_st6           TEXT;
+  v_status        TEXT;
+  v_rows          INT;
+  v_rows_r        INT;
+  v_rows_t        INT;
+  v_rows_s        INT;
+  v_rows_acc_s    INT;
+  v_rows_acc_r    INT;
+  v_rows_acc_t    INT;
+  v_cnt_pend      INT;
+  v_cnt_acc       INT;
+  v_otk_before    INT;
+  v_otk_after     INT;
+  v_otk_b1        INT;
+  v_otk_a1        INT;
+  v_uc_before     INT;
+  v_uc_after      INT;
+  v_rp_before     INT;
+  v_rp_after      INT;
+  v_ok_rev        BOOLEAN;
+  v_ok_arb1       BOOLEAN;
+  v_ok_arb2       BOOLEAN;
+  v_ok_rel1       BOOLEAN;
+  v_ok_rel2       BOOLEAN;
+  v_ok_rel3       BOOLEAN;
+  v_priv_pub      BOOLEAN;
+  v_priv_anon     BOOLEAN;
+  v_priv_auth     BOOLEAN;
+  v_priv_3arg     BOOLEAN;
+  v_dummy_pk      TEXT := encode(convert_to(repeat('A', 32), 'UTF8'), 'base64');
+  v_dummy_pq      TEXT := encode(convert_to(repeat('B', 64), 'UTF8'), 'base64');
+  v_dummy_sg      TEXT := encode(convert_to(repeat('C', 64), 'UTF8'), 'base64');
 BEGIN
   -- ── Seed pengguna uji (aman terhadap trigger on_auth_user_created) ─────────
   INSERT INTO auth.users (
     id, aud, role, email, encrypted_password, email_confirmed_at, created_at, updated_at
   ) VALUES
-    (v_alice,      'authenticated', 'authenticated', 'f4_a_'  || v_alice::TEXT      || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_bob,        'authenticated', 'authenticated', 'f4_b_'  || v_bob::TEXT        || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_stranger,   'authenticated', 'authenticated', 'f4_s_'  || v_stranger::TEXT   || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_everyone,   'authenticated', 'authenticated', 'f4_e_'  || v_everyone::TEXT   || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_group_peer, 'authenticated', 'authenticated', 'f4_gp_' || v_group_peer::TEXT || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_inv_peer,   'authenticated', 'authenticated', 'f4_ip_' || v_inv_peer::TEXT   || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_blocked,    'authenticated', 'authenticated', 'f4_x_'  || v_blocked::TEXT    || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_oneway_ab,  'authenticated', 'authenticated', 'f4_oa_' || v_oneway_ab::TEXT  || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_oneway_ba,  'authenticated', 'authenticated', 'f4_ob_' || v_oneway_ba::TEXT  || '@example.test', '', NOW(), NOW(), NOW()),
-    (v_race_peer,  'authenticated', 'authenticated', 'f4_rc_' || v_race_peer::TEXT  || '@example.test', '', NOW(), NOW(), NOW())
+    (v_alice,         'authenticated', 'authenticated', 'f4_a_'  || v_alice::TEXT         || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_bob,           'authenticated', 'authenticated', 'f4_b_'  || v_bob::TEXT           || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_stranger,      'authenticated', 'authenticated', 'f4_s_'  || v_stranger::TEXT      || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_everyone,      'authenticated', 'authenticated', 'f4_e_'  || v_everyone::TEXT      || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_group_peer,    'authenticated', 'authenticated', 'f4_gp_' || v_group_peer::TEXT    || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_inv_peer,      'authenticated', 'authenticated', 'f4_ip_' || v_inv_peer::TEXT      || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_blocked,       'authenticated', 'authenticated', 'f4_x_'  || v_blocked::TEXT       || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_oneway_ab,     'authenticated', 'authenticated', 'f4_oa_' || v_oneway_ab::TEXT     || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_oneway_ba,     'authenticated', 'authenticated', 'f4_ob_' || v_oneway_ba::TEXT     || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_race_peer,     'authenticated', 'authenticated', 'f4_rc_' || v_race_peer::TEXT     || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_ex_group_peer, 'authenticated', 'authenticated', 'f4_eg_' || v_ex_group_peer::TEXT || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_kick_peer,     'authenticated', 'authenticated', 'f4_kp_' || v_kick_peer::TEXT     || '@example.test', '', NOW(), NOW(), NOW())
   ON CONFLICT (id) DO NOTHING;
 
   INSERT INTO public.profiles (id, username, email, pin_hash) VALUES
-    (v_alice,      'f4_a_'  || left(v_alice::TEXT, 8),      'f4_a_'  || v_alice::TEXT      || '@example.test', repeat('0', 64)),
-    (v_bob,        'f4_b_'  || left(v_bob::TEXT, 8),        'f4_b_'  || v_bob::TEXT        || '@example.test', repeat('0', 64)),
-    (v_stranger,   'f4_s_'  || left(v_stranger::TEXT, 8),   'f4_s_'  || v_stranger::TEXT   || '@example.test', repeat('0', 64)),
-    (v_everyone,   'f4_e_'  || left(v_everyone::TEXT, 8),   'f4_e_'  || v_everyone::TEXT   || '@example.test', repeat('0', 64)),
-    (v_group_peer, 'f4_gp_' || left(v_group_peer::TEXT, 8), 'f4_gp_' || v_group_peer::TEXT || '@example.test', repeat('0', 64)),
-    (v_inv_peer,   'f4_ip_' || left(v_inv_peer::TEXT, 8),   'f4_ip_' || v_inv_peer::TEXT   || '@example.test', repeat('0', 64)),
-    (v_blocked,    'f4_x_'  || left(v_blocked::TEXT, 8),    'f4_x_'  || v_blocked::TEXT    || '@example.test', repeat('0', 64)),
-    (v_oneway_ab,  'f4_oa_' || left(v_oneway_ab::TEXT, 8),  'f4_oa_' || v_oneway_ab::TEXT  || '@example.test', repeat('0', 64)),
-    (v_oneway_ba,  'f4_ob_' || left(v_oneway_ba::TEXT, 8),  'f4_ob_' || v_oneway_ba::TEXT  || '@example.test', repeat('0', 64)),
-    (v_race_peer,  'f4_rc_' || left(v_race_peer::TEXT, 8),  'f4_rc_' || v_race_peer::TEXT  || '@example.test', repeat('0', 64))
+    (v_alice,         'f4_a_'  || left(v_alice::TEXT, 8),         'f4_a_'  || v_alice::TEXT         || '@example.test', repeat('0', 64)),
+    (v_bob,           'f4_b_'  || left(v_bob::TEXT, 8),           'f4_b_'  || v_bob::TEXT           || '@example.test', repeat('0', 64)),
+    (v_stranger,      'f4_s_'  || left(v_stranger::TEXT, 8),      'f4_s_'  || v_stranger::TEXT      || '@example.test', repeat('0', 64)),
+    (v_everyone,      'f4_e_'  || left(v_everyone::TEXT, 8),      'f4_e_'  || v_everyone::TEXT      || '@example.test', repeat('0', 64)),
+    (v_group_peer,    'f4_gp_' || left(v_group_peer::TEXT, 8),    'f4_gp_' || v_group_peer::TEXT    || '@example.test', repeat('0', 64)),
+    (v_inv_peer,      'f4_ip_' || left(v_inv_peer::TEXT, 8),      'f4_ip_' || v_inv_peer::TEXT      || '@example.test', repeat('0', 64)),
+    (v_blocked,       'f4_x_'  || left(v_blocked::TEXT, 8),       'f4_x_'  || v_blocked::TEXT       || '@example.test', repeat('0', 64)),
+    (v_oneway_ab,     'f4_oa_' || left(v_oneway_ab::TEXT, 8),     'f4_oa_' || v_oneway_ab::TEXT     || '@example.test', repeat('0', 64)),
+    (v_oneway_ba,     'f4_ob_' || left(v_oneway_ba::TEXT, 8),     'f4_ob_' || v_oneway_ba::TEXT     || '@example.test', repeat('0', 64)),
+    (v_race_peer,     'f4_rc_' || left(v_race_peer::TEXT, 8),     'f4_rc_' || v_race_peer::TEXT     || '@example.test', repeat('0', 64)),
+    (v_ex_group_peer, 'f4_eg_' || left(v_ex_group_peer::TEXT, 8), 'f4_eg_' || v_ex_group_peer::TEXT || '@example.test', repeat('0', 64)),
+    (v_kick_peer,     'f4_kp_' || left(v_kick_peer::TEXT, 8),     'f4_kp_' || v_kick_peer::TEXT     || '@example.test', repeat('0', 64))
   ON CONFLICT (id) DO NOTHING;
 
   UPDATE public.profiles
   SET chat_invitation_mode = 'approved_only'
-  WHERE id IN (v_alice, v_bob, v_stranger, v_group_peer, v_inv_peer, v_blocked, v_oneway_ab, v_oneway_ba, v_race_peer);
+  WHERE id IN (
+    v_alice, v_bob, v_stranger, v_group_peer, v_inv_peer, v_blocked,
+    v_oneway_ab, v_oneway_ba, v_race_peer, v_ex_group_peer, v_kick_peer
+  );
 
   UPDATE public.profiles
   SET chat_invitation_mode = 'everyone'
@@ -519,6 +550,314 @@ BEGIN
     format('before_accept=%s otk_delta=%s after_block=%s rel=%s/%s/%s',
       v_sqlstate, v_otk_b1 - v_otk_a1, v_st2, v_ok_rel1, v_ok_rel2, v_ok_rel3)
   );
+
+  -- ── 15: Overload 2 argumen ditolak untuk authenticated (REVOKE PUBLIC/anon/authenticated) ─
+  SELECT NOT EXISTS (
+    SELECT 1
+    FROM pg_proc p
+    CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
+    WHERE p.oid = 'public.get_or_create_direct_room(uuid, text)'::regprocedure
+      AND a.grantee = 0
+      AND a.privilege_type = 'EXECUTE'
+  ) INTO v_priv_pub;
+  v_priv_anon := NOT has_function_privilege('anon', 'public.get_or_create_direct_room(uuid, text)', 'EXECUTE');
+  v_priv_auth := NOT has_function_privilege('authenticated', 'public.get_or_create_direct_room(uuid, text)', 'EXECUTE');
+  v_priv_3arg := has_function_privilege('authenticated', 'public.get_or_create_direct_room(uuid, text, boolean)', 'EXECUTE');
+
+  SELECT COUNT(*)::INT INTO v_uc_before
+  FROM public.user_contacts
+  WHERE (user_id = v_stranger AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id = v_stranger);
+  SELECT COUNT(*)::INT INTO v_rp_before
+  FROM public.room_participants rp1
+  JOIN public.room_participants rp2 ON rp2.room_id = rp1.room_id
+  WHERE rp1.profile_id = v_stranger AND rp2.profile_id = v_bob;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_stranger, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM public.get_or_create_direct_room(v_bob, 'normal');
+    v_sqlstate := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  SELECT COUNT(*)::INT INTO v_uc_after
+  FROM public.user_contacts
+  WHERE (user_id = v_stranger AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id = v_stranger);
+  SELECT COUNT(*)::INT INTO v_rp_after
+  FROM public.room_participants rp1
+  JOIN public.room_participants rp2 ON rp2.room_id = rp1.room_id
+  WHERE rp1.profile_id = v_stranger AND rp2.profile_id = v_bob;
+
+  INSERT INTO _probe_188_results VALUES (
+    '15_overload_2_argumen_ditolak_authenticated',
+    CASE WHEN v_priv_pub
+          AND v_priv_anon
+          AND v_priv_auth
+          AND v_priv_3arg
+          AND v_sqlstate = '42501'
+          AND v_uc_after = v_uc_before
+          AND v_rp_after = v_rp_before
+      THEN 'PASS' ELSE 'FAIL' END,
+    format('revoked(pub/anon/auth)=%s/%s/%s grant_3arg=%s sqlstate=%s uc_delta=%s rp_delta=%s',
+      v_priv_pub, v_priv_anon, v_priv_auth, v_priv_3arg, v_sqlstate,
+      v_uc_after - v_uc_before, v_rp_after - v_rp_before)
+  );
+
+  -- ── 16: Sesama anggota grup aktif non-kontak target approved_only berhasil (khusus 'normal') ─
+  SELECT COUNT(*)::INT INTO v_uc_before
+  FROM public.user_contacts
+  WHERE (user_id = v_group_peer AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id = v_group_peer);
+
+  v_room_id := NULL;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_group_peer, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM public.get_or_create_direct_room(v_bob, 'guardian', TRUE);
+    v_sqlstate := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    v_room_id := public.get_or_create_direct_room(v_bob, 'normal', TRUE);
+    v_st2 := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_st2 = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  SELECT COUNT(*)::INT INTO v_uc_after
+  FROM public.user_contacts
+  WHERE (user_id = v_group_peer AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id = v_group_peer);
+
+  INSERT INTO _probe_188_results VALUES (
+    '16_sesama_anggota_grup_aktif_direct_room_berhasil',
+    CASE WHEN v_uc_before = 0
+          AND v_sqlstate = '42501'
+          AND v_st2 = 'NO_ERROR'
+          AND v_room_id IS NOT NULL
+          AND v_uc_after = 2
+      THEN 'PASS' ELSE 'FAIL' END,
+    format('uc_before=%s guardian_sqlstate=%s normal_sqlstate=%s room=%s uc_after=%s',
+      v_uc_before, v_sqlstate, v_st2, COALESCE(v_room_id::TEXT, 'null'), v_uc_after)
+  );
+
+  -- ── 17: Undangan grup pending tetap ditolak membuat ruang langsung ─────────
+  SELECT COUNT(*)::INT INTO v_uc_before
+  FROM public.user_contacts
+  WHERE (user_id = v_inv_peer AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id = v_inv_peer);
+  SELECT COUNT(*)::INT INTO v_rp_before
+  FROM public.room_participants rp1
+  JOIN public.room_participants rp2 ON rp2.room_id = rp1.room_id
+  WHERE rp1.profile_id = v_inv_peer AND rp2.profile_id = v_bob;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_inv_peer, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM public.get_or_create_direct_room(v_bob, 'normal', TRUE);
+    v_sqlstate := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  SELECT COUNT(*)::INT INTO v_uc_after
+  FROM public.user_contacts
+  WHERE (user_id = v_inv_peer AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id = v_inv_peer);
+  SELECT COUNT(*)::INT INTO v_rp_after
+  FROM public.room_participants rp1
+  JOIN public.room_participants rp2 ON rp2.room_id = rp1.room_id
+  WHERE rp1.profile_id = v_inv_peer AND rp2.profile_id = v_bob;
+
+  INSERT INTO _probe_188_results VALUES (
+    '17_undangan_grup_pending_direct_room_ditolak',
+    CASE WHEN v_sqlstate = '42501'
+          AND v_uc_after = v_uc_before
+          AND v_rp_after = v_rp_before
+      THEN 'PASS' ELSE 'FAIL' END,
+    format('sqlstate=%s uc_delta=%s rp_delta=%s',
+      v_sqlstate, v_uc_after - v_uc_before, v_rp_after - v_rp_before)
+  );
+
+  -- ── 18: Anggota grup yang keluar/dikeluarkan (deleted_at terisi) ditolak ───
+  INSERT INTO public.room_participants (room_id, profile_id, role, deleted_at) VALUES
+    (v_group_room, v_ex_group_peer, 'member', NOW() - INTERVAL '5 minutes'),
+    (v_group_room, v_kick_peer, 'member', NULL);
+
+  SELECT COUNT(*)::INT INTO v_uc_before
+  FROM public.user_contacts
+  WHERE (user_id IN (v_ex_group_peer, v_kick_peer) AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id IN (v_ex_group_peer, v_kick_peer));
+  SELECT COUNT(*)::INT INTO v_rp_before
+  FROM public.room_participants rp1
+  JOIN public.room_participants rp2 ON rp2.room_id = rp1.room_id
+  WHERE rp1.profile_id IN (v_ex_group_peer, v_kick_peer) AND rp2.profile_id = v_bob;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_ex_group_peer, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM public.get_or_create_direct_room(v_bob, 'normal', TRUE);
+    v_sqlstate := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  -- Interleaving sekuensial: keluarkan v_kick_peer sebelum pembuatan DM baru
+  UPDATE public.room_participants
+  SET deleted_at = NOW()
+  WHERE room_id = v_group_room AND profile_id = v_kick_peer;
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_kick_peer, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    PERFORM public.get_or_create_direct_room(v_bob, 'normal', TRUE);
+    v_st2 := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_st2 = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  SELECT COUNT(*)::INT INTO v_uc_after
+  FROM public.user_contacts
+  WHERE (user_id IN (v_ex_group_peer, v_kick_peer) AND contact_user_id = v_bob)
+     OR (user_id = v_bob AND contact_user_id IN (v_ex_group_peer, v_kick_peer));
+  SELECT COUNT(*)::INT INTO v_rp_after
+  FROM public.room_participants rp1
+  JOIN public.room_participants rp2 ON rp2.room_id = rp1.room_id
+  WHERE rp1.profile_id IN (v_ex_group_peer, v_kick_peer) AND rp2.profile_id = v_bob;
+
+  -- Room lama milik anggota yang sudah keluar dari grup tetap dapat dibuka
+  INSERT INTO public.chat_rooms (id, room_type) VALUES (v_old_grp_dm, 'normal');
+  INSERT INTO public.room_participants (room_id, profile_id, deleted_at) VALUES
+    (v_old_grp_dm, v_kick_peer, NOW() - INTERVAL '1 hour'),
+    (v_old_grp_dm, v_oneway_ba, NULL);
+  v_room_id := NULL;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_kick_peer, 'role', 'authenticated')::TEXT, true);
+  SET LOCAL ROLE authenticated;
+  v_room_id := public.get_or_create_direct_room(v_oneway_ba, 'normal', TRUE);
+  RESET ROLE;
+
+  INSERT INTO _probe_188_results VALUES (
+    '18_anggota_grup_keluar_direct_room_ditolak',
+    CASE WHEN v_sqlstate = '42501'
+          AND v_st2 = '42501'
+          AND v_uc_after = v_uc_before
+          AND v_rp_after = v_rp_before
+          AND v_room_id = v_old_grp_dm
+      THEN 'PASS' ELSE 'FAIL' END,
+    format('exited=%s kicked=%s uc_delta=%s rp_delta=%s old_dm_ok=%s',
+      v_sqlstate, v_st2, v_uc_after - v_uc_before, v_rp_after - v_rp_before,
+      (v_room_id = v_old_grp_dm))
+  );
+
+  -- ── 19: Matriks DELETE chat_requests (pengirim/penerima/pihak ketiga x pending/accepted) ─
+  INSERT INTO public.chat_requests (id, sender_id, receiver_id, invitation_note, status)
+  VALUES (v_del_pend_id, v_stranger, v_bob, 'Uji batal kirim pending 189.', 'pending');
+
+  v_rows_r := -1; v_rows_t := -1; v_rows_s := -1;
+  v_rows_acc_s := -1; v_rows_acc_r := -1; v_rows_acc_t := -1;
+
+  -- (1) Penerima DELETE pending -> ditolak
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_bob, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    DELETE FROM public.chat_requests WHERE id = v_del_pend_id;
+    GET DIAGNOSTICS v_rows_r = ROW_COUNT;
+    v_st2 := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_st2 = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  -- (2) Pihak ketiga DELETE pending -> ditolak
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_alice, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    DELETE FROM public.chat_requests WHERE id = v_del_pend_id;
+    GET DIAGNOSTICS v_rows_t = ROW_COUNT;
+    v_st3 := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_st3 = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  -- (3) Pengirim DELETE pending -> BERHASIL tepat 1 baris
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_stranger, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    DELETE FROM public.chat_requests WHERE id = v_del_pend_id;
+    GET DIAGNOSTICS v_rows_s = ROW_COUNT;
+    v_sqlstate := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  SELECT COUNT(*)::INT INTO v_cnt_pend FROM public.chat_requests WHERE id = v_del_pend_id;
+
+  -- (4) Pengirim DELETE accepted (v_req_id dari skenario 06) -> ditolak
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_alice, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    DELETE FROM public.chat_requests WHERE id = v_req_id;
+    GET DIAGNOSTICS v_rows_acc_s = ROW_COUNT;
+    v_st4 := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_st4 = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  -- (5) Penerima DELETE accepted -> ditolak
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_bob, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    DELETE FROM public.chat_requests WHERE id = v_req_id;
+    GET DIAGNOSTICS v_rows_acc_r = ROW_COUNT;
+    v_st5 := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_st5 = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  -- (6) Pihak ketiga DELETE accepted -> ditolak
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_stranger, 'role', 'authenticated')::TEXT, true);
+  BEGIN
+    SET LOCAL ROLE authenticated;
+    DELETE FROM public.chat_requests WHERE id = v_req_id;
+    GET DIAGNOSTICS v_rows_acc_t = ROW_COUNT;
+    v_st6 := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_st6 = RETURNED_SQLSTATE;
+  END;
+  RESET ROLE;
+
+  SELECT COUNT(*)::INT INTO v_cnt_acc FROM public.chat_requests WHERE id = v_req_id;
+
+  INSERT INTO _probe_188_results VALUES (
+    '19_delete_chat_requests_matrix_tiga_aktor',
+    CASE WHEN ((v_st2 = 'NO_ERROR' AND v_rows_r = 0) OR v_st2 = '42501')
+          AND ((v_st3 = 'NO_ERROR' AND v_rows_t = 0) OR v_st3 = '42501')
+          AND (v_sqlstate = 'NO_ERROR' AND v_rows_s = 1 AND v_cnt_pend = 0)
+          AND ((v_st4 = 'NO_ERROR' AND v_rows_acc_s = 0) OR v_st4 = '42501')
+          AND ((v_st5 = 'NO_ERROR' AND v_rows_acc_r = 0) OR v_st5 = '42501')
+          AND ((v_st6 = 'NO_ERROR' AND v_rows_acc_t = 0) OR v_st6 = '42501')
+          AND v_cnt_acc = 1
+      THEN 'PASS' ELSE 'FAIL' END,
+    format('pend(s/r/t)=%s/%s/%s(%s/%s/%s) rem_p=%s acc(s/r/t)=%s/%s/%s(%s/%s/%s) rem_a=%s',
+      v_rows_s, v_rows_r, v_rows_t, v_sqlstate, v_st2, v_st3, v_cnt_pend,
+      v_rows_acc_s, v_rows_acc_r, v_rows_acc_t, v_st4, v_st5, v_st6, v_cnt_acc)
+  );
 END $$;
 
 SELECT scenario, status, detail
@@ -528,7 +867,7 @@ ORDER BY scenario;
 ROLLBACK;
 
 -- ==============================================================================
--- Panduan Uji Konkurensi 2-Tab psql (claim vs accept dan claim vs block):
+-- Panduan Uji Konkurensi 2-Tab psql (claim vs accept, claim vs block, kick vs DM):
 --
 -- A. Claim vs Accept:
 --   Tab 1 (mulai transaksi tanpa commit):
@@ -553,4 +892,18 @@ ROLLBACK;
 --     SELECT set_config('request.jwt.claims', json_build_object('sub','<CALLER_UUID>','role','authenticated')::TEXT, true);
 --     SELECT public.claim_v2_prekey_bundle('<TARGET_UUID>'); -- wajib gagal 42501
 --     ROLLBACK;
+--
+-- C. Kick anggota grup vs get_or_create_direct_room (FOR SHARE OF rp_a, rp_b):
+--   Tab 1 (keluarkan anggota tanpa commit terlebih dulu):
+--     BEGIN;
+--     UPDATE public.room_participants
+--       SET deleted_at = NOW()
+--       WHERE room_id = '<GROUP_ROOM_UUID>' AND profile_id = '<MEMBER_UUID>';
+--     -- (belum COMMIT)
+--   Tab 2 (langsung memanggil RPC 3 argumen -> menunggu kunci FOR SHARE):
+--     BEGIN;
+--     SELECT set_config('request.jwt.claims', json_build_object('sub','<MEMBER_UUID>','role','authenticated')::TEXT, true);
+--     SELECT public.get_or_create_direct_room('<TARGET_UUID>', 'normal', TRUE);
+--   Tab 1: COMMIT -> Tab 2 wajib gagal 42501 tanpa sisa baris chat_rooms/user_contacts
+--          (kecuali room lama sudah ada sebelumnya).
 -- ==============================================================================

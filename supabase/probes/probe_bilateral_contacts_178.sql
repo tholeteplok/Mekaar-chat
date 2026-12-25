@@ -123,6 +123,12 @@ BEGIN
   );
 
   -- 05: get_or_create_direct_room('normal') mendaftarkan kedua arah
+  -- Fixture dasar sah pasca migrasi 188/189 (user_contacts masih 0 sebelum RPC
+  -- agar skenario 05 tetap membuktikan get_or_create_direct_room mendaftarkan 2 arah)
+  UPDATE public.profiles
+  SET chat_invitation_mode = 'everyone'
+  WHERE id = v_outsider;
+
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_sender, 'role', 'authenticated')::TEXT, true);
   v_room_id := public.get_or_create_direct_room(v_outsider, 'normal', true);
 

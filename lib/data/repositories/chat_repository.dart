@@ -2567,15 +2567,19 @@ class ChatRepository {
         },
       );
       if (response is String && response.isNotEmpty) return response;
-    } catch (_) {
-      // Fallback keeps local MVP usable before the additive migration is applied.
+      throw StateError(
+        'get_or_create_direct_room mengembalikan respons tidak valid: ${response.runtimeType}',
+      );
+    } on PostgrestException catch (e) {
+      if (e.code == 'PGRST202' || e.code == '42883') {
+        return _createRoomFallback(
+          otherUserId,
+          type,
+          screenshotProtectionEnabled: screenshotProtectionEnabled,
+        );
+      }
+      rethrow;
     }
-
-    return _createRoomFallback(
-      otherUserId,
-      type,
-      screenshotProtectionEnabled: screenshotProtectionEnabled,
-    );
   }
 
   Future<String> _createRoomFallback(
