@@ -226,6 +226,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             triggerPurge: true,
           );
           if (!mounted) return;
+          ref.read(autoLockControllerProvider).markAppUnlocked(ref: ref);
           if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
           } else {

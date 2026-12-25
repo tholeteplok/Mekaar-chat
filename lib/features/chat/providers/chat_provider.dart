@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:location/location.dart' as loc;
+import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../data/models/call_model.dart';
 import '../../../data/models/location_payload.dart';
 import '../../../data/models/message_model.dart';
@@ -735,10 +736,30 @@ class OtherParticipantLastReadNotifier extends StateNotifier<DateTime?> {
             _pendingBroadcastReadAt = null;
             _sendBroadcast(pending);
           }
-        } else if (status == RealtimeSubscribeStatus.closed ||
-            status == RealtimeSubscribeStatus.channelError ||
-            status == RealtimeSubscribeStatus.timedOut) {
+        } else if (status == RealtimeSubscribeStatus.channelError) {
           _isSubscribed = false;
+          if (!OptInDiagnosticsService.instance.isRoomExcluded(_roomId)) {
+            OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+              channelType: 'room',
+              event: 'error',
+            );
+          }
+        } else if (status == RealtimeSubscribeStatus.timedOut) {
+          _isSubscribed = false;
+          if (!OptInDiagnosticsService.instance.isRoomExcluded(_roomId)) {
+            OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+              channelType: 'room',
+              event: 'timeout',
+            );
+          }
+        } else if (status == RealtimeSubscribeStatus.closed) {
+          _isSubscribed = false;
+          if (!OptInDiagnosticsService.instance.isRoomExcluded(_roomId)) {
+            OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+              channelType: 'room',
+              event: 'closed',
+            );
+          }
         }
       });
     } catch (_) {}

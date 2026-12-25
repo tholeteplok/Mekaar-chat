@@ -14,6 +14,7 @@ import '../../../core/constants/typography.dart';
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../core/utils/permissions.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/call_audio_output_sheet.dart';
@@ -30,6 +31,7 @@ import '../../settings/providers/privacy_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
 import '../providers/screen_protection_provider.dart';
 import '../providers/call_state_provider.dart';
+import '../providers/private_vault_provider.dart';
 import '../providers/chat_provider.dart';
 import '../utils/call_sender_quality_controller.dart';
 import '../utils/call_connection_quality_evaluator.dart';
@@ -347,6 +349,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
       CallSenderQualityController();
   final CallDiagnosticsCollector _diagnosticsCollector =
       CallDiagnosticsCollector();
+  bool _hasSubmittedCallDiagnostic = false;
+  String _diagnosticFailureStage = 'none';
+  bool _isNormalPreConnectCancelOrDecline = false;
   bool _controlsVisible = true;
   Offset? _selfViewOffset;
   bool _isDraggingSelfView = false;
@@ -478,12 +483,14 @@ class _CallScreenState extends ConsumerState<CallScreen>
   void _handleStatusChange(String? newStatus) {
     if (newStatus == null || _isEnding || _isDisposed) return;
     if (newStatus == 'declined') {
+      _isNormalPreConnectCancelOrDecline = true;
       _callingHandshakeTimer?.cancel();
       _callTimeoutTimer?.cancel();
       _statusPollingTimer?.cancel();
       _durationTimer?.cancel();
       _finishCall('Panggilan ditolak');
     } else if (newStatus == 'busy') {
+      _isNormalPreConnectCancelOrDecline = true;
       _callingHandshakeTimer?.cancel();
       _callTimeoutTimer?.cancel();
       _statusPollingTimer?.cancel();
@@ -496,12 +503,14 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _durationTimer?.cancel();
       _finishCall('Panggilan berakhir');
     } else if (newStatus == 'missed') {
+      _diagnosticFailureStage = 'peer_timeout';
       _callingHandshakeTimer?.cancel();
       _callTimeoutTimer?.cancel();
       _statusPollingTimer?.cancel();
       _durationTimer?.cancel();
       _finishCall('Tidak dijawab');
     } else if (newStatus == 'failed') {
+      _diagnosticFailureStage = 'ice';
       _callingHandshakeTimer?.cancel();
       _callTimeoutTimer?.cancel();
       _statusPollingTimer?.cancel();
@@ -878,6 +887,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     if (!widget.isCaller) return;
     _callingHandshakeTimer = Timer(const Duration(seconds: 15), () async {
       if (!_isConnected && !_isEnding && !_isDisposed && _callStatus == 'Memanggil...') {
+        _diagnosticFailureStage = 'peer_timeout';
         if (_currentCallId != null) {
           try {
             await ref
@@ -896,6 +906,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     // memasukkan PIN Vault tanpa membocorkan sinyal penahanan ke sisi pemanggil.
     _callTimeoutTimer = Timer(const Duration(seconds: 45), () async {
       if (!_isConnected && !_isEnding && !_isDisposed) {
+        _diagnosticFailureStage = 'peer_timeout';
         if (_currentCallId != null) {
           try {
             await ref
@@ -917,6 +928,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _callTimeoutTimer?.cancel();
     _callTimeoutTimer = Timer(const Duration(seconds: 25), () async {
       if (!_isConnected && !_isEnding && !_isDisposed) {
+        _diagnosticFailureStage = 'ice';
         if (_currentCallId != null) {
           try {
             await ref
@@ -1096,6 +1108,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       // Cek & minta izin mikrofon (dan kamera untuk video call) sebelum initMedia
       final hasPermission = await _requestCallPermissions();
       if (!hasPermission) {
+        _diagnosticFailureStage = 'permission';
         if (_currentCallId != null) {
           unawaited(
             ref
@@ -1149,6 +1162,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             ref.read(activeCallIdProvider.notifier).state = _currentCallId!;
           }
         } catch (e, st) {
+          _diagnosticFailureStage = 'signaling';
           debugPrint('[CallScreen] createCall error: $e\n$st');
           _finishCall('Gagal terhubung ke panggilan');
           return;
@@ -1184,6 +1198,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _cleanUp();
         return;
       }
+      _diagnosticFailureStage =
+          error is TimeoutException ? 'permission' : 'signaling';
       final failureMessage = error is TimeoutException
           ? 'Gagal mengaktifkan kamera/mikrofon'
           : 'Panggilan gagal disiapkan';
@@ -1451,6 +1467,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
     signaling.onIceRestartFailed = (reason) {
       if (!mounted || _isDisposed || _isEnding) return;
+      _diagnosticFailureStage = 'ice';
       _finishCall(reason);
     };
 
@@ -1872,6 +1889,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
       return;
     }
     _isEnding = true;
+    if (!_isConnected && _connectedAt == null) {
+      _isNormalPreConnectCancelOrDecline = true;
+    }
     _callingHandshakeTimer?.cancel();
     _callTimeoutTimer?.cancel();
     _durationTimer?.cancel();
@@ -1924,6 +1944,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
       return;
     }
     _isEnding = true;
+    if (!_isConnected && _connectedAt == null) {
+      _isNormalPreConnectCancelOrDecline = true;
+    }
     _callingHandshakeTimer?.cancel();
     _callTimeoutTimer?.cancel();
     _durationTimer?.cancel();
@@ -1968,11 +1991,108 @@ class _CallScreenState extends ConsumerState<CallScreen>
     return super.didPopRoute();
   }
 
+  void _submitCallDiagnosticIfEligible() {
+    if (_hasSubmittedCallDiagnostic) return;
+    _hasSubmittedCallDiagnostic = true;
+    final otherUserId = widget.isCaller ? widget.receiverId : widget.callerId;
+    if (VaultIsolationHelper.isRoomOrContactVaulted(
+          ref,
+          roomId: widget.roomId,
+          otherUserId: otherUserId,
+        ) ||
+        OptInDiagnosticsService.instance.isRoomExcluded(
+          widget.roomId,
+          peerUserId: otherUserId,
+        )) {
+      return;
+    }
+
+    final wasConnected = _connectedAt != null || _isConnected;
+    if (!wasConnected && _isNormalPreConnectCancelOrDecline) {
+      return; // Keputusan 1A
+    }
+    final failureStage = wasConnected
+        ? 'none'
+        : (_diagnosticFailureStage == 'none' ? 'other' : _diagnosticFailureStage);
+
+    final snap = _diagnosticsCollector.latestSnapshot;
+    final networkClass = _isCurrentNetworkCellular
+        ? 'cellular'
+        : (!_isCurrentNetworkCellularOrUnknown ? 'wifi' : 'unknown');
+    final pair = snap.selectedPair;
+    final selectedCandidateType =
+        (pair?.localCandidateType == 'relay' ||
+                pair?.remoteCandidateType == 'relay')
+            ? 'relay'
+            : (pair?.localCandidateType ??
+                pair?.remoteCandidateType ??
+                'unknown');
+    final selectedProtocol =
+        pair?.relayProtocol ?? pair?.protocol ?? 'unknown';
+    final turnFetchResult =
+        OptInDiagnosticsService.mapTurnFetchOutcome(snap.turnFetchOutcome);
+    final callKind = _isVideoCall ? 'video' : 'voice';
+
+    if (!wasConnected) {
+      unawaited(
+        OptInDiagnosticsService.instance.submitCallDiagnostic(
+          callKind: callKind,
+          connected: false,
+          networkClass: networkClass,
+          failureStage: failureStage,
+          selectedCandidateType: selectedCandidateType,
+          selectedProtocol: selectedProtocol,
+          turnFetchResult: turnFetchResult,
+          iceRestartCount: snap.iceRestartCount,
+          dataSaverEnabled: snap.dataSaverEnabled,
+        ),
+      );
+      return;
+    }
+
+    final durationSeconds = _connectedAt != null
+        ? DateTime.now().difference(_connectedAt!).inSeconds.clamp(0, 1 << 30)
+        : 0;
+    final videoCodec = OptInDiagnosticsService.normalizeVideoCodec(
+      snap.videoOutboundCodec?.mimeType ?? snap.videoInboundCodec?.mimeType,
+    );
+    final audioCodec = OptInDiagnosticsService.normalizeAudioCodec(
+      snap.audioOutboundCodec?.mimeType ?? snap.audioInboundCodec?.mimeType,
+    );
+
+    unawaited(
+      OptInDiagnosticsService.instance.submitCallDiagnostic(
+        callKind: callKind,
+        connected: true,
+        networkClass: networkClass,
+        failureStage: 'none',
+        durationSeconds: durationSeconds,
+        videoCodec: videoCodec,
+        audioCodec: audioCodec,
+        selectedCandidateType: selectedCandidateType,
+        selectedProtocol: selectedProtocol,
+        turnFetchResult: turnFetchResult,
+        endLadderLevel: snap.currentLadderLevel,
+        ladderTransitions: snap.totalLadderTransitions,
+        iceRestartCount: snap.iceRestartCount,
+        dataSaverEnabled: snap.dataSaverEnabled,
+        receiverQualityRequests: snap.remoteQualityRequestsReceived,
+        freezeCount: snap.maxFreezeCount,
+        avgRttMs: snap.avgRttMs,
+        lossPctX10: snap.avgLossPctX10,
+        avgJitterMs: snap.avgJitterMs,
+        qualityLimitationReason:
+            snap.outboundVideo?.qualityLimitationReason ?? 'none',
+      ),
+    );
+  }
+
   Future<void> _cleanUp() async {
     if (_isCleanedUp) {
       return;
     }
     _isCleanedUp = true;
+    _submitCallDiagnosticIfEligible();
     _callingHandshakeTimer?.cancel();
     _callTimeoutTimer?.cancel();
     _statusPollingTimer?.cancel();

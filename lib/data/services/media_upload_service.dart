@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import '../../core/services/opt_in_diagnostics_service.dart';
 import '../../core/constants/media_attachment_limits.dart';
 import '../../src/rust/api/protocol_v2_api.dart' as rust_v2;
 import 'aegis_memory_guard_service.dart';
@@ -174,48 +175,71 @@ class MediaUploadService {
       throw const MediaUploadCancelledException();
     }
 
-    final length = await file.length();
-    if (length > maxFileSizeBytes) {
-      throw Exception('Ukuran berkas melebihi batas maksimal 15 MB.');
-    }
+    final sw = Stopwatch()..start();
+    var byteSize = 0;
+    try {
+      final length = await file.length();
+      byteSize = length;
+      if (length > maxFileSizeBytes) {
+        throw Exception('Ukuran berkas melebihi batas maksimal 15 MB.');
+      }
 
-    // Anonimisasi storage path: tidak memuat roomId, userId, timestamp, atau ekstensi asli
-    final randomBlobId = const Uuid().v4();
-    final storagePath = 'blobs/$randomBlobId.bin';
+      // Anonimisasi storage path: tidak memuat roomId, userId, timestamp, atau ekstensi asli
+      final randomBlobId = const Uuid().v4();
+      final storagePath = 'blobs/$randomBlobId.bin';
 
-    // Baca byte asli file, lalu enkripsi & padding menggunakan E2EE
-    final rawBytes = await file.readAsBytes();
-    if (cancelToken?.isCancelled == true) {
-      throw const MediaUploadCancelledException();
-    }
-    final encryptedResult = await E2eeService.instance.encryptMedia(rawBytes);
-    if (cancelToken?.isCancelled == true) {
-      throw const MediaUploadCancelledException();
-    }
+      // Baca byte asli file, lalu enkripsi & padding menggunakan E2EE
+      final rawBytes = await file.readAsBytes();
+      if (cancelToken?.isCancelled == true) {
+        throw const MediaUploadCancelledException();
+      }
+      final encryptedResult = await E2eeService.instance.encryptMedia(rawBytes);
+      if (cancelToken?.isCancelled == true) {
+        throw const MediaUploadCancelledException();
+      }
 
-    if (cancelToken != null) {
-      await _uploadBytesAbortable(
-        storagePath: storagePath,
-        bytes: encryptedResult.bytes,
-        cancelToken: cancelToken,
+      if (cancelToken != null) {
+        await _uploadBytesAbortable(
+          storagePath: storagePath,
+          bytes: encryptedResult.bytes,
+          cancelToken: cancelToken,
+        );
+      } else {
+        await _client.storage.from('chat-media').uploadBinary(
+          storagePath,
+          encryptedResult.bytes,
+          fileOptions: const FileOptions(
+            contentType: 'application/octet-stream',
+            upsert: false,
+          ),
+        );
+      }
+
+      final publicUrl = _client.storage.from('chat-media').getPublicUrl(storagePath);
+      if (cancelToken?.isCancelled == true) {
+        await deleteMediaByUrl(publicUrl);
+        throw const MediaUploadCancelledException();
+      }
+      OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+        isUpload: true,
+        success: true,
+        byteSize: byteSize,
+        durationMs: sw.elapsedMilliseconds,
+        isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(roomId),
       );
-    } else {
-      await _client.storage.from('chat-media').uploadBinary(
-        storagePath,
-        encryptedResult.bytes,
-        fileOptions: const FileOptions(
-          contentType: 'application/octet-stream',
-          upsert: false,
-        ),
-      );
+      return (url: publicUrl, keyB64: encryptedResult.keyB64);
+    } catch (e) {
+      if (e is! MediaUploadCancelledException) {
+        OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+          isUpload: true,
+          success: false,
+          byteSize: byteSize,
+          durationMs: sw.elapsedMilliseconds,
+          isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(roomId),
+        );
+      }
+      rethrow;
     }
-
-    final publicUrl = _client.storage.from('chat-media').getPublicUrl(storagePath);
-    if (cancelToken?.isCancelled == true) {
-      await deleteMediaByUrl(publicUrl);
-      throw const MediaUploadCancelledException();
-    }
-    return (url: publicUrl, keyB64: encryptedResult.keyB64);
   }
 
   /// Mengenkripsi [file] secara streaming (`MKST` v2, padding blok 16 KiB,
@@ -281,6 +305,13 @@ class MediaUploadService {
         throw const MediaUploadCancelledException();
       }
 
+      OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+        isUpload: true,
+        success: true,
+        byteSize: length,
+        durationMs: 0,
+        isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(roomId),
+      );
       return MkstV2MediaUploadResult(
         url: publicUrl,
         objectName: storagePath,
@@ -290,6 +321,17 @@ class MediaUploadService {
         paddedPlaintextSize: enc.paddedPlaintextSize,
         wireSize: enc.wireSize,
       );
+    } catch (e) {
+      if (e is! MediaUploadCancelledException) {
+        OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+          isUpload: true,
+          success: false,
+          byteSize: length,
+          durationMs: 0,
+          isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(roomId),
+        );
+      }
+      rethrow;
     } finally {
       if (await tempFile.exists()) {
         try {
@@ -481,33 +523,84 @@ class MediaUploadService {
     String url, {
     SupabaseClient? client,
     Duration timeout = const Duration(seconds: 45),
+    String? roomId,
+    bool excludeDiagnostics = false,
   }) async {
-    final storagePath = extractChatMediaStoragePath(url);
-    if (storagePath != null) {
-      final effectiveClient =
-          client ?? (SupabaseService.isInitialized ? Supabase.instance.client : null);
-      if (effectiveClient != null) {
-        final bytes = await effectiveClient.storage
-            .from(chatMediaBucket)
-            .download(storagePath)
-            .timeout(timeout);
-        return bytes;
-      }
-    }
+    final sw = Stopwatch()..start();
+    bool isExcluded() =>
+        excludeDiagnostics ||
+        OptInDiagnosticsService.instance.isRoomExcluded(roomId);
 
-    final uri = Uri.tryParse(url.trim());
-    if (uri == null || !uri.hasScheme) return null;
-
-    final httpClient = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 30);
     try {
-      final request = await httpClient.getUrl(uri);
-      final response = await request.close().timeout(timeout);
-      if (response.statusCode != 200) return null;
-      final chunks = await response.fold<List<int>>([], (a, b) => a..addAll(b));
-      return Uint8List.fromList(chunks);
-    } finally {
-      httpClient.close(force: false);
+      final storagePath = extractChatMediaStoragePath(url);
+      if (storagePath != null) {
+        final effectiveClient =
+            client ?? (SupabaseService.isInitialized ? Supabase.instance.client : null);
+        if (effectiveClient != null) {
+          final bytes = await effectiveClient.storage
+              .from(chatMediaBucket)
+              .download(storagePath)
+              .timeout(timeout);
+          OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+            isUpload: false,
+            success: bytes.isNotEmpty,
+            byteSize: bytes.length,
+            durationMs: sw.elapsedMilliseconds,
+            isExcludedRoom: isExcluded(),
+          );
+          return bytes;
+        }
+      }
+
+      final uri = Uri.tryParse(url.trim());
+      if (uri == null || !uri.hasScheme) {
+        OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+          isUpload: false,
+          success: false,
+          byteSize: 0,
+          durationMs: sw.elapsedMilliseconds,
+          isExcludedRoom: isExcluded(),
+        );
+        return null;
+      }
+
+      final httpClient = HttpClient()
+        ..connectionTimeout = const Duration(seconds: 30);
+      try {
+        final request = await httpClient.getUrl(uri);
+        final response = await request.close().timeout(timeout);
+        if (response.statusCode != 200) {
+          OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+            isUpload: false,
+            success: false,
+            byteSize: 0,
+            durationMs: sw.elapsedMilliseconds,
+            isExcludedRoom: isExcluded(),
+          );
+          return null;
+        }
+        final chunks = await response.fold<List<int>>([], (a, b) => a..addAll(b));
+        final result = Uint8List.fromList(chunks);
+        OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+          isUpload: false,
+          success: result.isNotEmpty,
+          byteSize: result.length,
+          durationMs: sw.elapsedMilliseconds,
+          isExcludedRoom: isExcluded(),
+        );
+        return result;
+      } finally {
+        httpClient.close(force: false);
+      }
+    } catch (_) {
+      OptInDiagnosticsService.instance.chatCollector.recordMediaTransfer(
+        isUpload: false,
+        success: false,
+        byteSize: 0,
+        durationMs: sw.elapsedMilliseconds,
+        isExcludedRoom: isExcluded(),
+      );
+      rethrow;
     }
   }
 

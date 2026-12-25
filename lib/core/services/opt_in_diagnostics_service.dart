@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../data/models/message_model.dart';
+import '../utils/error_resolver.dart';
 
 /// Kategori diagnostik resmi Tahap 1 (dikunci: hanya panggilan & chat).
 enum DiagnosticCategory { call, chat }
@@ -654,7 +656,7 @@ class ChatDiagnosticsCollector {
     }
   }
 
-  Map<String, dynamic>? takeAndResetSnapshot(DiagnosticDeviceTier tier) {
+  Map<String, dynamic>? takeRawCountersAndReset() {
     if (!_canCount || !hasActivity) {
       discard();
       return null;
@@ -667,59 +669,65 @@ class ChatDiagnosticsCollector {
       'primary_network_class': _networkClass,
       'scope': scope,
       'encryption_version': _lastEncryptionVersion,
-      'send_attempts': _sendAttempts,
-      'send_ok': _sendOk,
-      'send_fail_encrypt': _sendFailEncrypt,
-      'send_fail_upload': _sendFailUpload,
-      'send_fail_insert': _sendFailInsert,
-      'send_fail_network': _sendFailNetwork,
-      'send_fail_auth': _sendFailAuth,
-      'send_fail_permission': _sendFailPermission,
-      'send_fail_unknown': _sendFailUnknown,
-      'send_type_text': _sendTypeText,
-      'send_type_image': _sendTypeImage,
-      'send_type_voice': _sendTypeVoice,
-      'send_type_video': _sendTypeVideo,
-      'send_type_file': _sendTypeFile,
-      'send_lat_lt250ms': _sendLatLt250,
-      'send_lat_250_1000ms': _sendLat250_1000,
-      'send_lat_1_3s': _sendLat1_3s,
-      'send_lat_gt3s': _sendLatGt3s,
-      'decrypt_attempts': _decryptAttempts,
-      'decrypt_ok': _decryptOk,
-      'decrypt_fail_transient': _decryptFailTransient,
-      'decrypt_fail_permanent': _decryptFailPermanent,
-      'inbox_loads': _inboxLoads,
-      'inbox_fail': _inboxFail,
-      'inbox_tot_lt250ms': _inboxTotLt250,
-      'inbox_tot_250_1000ms': _inboxTot250_1000,
-      'inbox_tot_1_3s': _inboxTot1_3s,
-      'inbox_tot_gt3s': _inboxTotGt3s,
+      'send_attempts': _sendAttempts.clamp(0, 5000),
+      'send_ok': _sendOk.clamp(0, 5000),
+      'send_fail_encrypt': _sendFailEncrypt.clamp(0, 5000),
+      'send_fail_upload': _sendFailUpload.clamp(0, 5000),
+      'send_fail_insert': _sendFailInsert.clamp(0, 5000),
+      'send_fail_network': _sendFailNetwork.clamp(0, 5000),
+      'send_fail_auth': _sendFailAuth.clamp(0, 5000),
+      'send_fail_permission': _sendFailPermission.clamp(0, 5000),
+      'send_fail_unknown': _sendFailUnknown.clamp(0, 5000),
+      'send_type_text': _sendTypeText.clamp(0, 5000),
+      'send_type_image': _sendTypeImage.clamp(0, 5000),
+      'send_type_voice': _sendTypeVoice.clamp(0, 5000),
+      'send_type_video': _sendTypeVideo.clamp(0, 5000),
+      'send_type_file': _sendTypeFile.clamp(0, 5000),
+      'send_lat_lt250ms': _sendLatLt250.clamp(0, 5000),
+      'send_lat_250_1000ms': _sendLat250_1000.clamp(0, 5000),
+      'send_lat_1_3s': _sendLat1_3s.clamp(0, 5000),
+      'send_lat_gt3s': _sendLatGt3s.clamp(0, 5000),
+      'decrypt_attempts': _decryptAttempts.clamp(0, 10000),
+      'decrypt_ok': _decryptOk.clamp(0, 10000),
+      'decrypt_fail_transient': _decryptFailTransient.clamp(0, 10000),
+      'decrypt_fail_permanent': _decryptFailPermanent.clamp(0, 10000),
+      'inbox_loads': _inboxLoads.clamp(0, 1000),
+      'inbox_fail': _inboxFail.clamp(0, 1000),
+      'inbox_tot_lt250ms': _inboxTotLt250.clamp(0, 1000),
+      'inbox_tot_250_1000ms': _inboxTot250_1000.clamp(0, 1000),
+      'inbox_tot_1_3s': _inboxTot1_3s.clamp(0, 1000),
+      'inbox_tot_gt3s': _inboxTotGt3s.clamp(0, 1000),
       'inbox_room_bucket': _inboxRoomBucket,
       'inbox_decrypt_jobs_bucket': _inboxDecryptJobsBucket,
-      'rt_app_error': _rtAppError,
-      'rt_app_timeout': _rtAppTimeout,
-      'rt_app_closed': _rtAppClosed,
-      'rt_app_reconnect': _rtAppReconnect,
-      'rt_room_error': _rtRoomError,
-      'rt_room_timeout': _rtRoomTimeout,
-      'rt_room_closed': _rtRoomClosed,
-      'rt_room_reconnect': _rtRoomReconnect,
-      'media_up_ok': _mediaUpOk,
-      'media_up_fail': _mediaUpFail,
-      'media_down_ok': _mediaDownOk,
-      'media_down_fail': _mediaDownFail,
-      'media_size_lt1mb': _mediaSizeLt1mb,
-      'media_size_1_5mb': _mediaSize1_5mb,
-      'media_size_5_20mb': _mediaSize5_20mb,
-      'media_size_gt20mb': _mediaSizeGt20mb,
-      'media_dur_lt1s': _mediaDurLt1s,
-      'media_dur_1_5s': _mediaDur1_5s,
-      'media_dur_5_15s': _mediaDur5_15s,
-      'media_dur_gt15s': _mediaDurGt15s,
+      'rt_app_error': _rtAppError.clamp(0, 500),
+      'rt_app_timeout': _rtAppTimeout.clamp(0, 500),
+      'rt_app_closed': _rtAppClosed.clamp(0, 500),
+      'rt_app_reconnect': _rtAppReconnect.clamp(0, 500),
+      'rt_room_error': _rtRoomError.clamp(0, 500),
+      'rt_room_timeout': _rtRoomTimeout.clamp(0, 500),
+      'rt_room_closed': _rtRoomClosed.clamp(0, 500),
+      'rt_room_reconnect': _rtRoomReconnect.clamp(0, 500),
+      'media_up_ok': _mediaUpOk.clamp(0, 1000),
+      'media_up_fail': _mediaUpFail.clamp(0, 1000),
+      'media_down_ok': _mediaDownOk.clamp(0, 1000),
+      'media_down_fail': _mediaDownFail.clamp(0, 1000),
+      'media_size_lt1mb': _mediaSizeLt1mb.clamp(0, 1000),
+      'media_size_1_5mb': _mediaSize1_5mb.clamp(0, 1000),
+      'media_size_5_20mb': _mediaSize5_20mb.clamp(0, 1000),
+      'media_size_gt20mb': _mediaSizeGt20mb.clamp(0, 1000),
+      'media_dur_lt1s': _mediaDurLt1s.clamp(0, 1000),
+      'media_dur_1_5s': _mediaDur1_5s.clamp(0, 1000),
+      'media_dur_5_15s': _mediaDur5_15s.clamp(0, 1000),
+      'media_dur_gt15s': _mediaDurGt15s.clamp(0, 1000),
     };
 
     discard();
+    return counters;
+  }
+
+  Map<String, dynamic>? takeAndResetSnapshot(DiagnosticDeviceTier tier) {
+    final counters = takeRawCountersAndReset();
+    if (counters == null) return null;
     return DiagnosticsPayloadBuilder.buildChatPayload(
       tier: tier,
       counters: counters,
@@ -797,6 +805,10 @@ class OptInDiagnosticsService {
   bool _isPinUnlocked = false;
   bool _isDecoy = false;
   bool _isGuest = false;
+  bool _vaultScopeKnown = false;
+  Set<String> _vaultedRoomIds = const {};
+  Set<String> _vaultedUserIds = const {};
+  Set<String> _guardianRoomIds = const {};
   DiagnosticDeviceTier? _cachedTier;
 
   final ChatDiagnosticsCollector chatCollector = ChatDiagnosticsCollector();
@@ -806,6 +818,7 @@ class OptInDiagnosticsService {
       rpcOverride;
 
   bool get optInEnabled => _optInEnabled;
+  bool get isVaultScopeKnown => _vaultScopeKnown;
 
   /// Hanya boleh mengumpulkan/mengirim pada sesi Master PIN aktif terbuka.
   bool get canCollect =>
@@ -814,6 +827,9 @@ class OptInDiagnosticsService {
   void setOptIn(bool enabled) {
     _optInEnabled = enabled;
     chatCollector.setCountingEnabled(canCollect);
+    if (canCollect) {
+      unawaited(resolveDeviceTier());
+    }
   }
 
   void updateSessionGate({
@@ -826,7 +842,131 @@ class OptInDiagnosticsService {
     _isPinUnlocked = isPinUnlocked;
     _isDecoy = isDecoy;
     _isGuest = isGuest;
+    if (!isAuthenticated) {
+      resetExcludedScope();
+    }
     chatCollector.setCountingEnabled(canCollect);
+    if (canCollect) {
+      unawaited(resolveDeviceTier());
+    }
+  }
+
+  void updateExcludedScope({
+    required bool vaultScopeKnown,
+    required Set<String> vaultedRoomIds,
+    required Set<String> vaultedUserIds,
+    Set<String> guardianRoomIds = const {},
+  }) {
+    _vaultScopeKnown = vaultScopeKnown;
+    _vaultedRoomIds = Set<String>.unmodifiable(vaultedRoomIds);
+    _vaultedUserIds = Set<String>.unmodifiable(vaultedUserIds);
+    _guardianRoomIds = Set<String>.unmodifiable(guardianRoomIds);
+  }
+
+  void resetExcludedScope() {
+    _vaultScopeKnown = false;
+    _vaultedRoomIds = const {};
+    _vaultedUserIds = const {};
+    _guardianRoomIds = const {};
+  }
+
+  /// Fail-closed: mengembalikan `true` jika room tidak boleh dihitung.
+  bool isRoomExcluded(
+    String? roomId, {
+    String? peerUserId,
+    bool isGroup = false,
+    bool isGuardianRoom = false,
+  }) {
+    if (!canCollect) return true;
+    if (!_vaultScopeKnown) return true;
+    if (isGuardianRoom) return true;
+    if (roomId == null || roomId.trim().isEmpty) return true;
+    final trimmedRoom = roomId.trim();
+    if (_vaultedRoomIds.contains(trimmedRoom) ||
+        _guardianRoomIds.contains(trimmedRoom)) {
+      return true;
+    }
+    if (!isGroup &&
+        peerUserId != null &&
+        peerUserId.trim().isNotEmpty &&
+        _vaultedUserIds.contains(peerUserId.trim())) {
+      return true;
+    }
+    return false;
+  }
+
+  static String mapConnectivityToNetworkClass(List<ConnectivityResult> results) {
+    if (results.contains(ConnectivityResult.wifi) ||
+        results.contains(ConnectivityResult.ethernet)) {
+      return 'wifi';
+    }
+    if (results.contains(ConnectivityResult.mobile)) {
+      return 'cellular';
+    }
+    if (results.contains(ConnectivityResult.vpn) ||
+        results.contains(ConnectivityResult.bluetooth) ||
+        results.contains(ConnectivityResult.other)) {
+      return 'other';
+    }
+    return 'unknown';
+  }
+
+  static String classifySendFailureStage(
+    Object error, {
+    required String activeStage,
+  }) {
+    if (error is AuthException) return 'auth';
+    if (ErrorResolver.isNetworkError(error)) return 'network';
+    if (error is PostgrestException) {
+      if (error.code == '42501') return 'permission';
+      return activeStage == 'insert' ? 'insert' : 'unknown';
+    }
+    if (activeStage == 'encrypt') return 'encrypt';
+    if (activeStage == 'upload') return 'upload';
+    if (activeStage == 'insert') return 'insert';
+    return 'unknown';
+  }
+
+  static String normalizeVideoCodec(String? mimeType) {
+    if (mimeType == null || mimeType.trim().isEmpty) return 'none';
+    final raw = mimeType.trim().toLowerCase();
+    final name = raw.contains('/') ? raw.split('/').last : raw;
+    switch (name) {
+      case 'vp8':
+        return 'vp8';
+      case 'vp9':
+        return 'vp9';
+      case 'h264':
+        return 'h264';
+      case 'av1':
+      case 'av01':
+        return 'av1';
+      default:
+        return 'other';
+    }
+  }
+
+  static String normalizeAudioCodec(String? mimeType) {
+    if (mimeType == null || mimeType.trim().isEmpty) return 'none';
+    final raw = mimeType.trim().toLowerCase();
+    final name = raw.contains('/') ? raw.split('/').last : raw;
+    if (name == 'opus') return 'opus';
+    return 'other';
+  }
+
+  static String mapTurnFetchOutcome(String? outcome) {
+    switch (outcome?.trim().toLowerCase()) {
+      case 'cache':
+        return 'ok_cache';
+      case 'fresh':
+        return 'ok_network';
+      case 'fallback':
+        return 'fallback';
+      case 'failed':
+        return 'failed';
+      default:
+        return 'not_used';
+    }
   }
 
   Future<DiagnosticDeviceTier> resolveDeviceTier() async {
@@ -924,9 +1064,13 @@ class OptInDiagnosticsService {
 
   Future<bool> flushChatDiagnostics() async {
     if (!canCollect || !chatCollector.hasActivity) return false;
+    final rawCounters = chatCollector.takeRawCountersAndReset();
+    if (rawCounters == null) return false;
     final tier = await resolveDeviceTier();
-    final payload = chatCollector.takeAndResetSnapshot(tier);
-    if (payload == null) return false;
+    final payload = DiagnosticsPayloadBuilder.buildChatPayload(
+      tier: tier,
+      counters: rawCounters,
+    );
     return _invokeRpc('submit_chat_diagnostic', payload);
   }
 

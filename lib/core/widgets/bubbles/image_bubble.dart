@@ -128,6 +128,8 @@ class ImageBubble extends ConsumerWidget {
                 url: message.mediaUrl,
                 isEncrypted: message.isEncrypted,
                 fileKeyB64: payload.fileKeyB64,
+                roomId: message.roomId,
+                isViewOnce: message.isViewOnce,
               );
               if (file != null && ctx.mounted) {
                 await Navigator.push(
@@ -234,6 +236,8 @@ class ImageBubble extends ConsumerWidget {
         url: message.mediaUrl,
         isEncrypted: message.isEncrypted,
         fileKeyB64: payload.fileKeyB64,
+        roomId: message.roomId,
+        isViewOnce: message.isViewOnce,
       ),
       builder: (context, snapshot) {
         final file = snapshot.data;

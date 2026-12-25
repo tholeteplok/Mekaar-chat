@@ -91,6 +91,8 @@ class MediaAlbumBubble extends ConsumerWidget {
             url: msg.mediaUrl,
             isEncrypted: msg.isEncrypted,
             fileKeyB64: payload.fileKeyB64,
+            roomId: msg.roomId,
+            isViewOnce: msg.isViewOnce,
           );
       if (file == null) continue;
       items.add(
@@ -580,6 +582,8 @@ class MediaAlbumBubble extends ConsumerWidget {
         url: msg.mediaUrl,
         isEncrypted: msg.isEncrypted,
         fileKeyB64: payload!.fileKeyB64,
+        roomId: msg.roomId,
+        isViewOnce: msg.isViewOnce,
       ),
       builder: (context, snapshot) {
         final file = snapshot.data;

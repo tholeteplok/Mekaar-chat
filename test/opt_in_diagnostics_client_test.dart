@@ -3,10 +3,13 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart' hide MessageType;
 import 'package:mekaar_chat/core/services/opt_in_diagnostics_service.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/auth/screens/login_screen.dart';
+import 'package:mekaar_chat/features/chat/utils/call_diagnostics_collector.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   setUp(() {
@@ -262,5 +265,182 @@ void main() {
     expect(src.contains("'room_id'"), isFalse);
     expect(src.contains("'message_id'"), isFalse);
     expect(src.contains("'username'"), isFalse);
+  });
+
+  group('Penyambungan 7 titik diagnostik (unit, interleaving, struktural)', () {
+    test('fail-closed saat vaultScopeKnown false & mengecualikan vault/guardian', () {
+      final svc = OptInDiagnosticsService.instance;
+      svc.setOptIn(true);
+      svc.updateSessionGate(
+        isAuthenticated: true,
+        isPinUnlocked: true,
+        isDecoy: false,
+        isGuest: false,
+      );
+      svc.resetExcludedScope();
+      expect(svc.isRoomExcluded('room-normal'), isTrue);
+
+      svc.updateExcludedScope(
+        vaultScopeKnown: true,
+        vaultedRoomIds: {'room-vault'},
+        vaultedUserIds: {'user-vault'},
+        guardianRoomIds: {'room-guardian'},
+      );
+      expect(svc.isRoomExcluded('room-normal'), isFalse);
+      expect(svc.isRoomExcluded('room-vault'), isTrue);
+      expect(svc.isRoomExcluded('room-other', peerUserId: 'user-vault'), isTrue);
+      expect(svc.isRoomExcluded('room-guardian'), isTrue);
+      expect(svc.isRoomExcluded('room-normal', isGuardianRoom: true), isTrue);
+      expect(svc.isRoomExcluded(null), isTrue);
+    });
+
+    test('flushChatDiagnostics bebas race saat gate ditutup segera sesudahnya', () async {
+      final svc = OptInDiagnosticsService.instance;
+      final sent = <(String, Map<String, dynamic>)>[];
+      svc.rpcOverride = (name, payload) async => sent.add((name, payload));
+
+      svc.setOptIn(true);
+      svc.updateSessionGate(
+        isAuthenticated: true,
+        isPinUnlocked: true,
+        isDecoy: false,
+        isGuest: false,
+      );
+      svc.chatCollector.recordSend(
+        isGroup: false,
+        encryptionVersion: 2,
+        type: MessageType.text,
+        success: true,
+        isExcludedRoom: false,
+      );
+
+      final flushFuture = svc.flushChatDiagnostics();
+      // Simulasi auto-lock 2A segera menutup gate
+      svc.updateSessionGate(
+        isAuthenticated: true,
+        isPinUnlocked: false,
+        isDecoy: false,
+        isGuest: false,
+      );
+      expect(await flushFuture, isTrue);
+      expect(sent, hasLength(1));
+      expect(sent.single.$1, 'submit_chat_diagnostic');
+      expect(sent.single.$2['send_ok'], 1);
+      expect(svc.chatCollector.hasActivity, isFalse);
+    });
+
+    test('classifySendFailureStage memetakan error bertipe tanpa string mentah', () {
+      expect(
+        OptInDiagnosticsService.classifySendFailureStage(
+          const AuthException('jwt expired'),
+          activeStage: 'insert',
+        ),
+        'auth',
+      );
+      expect(
+        OptInDiagnosticsService.classifySendFailureStage(
+          const SocketException('offline'),
+          activeStage: 'insert',
+        ),
+        'network',
+      );
+      expect(
+        OptInDiagnosticsService.classifySendFailureStage(
+          const PostgrestException(message: 'denied', code: '42501'),
+          activeStage: 'insert',
+        ),
+        'permission',
+      );
+      expect(
+        OptInDiagnosticsService.classifySendFailureStage(
+          const PostgrestException(message: 'boom', code: '23505'),
+          activeStage: 'insert',
+        ),
+        'insert',
+      );
+      expect(
+        OptInDiagnosticsService.classifySendFailureStage(
+          Exception('secret detail'),
+          activeStage: 'encrypt',
+        ),
+        'encrypt',
+      );
+      expect(
+        OptInDiagnosticsService.classifySendFailureStage(
+          Exception('upload fail'),
+          activeStage: 'upload',
+        ),
+        'upload',
+      );
+    });
+
+    test('CallDiagnosticsCollector menghitung totalLadderTransitions dan rata-rata stats', () {
+      final collector = CallDiagnosticsCollector();
+      for (var i = 0; i < 25; i++) {
+        collector.recordLadderTransition(
+          fromLevel: i % 5,
+          toLevel: (i + 1) % 5,
+          reason: 'test',
+        );
+      }
+      collector.ingestStats([
+        StatsReport('r1', 'remote-inbound-rtp', 1000, {
+          'kind': 'video',
+          'roundTripTime': 0.08,
+          'fractionLost': 0.02,
+          'jitter': 0.015,
+        }),
+        StatsReport('in1', 'inbound-rtp', 1000, {
+          'kind': 'video',
+          'freezeCount': 3,
+        }),
+      ]);
+      collector.ingestStats([
+        StatsReport('r2', 'remote-inbound-rtp', 2000, {
+          'kind': 'video',
+          'roundTripTime': 0.12,
+          'fractionLost': 0.04,
+          'jitter': 0.025,
+        }),
+        StatsReport('in2', 'inbound-rtp', 2000, {
+          'kind': 'video',
+          'freezeCount': 5,
+        }),
+      ]);
+
+      final snap = collector.latestSnapshot;
+      expect(snap.totalLadderTransitions, 25);
+      expect(snap.transitions.length, 20);
+      expect(snap.avgRttMs, 100);
+      expect(snap.avgLossPctX10, 30);
+      expect(snap.avgJitterMs, 20);
+      expect(snap.maxFreezeCount, 5);
+    });
+
+    test('Struktural 7 metode diagnostik tersambung di luar opt_in_diagnostics_service.dart', () {
+      final requiredMethods = [
+        'updateSessionGate(',
+        'recordSend(',
+        'recordDecrypt(',
+        'recordInboxTiming(',
+        'recordRealtimeEvent(',
+        'recordMediaTransfer(',
+        'submitCallDiagnostic(',
+      ];
+      final libFiles = Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .where((f) => !f.path.replaceAll('\\', '/').endsWith('lib/core/services/opt_in_diagnostics_service.dart'))
+          .toList();
+      final combined = libFiles.map((f) => f.readAsStringSync()).join('\n');
+      for (final method in requiredMethods) {
+        expect(
+          combined.contains(method),
+          isTrue,
+          reason: 'Metode $method harus memiliki pemanggil aktif di lib/',
+        );
+      }
+    });
   });
 }

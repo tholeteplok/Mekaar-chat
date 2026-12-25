@@ -55,11 +55,15 @@ Future<File?> getOrDecryptMedia({
   required String? url,
   required bool isEncrypted,
   required String fileKeyB64,
+  String? roomId,
+  bool isViewOnce = false,
 }) => _getOrDecryptMedia(
   messageId: messageId,
   url: url,
   isEncrypted: isEncrypted,
   fileKeyB64: fileKeyB64,
+  roomId: roomId,
+  isViewOnce: isViewOnce,
 );
 
 /// In-memory cache untuk berkas media yang sudah selesai diunduh/didekripsi
@@ -432,6 +436,8 @@ Future<File?> _getOrDecryptMedia({
   required String? url,
   required bool isEncrypted,
   required String fileKeyB64,
+  String? roomId,
+  bool isViewOnce = false,
 }) async {
   if (url == null || url.isEmpty) return null;
 
@@ -451,6 +457,8 @@ Future<File?> _getOrDecryptMedia({
     url: url,
     isEncrypted: isEncrypted,
     fileKeyB64: fileKeyB64,
+    roomId: roomId,
+    isViewOnce: isViewOnce,
   );
   _inFlightMediaFutures[messageId] = future;
 
@@ -470,6 +478,8 @@ Future<File?> _doGetOrDecryptMedia({
   required String? url,
   required bool isEncrypted,
   required String fileKeyB64,
+  String? roomId,
+  bool isViewOnce = false,
 }) async {
   if (url == null || url.isEmpty) return null;
 
@@ -497,7 +507,11 @@ Future<File?> _doGetOrDecryptMedia({
       return cachedFile;
     }
 
-    final bytes = await MediaUploadService.downloadChatMediaBytes(url);
+    final bytes = await MediaUploadService.downloadChatMediaBytes(
+      url,
+      roomId: roomId,
+      excludeDiagnostics: isViewOnce,
+    );
     if (bytes == null || bytes.isEmpty) return null;
 
     if (effectiveKey.isNotEmpty) {

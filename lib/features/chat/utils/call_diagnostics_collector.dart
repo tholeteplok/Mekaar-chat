@@ -170,6 +170,11 @@ class CallDiagnosticsSnapshot {
   final int remoteQualityRequestsSent;
   final int remoteQualityRequestsReceived;
   final List<CallLadderTransitionEvent> transitions;
+  final int totalLadderTransitions;
+  final int avgRttMs;
+  final int avgLossPctX10;
+  final int avgJitterMs;
+  final int maxFreezeCount;
 
   const CallDiagnosticsSnapshot({
     this.videoOutboundCodec,
@@ -200,6 +205,11 @@ class CallDiagnosticsSnapshot {
     this.remoteQualityRequestsSent = 0,
     this.remoteQualityRequestsReceived = 0,
     this.transitions = const <CallLadderTransitionEvent>[],
+    this.totalLadderTransitions = 0,
+    this.avgRttMs = 0,
+    this.avgLossPctX10 = 0,
+    this.avgJitterMs = 0,
+    this.maxFreezeCount = 0,
   });
 }
 
@@ -230,6 +240,14 @@ class CallDiagnosticsCollector {
   int? _remoteQualityCapKbps;
   int _remoteQualityRequestsSent = 0;
   int _remoteQualityRequestsReceived = 0;
+  int _totalLadderTransitions = 0;
+  double _rttSumMs = 0;
+  int _rttSamples = 0;
+  double _lossPctSum = 0;
+  int _lossSamples = 0;
+  double _jitterSumMs = 0;
+  int _jitterSamples = 0;
+  int _maxFreezeCount = 0;
 
   final List<CallLadderTransitionEvent> _transitions =
       <CallLadderTransitionEvent>[];
@@ -301,6 +319,7 @@ class CallDiagnosticsCollector {
   }) {
     _sessionStartedAt ??= _clock();
     _currentLadderLevel = toLevel;
+    _totalLadderTransitions++;
     final elapsedSec = _elapsedFromAnchorSec();
     _transitions.add(
       CallLadderTransitionEvent(
@@ -380,6 +399,14 @@ class CallDiagnosticsCollector {
     _remoteQualityCapKbps = null;
     _remoteQualityRequestsSent = 0;
     _remoteQualityRequestsReceived = 0;
+    _totalLadderTransitions = 0;
+    _rttSumMs = 0;
+    _rttSamples = 0;
+    _lossPctSum = 0;
+    _lossSamples = 0;
+    _jitterSumMs = 0;
+    _jitterSamples = 0;
+    _maxFreezeCount = 0;
     _transitions.clear();
     _prevOutboundVideoSsrc = null;
     _prevOutboundVideoTsMs = null;
@@ -517,6 +544,30 @@ class CallDiagnosticsCollector {
           )
         : _latest.selectedPair;
 
+    final rttMs = remoteInboundVideo?.rttMs ??
+        remoteInboundAudio?.rttMs ??
+        selectedPair?.currentRoundTripTimeMs;
+    if (rttMs != null && rttMs >= 0) {
+      _rttSumMs += rttMs;
+      _rttSamples++;
+    }
+    final fractionLost =
+        remoteInboundVideo?.fractionLost ?? remoteInboundAudio?.fractionLost;
+    if (fractionLost != null && fractionLost >= 0) {
+      _lossPctSum += fractionLost * 100.0;
+      _lossSamples++;
+    }
+    final jitterMs =
+        remoteInboundVideo?.jitterMs ?? remoteInboundAudio?.jitterMs;
+    if (jitterMs != null && jitterMs >= 0) {
+      _jitterSumMs += jitterMs;
+      _jitterSamples++;
+    }
+    final freeze = inboundVideo?.freezeCount ?? 0;
+    if (freeze > _maxFreezeCount) {
+      _maxFreezeCount = freeze;
+    }
+
     _latest = CallDiagnosticsSnapshot(
       videoOutboundCodec: videoOutboundCodec ?? _latest.videoOutboundCodec,
       videoInboundCodec: videoInboundCodec ?? _latest.videoInboundCodec,
@@ -546,6 +597,13 @@ class CallDiagnosticsCollector {
       remoteQualityRequestsSent: _remoteQualityRequestsSent,
       remoteQualityRequestsReceived: _remoteQualityRequestsReceived,
       transitions: List<CallLadderTransitionEvent>.unmodifiable(_transitions),
+      totalLadderTransitions: _totalLadderTransitions,
+      avgRttMs: _rttSamples > 0 ? (_rttSumMs / _rttSamples).round() : 0,
+      avgLossPctX10:
+          _lossSamples > 0 ? ((_lossPctSum / _lossSamples) * 10).round() : 0,
+      avgJitterMs:
+          _jitterSamples > 0 ? (_jitterSumMs / _jitterSamples).round() : 0,
+      maxFreezeCount: _maxFreezeCount,
     );
     return _latest;
   }

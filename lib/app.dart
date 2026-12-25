@@ -12,11 +12,15 @@ import 'core/constants/typography.dart';
 import 'core/providers/theme_provider.dart';
 import 'core/providers/font_provider.dart';
 import 'core/widgets/screen_protection_widgets.dart';
+import 'data/models/contact_model.dart';
+import 'data/repositories/contact_repository.dart';
 import 'data/repositories/screen_protection_repository.dart';
 import 'features/auth/providers/auth_provider.dart';
 import 'features/auth/providers/auto_lock_provider.dart';
 import 'features/sos/providers/sos_provider.dart';
+import 'features/chat/providers/private_vault_provider.dart';
 import 'features/chat/providers/screen_protection_provider.dart';
+import 'features/settings/providers/privacy_provider.dart';
 import 'core/services/session_visibility_gate.dart';
 import 'data/services/aegis_memory_guard_service.dart';
 import 'data/services/protocol_v2_service.dart';
@@ -76,6 +80,13 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     _startConnectivityListener();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      ref.read(diagnosticsOptInProvider);
+      ref
+          .read(autoLockControllerProvider)
+          .sessionUnlockedNotifier
+          .addListener(_syncDiagnosticsGate);
+      _syncDiagnosticsGate();
+      _syncDiagnosticsExcludedScope();
       _syncGlobalScreenshotBlock(ref.read(screenshotBlockProvider));
       ref.read(notificationMaskingProvider);
       NotificationService.maskingEnabled =
@@ -104,8 +115,18 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
 
   void _startConnectivityListener() {
     try {
+      unawaited(
+        Connectivity().checkConnectivity().then((results) {
+          OptInDiagnosticsService.instance.chatCollector.setNetworkClass(
+            OptInDiagnosticsService.mapConnectivityToNetworkClass(results),
+          );
+        }).catchError((_) {}),
+      );
       _connectivitySub = Connectivity().onConnectivityChanged.listen(
         (results) {
+          OptInDiagnosticsService.instance.chatCollector.setNetworkClass(
+            OptInDiagnosticsService.mapConnectivityToNetworkClass(results),
+          );
           final isOnline = results.any((r) => r != ConnectivityResult.none);
           if (!isOnline) {
             _wasOffline = true;
@@ -120,6 +141,62 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       );
     } on MissingPluginException {
       // Abaikan di lingkungan headless/widget test
+    } catch (_) {}
+  }
+
+  void _syncDiagnosticsGate() {
+    if (!mounted) return;
+    try {
+      final auth = ref.read(authProvider);
+      final autoLock = ref.read(autoLockControllerProvider);
+      OptInDiagnosticsService.instance.updateSessionGate(
+        isAuthenticated: auth.user != null,
+        isPinUnlocked:
+            autoLock.isSessionUnlocked && !autoLock.isLockScreenActive,
+        isDecoy: auth.isDecoyActive || LocalMessageDatabase.instance.isDecoy,
+        isGuest: auth.isGuestActive,
+      );
+    } catch (_) {}
+  }
+
+  void _syncDiagnosticsExcludedScope() {
+    if (!mounted) return;
+    try {
+      final contactsAsync = ref.read(userContactsProvider);
+      final hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+      final hiddenRooms = ref.read(hiddenRoomIdsProvider);
+      final rooms =
+          ref.read(chatRoomsProvider).valueOrNull ??
+          const <Map<String, dynamic>>[];
+
+      final vaultScopeKnown = contactsAsync.hasValue;
+      final contacts = contactsAsync.valueOrNull ?? const <ContactItem>[];
+
+      final vaultedUserIds = <String>{
+        for (final c in contacts)
+          if (c.isVaulted && c.contactUserId.isNotEmpty) c.contactUserId,
+        ...hiddenUsers,
+      };
+      final vaultedRoomIds = <String>{
+        ...hiddenRooms,
+        for (final r in rooms)
+          if (r['isGroup'] != true &&
+              vaultedUserIds.contains((r['otherUserId'] ?? '') as String) &&
+              ((r['id'] ?? '') as String).isNotEmpty)
+            r['id'] as String,
+      };
+      final guardianRoomIds = <String>{
+        for (final r in rooms)
+          if (r['isGuardian'] == true && ((r['id'] ?? '') as String).isNotEmpty)
+            r['id'] as String,
+      };
+
+      OptInDiagnosticsService.instance.updateExcludedScope(
+        vaultScopeKnown: vaultScopeKnown,
+        vaultedRoomIds: vaultedRoomIds,
+        vaultedUserIds: vaultedUserIds,
+        guardianRoomIds: guardianRoomIds,
+      );
     } catch (_) {}
   }
 
@@ -159,6 +236,12 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
 
   @override
   void dispose() {
+    try {
+      ref
+          .read(autoLockControllerProvider)
+          .sessionUnlockedNotifier
+          .removeListener(_syncDiagnosticsGate);
+    } catch (_) {}
     _connectivitySub?.cancel();
     _connectivitySub = null;
     _resumeSyncTimer?.cancel();
@@ -277,6 +360,23 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
   @override
   Widget build(BuildContext context) {
     final protectionController = ref.watch(screenProtectionControllerProvider);
+    ref.listen<AuthState>(authProvider, (_, _) => _syncDiagnosticsGate());
+    ref.listen<AsyncValue<List<ContactItem>>>(
+      userContactsProvider,
+      (_, _) => _syncDiagnosticsExcludedScope(),
+    );
+    ref.listen<Set<String>>(
+      hiddenContactUserIdsProvider,
+      (_, _) => _syncDiagnosticsExcludedScope(),
+    );
+    ref.listen<Set<String>>(
+      hiddenRoomIdsProvider,
+      (_, _) => _syncDiagnosticsExcludedScope(),
+    );
+    ref.listen<AsyncValue<List<Map<String, dynamic>>>>(
+      chatRoomsProvider,
+      (_, _) => _syncDiagnosticsExcludedScope(),
+    );
     ref.listen<bool>(screenshotBlockProvider, (_, isBlocked) {
       _syncGlobalScreenshotBlock(isBlocked);
     });

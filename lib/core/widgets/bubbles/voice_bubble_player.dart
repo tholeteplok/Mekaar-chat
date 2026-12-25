@@ -210,6 +210,8 @@ class _VoiceBubblePlayerState extends ConsumerState<VoiceBubblePlayer> {
                 url: url,
                 isEncrypted: widget.message.isEncrypted,
                 fileKeyB64: payload.fileKeyB64,
+                roomId: widget.message.roomId,
+                isViewOnce: widget.message.isViewOnce,
               );
         if (file == null) {
           if (mounted) {

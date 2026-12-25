@@ -5,6 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/services/opt_in_diagnostics_service.dart';
+import '../../../data/services/local_message_database.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
@@ -225,6 +227,7 @@ class AutoLockController {
   DateTime? _lastActivityAt;
   Timer? _foregroundIdleTimer;
   bool _isLockScreenActive = false;
+  final ValueNotifier<bool> sessionUnlockedNotifier = ValueNotifier<bool>(false);
   bool _isIncomingCallVaultUnlocking = false;
   bool _isInActiveCall = false;
   bool _isSosActive = false;
@@ -234,6 +237,7 @@ class AutoLockController {
   static const int _maxPendingRoutes = 10;
 
   bool get isLockScreenActive => _isLockScreenActive;
+  bool get isSessionUnlocked => sessionUnlockedNotifier.value;
   bool get isIncomingCallVaultUnlocking => _isIncomingCallVaultUnlocking;
   bool get isInActiveCall => _isInActiveCall;
   bool get isSosActive => _isSosActive;
@@ -273,6 +277,13 @@ class AutoLockController {
   void markPinScreenActive(bool active) {
     _isLockScreenActive = active;
     if (active) {
+      sessionUnlockedNotifier.value = false;
+      OptInDiagnosticsService.instance.updateSessionGate(
+        isAuthenticated: false,
+        isPinUnlocked: false,
+        isDecoy: false,
+        isGuest: false,
+      );
       _foregroundIdleTimer?.cancel();
       _foregroundIdleTimer = null;
       unawaited(PushNotificationService.syncAppLocked(true));
@@ -285,6 +296,18 @@ class AutoLockController {
     _isLockScreenActive = false;
     _lastPausedAt = null;
     _pendingLockAfterCall = false;
+    sessionUnlockedNotifier.value = true;
+    final auth = ref != null
+        ? ref.read(authProvider)
+        : container?.read(authProvider);
+    if (auth != null) {
+      OptInDiagnosticsService.instance.updateSessionGate(
+        isAuthenticated: auth.user != null,
+        isPinUnlocked: true,
+        isDecoy: auth.isDecoyActive || LocalMessageDatabase.instance.isDecoy,
+        isGuest: auth.isGuestActive,
+      );
+    }
     unawaited(PushNotificationService.syncAppLocked(false));
     recordUserActivity(ref: ref, container: container);
   }
@@ -341,6 +364,7 @@ class AutoLockController {
     switch (event) {
       case AutoLockLifecycleEvent.processColdStart:
         _isLockScreenActive = true;
+        sessionUnlockedNotifier.value = false;
         _foregroundIdleTimer?.cancel();
         _foregroundIdleTimer = null;
         unawaited(PushNotificationService.syncAppLocked(true));
@@ -559,6 +583,17 @@ class AutoLockController {
     unawaited(PushNotificationService.syncAppLocked(true));
     unawaited(ProtocolV2Service.instance.closeSession());
 
+    // Keputusan 2A: flush agregat chat sebelum menutup sessionGate.
+    unawaited(OptInDiagnosticsService.instance.flushChatDiagnostics());
+    sessionUnlockedNotifier.value = false;
+    final auth = container.read(authProvider);
+    OptInDiagnosticsService.instance.updateSessionGate(
+      isAuthenticated: auth.user != null,
+      isPinUnlocked: false,
+      isDecoy: auth.isDecoyActive || LocalMessageDatabase.instance.isDecoy,
+      isGuest: auth.isGuestActive,
+    );
+
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {
       _isLockScreenActive = true;
@@ -586,6 +621,17 @@ class AutoLockController {
     unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
     unawaited(ProtocolV2Service.instance.closeSession());
+
+    // Keputusan 2A: flush agregat chat sebelum menutup sessionGate.
+    unawaited(OptInDiagnosticsService.instance.flushChatDiagnostics());
+    sessionUnlockedNotifier.value = false;
+    final auth = ref.read(authProvider);
+    OptInDiagnosticsService.instance.updateSessionGate(
+      isAuthenticated: auth.user != null,
+      isPinUnlocked: false,
+      isDecoy: auth.isDecoyActive || LocalMessageDatabase.instance.isDecoy,
+      isGuest: auth.isGuestActive,
+    );
 
     final nav = AppNavigator.navigatorKey.currentState;
     if (nav != null) {

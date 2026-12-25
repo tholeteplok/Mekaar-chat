@@ -183,6 +183,8 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
           url: widget.message.mediaUrl,
           isEncrypted: widget.message.isEncrypted,
           fileKeyB64: payload.fileKeyB64,
+          roomId: widget.message.roomId,
+          isViewOnce: widget.message.isViewOnce,
         );
       }
 

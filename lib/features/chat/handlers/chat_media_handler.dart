@@ -10,6 +10,7 @@ import 'package:uuid/uuid.dart';
 import '../../../core/constants/media_attachment_limits.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
+import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/utils/message_preview_resolver.dart';
 import '../../../core/widgets/bubbles/bubble_media_helper.dart';
@@ -102,7 +103,7 @@ class ChatMediaHandler {
       final finalSize = await fileToUpload.length();
       if (finalSize > maxBytes) {
         if (fileToUpload.absolute.path != file.absolute.path) {
-          try {
+    try {
             if (await fileToUpload.exists()) {
               await fileToUpload.delete();
             }
@@ -361,7 +362,7 @@ class ChatMediaHandler {
     }
 
     if (isDeferredVideoCompression) {
-      registerPendingIfNeeded(file.path, statusLabel: 'Mengompresi…');
+      registerPendingIfNeeded(file.path, statusLabel: 'Mengompresiâ€¦');
     }
 
     // EX-01: Sanitasi fail-closed & cek ulang maxSingleFileBytes SEBELUM
@@ -420,11 +421,11 @@ class ChatMediaHandler {
     if (pendingRegistered) {
       ref
           .read(activeMediaUploadsProvider(chatId).notifier)
-          .updateStatus(tempId, 'Mengirim…');
+          .updateStatus(tempId, 'Mengirimâ€¦');
     } else {
       registerPendingIfNeeded(
         fileToUpload.path,
-        statusLabel: type == MessageType.video ? 'Mengirim…' : null,
+        statusLabel: type == MessageType.video ? 'Mengirimâ€¦' : null,
       );
     }
 
@@ -434,7 +435,7 @@ class ChatMediaHandler {
         file,
         if (extraScratch != null) extraScratch,
       ]) {
-        try {
+    try {
           final sysTemp = Directory.systemTemp.path.toLowerCase();
           final filePathLower = candidate.path.toLowerCase();
           if (filePathLower.startsWith(sysTemp) && await candidate.exists()) {
@@ -444,6 +445,7 @@ class ChatMediaHandler {
       }
     }
 
+    final mediaSendSw = Stopwatch()..start();
     try {
       final explicitMediaKind =
           (type == MessageType.image &&
@@ -539,7 +541,7 @@ class ChatMediaHandler {
       }
     } on MediaUploadCancelledException {
       if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
-        try {
+    try {
           await uploader.deleteMediaByUrl(uploadedUrl);
         } catch (_) {}
       }
@@ -548,9 +550,27 @@ class ChatMediaHandler {
         MekaarSnackbar.info(context, 'Pengunggahan media dibatalkan.');
       }
     } catch (e) {
+      if (uploadedUrl == null && !cancelToken.isCancelled) {
+        OptInDiagnosticsService.instance.chatCollector.recordSend(
+          isGroup: isGroup,
+          encryptionVersion: 1,
+          type: type,
+          success: false,
+          isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(
+            chatId,
+            isGroup: isGroup,
+          ),
+          isViewOnce: isViewOnce ?? false,
+          failStage: OptInDiagnosticsService.classifySendFailureStage(
+            e,
+            activeStage: 'upload',
+          ),
+          latencyMs: mediaSendSw.elapsedMilliseconds,
+        );
+      }
       // Pembersihan media remote jika pembuatan pesan gagal
       if (uploadedUrl != null && uploadedUrl.isNotEmpty) {
-        try {
+    try {
           await uploader.deleteMediaByUrl(uploadedUrl);
         } catch (_) {}
       }

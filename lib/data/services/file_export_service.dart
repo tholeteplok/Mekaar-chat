@@ -160,6 +160,8 @@ class FileExportService {
           : await MediaUploadService.downloadChatMediaBytes(
               mediaUrl,
               timeout: const Duration(seconds: 60),
+              roomId: message.roomId,
+              excludeDiagnostics: message.isViewOnce,
             );
       if (bytes == null || bytes.isEmpty) return null;
 

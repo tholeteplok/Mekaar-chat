@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/services/e2ee_service.dart';
@@ -96,6 +97,10 @@ class AppRealtimeListener {
     );
     _reconnectTimer = Timer(Duration(seconds: delaySeconds), () {
       if (_ref.read(supabaseServiceProvider).currentUserId == userId) {
+        OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+          channelType: 'app',
+          event: 'reconnect',
+        );
         start(force: true);
       }
     });
@@ -121,6 +126,10 @@ class AppRealtimeListener {
 
     if (_channel == null || _subscribedUserId != userId) {
       _log.i('AppRealtimeListener: reconnecting realtime channel on demand (lifecycle resume)...');
+      OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+        channelType: 'app',
+        event: 'reconnect',
+      );
       start(force: true);
     }
   }
@@ -343,15 +352,27 @@ class AppRealtimeListener {
               '[REALTIME][app_events_$userId] Status: CHANNEL_ERROR! '
               'Gagal berlangganan channel: $error',
             );
+            OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+              channelType: 'app',
+              event: 'error',
+            );
             _scheduleReconnect();
           } else if (status == RealtimeSubscribeStatus.timedOut) {
             _log.w(
               '[REALTIME][app_events_$userId] Status: TIMED_OUT! '
               'Timeout saat berlangganan channel: $error',
             );
+            OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+              channelType: 'app',
+              event: 'timeout',
+            );
             _scheduleReconnect();
           } else if (status == RealtimeSubscribeStatus.closed) {
             _log.w('[REALTIME][app_events_$userId] Status: CLOSED (channel ditutup).');
+            OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+              channelType: 'app',
+              event: 'closed',
+            );
             _scheduleReconnect();
           } else {
             _log.i('[REALTIME][app_events_$userId] Status: $status, error: $error');

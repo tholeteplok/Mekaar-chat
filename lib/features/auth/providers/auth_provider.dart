@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../core/services/pin_verifier_service.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
@@ -151,6 +152,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
             );
           }
         case AuthChangeEvent.signedOut:
+          OptInDiagnosticsService.instance.updateSessionGate(
+            isAuthenticated: false,
+            isPinUnlocked: false,
+            isDecoy: false,
+            isGuest: false,
+          );
           unawaited(ProtocolV2Service.instance.closeSession());
           unawaited(PushNotificationService.syncSessionUnlockMode('master'));
           state = AuthState(isLoading: false);
@@ -540,6 +547,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> logout() async {
+    OptInDiagnosticsService.instance.updateSessionGate(
+      isAuthenticated: false,
+      isPinUnlocked: false,
+      isDecoy: false,
+      isGuest: false,
+    );
     unawaited(ProtocolV2Service.instance.closeSession());
     unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
     unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
@@ -606,6 +619,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
         userId: userId ?? state.user?.id,
       );
     }
+    OptInDiagnosticsService.instance.updateSessionGate(
+      isAuthenticated: false,
+      isPinUnlocked: false,
+      isDecoy: false,
+      isGuest: false,
+    );
     unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
     unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
     unawaited(DatabaseKeyService.instance.lockVault());

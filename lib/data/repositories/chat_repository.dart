@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import '../../core/services/opt_in_diagnostics_service.dart';
 import '../../core/utils/call_history_presenter.dart';
 import '../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../core/utils/error_resolver.dart';
@@ -206,9 +207,20 @@ class ChatRepository {
           envelopeJson: envelope,
         );
 
+        final isExcluded = OptInDiagnosticsService.instance.isRoomExcluded(
+          roomId,
+          isGroup: true,
+          isGuardianRoom: _roomTypeCache[roomId] == 'guardian',
+        );
         if (plain.isNotEmpty &&
             !E2eeService.isUndecryptable(plain) &&
             !GroupE2eeService.isUndecryptable(plain)) {
+          OptInDiagnosticsService.instance.chatCollector.recordDecrypt(
+            isGroup: true,
+            encryptionVersion: 1,
+            success: true,
+            isExcludedRoom: isExcluded,
+          );
           if (_decryptedContentCache.length > 2000) {
             final keysToRemove = _decryptedContentCache.keys.take(500).toList();
             for (final k in keysToRemove) {
@@ -229,6 +241,14 @@ class ChatRepository {
               await LocalMessageDatabase.instance.saveMessage(savedMsg);
             } catch (_) {}
           }
+        } else {
+          OptInDiagnosticsService.instance.chatCollector.recordDecrypt(
+            isGroup: true,
+            encryptionVersion: 1,
+            success: false,
+            isPermanentFailure: !GroupE2eeService.isPendingKey(plain),
+            isExcludedRoom: isExcluded,
+          );
         }
 
         return plain;
@@ -626,6 +646,32 @@ class ChatRepository {
     var shouldHidePermanently = false;
     var isControl = false;
 
+    final encVer = (msg.encryptionVersion >= 2 ||
+            ProtocolV2Service.isV2WireEnvelope(content) ||
+            content.startsWith(ProtocolV2Service.selfMessagePrefix))
+        ? 2
+        : 1;
+    final peerIdForDiag =
+        (myId != null && msg.senderId != myId) ? msg.senderId : null;
+    void recordDirectDecrypt({
+      required bool success,
+      bool isPermanentFailure = false,
+    }) {
+      if (msg.isControlEvent || isControl) return;
+      OptInDiagnosticsService.instance.chatCollector.recordDecrypt(
+        isGroup: false,
+        encryptionVersion: encVer,
+        success: success,
+        isPermanentFailure: isPermanentFailure,
+        isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(
+          roomId,
+          peerUserId: peerIdForDiag,
+          isGroup: false,
+          isGuardianRoom: _roomTypeCache[roomId] == 'guardian',
+        ),
+      );
+    }
+
     if (decryptDirectOverrideForTest != null) {
       plain = await decryptDirectOverrideForTest!(roomId, content);
       isControl = SystemControlPayloadGuard.isSystemControlMessage(
@@ -845,6 +891,10 @@ class ChatRepository {
             unawaited(hideMessageForMe(msg.id, roomId: roomId));
           }
         }
+        recordDirectDecrypt(
+          success: false,
+          isPermanentFailure: !isTransient,
+        );
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
@@ -885,6 +935,10 @@ class ChatRepository {
             unawaited(hideMessageForMe(msg.id, roomId: roomId));
           }
         }
+        recordDirectDecrypt(
+          success: false,
+          isPermanentFailure: hasLocalId,
+        );
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
@@ -909,6 +963,7 @@ class ChatRepository {
     }
 
     if (E2eeService.isUndecryptable(plain)) {
+      recordDirectDecrypt(success: false, isPermanentFailure: false);
       return DirectMessageDecryptResult(
         content: E2eeService.undecryptableSentinel,
         isUndecryptable: true,
@@ -948,6 +1003,7 @@ class ChatRepository {
       );
     }
 
+    recordDirectDecrypt(success: true);
     return DirectMessageDecryptResult(content: plain);
   }
 
@@ -1503,6 +1559,14 @@ class ChatRepository {
       );
     } catch (_) {
       unawaited(hiddenFuture.catchError((_) => <String>{}));
+      if (OptInDiagnosticsService.instance.isVaultScopeKnown) {
+        OptInDiagnosticsService.instance.chatCollector.recordInboxTiming(
+          success: false,
+          totalMs: inboxSw.elapsedMilliseconds,
+          visibleRoomCount: -1,
+          nonVaultDecryptJobs: null,
+        );
+      }
       rethrow;
     } finally {
       rpcSw.stop();
@@ -1962,6 +2026,33 @@ class ChatRepository {
 
     if (totalSw != null) {
       totalSw.stop();
+      if (OptInDiagnosticsService.instance.isVaultScopeKnown) {
+        final nonVaultRoomCount = roomsList
+            .where(
+              (r) => !OptInDiagnosticsService.instance.isRoomExcluded(
+                r['id'] as String?,
+                peerUserId: r['otherUserId'] as String?,
+                isGroup: r['isGroup'] == true,
+                isGuardianRoom: r['isGuardian'] == true,
+              ),
+            )
+            .length;
+        final nonVaultDecryptJobsCount = pendingDecryptJobs.where((job) {
+          final r = roomsList[job.index];
+          return !OptInDiagnosticsService.instance.isRoomExcluded(
+            r['id'] as String?,
+            peerUserId: r['otherUserId'] as String?,
+            isGroup: r['isGroup'] == true,
+            isGuardianRoom: r['isGuardian'] == true,
+          );
+        }).length;
+        OptInDiagnosticsService.instance.chatCollector.recordInboxTiming(
+          success: true,
+          totalMs: totalSw.elapsedMilliseconds,
+          visibleRoomCount: nonVaultRoomCount,
+          nonVaultDecryptJobs: nonVaultDecryptJobsCount,
+        );
+      }
       if (totalSw.elapsedMilliseconds >= 250) {
         debugPrint(
           '[InboxTiming] rpc=${rpcElapsedMs}ms '
@@ -3110,11 +3201,36 @@ class ChatRepository {
         // Coba subscribe ulang dengan backoff + jaring pengaman HTTP REST
         if (retryAttempt < reconnectPolicy.maxAttempts) {
           retryAttempt++;
+          if (!OptInDiagnosticsService.instance.isRoomExcluded(
+            roomId,
+            isGroup: _roomTypeCache[roomId] == 'group',
+            isGuardianRoom: _roomTypeCache[roomId] == 'guardian',
+          )) {
+            final errStr = err.toString().toLowerCase();
+            final event = (errStr.contains('timedout') || errStr.contains('timeout'))
+                ? 'timeout'
+                : 'error';
+            OptInDiagnosticsService.instance.chatCollector.recordRealtimeEvent(
+              channelType: 'room',
+              event: event,
+            );
+          }
           unawaited(fetchLatestViaRest());
           final delay = reconnectPolicy.delayForAttempt(retryAttempt);
           retryTimer?.cancel();
           retryTimer = Timer(delay, () {
             if (!controller.isClosed) {
+              if (!OptInDiagnosticsService.instance.isRoomExcluded(
+                roomId,
+                isGroup: _roomTypeCache[roomId] == 'group',
+                isGuardianRoom: _roomTypeCache[roomId] == 'guardian',
+              )) {
+                OptInDiagnosticsService.instance.chatCollector
+                    .recordRealtimeEvent(
+                  channelType: 'room',
+                  event: 'reconnect',
+                );
+              }
               subscribe();
             }
           });
@@ -3732,16 +3848,23 @@ class ChatRepository {
 
     // Enkripsi E2EE wajib untuk seluruh obrolan 1:1 (Fail-Closed Murni) dan Grup E2EE v1.
     // Resolusi otomatis isGroup dari room_type agar pemanggil tidak mungkin salah jalur.
+    final sendSw = Stopwatch()..start();
+    var activeStage = 'encrypt';
+    String? resolvedPeerId;
     final effectiveIsGroup = isGroup || await isGroupRoom(roomId);
     final isInternalControl = !effectiveIsGroup && isInternalControlPayload;
+    final isGuardianRoom = _roomTypeCache[roomId] == 'guardian';
     var finalContent = content;
     var isEncrypted = false;
     var messageEncryptionVersion = 0;
+    final Message sentMsg;
+    try {
     if (content.isNotEmpty && !effectiveIsGroup) {
       var usedV2 = false;
       // W-1: Selalu periksa versi enkripsi room SEBELUM fallback ke v1.
       var roomVer = await getRoomEncryptionVersion(roomId);
       final peerId = await _resolveDirectPeerId(roomId, userId);
+      resolvedPeerId = peerId;
 
       // A1: Auto-upgrade room 1:1 ke v2 HANYA untuk pesan pengguna non-kontrol.
       if (!isInternalControl &&
@@ -3904,13 +4027,55 @@ class ChatRepository {
       'is_forwarded': isForwarded,
     };
 
+    activeStage = 'insert';
     final response = await _supabaseService.client
         .from('messages')
         .insert(data)
         .select()
         .single();
 
-    final sentMsg = Message.fromJson(response);
+    sentMsg = Message.fromJson(response);
+    OptInDiagnosticsService.instance.chatCollector.recordSend(
+      isGroup: effectiveIsGroup,
+      encryptionVersion: messageEncryptionVersion > 0
+          ? messageEncryptionVersion
+          : (isEncrypted ? 1 : 0),
+      type: type,
+      success: true,
+      isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(
+        roomId,
+        peerUserId: resolvedPeerId,
+        isGroup: effectiveIsGroup,
+        isGuardianRoom: isGuardianRoom,
+      ),
+      isViewOnce: isViewOnce,
+      isControlEvent: isInternalControl || isInternalControlPayload,
+      latencyMs: sendSw.elapsedMilliseconds,
+    );
+    } catch (e) {
+      OptInDiagnosticsService.instance.chatCollector.recordSend(
+        isGroup: effectiveIsGroup,
+        encryptionVersion: messageEncryptionVersion > 0
+            ? messageEncryptionVersion
+            : (isEncrypted ? 1 : 0),
+        type: type,
+        success: false,
+        isExcludedRoom: OptInDiagnosticsService.instance.isRoomExcluded(
+          roomId,
+          peerUserId: resolvedPeerId,
+          isGroup: effectiveIsGroup,
+          isGuardianRoom: isGuardianRoom,
+        ),
+        isViewOnce: isViewOnce,
+        isControlEvent: isInternalControl || isInternalControlPayload,
+        failStage: OptInDiagnosticsService.classifySendFailureStage(
+          e,
+          activeStage: activeStage,
+        ),
+        latencyMs: sendSw.elapsedMilliseconds,
+      );
+      rethrow;
+    }
     final plaintextMsg = sentMsg.copyWith(
       content: content,
       isControlEvent: sentMsg.isControlEvent || isInternalControl,

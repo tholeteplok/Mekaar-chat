@@ -68,6 +68,8 @@ class ChatFileActionHandler {
         isEncrypted: message.isEncrypted,
         fileKeyB64:
             payload.fileKeyB64.isNotEmpty ? payload.fileKeyB64 : message.content,
+        roomId: message.roomId,
+        isViewOnce: message.isViewOnce,
       );
 
       if (file == null || !await file.exists()) {
@@ -218,6 +220,8 @@ class ChatFileActionHandler {
           isEncrypted: msg.isEncrypted,
           fileKeyB64:
               payload.fileKeyB64.isNotEmpty ? payload.fileKeyB64 : msg.content,
+          roomId: msg.roomId,
+          isViewOnce: msg.isViewOnce,
         );
 
         if (file != null && await file.exists()) {
