@@ -77,6 +77,9 @@ class ErrorResolver {
         errStr.contains('sudah menjadi kontak')) {
       return 'Sudah menjadi kontak';
     }
+    if (errStr.contains('tanpa persetujuan penerima')) {
+      return 'Penerima perlu menyetujui undangan chat terlebih dahulu sebelum obrolan dapat dimulai.';
+    }
     if (error is ProtocolV2PendingApprovalException ||
         ProtocolV2Service.isPendingApprovalBundleError(error)) {
       return 'Menunggu persetujuan penerima. Pesan baru dapat dikirim setelah undangan diterima.';

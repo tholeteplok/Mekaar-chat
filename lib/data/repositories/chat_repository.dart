@@ -2569,105 +2569,18 @@ class ChatRepository {
     final userId = _supabaseService.currentUserId;
     if (userId == null) throw Exception('Not authenticated');
 
-    try {
-      final response = await _supabaseService.client.rpc(
-        'get_or_create_direct_room',
-        params: {
-          'other_user_id': otherUserId,
-          'requested_room_type': type,
-          'p_screenshot_protection': screenshotProtectionEnabled,
-        },
-      );
-      if (response is String && response.isNotEmpty) return response;
-      throw StateError(
-        'get_or_create_direct_room mengembalikan respons tidak valid: ${response.runtimeType}',
-      );
-    } on PostgrestException catch (e) {
-      if (e.code == 'PGRST202' || e.code == '42883') {
-        return _createRoomFallback(
-          otherUserId,
-          type,
-          screenshotProtectionEnabled: screenshotProtectionEnabled,
-        );
-      }
-      rethrow;
-    }
-  }
-
-  Future<String> _createRoomFallback(
-    String otherUserId,
-    String type, {
-    bool screenshotProtectionEnabled = true,
-  }) async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null) throw Exception('Not authenticated');
-    if (userId == otherUserId) {
-      throw Exception('Cannot create room with yourself');
-    }
-
-    final checkQuery = await _supabaseService.client
-        .from('room_participants')
-        .select('room_id, chat_rooms!inner(room_type)')
-        .eq('profile_id', userId)
-        .eq('chat_rooms.room_type', type);
-
-    final roomIds = (checkQuery as List)
-        .map((r) => r['room_id'] as String?)
-        .whereType<String>()
-        .toList();
-
-    if (roomIds.isNotEmpty) {
-      final existingMatch = await _supabaseService.client
-          .from('room_participants')
-          .select('room_id')
-          .inFilter('room_id', roomIds)
-          .eq('profile_id', otherUserId)
-          .maybeSingle();
-
-      if (existingMatch != null) {
-        final matchedRoomId = existingMatch['room_id'] as String;
-        // Restore for current user if deleted — NEVER clear history_cleared_at!
-        await _supabaseService.client
-            .from('room_participants')
-            .update({'deleted_at': null})
-            .eq('room_id', matchedRoomId)
-            .eq('profile_id', userId);
-        return matchedRoomId;
-      }
-    }
-
-    final roomResponse = await _supabaseService.client
-        .from('chat_rooms')
-        .insert({'room_type': type})
-        .select()
-        .single();
-    final roomId = roomResponse['id'] as String;
-
-    await _supabaseService.client.from('room_participants').insert([
-      {
-        'room_id': roomId,
-        'profile_id': userId,
-        'screenshot_protection_enabled': screenshotProtectionEnabled,
+    final response = await _supabaseService.client.rpc(
+      'get_or_create_direct_room',
+      params: {
+        'other_user_id': otherUserId,
+        'requested_room_type': type,
+        'p_screenshot_protection': screenshotProtectionEnabled,
       },
-      {
-        'room_id': roomId,
-        'profile_id': otherUserId,
-        'screenshot_protection_enabled': true, // Recipient defaults to true
-      },
-    ]);
-
-    // Daftarkan relasi kontak ke user_contacts jika tipe room normal
-    if (type == 'normal') {
-      try {
-        await _supabaseService.client.from('user_contacts').upsert({
-          'user_id': userId,
-          'contact_user_id': otherUserId,
-          'updated_at': DateTime.now().toUtc().toIso8601String(),
-        });
-      } catch (_) {}
-    }
-
-    return roomId;
+    );
+    if (response is String && response.isNotEmpty) return response;
+    throw StateError(
+      'get_or_create_direct_room mengembalikan respons tidak valid: ${response.runtimeType}',
+    );
   }
 
   // Stream messages in a specific room, respecting history_cleared_at

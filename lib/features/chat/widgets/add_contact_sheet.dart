@@ -6,6 +6,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/session_visibility_gate.dart';
+import '../../../core/utils/error_resolver.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -226,7 +227,7 @@ class _AddContactSheetContentState
       if (mounted) {
         setState(() {
           _isSearching = false;
-          _errorMessage = 'Gagal membuat chat: $e';
+          _errorMessage = ErrorResolver.resolve(e);
         });
       }
     }

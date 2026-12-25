@@ -9,6 +9,7 @@ import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/session_visibility_gate.dart';
+import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_search_field.dart';
 import '../../../core/widgets/mekaar_section_header.dart';
@@ -101,7 +102,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
       );
     } catch (e) {
       if (mounted) {
-        MekaarSnackbar.error(context, 'Gagal membuka obrolan: $e');
+        MekaarSnackbar.error(context, ErrorResolver.resolve(e));
       }
     } finally {
       if (mounted) {

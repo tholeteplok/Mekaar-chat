@@ -914,7 +914,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
       );
     } catch (e) {
       if (mounted) {
-        MekaarSnackbar.error(context, 'Gagal membuka obrolan: $e');
+        MekaarSnackbar.error(context, ErrorResolver.resolve(e));
       }
     }
   }

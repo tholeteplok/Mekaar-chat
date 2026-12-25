@@ -398,17 +398,18 @@ void main() {
         expect(fallbackHits, isEmpty, reason: 'mode=$invalidMode');
       }
 
-      // 4. Hanya PGRST202 dan 42883 yang boleh menjalankan _createRoomFallback
+      // 4. Fallback sudah dipensiunkan: PGRST202 dan 42883 wajib melempar tanpa insert
       for (final missingCode in const ['PGRST202', '42883']) {
         fallbackHits.clear();
         mode = missingCode;
-        final created = await repo.createRoom(peerId, 'normal');
-        expect(created, 'fallback-room-id', reason: 'code=$missingCode');
-        expect(
-          fallbackHits.any((h) => h.startsWith('POST ') && h.endsWith('/chat_rooms')),
-          isTrue,
-          reason: 'code=$missingCode harus masuk fallback',
+        await expectLater(
+          () => repo.createRoom(peerId, 'normal'),
+          throwsA(
+            isA<PostgrestException>().having((e) => e.code, 'code', missingCode),
+          ),
+          reason: 'code=$missingCode tidak boleh masuk fallback',
         );
+        expect(fallbackHits, isEmpty, reason: 'code=$missingCode');
       }
     });
 
@@ -591,30 +592,16 @@ void main() {
       expect(deletePolicy, contains("status = 'pending'"));
       expect(deletePolicy.contains('receiver_id = auth.uid()'), isFalse);
 
-      // 3. Grep klien: createRoom tanpa catch (_) dan fallback hanya dari PGRST202/42883
+      // 3. Grep klien: createRoom tanpa catch (_) dan tanpa _createRoomFallback
       final createRoomBody = _extractDartMethodBody(
         chatRepoDart,
         'Future<String> createRoom(',
       );
       expect(createRoomBody.contains('catch (_)'), isFalse);
-      expect(createRoomBody, contains('on PostgrestException catch (e)'));
-      expect(createRoomBody, contains("e.code == 'PGRST202' || e.code == '42883'"));
-      expect(
-        RegExp(r'_createRoomFallback\(').allMatches(createRoomBody),
-        hasLength(1),
-      );
-      final fallbackGuardIdx = createRoomBody.indexOf("e.code == 'PGRST202' || e.code == '42883'");
-      final fallbackCallIdx = createRoomBody.indexOf('_createRoomFallback(');
-      expect(fallbackCallIdx, greaterThan(fallbackGuardIdx));
+      expect(createRoomBody.contains('_createRoomFallback'), isFalse);
+      expect(chatRepoDart.contains('_createRoomFallback'), isFalse);
 
-      // Seluruh insert chat_rooms di lib/ hanya di _createRoomFallback
-      final fallbackBody = _extractDartMethodBody(
-        chatRepoDart,
-        'Future<String> _createRoomFallback(',
-      );
-      expect(fallbackBody, contains(".from('chat_rooms')"));
-      expect(fallbackBody, contains(".insert({'room_type': type})"));
-
+      // Tidak boleh ada insert langsung ke chat_rooms atau room_participants di seluruh lib/
       final libFiles = Directory('lib')
           .listSync(recursive: true)
           .whereType<File>()
@@ -623,18 +610,19 @@ void main() {
         r"\.from\('chat_rooms'\)\s*\.insert\(",
         multiLine: true,
       );
+      final participantsInsertRegex = RegExp(
+        r"\.from\('room_participants'\)\s*\.insert\(",
+        multiLine: true,
+      );
       final insertFiles = <String>[];
-      var totalMatches = 0;
       for (final file in libFiles) {
         final content = file.readAsStringSync();
-        final matches = chatRoomsInsertRegex.allMatches(content).toList();
-        if (matches.isNotEmpty) {
+        if (chatRoomsInsertRegex.hasMatch(content) ||
+            participantsInsertRegex.hasMatch(content)) {
           insertFiles.add(file.path.replaceAll('\\', '/'));
-          totalMatches += matches.length;
         }
       }
-      expect(insertFiles, ['lib/data/repositories/chat_repository.dart']);
-      expect(totalMatches, 1);
+      expect(insertFiles, isEmpty);
 
       // 4. Probe F-4 (skenario 01-19 lengkap, BEGIN...ROLLBACK, panduan C)
       expect(probe188, contains('BEGIN;'));
