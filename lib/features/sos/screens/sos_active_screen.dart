@@ -39,8 +39,6 @@ class SOSActiveScreen extends ConsumerStatefulWidget {
     return MekaarBottomSheet.show(
       context: context,
       title: 'Kirim Pesan Senyap ke Guardian',
-      icon: SolarIconsBold.chatRoundDots,
-      iconColor: Colors.white,
       backgroundColor: MekaarColors.stealthSurface,
       showDragHandle: true,
       builder: (ctx) => ConstrainedBox(

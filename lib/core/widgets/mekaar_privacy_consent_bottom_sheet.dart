@@ -27,8 +27,6 @@ class MekaarPrivacyConsentBottomSheet extends StatefulWidget {
       context: context,
       title: 'Sebelum Mulai: Cara Kerja Ruang Aman Ini',
       subtitle: 'Transparansi penuh tentang perlindungan dan pengorbanannya.',
-      icon: SolarIconsBold.shieldCheck,
-      iconColor: AppColors.safeTeal,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (sheetContext) => const MekaarPrivacyConsentBottomSheet(),

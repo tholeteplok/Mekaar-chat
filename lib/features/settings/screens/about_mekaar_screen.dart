@@ -439,8 +439,6 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
       context: context,
       title: 'Syarat Layanan & Privasi',
       subtitle: 'Prinsip perlindungan hukum & zero-knowledge Mekaar',
-      icon: SolarIconsOutline.documentText,
-      iconColor: MekaarColors.guardianTeal,
       showDragHandle: true,
       builder: (ctx) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.xs),

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import 'package:mekaar_chat/core/constants/themes.dart';
+import 'package:mekaar_chat/core/widgets/mekaar_bottom_sheet.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_privacy_consent_bottom_sheet.dart';
 import 'package:mekaar_chat/data/services/privacy_consent_service.dart';
 
@@ -53,9 +54,10 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('open_sheet_button')));
       await tester.pumpAndSettle();
 
-      // Header
+      // Header tanpa ikon generik
       expect(find.text('Sebelum Mulai: Cara Kerja Ruang Aman Ini'), findsOneWidget);
-      expect(find.byIcon(SolarIconsBold.shieldCheck), findsOneWidget);
+      expect(find.byKey(MekaarBottomSheet.headerIconChipKey), findsNothing);
+      expect(find.byIcon(SolarIconsBold.shieldCheck), findsNothing);
 
       // 1. Yang Dilindungi
       expect(find.text('Yang Dilindungi'), findsOneWidget);

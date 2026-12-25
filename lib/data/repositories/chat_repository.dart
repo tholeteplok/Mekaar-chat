@@ -1804,7 +1804,13 @@ class ChatRepository {
                     evictMessageLocally(roomId, contentSource.id);
                     lastMessageText = 'Mulai percakapan...';
                   } else {
-                    lastMessageText = cached;
+                    lastMessageText =
+                        MessagePreviewResolver.formatChatListPreview(
+                          type: contentSource.type,
+                          content: cached,
+                          isUnreadFromOther: isUnreadFromOther,
+                          createdAt: contentSource.createdAt,
+                        );
                   }
                 } else {
                   lastMessageText = isUnreadFromOther
@@ -1822,8 +1828,14 @@ class ChatRepository {
                 }
               } else if (!E2eeService.isUndecryptable(contentSource.content) &&
                   !GroupE2eeService.isUndecryptable(contentSource.content) &&
-                  contentSource.content.isNotEmpty) {
-                lastMessageText = contentSource.content;
+                  (contentSource.content.isNotEmpty ||
+                      contentSource.type != MessageType.text)) {
+                lastMessageText = MessagePreviewResolver.formatChatListPreview(
+                  type: contentSource.type,
+                  content: contentSource.content,
+                  isUnreadFromOther: isUnreadFromOther,
+                  createdAt: contentSource.createdAt,
+                );
               } else {
                 lastMessageText = isUnreadFromOther
                     ? '🔒 Pesan baru'

@@ -1,8 +1,32 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/constants/dimensions.dart';
 import 'package:mekaar_chat/core/widgets/mekaar_bottom_sheet.dart';
 import 'package:solar_icons/solar_icons.dart';
+
+String _extractSheetShowHeader(String source, String titleMarker) {
+  final titleIdx = source.indexOf(titleMarker);
+  expect(
+    titleIdx,
+    greaterThanOrEqualTo(0),
+    reason: 'Judul sheet tidak ditemukan: $titleMarker',
+  );
+  final showIdx = source.lastIndexOf('MekaarBottomSheet.show', titleIdx);
+  expect(
+    showIdx,
+    greaterThanOrEqualTo(0),
+    reason: 'MekaarBottomSheet.show sebelum "$titleMarker" tidak ditemukan',
+  );
+  final builderIdx = source.indexOf('builder:', titleIdx);
+  expect(
+    builderIdx,
+    greaterThan(titleIdx),
+    reason: 'Parameter builder: sesudah "$titleMarker" tidak ditemukan',
+  );
+  return source.substring(showIdx, builderIdx);
+}
 
 void main() {
   Widget wrapSheet({
@@ -159,6 +183,81 @@ void main() {
 
       final darkHeaderSize = tester.getSize(find.byKey(MekaarBottomSheet.headerKey));
       expect(darkHeaderSize, equals(lightHeaderSize));
+    });
+
+    test('guardrail_empat_ikon_sheet_generik_dilepas_dan_lima_ikon_spesifik_tetap', () {
+      const removedGeneric = <(String path, String titleMarker)>[
+        (
+          'lib/features/settings/screens/about_mekaar_screen.dart',
+          "title: 'Syarat Layanan & Privasi'",
+        ),
+        (
+          'lib/core/widgets/mekaar_permissions_bottom_sheet.dart',
+          "title: 'Izin Sensor & Keamanan'",
+        ),
+        (
+          'lib/core/widgets/mekaar_privacy_consent_bottom_sheet.dart',
+          "title: 'Sebelum Mulai: Cara Kerja Ruang Aman Ini'",
+        ),
+        (
+          'lib/features/sos/screens/sos_active_screen.dart',
+          "title: 'Kirim Pesan Senyap ke Guardian'",
+        ),
+      ];
+
+      for (final entry in removedGeneric) {
+        final src = File(entry.$1).readAsStringSync();
+        final headerArgs = _extractSheetShowHeader(src, entry.$2);
+        expect(
+          headerArgs.contains('icon:'),
+          isFalse,
+          reason: 'Header generik tidak boleh memuat icon: di ${entry.$1}',
+        );
+        expect(
+          headerArgs.contains('iconColor:'),
+          isFalse,
+          reason: 'Header generik tidak boleh memuat iconColor: di ${entry.$1}',
+        );
+      }
+
+      const keptSpecific = <(String path, String titleMarker)>[
+        (
+          'lib/core/widgets/mekaar_crypto_donation_bottom_sheet.dart',
+          "title: 'Dukung Mekaar'",
+        ),
+        (
+          'lib/features/chat/widgets/scheduled_wipe_bottom_sheet.dart',
+          "title: 'Pembersihan Terjadwal'",
+        ),
+        (
+          'lib/features/guardian/widgets/start_hangout_sheet.dart',
+          "title: 'Sesi Hangout'",
+        ),
+        (
+          'lib/features/settings/screens/about_mekaar_screen.dart',
+          "title: 'Arsitektur & Pilar Pertahanan'",
+        ),
+        (
+          'lib/features/settings/screens/settings_screen.dart',
+          'title: MekaarCopy.safetyWizardTitle',
+        ),
+      ];
+
+      for (final entry in keptSpecific) {
+        final src = File(entry.$1).readAsStringSync();
+        final headerArgs = _extractSheetShowHeader(src, entry.$2);
+        expect(
+          headerArgs.contains('icon:'),
+          isTrue,
+          reason: 'Header spesifik wajib mempertahankan icon: di ${entry.$1}',
+        );
+      }
+
+      // Ikon documentText pada tile daftar AboutMekaarScreen tetap dipertahankan
+      final aboutSrc = File(
+        'lib/features/settings/screens/about_mekaar_screen.dart',
+      ).readAsStringSync();
+      expect(aboutSrc, contains('SolarIconsOutline.documentText'));
     });
   });
 }

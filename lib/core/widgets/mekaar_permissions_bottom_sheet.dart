@@ -30,8 +30,6 @@ class MekaarPermissionsBottomSheet extends StatelessWidget {
       showDragHandle: true,
       title: 'Izin Sensor & Keamanan',
       subtitle: 'Diperlukan untuk perlindungan darurat',
-      icon: SolarIconsBold.checklistMinimalistic,
-      iconColor: AppColors.blue,
       builder: (sheetContext) => MekaarPermissionsBottomSheet(
         onGrant: () {
           Navigator.pop(sheetContext);
