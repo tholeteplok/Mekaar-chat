@@ -1,8 +1,8 @@
 -- ==============================================================================
 -- Probe SQL Live: Migrasi 188 (F-4 Relasi Sepihak, RLS chat_requests, Direct Room)
 --
--- Aman dijalankan di Supabase SQL Editor atau `psql` sesudah migrasi 188 dan
--- migrasi 189 diterapkan. Seluruh mutasi uji dibungkus BEGIN ... ROLLBACK
+-- Aman dijalankan di Supabase SQL Editor atau `psql` sesudah migrasi 188,
+-- migrasi 189, dan migrasi 190 diterapkan. Seluruh mutasi uji dibungkus BEGIN ... ROLLBACK
 -- sehingga tidak meninggalkan data kotor.
 --
 -- Skenario:
@@ -88,10 +88,10 @@ DECLARE
   v_ok_rel1       BOOLEAN;
   v_ok_rel2       BOOLEAN;
   v_ok_rel3       BOOLEAN;
-  v_priv_pub      BOOLEAN;
-  v_priv_anon     BOOLEAN;
-  v_priv_auth     BOOLEAN;
-  v_priv_3arg     BOOLEAN;
+  v_priv_pub              BOOLEAN;
+  v_priv_anon             BOOLEAN;
+  v_overload_2arg_dropped BOOLEAN;
+  v_priv_3arg             BOOLEAN;
   v_dummy_pk      TEXT := encode(convert_to(repeat('A', 32), 'UTF8'), 'base64');
   v_dummy_pq      TEXT := encode(convert_to(repeat('B', 64), 'UTF8'), 'base64');
   v_dummy_sg      TEXT := encode(convert_to(repeat('C', 64), 'UTF8'), 'base64');
@@ -551,17 +551,19 @@ BEGIN
       v_sqlstate, v_otk_b1 - v_otk_a1, v_st2, v_ok_rel1, v_ok_rel2, v_ok_rel3)
   );
 
-  -- ── 15: Overload 2 argumen ditolak untuk authenticated (REVOKE PUBLIC/anon/authenticated) ─
+  -- ── 15: Overload 2 argumen dihapus (migrasi 190) & panggilan 2 argumen ditolak 42501 ─
+  v_overload_2arg_dropped := (
+    to_regprocedure('public.get_or_create_direct_room(uuid, text)') IS NULL
+  );
   SELECT NOT EXISTS (
     SELECT 1
     FROM pg_proc p
     CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) a
-    WHERE p.oid = 'public.get_or_create_direct_room(uuid, text)'::regprocedure
+    WHERE p.oid = 'public.get_or_create_direct_room(uuid, text, boolean)'::regprocedure
       AND a.grantee = 0
       AND a.privilege_type = 'EXECUTE'
   ) INTO v_priv_pub;
-  v_priv_anon := NOT has_function_privilege('anon', 'public.get_or_create_direct_room(uuid, text)', 'EXECUTE');
-  v_priv_auth := NOT has_function_privilege('authenticated', 'public.get_or_create_direct_room(uuid, text)', 'EXECUTE');
+  v_priv_anon := NOT has_function_privilege('anon', 'public.get_or_create_direct_room(uuid, text, boolean)', 'EXECUTE');
   v_priv_3arg := has_function_privilege('authenticated', 'public.get_or_create_direct_room(uuid, text, boolean)', 'EXECUTE');
 
   SELECT COUNT(*)::INT INTO v_uc_before
@@ -594,16 +596,16 @@ BEGIN
 
   INSERT INTO _probe_188_results VALUES (
     '15_overload_2_argumen_ditolak_authenticated',
-    CASE WHEN v_priv_pub
+    CASE WHEN v_overload_2arg_dropped
+          AND v_priv_pub
           AND v_priv_anon
-          AND v_priv_auth
           AND v_priv_3arg
           AND v_sqlstate = '42501'
           AND v_uc_after = v_uc_before
           AND v_rp_after = v_rp_before
       THEN 'PASS' ELSE 'FAIL' END,
-    format('revoked(pub/anon/auth)=%s/%s/%s grant_3arg=%s sqlstate=%s uc_delta=%s rp_delta=%s',
-      v_priv_pub, v_priv_anon, v_priv_auth, v_priv_3arg, v_sqlstate,
+    format('dropped_2arg=%s revoked_3arg(pub/anon)=%s/%s grant_3arg=%s sqlstate=%s uc_delta=%s rp_delta=%s',
+      v_overload_2arg_dropped, v_priv_pub, v_priv_anon, v_priv_3arg, v_sqlstate,
       v_uc_after - v_uc_before, v_rp_after - v_rp_before)
   );
 

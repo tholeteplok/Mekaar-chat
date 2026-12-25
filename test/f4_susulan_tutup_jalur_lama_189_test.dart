@@ -163,6 +163,7 @@ void main() {
   group('Regresi bernama F-4 susulan (migrasi 189 & ChatRepository.createRoom)', () {
     late String sql188;
     late String sql189;
+    late String sql190;
     late String probe188;
     late String probe178;
     late String chatRepoDart;
@@ -173,6 +174,9 @@ void main() {
       ).readAsStringSync();
       sql189 = File(
         'supabase/migrations/189_close_legacy_direct_room_overload_group_basis_and_delete_policy.sql',
+      ).readAsStringSync();
+      sql190 = File(
+        'supabase/migrations/190_drop_legacy_direct_room_2arg_overload.sql',
       ).readAsStringSync();
       probe188 = File(
         'supabase/probes/probe_f4_relasi_sepihak_188.sql',
@@ -207,12 +211,30 @@ void main() {
       );
       expect(create2ArgRegex.hasMatch(sql189), isFalse);
 
-      // Probe skenario 15 menguji catalog privilege & penolakan 42501 sebagai authenticated
+      // Struktural migrasi 190: DROP FUNCTION IF EXISTS overload 2 argumen tanpa GRANT/CREATE baru
+      final drop2ArgRegex = RegExp(
+        r'DROP\s+FUNCTION\s+IF\s+EXISTS\s+public\.get_or_create_direct_room\s*\(\s*UUID\s*,\s*TEXT\s*\)\s*;',
+        caseSensitive: false,
+      );
+      expect(drop2ArgRegex.hasMatch(sql190), isTrue);
+      expect(grant2ArgRegex.hasMatch(sql190), isFalse);
+      expect(create2ArgRegex.hasMatch(sql190), isFalse);
+
+      // Probe skenario 15 memastikan overload 2 argumen sudah dihapus (tanpa cast ::regprocedure
+      // yang akan melempar 42883) dan panggilan 2 argumen ditolak 42501 oleh fungsi 3 argumen
       expect(probe188, contains('15_overload_2_argumen_ditolak_authenticated'));
       expect(probe188, contains('has_function_privilege'));
       expect(
         probe188,
-        contains("'public.get_or_create_direct_room(uuid, text)'::regprocedure"),
+        contains(
+          "to_regprocedure('public.get_or_create_direct_room(uuid, text)') IS NULL",
+        ),
+      );
+      expect(
+        probe188.contains(
+          "'public.get_or_create_direct_room(uuid, text)'::regprocedure",
+        ),
+        isFalse,
       );
 
       // Runtime: klien selalu memanggil RPC dengan tepat 3 argumen
