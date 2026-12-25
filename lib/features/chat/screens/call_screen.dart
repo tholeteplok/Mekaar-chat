@@ -673,6 +673,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _diagnosticsCollector.ingestStats(reports);
         final sig = _signaling;
         if (sig != null) {
+          _diagnosticsCollector.setCodecPreference(sig.codecPreferenceSummary);
           _diagnosticsCollector.setOpusFmtp(
             local: sig.lastLocalOpusFmtp,
             remote: sig.lastRemoteOpusFmtp,
@@ -1351,6 +1352,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _startDurationTimer();
         _startStatsPolling();
         _diagnosticsCollector.recordConnected();
+        _diagnosticsCollector.setCodecPreference(
+          signaling.codecPreferenceSummary,
+        );
         _diagnosticsCollector.setOpusFmtp(
           local: signaling.lastLocalOpusFmtp,
           remote: signaling.lastRemoteOpusFmtp,

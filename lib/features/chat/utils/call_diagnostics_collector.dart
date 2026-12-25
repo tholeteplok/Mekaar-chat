@@ -157,6 +157,7 @@ class CallDiagnosticsSnapshot {
   final bool relayOnly;
   final String captureProfile;
   final String? degradationPreference;
+  final String? codecPreference;
   final String? localOpusFmtp;
   final String? remoteOpusFmtp;
   final int currentLadderLevel;
@@ -185,6 +186,7 @@ class CallDiagnosticsSnapshot {
     this.relayOnly = false,
     this.captureProfile = 'unknown',
     this.degradationPreference,
+    this.codecPreference,
     this.localOpusFmtp,
     this.remoteOpusFmtp,
     this.currentLadderLevel = 0,
@@ -217,6 +219,7 @@ class CallDiagnosticsCollector {
   bool _relayOnly = false;
   String _captureProfile = 'unknown';
   String? _degradationPreference;
+  String? _codecPreference;
   String? _localOpusFmtp;
   String? _remoteOpusFmtp;
   int _currentLadderLevel = 0;
@@ -315,6 +318,12 @@ class CallDiagnosticsCollector {
     _rebuildMetadataSnapshot();
   }
 
+  /// Ringkasan efemeral preferensi codec, mis. `vp8_first:applied`.
+  void setCodecPreference(String? summary) {
+    _codecPreference = (summary != null && summary.isNotEmpty) ? summary : null;
+    _rebuildMetadataSnapshot();
+  }
+
   void setOpusFmtp({String? local, String? remote}) {
     if (local != null && local.isNotEmpty) {
       _localOpusFmtp = local;
@@ -357,6 +366,7 @@ class CallDiagnosticsCollector {
     _relayOnly = false;
     _captureProfile = 'unknown';
     _degradationPreference = null;
+    _codecPreference = null;
     _localOpusFmtp = null;
     _remoteOpusFmtp = null;
     _currentLadderLevel = 0;
@@ -517,6 +527,7 @@ class CallDiagnosticsCollector {
       relayOnly: _relayOnly,
       captureProfile: _captureProfile,
       degradationPreference: _degradationPreference,
+      codecPreference: _codecPreference,
       localOpusFmtp: _localOpusFmtp,
       remoteOpusFmtp: _remoteOpusFmtp,
       currentLadderLevel: _currentLadderLevel,
@@ -556,6 +567,7 @@ class CallDiagnosticsCollector {
       ..writeln('iceRestartCount=${s.iceRestartCount}')
       ..writeln('lastIceRestartElapsedSec=${lastRestartSec ?? '-'}')
       ..writeln('[Codecs]')
+      ..writeln('codecPreference=${s.codecPreference ?? '-'}')
       ..writeln('videoOutbound=${_formatCodec(s.videoOutboundCodec)}')
       ..writeln('videoInbound=${_formatCodec(s.videoInboundCodec)}')
       ..writeln('audioOutbound=${_formatCodec(s.audioOutboundCodec)}')
@@ -681,6 +693,7 @@ class CallDiagnosticsCollector {
       relayOnly: _relayOnly,
       captureProfile: _captureProfile,
       degradationPreference: _degradationPreference,
+      codecPreference: _codecPreference,
       localOpusFmtp: _localOpusFmtp,
       remoteOpusFmtp: _remoteOpusFmtp,
       currentLadderLevel: _currentLadderLevel,

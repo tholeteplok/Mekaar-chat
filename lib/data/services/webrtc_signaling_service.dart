@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/webrtc_config.dart';
 import '../../core/utils/call_e2ee_helper.dart';
+import '../../features/chat/utils/call_codec_policy.dart';
 import '../../features/chat/utils/call_sender_quality_controller.dart';
 
 /// Kode galat terstruktur signaling WebRTC untuk memisahkan error fatal
@@ -79,6 +80,14 @@ class WebRtcSignalingService {
       String.fromEnvironment(
         'CALL_VIDEO_DEGRADATION_PREFERENCE',
         defaultValue: 'maintain-framerate',
+      );
+
+  /// Preferensi urutan codec video untuk uji A/B (default `auto` = tanpa perubahan).
+  /// Override: `--dart-define=CALL_VIDEO_CODEC_PREFERENCE=vp8_first|h264_first`.
+  static const String defaultVideoCodecPreferenceDefine =
+      String.fromEnvironment(
+        'CALL_VIDEO_CODEC_PREFERENCE',
+        defaultValue: 'auto',
       );
 
   /// Memetakan nilai string konfigurasi ke enum [RTCDegradationPreference].
@@ -216,7 +225,11 @@ class WebRtcSignalingService {
   Future<void> Function()? reconnectChannelOverride;
 
   @visibleForTesting
-  Future<void> Function(String senderId, String type, Map<String, dynamic> data)?
+  Future<void> Function(
+    String senderId,
+    String type,
+    Map<String, dynamic> data,
+  )?
   sendSignalOverride;
 
   @visibleForTesting
@@ -286,6 +299,19 @@ class WebRtcSignalingService {
   int? _pendingVideoQualityLevel;
   String? _lastLocalOpusFmtp;
   String? _lastRemoteOpusFmtp;
+  CallVideoCodecPreference _videoCodecPreference =
+      CallVideoCodecPreference.parse(defaultVideoCodecPreferenceDefine);
+  CallCodecPreferenceOutcome _lastCodecPreferenceOutcome =
+      CallCodecPreferenceOutcome.notRequested;
+
+  /// Hanya untuk pengujian: menimpa preferensi codec video.
+  @visibleForTesting
+  set videoCodecPreferenceForTest(CallVideoCodecPreference value) =>
+      _videoCodecPreference = value;
+
+  /// Ringkasan efemeral preferensi codec untuk diagnostik, mis. `vp8_first:applied`.
+  String get codecPreferenceSummary =>
+      '${_videoCodecPreference.wireName}:${_lastCodecPreferenceOutcome.wireName}';
 
   int get currentVideoQualityLevel => _currentVideoQualityLevel;
   String? get lastLocalOpusFmtp => _lastLocalOpusFmtp;
@@ -348,7 +374,11 @@ class WebRtcSignalingService {
     CallVideoQualityRequest request,
   ) async {
     if (_isCleaningUp || _isCleanedUp) return;
-    await _sendSignal(myUserId, 'video_quality_request', request.toSignalData());
+    await _sendSignal(
+      myUserId,
+      'video_quality_request',
+      request.toSignalData(),
+    );
   }
 
   @visibleForTesting
@@ -360,9 +390,7 @@ class WebRtcSignalingService {
   }
 
   @visibleForTesting
-  void handleRemoteVideoQualityRequestForTest(
-    CallVideoQualityRequest request,
-  ) {
+  void handleRemoteVideoQualityRequestForTest(CallVideoQualityRequest request) {
     if (!_isCleaningUp && !_isCleanedUp) {
       onRemoteVideoQualityRequest?.call(request);
     }
@@ -370,9 +398,9 @@ class WebRtcSignalingService {
 
   /// Gabungan sidik jari DTLS lokal + remote yang simetris untuk kedua perangkat.
   String? get combinedDtlsFingerprint => CallE2eeHelper.combineDtlsFingerprints(
-        _localDtlsFingerprint,
-        _remoteDtlsFingerprint,
-      );
+    _localDtlsFingerprint,
+    _remoteDtlsFingerprint,
+  );
 
   void _recordLocalSdpFingerprint(String? sdp) {
     _inspectOpusFmtp(sdp, direction: 'local');
@@ -495,6 +523,9 @@ class WebRtcSignalingService {
         )];
     for (final track in stream.getTracks()) {
       final sender = await connection.addTrack(track, stream);
+      if (track.kind == 'video') {
+        await _applyVideoCodecPreference(connection, sender);
+      }
       try {
         final params = sender.parameters;
         final encodings = params.encodings;
@@ -523,8 +554,37 @@ class WebRtcSignalingService {
           await sender.setParameters(params);
         }
       } catch (e) {
-        debugPrint('⚠️ [WebRTC] Gagal memasang prioritas sender ${track.kind}: $e');
+        debugPrint(
+          '⚠️ [WebRTC] Gagal memasang prioritas sender ${track.kind}: $e',
+        );
       }
+    }
+  }
+
+  /// Menerapkan preferensi urutan codec video pada transceiver sender.
+  /// Tidak pernah menggagalkan panggilan: kegagalan hanya dicatat sebagai outcome.
+  Future<void> _applyVideoCodecPreference(
+    RTCPeerConnection connection,
+    RTCRtpSender sender,
+  ) async {
+    _lastCodecPreferenceOutcome = await CallVideoCodecPolicy.apply(
+      preference: _videoCodecPreference,
+      getCapabilities: () async =>
+          (await getRtpSenderCapabilities('video')).codecs,
+      setCodecPreferences: (codecs) async {
+        final transceivers = await connection.getTransceivers();
+        for (final t in transceivers) {
+          if (t.sender.senderId == sender.senderId) {
+            await t.setCodecPreferences(codecs);
+            return;
+          }
+        }
+        throw StateError('transceiver sender tidak ditemukan');
+      },
+    );
+    if (_lastCodecPreferenceOutcome !=
+        CallCodecPreferenceOutcome.notRequested) {
+      debugPrint('🎞️ [WebRTC Codec] preferensi=$codecPreferenceSummary');
     }
   }
 
@@ -576,7 +636,9 @@ class WebRtcSignalingService {
         targetLevel = nextPending;
       }
     } catch (e) {
-      debugPrint('⚠️ [WebRTC] Gagal menerapkan tingkat kualitas video $clamped: $e');
+      debugPrint(
+        '⚠️ [WebRTC] Gagal menerapkan tingkat kualitas video $clamped: $e',
+      );
     } finally {
       _isApplyingVideoQuality = false;
     }
@@ -596,7 +658,9 @@ class WebRtcSignalingService {
     }
     _deferredOffer = null;
     _deferredOfferUserId = null;
-    debugPrint('📩 [WEBRTC_SIGNAL] Media siap, memproses deferred offer tertunda.');
+    debugPrint(
+      '📩 [WEBRTC_SIGNAL] Media siap, memproses deferred offer tertunda.',
+    );
     try {
       await _processOfferData(connection, uid, offer);
     } catch (error) {
@@ -676,8 +740,9 @@ class WebRtcSignalingService {
     try {
       final streamFactory =
           createRemoteStreamOverride ?? createLocalMediaStream;
-      final streamFuture =
-          _unifiedRemoteStreamFuture ??= streamFactory('remote_unified');
+      final streamFuture = _unifiedRemoteStreamFuture ??= streamFactory(
+        'remote_unified',
+      );
       final stream = await streamFuture;
       if (_isCleaningUp || _isCleanedUp) return;
 
@@ -1047,7 +1112,9 @@ class WebRtcSignalingService {
 
       final type = extractSignalType(payload);
       final data = payload['data'] as Map<String, dynamic>?;
-      debugPrint('📩 [WEBRTC_SIGNAL] Menerima sinyal type=$type dari sender=$sender');
+      debugPrint(
+        '📩 [WEBRTC_SIGNAL] Menerima sinyal type=$type dari sender=$sender',
+      );
 
       final connection = _peerConnection;
       if (type == null || connection == null) {
@@ -1057,7 +1124,9 @@ class WebRtcSignalingService {
       switch (type) {
         case 'device_ringing':
           if (isCaller) {
-            debugPrint('🔔 [WEBRTC_SIGNAL] Perangkat lawan aktif berdering, memperbarui status pemanggil');
+            debugPrint(
+              '🔔 [WEBRTC_SIGNAL] Perangkat lawan aktif berdering, memperbarui status pemanggil',
+            );
             if (onCallStateChange != null) {
               onCallStateChange!('ringing');
             }
@@ -1160,8 +1229,9 @@ class WebRtcSignalingService {
               }
             }
             if (data.containsKey('videoState')) {
-              final parsedVideoState =
-                  CallVideoMediaState.fromWireValue(data['videoState']);
+              final parsedVideoState = CallVideoMediaState.fromWireValue(
+                data['videoState'],
+              );
               if (parsedVideoState != null) {
                 _remoteVideoState = parsedVideoState;
                 if (!_isCleaningUp && !_isCleanedUp) {
@@ -1376,7 +1446,8 @@ class WebRtcSignalingService {
   }
 
   void _scheduleDisconnectedIceRestart() {
-    if (_isIceRestartInProgress || _iceDisconnectedGraceTimer?.isActive == true) {
+    if (_isIceRestartInProgress ||
+        _iceDisconnectedGraceTimer?.isActive == true) {
       return;
     }
     _iceDisconnectedGraceTimer = Timer(_iceDisconnectedGrace, () {
@@ -1417,12 +1488,7 @@ class WebRtcSignalingService {
         },
       );
     }
-    await _subscribeChannelWithRetry(
-      topic,
-      uid,
-      _isCaller,
-      isReconnect: true,
-    );
+    await _subscribeChannelWithRetry(topic, uid, _isCaller, isReconnect: true);
     _isChannelDisconnected = false;
   }
 
@@ -1540,7 +1606,9 @@ class WebRtcSignalingService {
       return;
     }
     try {
-      debugPrint('📤 [WEBRTC_SIGNAL] Mengirim sinyal type=$type (sender: $senderId)');
+      debugPrint(
+        '📤 [WEBRTC_SIGNAL] Mengirim sinyal type=$type (sender: $senderId)',
+      );
       await channel.sendBroadcastMessage(
         event: 'signal',
         payload: {
@@ -1612,6 +1680,7 @@ class WebRtcSignalingService {
     _pendingVideoQualityLevel = null;
     _lastLocalOpusFmtp = null;
     _lastRemoteOpusFmtp = null;
+    _lastCodecPreferenceOutcome = CallCodecPreferenceOutcome.notRequested;
 
     final channel = _channel;
     _channel = null;
