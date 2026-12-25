@@ -5212,21 +5212,30 @@ class ChatRepository {
       return (outcome: RoomDeletionOutcome.failed, deletedCount: 0);
     }
 
-    // Server sukses menghapus: bersihkan pool RAM, SQLCipher, & perbarui jadwal lokal
+    // Server sukses menghapus: bersihkan pool RAM & SQLCipher hanya sampai cutoff target
+    final cutoffUtc = effectiveTargetAtUtc ?? DateTime.now().toUtc();
     final pool = _activeRoomMessagePools[roomId];
     final controller = _activeRoomControllers[roomId];
     if (pool != null) {
-      for (final msgId in pool.keys) {
+      final expiredIds = pool.entries
+          .where((e) => !e.value.createdAt.toUtc().isAfter(cutoffUtc))
+          .map((e) => e.key)
+          .toList();
+      for (final msgId in expiredIds) {
+        pool.remove(msgId);
         _decryptedContentCache.remove(msgId);
       }
-      pool.clear();
-      if (controller != null && !controller.isClosed) {
-        controller.add(const []);
+      if (expiredIds.isNotEmpty && controller != null && !controller.isClosed) {
+        final sorted = pool.values.toList()
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        controller.add(sorted);
       }
     }
 
-    await LocalMessageDatabase.instance.deleteRoomMessages(roomId);
-    await LocalMessageDatabase.instance.deleteRoomCalls(roomId);
+    await LocalMessageDatabase.instance.executeRoomScheduledWipeLocal(
+      roomId,
+      cutoffUtc,
+    );
     if (effectiveMode == 'daily') {
       final nowUtc = DateTime.now().toUtc();
       var nextTarget = (effectiveTargetAtUtc ?? nowUtc).add(

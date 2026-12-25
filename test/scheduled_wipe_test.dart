@@ -652,5 +652,34 @@ void main() {
       final resumeSlice = ctrlSrc.substring(resumeIdx, resumeIdx + 260);
       expect(resumeSlice, contains('scheduleWipeTimer();'));
     });
+
+    test('regresi multi-caller leapfrog (migrasi 191) dan cutoff lokal presisi', () {
+      final mig191 = File(
+        'supabase/migrations/191_harden_execute_room_scheduled_wipe_idempotent.sql',
+      ).readAsStringSync();
+      expect(mig191, contains('FOR UPDATE'));
+      expect(mig191, contains('v_target_at > now()'));
+      expect(mig191, contains('created_at <= v_target_at'));
+      expect(mig191, contains('WHILE v_next_target <= now()'));
+      expect(mig191, contains('LEGAL_HOLD_BLOCKED'));
+
+      final probe191 = File(
+        'supabase/probes/probe_scheduled_wipe_idempotent_191.sql',
+      ).readAsStringSync();
+      expect(probe191, contains('01_first_due_call_wipes_before_cutoff_and_advances_1_day'));
+      expect(probe191, contains('02_repeat_calls_no_leapfrog_and_preserve_new_messages'));
+      expect(probe191, contains('03_one_shot_resets_to_off_and_repeat_call_is_noop'));
+      expect(probe191, contains('04_daily_overdue_multi_day_jumps_to_nearest_future_cycle'));
+      expect(probe191, contains('05_legal_hold_blocks_without_advancing_target'));
+
+      final repoSrc = File(
+        'lib/data/repositories/chat_repository.dart',
+      ).readAsStringSync();
+      final execIdx = repoSrc.indexOf('executeRoomScheduledWipe(\n    String roomId');
+      expect(execIdx, greaterThanOrEqualTo(0));
+      final execSlice = repoSrc.substring(execIdx, execIdx + 3200);
+      expect(execSlice, contains('executeRoomScheduledWipeLocal('));
+      expect(execSlice, isNot(contains('deleteRoomMessages(roomId)')));
+    });
   });
 }
