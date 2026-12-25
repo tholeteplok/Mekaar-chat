@@ -9,6 +9,7 @@ class VideoInboundStatsSample {
   final int packetsReceived;
   final int bytesReceived;
   final double jitterMs;
+  final int? ssrc;
 
   const VideoInboundStatsSample({
     required this.timestampMs,
@@ -16,6 +17,7 @@ class VideoInboundStatsSample {
     required this.packetsReceived,
     required this.bytesReceived,
     required this.jitterMs,
+    this.ssrc,
   });
 }
 
@@ -52,6 +54,19 @@ class CallConnectionQualityEvaluator {
     final prev = _previous;
     _previous = sample;
     if (prev == null) return _isWeak;
+
+    final ssrcChanged =
+        sample.ssrc != null && prev.ssrc != null && sample.ssrc != prev.ssrc;
+    final countersReset =
+        sample.bytesReceived < prev.bytesReceived ||
+        sample.packetsReceived < prev.packetsReceived;
+    if (ssrcChanged || countersReset) {
+      // SSRC berganti / counter reset (mis. pasca ICE restart):
+      // jadikan sampel ini baseline baru tanpa memicu false-positive lemah.
+      _consecutiveBad = 0;
+      _consecutiveGood = 0;
+      return _isWeak;
+    }
 
     final elapsedMs = sample.timestampMs - prev.timestampMs;
     if (elapsedMs <= 0) return _isWeak;
@@ -117,6 +132,7 @@ class CallConnectionQualityEvaluator {
       // Standar WebRTC melaporkan jitter dalam detik (mis. 0.045 -> 45 ms)
       final rawJitter = _toDouble(values['jitter']);
       final jitterMs = rawJitter <= 10.0 ? rawJitter * 1000.0 : rawJitter;
+      final ssrc = _toNullableInt(values['ssrc']);
 
       return VideoInboundStatsSample(
         timestampMs: ts,
@@ -124,6 +140,7 @@ class CallConnectionQualityEvaluator {
         packetsReceived: received,
         bytesReceived: bytes,
         jitterMs: jitterMs,
+        ssrc: ssrc,
       );
     }
     return null;
@@ -139,6 +156,13 @@ class CallConnectionQualityEvaluator {
       return v.round();
     }
     return null;
+  }
+
+  static int? _toNullableInt(dynamic v) {
+    if (v == null) return null;
+    if (v is int) return v;
+    if (v is num) return v.toInt();
+    return int.tryParse(v.toString());
   }
 
   static int _toInt(dynamic v) {

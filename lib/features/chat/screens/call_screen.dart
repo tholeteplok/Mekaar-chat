@@ -32,6 +32,7 @@ import '../providers/call_state_provider.dart';
 import '../providers/chat_provider.dart';
 import '../utils/call_sender_quality_controller.dart';
 import '../utils/call_connection_quality_evaluator.dart';
+import '../utils/call_diagnostics_collector.dart';
 import '../utils/call_audio_output_helper.dart';
 import '../widgets/call_e2ee_badge.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -312,6 +313,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
       CallConnectionQualityEvaluator();
   final CallSenderQualityController _senderQualityController =
       CallSenderQualityController();
+  final CallDiagnosticsCollector _diagnosticsCollector =
+      CallDiagnosticsCollector();
   bool _controlsVisible = true;
   Offset? _selfViewOffset;
   bool _isDraggingSelfView = false;
@@ -619,6 +622,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
       if (reports == null || reports.isEmpty) return;
 
+      _diagnosticsCollector.ingestStats(reports);
+      final sig = _signaling;
+      if (sig != null) {
+        _diagnosticsCollector.setOpusFmtp(
+          local: sig.lastLocalOpusFmtp,
+          remote: sig.lastRemoteOpusFmtp,
+        );
+        _diagnosticsCollector.recordIceRestart(
+          totalAttempts: sig.totalIceRestartsTriggered,
+          timestamp: sig.lastIceRestartAt,
+        );
+      }
+
       if (_remoteVideoState == CallVideoMediaState.active) {
         final sample = CallConnectionQualityEvaluator.extractVideoInboundSample(
           reports,
@@ -649,6 +665,11 @@ class _CallScreenState extends ConsumerState<CallScreen>
         final prevLevel = _senderQualityController.currentLevel;
         final nextLevel = _senderQualityController.evaluate(outboundSample);
         if (nextLevel != prevLevel) {
+          _diagnosticsCollector.recordLadderTransition(
+            fromLevel: prevLevel,
+            toLevel: nextLevel,
+            reason: nextLevel > prevLevel ? 'degrade' : 'recover',
+          );
           final nextPaused = nextLevel >= 4;
           final shouldEnableLocalTrack =
               _isVideoOn && !_isAppInBackground && !nextPaused;
@@ -803,13 +824,24 @@ class _CallScreenState extends ConsumerState<CallScreen>
         return;
       }
 
-      final dynamicTurn =
-          TurnCredentialsService.cachedEntry ??
-          await TurnCredentialsService.fetchIceServerEntry(
-            timeout: Duration(
-              seconds: (widget.isCaller || userRequestedRelay) ? 6 : 3,
-            ),
-          );
+      final cachedTurn = TurnCredentialsService.cachedEntry;
+      int? turnFetchMs;
+      final Map<String, dynamic>? dynamicTurn;
+      if (cachedTurn != null) {
+        dynamicTurn = cachedTurn;
+      } else {
+        final turnWatch = Stopwatch()..start();
+        dynamicTurn = await TurnCredentialsService.fetchIceServerEntry(
+          timeout: Duration(
+            seconds: (widget.isCaller || userRequestedRelay) ? 6 : 3,
+          ),
+        );
+        turnWatch.stop();
+        turnFetchMs = turnWatch.elapsedMilliseconds;
+      }
+      final turnFetchOutcome = cachedTurn != null
+          ? 'cache'
+          : (dynamicTurn != null ? 'fresh' : 'fallback');
       if (_isDisposed || _isEnding) {
         _cleanUp();
         return;
@@ -829,6 +861,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
       final rtcConfiguration = WebRtcConfig.buildIceConfiguration(
         relayOnly: isRelayOnly,
         dynamicTurn: dynamicTurn,
+      );
+      _diagnosticsCollector.recordSessionContext(
+        turnSource: WebRtcConfig.describeTurnSource(rtcConfiguration),
+        turnFetchOutcome: turnFetchOutcome,
+        turnFetchMs: turnFetchMs,
+        relayOnly: isRelayOnly,
+        captureProfile: _isVideoCall
+            ? '${WebRtcSignalingService.defaultVideoCaptureWidth}x${WebRtcSignalingService.defaultVideoCaptureHeight}@${WebRtcSignalingService.defaultVideoCaptureFrameRate}'
+            : 'audio',
       );
       final signaling = WebRtcSignalingService(
         Supabase.instance.client,
@@ -1108,6 +1149,22 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _callTimeoutTimer?.cancel();
         _startDurationTimer();
         _startStatsPolling();
+        _diagnosticsCollector.recordConnected();
+        _diagnosticsCollector.setOpusFmtp(
+          local: signaling.lastLocalOpusFmtp,
+          remote: signaling.lastRemoteOpusFmtp,
+        );
+        _diagnosticsCollector.recordIceRestart(
+          totalAttempts: signaling.totalIceRestartsTriggered,
+          timestamp: signaling.lastIceRestartAt,
+        );
+        unawaited(
+          signaling.getActiveVideoDegradationPreference().then((pref) {
+            if (!_isDisposed && !_isCleanedUp) {
+              _diagnosticsCollector.setDegradationPreference(pref);
+            }
+          }),
+        );
         unawaited(
           PushNotificationService.updateOngoingCallNotification(
             callId: _currentCallId ?? widget.callId ?? '',
@@ -1485,7 +1542,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
       return;
     }
 
+    final prevLevel = _senderQualityController.currentLevel;
     final syncedLevel = _senderQualityController.syncOnCameraEnabled();
+    if (syncedLevel != prevLevel) {
+      _diagnosticsCollector.recordLadderTransition(
+        fromLevel: prevLevel,
+        toLevel: syncedLevel,
+        reason: 'camera_enabled',
+      );
+    }
     final shouldEnableTracks = !_isAppInBackground;
     for (final track in videoTracks) {
       track.enabled = shouldEnableTracks;
@@ -1694,6 +1759,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _remoteVideoState = CallVideoMediaState.active;
     _isAppInBackground = false;
     _senderQualityController.reset();
+    _diagnosticsCollector.reset();
     _isVideoPausedByWeakSignal = false;
     if (_localRendererInitialized) {
       _localRenderer.srcObject = null;
@@ -1976,6 +2042,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
                                     : widget.callerId,
                                 chatName: widget.chatName,
                                 sdpFingerprint: _dtlsCombinedFingerprint,
+                                diagnosticsSummaryBuilder: () =>
+                                    _diagnosticsCollector
+                                        .toSanitizedReportText(),
                               ),
                             ],
                           ),

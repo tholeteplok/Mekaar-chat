@@ -1,11 +1,15 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/utils/call_e2ee_helper.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
+import '../../../core/widgets/mekaar_snackbar.dart';
 
 /// Lencana interaktif E2EE (End-to-End Encryption) bergaya 4 emoji ala Telegram
 /// untuk memverifikasi keamanan dan integritas panggilan WebRTC.
@@ -15,6 +19,7 @@ class CallE2eeBadge extends StatelessWidget {
   final String remoteUserId;
   final String chatName;
   final String? sdpFingerprint;
+  final String? Function()? diagnosticsSummaryBuilder;
 
   const CallE2eeBadge({
     super.key,
@@ -23,6 +28,7 @@ class CallE2eeBadge extends StatelessWidget {
     required this.remoteUserId,
     required this.chatName,
     this.sdpFingerprint,
+    this.diagnosticsSummaryBuilder,
   });
 
   @override
@@ -178,6 +184,54 @@ class CallE2eeBadge extends StatelessWidget {
                 ),
               ],
               const SizedBox(height: 24),
+              if (diagnosticsSummaryBuilder != null) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    key: const Key('call_copy_diagnostics_button'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: MekaarColors.textPrimaryOf(ctx),
+                      side: BorderSide(color: MekaarColors.dividerOf(ctx)),
+                      padding: const EdgeInsets.symmetric(
+                        vertical: MekaarSpacing.md,
+                        horizontal: MekaarSpacing.md,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(MekaarRadius.md),
+                      ),
+                    ),
+                    onPressed: () async {
+                      final report = diagnosticsSummaryBuilder!();
+                      if (report == null || report.trim().isEmpty) {
+                        if (ctx.mounted) {
+                          MekaarSnackbar.info(
+                            ctx,
+                            'Statistik panggilan belum tersedia.',
+                          );
+                        }
+                        return;
+                      }
+                      await Clipboard.setData(ClipboardData(text: report));
+                      HapticService.trigger(MekaarHapticIntent.selection);
+                      if (ctx.mounted) {
+                        MekaarSnackbar.success(
+                          ctx,
+                          'Diagnostik panggilan disalin (tanpa IP & media).',
+                        );
+                      }
+                    },
+                    icon: const Icon(MekaarIcons.copy, size: 18),
+                    label: Text(
+                      'Salin diagnostik panggilan',
+                      style: MekaarTypography.bodySM.copyWith(
+                        fontWeight: FontWeight.w600,
+                        color: MekaarColors.textPrimaryOf(ctx),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: MekaarSpacing.sm),
+              ],
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(

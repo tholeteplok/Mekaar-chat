@@ -128,6 +128,79 @@ void main() {
       expect(sample.bytesReceived, 120000);
       expect(sample.jitterMs, closeTo(45.0, 0.01));
     });
+
+    test('ssrc_berubah_atau_counter_reset_tidak_memicu_koneksi_lemah', () {
+      final eval = CallConnectionQualityEvaluator();
+      // Baseline sehat pada SSRC 1001
+      expect(
+        eval.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 0,
+            packetsLost: 0,
+            packetsReceived: 100,
+            bytesReceived: 100000,
+            jitterMs: 10,
+            ssrc: 1001,
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        eval.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 2000,
+            packetsLost: 0,
+            packetsReceived: 200,
+            bytesReceived: 250000,
+            jitterMs: 10,
+            ssrc: 1001,
+          ),
+        ),
+        isFalse,
+      );
+
+      // SSRC berganti pasca ICE restart -> re-baseline, bukan 0 kbps lemah
+      expect(
+        eval.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 4000,
+            packetsLost: 0,
+            packetsReceived: 5,
+            bytesReceived: 5000,
+            jitterMs: 10,
+            ssrc: 2002,
+          ),
+        ),
+        isFalse,
+      );
+      // Sampel kedua dengan SSRC yang sama turun lagi counter -> re-baseline lagi
+      expect(
+        eval.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 6000,
+            packetsLost: 0,
+            packetsReceived: 2,
+            bytesReceived: 2000,
+            jitterMs: 10,
+            ssrc: 2002,
+          ),
+        ),
+        isFalse,
+      );
+
+      // Ekstraksi ssrc dari StatsReport
+      final extracted = CallConnectionQualityEvaluator.extractVideoInboundSample([
+        StatsReport('v1', 'inbound-rtp', 1700000008.0, {
+          'kind': 'video',
+          'ssrc': 3003,
+          'packetsLost': 0,
+          'packetsReceived': 10,
+          'bytesReceived': 10000,
+          'jitter': 0.01,
+        }),
+      ]);
+      expect(extracted?.ssrc, 3003);
+    });
   });
 
   group('Tugas 2 — Widget & Guardrail Struktural Chip "Koneksi lemah"', () {

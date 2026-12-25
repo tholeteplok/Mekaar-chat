@@ -144,11 +144,18 @@ class WebRtcSignalingService {
   bool _hasPendingIceRestart = false;
   bool _isChannelDisconnected = false;
   int _iceRestartAttempts = 0;
+  int _totalIceRestartsTriggered = 0;
+  DateTime? _lastIceRestartAt;
   String? _lastNetworkSignature;
   String? _lastRemoteOfferSdp;
   Timer? _iceDisconnectedGraceTimer;
   Timer? _iceRestartTimeoutTimer;
   Timer? _iceRestartRetryTimer;
+
+  String get turnSource => WebRtcConfig.describeTurnSource(_configuration);
+  bool get isRelayOnly => _configuration['iceTransportPolicy'] == 'relay';
+  int get totalIceRestartsTriggered => _totalIceRestartsTriggered;
+  DateTime? get lastIceRestartAt => _lastIceRestartAt;
 
   Function(MediaStream stream)? onLocalStream;
   Function(MediaStream stream)? onRemoteStream;
@@ -516,6 +523,24 @@ class WebRtcSignalingService {
     } catch (_) {
       return null;
     }
+  }
+
+  /// Membaca `degradationPreference` aktual dari sender video aktif secara read-only
+  /// untuk keperluan diagnostik Tahap 0 (tanpa mengubah parameter sender).
+  Future<String?> getActiveVideoDegradationPreference() async {
+    final connection = _peerConnection;
+    if (connection == null || _isCleaningUp || _isCleanedUp) return null;
+    try {
+      final senders = await connection.getSenders();
+      for (final sender in senders) {
+        if (sender.track?.kind != 'video') continue;
+        final pref = sender.parameters.degradationPreference;
+        if (pref != null) {
+          return pref.name;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   @visibleForTesting
@@ -1299,6 +1324,8 @@ class WebRtcSignalingService {
     _isIceRestartInProgress = true;
     _hasPendingIceRestart = false;
     _iceRestartAttempts++;
+    _totalIceRestartsTriggered++;
+    _lastIceRestartAt = DateTime.now();
     onCallStateChange?.call('reconnecting');
 
     try {
@@ -1433,6 +1460,8 @@ class WebRtcSignalingService {
     _isIceRestartInProgress = false;
     _hasPendingIceRestart = false;
     _iceRestartAttempts = 0;
+    _totalIceRestartsTriggered = 0;
+    _lastIceRestartAt = null;
     _everConnected = false;
     _lastRemoteOfferSdp = null;
     _lastNetworkSignature = null;
