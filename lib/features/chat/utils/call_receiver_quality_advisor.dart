@@ -218,24 +218,26 @@ class CallDataSaverSuggestionTracker {
 
   final DateTime Function() _clock;
   DateTime? _weakStartedAt;
-  bool _hasShownOrDismissed = false;
+  bool _hasShown = false;
+  bool _isDismissed = false;
   bool _isVisible = false;
 
   CallDataSaverSuggestionTracker({DateTime Function()? clock})
     : _clock = clock ?? DateTime.now;
 
   bool get isVisible => _isVisible;
-  bool get hasShownOrDismissed => _hasShownOrDismissed;
+  bool get hasShownOrDismissed => _hasShown || _isDismissed;
 
   void dismiss() {
-    _hasShownOrDismissed = true;
+    _isDismissed = true;
     _isVisible = false;
     _weakStartedAt = null;
   }
 
   void reset() {
     _weakStartedAt = null;
-    _hasShownOrDismissed = false;
+    _hasShown = false;
+    _isDismissed = false;
     _isVisible = false;
   }
 
@@ -246,10 +248,18 @@ class CallDataSaverSuggestionTracker {
     required bool isDataSaverActive,
     required bool isSignalWeak,
   }) {
-    if (_hasShownOrDismissed || isDataSaverActive || !isVideoCall) {
+    if (isDataSaverActive && _isVisible) {
+      // Pengguna sudah menerima saran: jangan munculkan lagi di sesi ini.
+      _isDismissed = true;
+    }
+    if (_isDismissed || isDataSaverActive || !isVideoCall) {
       _isVisible = false;
       _weakStartedAt = null;
       return false;
+    }
+    if (_hasShown) {
+      // Banner tetap tampil sampai diaktifkan atau ditutup.
+      return _isVisible;
     }
     if (!isConnected || !isCellular || !isSignalWeak) {
       _weakStartedAt = null;
@@ -259,7 +269,7 @@ class CallDataSaverSuggestionTracker {
     final now = _clock();
     _weakStartedAt ??= now;
     if (now.difference(_weakStartedAt!) >= minWeakDuration) {
-      _hasShownOrDismissed = true;
+      _hasShown = true;
       _isVisible = true;
     }
     return _isVisible;

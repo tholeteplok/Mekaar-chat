@@ -394,12 +394,26 @@ class CallSenderQualityController {
       CallVideoQualityRequest.minTtlMs,
       CallVideoQualityRequest.maxTtlMs,
     );
+    _clearExpiredRemoteRequestIfNeeded();
+    final newExpiry = now.add(Duration(milliseconds: clampedTtlMs));
+    final activeFloor = _remoteRequestFloorLevel;
+    if (activeFloor != null && reqLevel < activeFloor) {
+      // Permintaan lebih longgar tidak boleh melonggarkan batas lebih ketat
+      // yang belum kedaluwarsa.
+      return _level;
+    }
+    final activeExpiry = _remoteRequestExpiresAt;
     _remoteRequestFloorLevel = reqLevel;
     _remoteRequestMaxBitrateKbps = request.maxBitrateKbps.clamp(
       CallVideoQualityRequest.minBitrateKbps,
       CallVideoQualityRequest.maxBitrateKbpsBound,
     );
-    _remoteRequestExpiresAt = now.add(Duration(milliseconds: clampedTtlMs));
+    _remoteRequestExpiresAt =
+        (activeFloor == reqLevel &&
+            activeExpiry != null &&
+            activeExpiry.isAfter(newExpiry))
+        ? activeExpiry
+        : newExpiry;
 
     if (_level < reqLevel) {
       _level = reqLevel;

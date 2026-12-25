@@ -547,7 +547,74 @@ void main() {
       await signaling.cleanUp();
     });
 
+    test('saran_hemat_data_tetap_tampil_sampai_diaktifkan_atau_ditutup', () {
+      var now = DateTime.utc(2026, 12, 25, 14, 0, 0);
+      final tracker = CallDataSaverSuggestionTracker(clock: () => now);
+      bool poll({bool saver = false, bool weak = true}) => tracker.evaluate(
+        isVideoCall: true,
+        isConnected: true,
+        isCellular: true,
+        isDataSaverActive: saver,
+        isSignalWeak: weak,
+      );
+      expect(poll(), isFalse);
+      now = now.add(const Duration(seconds: 6));
+      expect(poll(), isTrue);
+      for (var i = 0; i < 5; i++) {
+        now = now.add(const Duration(milliseconds: 500));
+        expect(poll(), isTrue, reason: 'polling ke-$i harus tetap tampil');
+      }
+      // Sinyal membaik sesaat: banner tidak hilang sendiri.
+      now = now.add(const Duration(seconds: 1));
+      expect(poll(weak: false), isTrue);
+      // Setelah diaktifkan, hilang dan tidak muncul lagi.
+      expect(poll(saver: true), isFalse);
+      now = now.add(const Duration(seconds: 30));
+      expect(poll(), isFalse);
+    });
+
+    test(
+      'permintaan_longgar_tidak_melonggarkan_plafon_ketat_yang_belum_kedaluwarsa',
+      () {
+        var now = DateTime.utc(2026, 12, 25, 14, 10, 0);
+        final controller = CallSenderQualityController(
+          initialLevel: 0,
+          clock: () => now,
+          climbCooldown: const Duration(seconds: 6),
+        );
+        controller.applyRemoteQualityRequest(
+          const CallVideoQualityRequest(
+            maxBitrateKbps: 80,
+            maxFramerate: 12,
+            ttlMs: 10000,
+            reason: 'receiver_freeze',
+          ),
+        );
+        final strictCap = controller.activeRemoteRequestMaxBitrateKbps;
+        final strictLevel = controller.currentLevel;
+        now = now.add(const Duration(seconds: 5));
+        controller.applyRemoteQualityRequest(
+          const CallVideoQualityRequest(
+            maxBitrateKbps: 250,
+            maxFramerate: 18,
+            ttlMs: 10000,
+            reason: 'receiver_data_saver',
+          ),
+        );
+        expect(controller.activeRemoteRequestMaxBitrateKbps, strictCap);
+        expect(controller.currentLevel, strictLevel);
+        // Sampai TTL ketat habis (t+10s) batas ketat tetap berlaku.
+        now = now.add(const Duration(seconds: 4));
+        expect(controller.hasActiveRemoteRequest, isTrue);
+        expect(controller.activeRemoteRequestMaxBitrateKbps, strictCap);
+        // Sesudah habis, tidak ada batas aktif.
+        now = now.add(const Duration(seconds: 2));
+        expect(controller.hasActiveRemoteRequest, isFalse);
+      },
+    );
+
     testWidgets(
+
       'saran_otomatis_seluler_lemah_sekali_per_sesi_dan_efemeral',
       (tester) async {
         var now = DateTime.utc(2026, 12, 25, 13, 40, 0);
