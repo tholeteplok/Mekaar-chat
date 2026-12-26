@@ -335,6 +335,11 @@ class AppRealtimeListener {
           event: PostgresChangeEvent.delete,
           schema: 'public',
           table: 'group_invitations',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'invitee_id',
+            value: userId,
+          ),
           callback: handleGroupInvitationChange,
         )
         .onPostgresChanges(
@@ -491,7 +496,7 @@ class AppRealtimeListener {
         ? payload.newRecord
         : payload.oldRecord;
     final inviteeId = record['invitee_id'] as String?;
-    if (!isDelete && inviteeId != userId) return;
+    if (inviteeId != userId) return;
 
     _ref.invalidate(pendingGroupInvitationsProvider);
     _ref.invalidate(chatRequestsOverviewProvider);

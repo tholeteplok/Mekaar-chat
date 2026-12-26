@@ -533,25 +533,24 @@ final chatRequestRepositoryProvider = Provider<ChatRequestRepository>((ref) {
 
 /// Daftar undangan grup pending aktif (belum kedaluwarsa) milik pengguna sesi ini.
 /// Menggunakan `autoDispose` dan memantau `authProvider.user?.id` agar pergantian
-/// akun tidak menahan cache undangan milik akun sebelumnya.
+/// akun tidak menahan cache undangan milik akun sebelumnya. Error dari server
+/// diteruskan ke pemanggil (tidak disamarkan sebagai daftar kosong).
 final pendingGroupInvitationsProvider =
     FutureProvider.autoDispose<List<GroupInvitation>>((ref) async {
       final repo = ref.watch(chatRequestRepositoryProvider);
       ref.watch(authProvider.select((s) => s.user?.id));
-      try {
-        final nowUtc = DateTime.now().toUtc();
-        final items = await repo.fetchPendingGroupInvitations();
-        return items
-            .where((inv) => !inv.isExpiredAt(nowUtc))
-            .toList(growable: false);
-      } catch (_) {
-        return const <GroupInvitation>[];
-      }
+      final nowUtc = DateTime.now().toUtc();
+      final items = await repo.fetchPendingGroupInvitations();
+      return items
+          .where((inv) => !inv.isExpiredAt(nowUtc))
+          .toList(growable: false);
     });
 
 /// Hitungan gabungan generik untuk banner daftar chat:
 /// permintaan chat 1:1 pending yang terlihat sesi + undangan grup pending yang
 /// terlihat sesi (Master / Guest / Duress).
+/// Saat `pendingGroupInvitationsProvider` error, kontribusi grup menjadi `0`
+/// (tanpa menahan nilai basi dan tanpa crash) sementara hitungan 1:1 tetap tampil.
 final pendingRequestsCountStreamProvider = StreamProvider.autoDispose<int>((ref) {
   final repo = ref.watch(chatRequestRepositoryProvider);
   final gate = ref.watch(sessionVisibilityGateProvider);
@@ -562,6 +561,7 @@ final pendingRequestsCountStreamProvider = StreamProvider.autoDispose<int>((ref)
 
   final visibleGroupCount = ref.watch(
     pendingGroupInvitationsProvider.select((asyncVal) {
+      if (asyncVal.hasError) return 0;
       final items = asyncVal.valueOrNull;
       if (items == null || items.isEmpty) return 0;
       return gate.filterGroupInvitations(items).length;

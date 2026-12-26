@@ -120,6 +120,7 @@ class _CombinedFakeChatRequestRepo extends Fake implements ChatRequestRepository
   final List<String> rejectedGroupInviteIds = [];
   String activeUserId;
   int fetchGroupCalls = 0;
+  Object? groupFetchError;
 
   _CombinedFakeChatRequestRepo({this.activeUserId = 'user-me'});
 
@@ -145,6 +146,9 @@ class _CombinedFakeChatRequestRepo extends Fake implements ChatRequestRepository
   @override
   Future<List<GroupInvitation>> fetchPendingGroupInvitations() async {
     fetchGroupCalls++;
+    if (groupFetchError != null) {
+      throw groupFetchError!;
+    }
     return List<GroupInvitation>.from(groupInvites);
   }
 
@@ -382,7 +386,7 @@ void main() {
                         0;
                     return Text(
                       count > 0
-                          ? '$count Undangan & Permintaan Masuk'
+                          ? '$count Permintaan Masuk Baru'
                           : 'BANNER_KOSONG',
                     );
                   },
@@ -396,7 +400,7 @@ void main() {
       await tester.pumpAndSettle();
 
       // Banner generik menampilkan hitungan 2 tanpa nama grup/pengundang di teks banner
-      expect(find.text('2 Undangan & Permintaan Masuk'), findsOneWidget);
+      expect(find.text('2 Permintaan Masuk Baru'), findsOneWidget);
       expect(find.text('Grup Alpha'), findsOneWidget);
       expect(find.text('Grup Beta'), findsOneWidget);
 
@@ -404,7 +408,7 @@ void main() {
       await tester.tap(find.text('Terima').first);
       await tester.pumpAndSettle();
       expect(repo.acceptedGroupInviteIds, ['gi-accept']);
-      expect(find.text('1 Undangan & Permintaan Masuk'), findsOneWidget);
+      expect(find.text('1 Permintaan Masuk Baru'), findsOneWidget);
 
       // Tolak undangan kedua -> banner hilang
       await tester.tap(find.text('Tolak').first);
@@ -531,7 +535,24 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(capturedNotifications, hasLength(2));
 
-      // 3. Event DELETE (diterima/ditolak di perangkat lain) menghilangkan banner tanpa notifikasi baru
+      // 3a. Event DELETE milik pengguna lain diabaikan (berkat REPLICA IDENTITY FULL + filter invitee_id)
+      final fetchCallsBeforeForeignDelete = repo.fetchGroupCalls;
+      listener.handleGroupInvitationChange(
+        PostgresChangePayload(
+          eventType: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'group_invitations',
+          commitTimestamp: DateTime.parse('2026-12-26T09:09:00Z'),
+          errors: null,
+          oldRecord: const {'id': 'gi-other', 'invitee_id': 'user-other'},
+          newRecord: const {},
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(repo.fetchGroupCalls, fetchCallsBeforeForeignDelete);
+      expect(values.last, 1);
+
+      // 3b. Event DELETE milik pengguna ini (diterima/ditolak di perangkat lain) menghilangkan banner tanpa notifikasi baru
       repo.groupInvites.clear();
       listener.handleGroupInvitationChange(
         PostgresChangePayload(
@@ -540,7 +561,7 @@ void main() {
           table: 'group_invitations',
           commitTimestamp: DateTime.parse('2026-12-26T09:10:00Z'),
           errors: null,
-          oldRecord: const {'id': 'gi-rt-1'},
+          oldRecord: const {'id': 'gi-rt-1', 'invitee_id': 'user-me'},
           newRecord: const {},
         ),
       );
@@ -845,19 +866,223 @@ void main() {
     });
   });
 
-  group('Guardrail struktural banner gabungan generik', () {
-    test('banner daftar chat, repository, realtime, dan main.dart tidak bergantung hanya pada chat_requests dan tidak membocorkan nama grup', () {
+  group('Propagasi error undangan grup & interleaving pemulihan', () {
+    test('provider error dilempar, hitungan 1:1 tetap tampil saat grup error, dan 0 tanpa crash saat 1:1 kosong', () async {
+      final repo = _CombinedFakeChatRequestRepo()
+        ..groupFetchError = StateError('RPC get_my_pending_group_invitations gagal');
+      repo.incoming.add(_makeDirectRequest(id: 'cr-only', senderId: 'u-direct'));
+
+      final container = ProviderContainer(
+        overrides: [
+          supabaseServiceProvider.overrideWithValue(
+            _FakeSupabaseService(null, uid: 'user-me'),
+          ),
+          authProvider.overrideWith(
+            (_) => _ControllableAuthNotifier(
+              AuthState(
+                unlockMode: AuthUnlockMode.master,
+                isPinSet: true,
+                user: _testUser('user-me'),
+              ),
+            ),
+          ),
+          sessionVisibilityGateProvider.overrideWithValue(
+            const SessionVisibilityGate(
+              isGuest: false,
+              isDuress: false,
+              vaultedUserIds: {},
+              vaultedRoomIds: {},
+            ),
+          ),
+          chatRequestRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // 1. Provider undangan grup sendiri wajib berstatus error (tidak ditelan jadi [])
+      await expectLater(
+        () => container.read(pendingGroupInvitationsProvider.future),
+        throwsA(isA<StateError>()),
+      );
+      expect(container.read(pendingGroupInvitationsProvider).hasError, isTrue);
+
+      // 2. Grup error + 1:1 pending 1 -> hitungan banner tetap 1 tanpa crash
+      expect(await _readSettledCount(container), 1);
+
+      // 3. Grup error + 1:1 kosong -> hitungan banner 0 tanpa crash
+      repo.incoming.clear();
+      container.invalidate(pendingRequestsCountStreamProvider);
+      expect(await _readSettledCount(container), 0);
+    });
+
+    testWidgets('layar Permintaan Chat menampilkan keadaan error saat grup error sambil banner 1:1 tetap 1 Permintaan Masuk Baru', (tester) async {
+      final repo = _CombinedFakeChatRequestRepo()
+        ..groupFetchError = Exception('Koneksi undangan grup terputus');
+      repo.incoming.add(_makeDirectRequest(id: 'cr-1', senderId: 'u-direct'));
+      final store = PseudoPendingRequestStore(
+        secureStorage: _MemoryKvAdapter(),
+        legacyStorage: _MemoryKvAdapter(),
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            supabaseServiceProvider.overrideWithValue(
+              _FakeSupabaseService(null, uid: 'user-me'),
+            ),
+            authProvider.overrideWith(
+              (_) => _ControllableAuthNotifier(
+                AuthState(
+                  unlockMode: AuthUnlockMode.master,
+                  isPinSet: true,
+                  user: _testUser('user-me'),
+                ),
+              ),
+            ),
+            sessionVisibilityGateProvider.overrideWithValue(
+              const SessionVisibilityGate(
+                isGuest: false,
+                isDuress: false,
+                vaultedUserIds: {},
+                vaultedRoomIds: {},
+              ),
+            ),
+            pseudoPendingRequestStoreProvider.overrideWithValue(store),
+            chatRequestRepositoryProvider.overrideWithValue(repo),
+            userContactsProvider.overrideWith(
+              (ref) => _StubContactsNotifier(_FakeContactRepo(), ref),
+            ),
+            chatRoomsProvider.overrideWith((_) => _StubChatRoomsNotifier()),
+          ],
+          child: MaterialApp(
+            theme: MekaarTheme.lightTheme(),
+            home: Column(
+              children: [
+                Consumer(
+                  builder: (context, ref, _) {
+                    final count =
+                        ref
+                            .watch(pendingRequestsCountStreamProvider)
+                            .valueOrNull ??
+                        0;
+                    return Text(
+                      count > 0
+                          ? '$count Permintaan Masuk Baru'
+                          : 'BANNER_KOSONG',
+                    );
+                  },
+                ),
+                const Expanded(child: ChatRequestsScreen()),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Banner 1:1 tetap tampil dengan teks terkunci
+      expect(find.text('1 Permintaan Masuk Baru'), findsOneWidget);
+      // Layar Permintaan Chat menampilkan error state yang ada, bukan kosong
+      expect(find.text('Gagal Memuat Permintaan'), findsOneWidget);
+      expect(find.text('Coba Lagi'), findsOneWidget);
+      expect(find.text('Tidak Ada Permintaan'), findsNothing);
+    });
+
+    test('interleaving: error grup tiba sesudah banner tampil lalu penyegaran berhasil mengembalikan hitungan gabungan tanpa banner basi', () async {
+      final repo = _CombinedFakeChatRequestRepo();
+      repo.incoming.add(_makeDirectRequest(id: 'cr-1', senderId: 'u-direct'));
+      repo.groupInvites.add(
+        _makeGroupInvite(id: 'gi-1', roomId: 'grp-1', inviterId: 'u-inv1'),
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          supabaseServiceProvider.overrideWithValue(
+            _FakeSupabaseService(null, uid: 'user-me'),
+          ),
+          authProvider.overrideWith(
+            (_) => _ControllableAuthNotifier(
+              AuthState(
+                unlockMode: AuthUnlockMode.master,
+                isPinSet: true,
+                user: _testUser('user-me'),
+              ),
+            ),
+          ),
+          sessionVisibilityGateProvider.overrideWithValue(
+            const SessionVisibilityGate(
+              isGuest: false,
+              isDuress: false,
+              vaultedUserIds: {},
+              vaultedRoomIds: {},
+            ),
+          ),
+          chatRequestRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final values = <int>[];
+      final sub = container.listen(
+        pendingRequestsCountStreamProvider,
+        (_, next) {
+          if (next.hasValue) values.add(next.value!);
+        },
+        fireImmediately: true,
+      );
+      addTearDown(sub.close);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      // Awal: 1 direct + 1 grup = 2
+      expect(values.last, 2);
+
+      // Error grup tiba sesudah banner tampil -> tidak menahan nilai basi grup (turun ke 1 direct)
+      repo.groupFetchError = StateError('Timeout sementara');
+      container.invalidate(pendingGroupInvitationsProvider);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(pendingGroupInvitationsProvider).hasError, isTrue);
+      expect(values.last, 1);
+
+      // Penyegaran berikutnya berhasil dengan 2 undangan grup -> kembali ke gabungan 1 + 2 = 3
+      repo.groupFetchError = null;
+      repo.groupInvites.add(
+        _makeGroupInvite(id: 'gi-2', roomId: 'grp-2', inviterId: 'u-inv2'),
+      );
+      container.invalidate(pendingGroupInvitationsProvider);
+      container.invalidate(pendingRequestsCountStreamProvider);
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+      expect(container.read(pendingGroupInvitationsProvider).hasError, isFalse);
+      expect(values.last, 3);
+    });
+  });
+
+  group('Guardrail struktural banner gabungan generik & migrasi 195', () {
+    test('banner daftar chat, repository, realtime DELETE filter, migrasi 195, dan probe 195 memenuhi kriteria mesin', () {
       final repoSrc = File(
         'lib/data/repositories/chat_request_repository.dart',
       ).readAsStringSync();
       expect(repoSrc, contains('pendingGroupInvitationsProvider'));
       expect(repoSrc, contains('gate.filterGroupInvitations'));
       expect(repoSrc, contains('visibleDirectCount + visibleGroupCount'));
+      expect(repoSrc, contains('if (asyncVal.hasError) return 0;'));
+      final groupProviderStart =
+          repoSrc.indexOf('final pendingGroupInvitationsProvider =');
+      final countProviderStart =
+          repoSrc.indexOf('final pendingRequestsCountStreamProvider =');
+      expect(groupProviderStart, greaterThan(0));
+      expect(countProviderStart, greaterThan(groupProviderStart));
+      final groupProviderSlice = repoSrc.substring(
+        groupProviderStart,
+        countProviderStart,
+      );
+      expect(groupProviderSlice.contains('catch'), isFalse);
 
       final chatListSrc = File(
         'lib/features/chat/screens/chat_list_screen.dart',
       ).readAsStringSync();
-      expect(chatListSrc, contains(r"'$count Undangan & Permintaan Masuk'"));
+      expect(chatListSrc, contains(r"'$count Permintaan Masuk Baru'"));
       expect(
         RegExp(r'ref\.invalidate\(pendingGroupInvitationsProvider\);')
             .allMatches(chatListSrc)
@@ -873,10 +1098,57 @@ void main() {
       expect(realtimeSrc, contains('PostgresChangeEvent.delete'));
       expect(realtimeSrc, contains('showGroupInvitationNotification'));
       expect(realtimeSrc, contains('LocalMessageDatabase.instance.isDecoy'));
+      // Listener DELETE group_invitations wajib punya filter invitee_id
+      final deleteBlockRegex = RegExp(
+        r"event:\s*PostgresChangeEvent\.delete,\s*"
+        r"schema:\s*'public',\s*"
+        r"table:\s*'group_invitations',\s*"
+        r"filter:\s*PostgresChangeFilter\(\s*"
+        r"type:\s*PostgresChangeFilterType\.eq,\s*"
+        r"column:\s*'invitee_id',\s*"
+        r"value:\s*userId,\s*\),\s*"
+        r"callback:\s*handleGroupInvitationChange,",
+      );
+      expect(deleteBlockRegex.hasMatch(realtimeSrc), isTrue);
+      expect(realtimeSrc.contains('!isDelete && inviteeId != userId'), isFalse);
 
       final mainSrc = File('lib/main.dart').readAsStringSync();
       expect(mainSrc, contains('case NotificationRouteType.chatRequests:'));
       expect(mainSrc, contains('AppRoutes.chatRequests'));
+
+      final mig195 = File(
+        'supabase/migrations/195_group_invitations_replica_identity_full.sql',
+      ).readAsStringSync();
+      expect(
+        RegExp(r'REPLICA IDENTITY FULL').allMatches(mig195).length,
+        1,
+      );
+      expect(
+        mig195,
+        contains('ALTER TABLE public.group_invitations REPLICA IDENTITY FULL;'),
+      );
+      expect(mig195.contains('CREATE POLICY'), isFalse);
+      expect(mig195.contains('CREATE OR REPLACE FUNCTION'), isFalse);
+      expect(mig195.contains('ALTER PUBLICATION'), isFalse);
+      expect(mig195.contains('cron.schedule'), isFalse);
+
+      final probe195 = File(
+        'supabase/probes/probe_group_invitations_replica_identity_195.sql',
+      ).readAsStringSync();
+      expect(probe195, contains('187'));
+      expect(probe195, contains('195'));
+      expect(probe195, contains('01_tabel_group_invitations_ada'));
+      expect(probe195, contains('02_relreplident_full'));
+      expect(probe195, contains('03_terdaftar_di_supabase_realtime'));
+      expect(probe195, contains("relreplident"));
+      expect(probe195, contains('supabase_realtime'));
+      expect(probe195, contains("'PASS'"));
+      expect(probe195, contains("'FAIL'"));
+      expect(
+        RegExp(r'\b(INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b', caseSensitive: false)
+            .hasMatch(probe195),
+        isFalse,
+      );
     });
   });
 }

@@ -1196,7 +1196,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                           ),
                           icon: SolarIconsOutline.userPlus,
                           content: Text(
-                            '$count Undangan & Permintaan Masuk',
+                            '$count Permintaan Masuk Baru',
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
