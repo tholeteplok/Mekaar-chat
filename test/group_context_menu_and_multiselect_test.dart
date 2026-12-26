@@ -34,7 +34,10 @@ class _FakeAuthNotifier extends AuthNotifier {
 
 class _FakeChatRepo extends Fake implements ChatRepository {
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async => [];
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>> fastRooms)? onInitialInboxReady,
+  }) async =>
+      [];
 
   @override
   Future<void> deleteChat(String roomId) async {}
