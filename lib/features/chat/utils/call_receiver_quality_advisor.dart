@@ -69,10 +69,15 @@ class CallReceiverQualityAdvisor {
           sample.freezeCount != null &&
           prev.freezeCount != null &&
           sample.freezeCount! < prev.freezeCount!;
+      final framesReset =
+          sample.framesDecoded != null &&
+          prev.framesDecoded != null &&
+          sample.framesDecoded! < prev.framesDecoded!;
       final countersReset =
           sample.bytesReceived < prev.bytesReceived ||
           sample.packetsReceived < prev.packetsReceived ||
-          freezeReset;
+          freezeReset ||
+          framesReset;
 
       if (ssrcChanged || countersReset) {
         _consecutiveSevere = 0;
@@ -109,10 +114,24 @@ class CallReceiverQualityAdvisor {
 
           final hasNewFreeze =
               deltaFreezeCount > 0 || deltaFreezeDurationSec >= 0.3;
+          final bool isStalled;
+          if (sample.framesDecoded != null && prev.framesDecoded != null) {
+            final deltaFrames = (sample.framesDecoded! - prev.framesDecoded!)
+                .clamp(0, 1 << 30);
+            isStalled = bitrateKbps < 35.0 && deltaFrames == 0;
+          } else {
+            isStalled = bitrateKbps < 15.0 && deltaReceived == 0;
+          }
+          final hasAnyCongestionSymptom = lossRatio > 0.02 || jitterMs > 30.0;
           final isSevere =
-              lossRatio > 0.08 || jitterMs > 80.0 || bitrateKbps < 120.0;
+              lossRatio > 0.08 ||
+              jitterMs > 80.0 ||
+              isStalled ||
+              (hasAnyCongestionSymptom && bitrateKbps < 120.0);
           final isModerate =
-              lossRatio > 0.05 || jitterMs > 50.0 || bitrateKbps < 220.0;
+              lossRatio > 0.05 ||
+              jitterMs > 50.0 ||
+              (hasAnyCongestionSymptom && bitrateKbps < 220.0);
 
           if (hasNewFreeze) {
             _consecutiveSevere = 0;
@@ -176,7 +195,7 @@ class CallReceiverQualityAdvisor {
     bool isDataSaverRefreshOnly = false;
     if (dataSaverEnabled) {
       if (candidate == null ||
-          candidate.maxBitrateKbps > dataSaverMaxBitrateKbps) {
+          candidate.maxBitrateKbps >= dataSaverMaxBitrateKbps) {
         candidate = const CallVideoQualityRequest(
           maxBitrateKbps: dataSaverMaxBitrateKbps,
           maxFramerate: dataSaverMaxFramerate,

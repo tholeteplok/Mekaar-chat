@@ -113,10 +113,34 @@ void main() {
       final controller = CallSenderQualityController(clock: () => now);
 
       expect(controller.currentLevel, 0);
-      // Satu sampel tersedia < 180 kbps langsung lompat ke tingkat aktif terendah (6), bukan menunggu 6 transisi.
+      // Opsi A: avail rendah (140 kbps) TANPA bukti kongesti dibatasi sampai Level 5 (140 kbps, tetap aktif)
+      final appLimitedCtrl = CallSenderQualityController(clock: () => now);
+      expect(
+        appLimitedCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.0,
+            rttMs: 90,
+            availableOutgoingBitrateKbps: 140,
+          ),
+        ),
+        CallSenderQualityController.appLimitedAvailFloorLevel,
+      );
+      // Sampel ke-2 tanpa kongesti tetap tidak masuk jeda (Level 7)
+      expect(
+        appLimitedCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.0,
+            rttMs: 90,
+            availableOutgoingBitrateKbps: 120,
+          ),
+        ),
+        CallSenderQualityController.appLimitedAvailFloorLevel,
+      );
+
+      // Dengan kongesti nyata (loss 6%), avail rendah langsung turun ke Level 6 lalu jeda Level 7.
       final level = controller.evaluate(
         const SenderOutboundStatsSample(
-          fractionLost: 0.0,
+          fractionLost: 0.06,
           rttMs: 90,
           availableOutgoingBitrateKbps: 140,
         ),
@@ -126,11 +150,11 @@ void main() {
       expect(controller.currentSpec.maxBitrate, 80000);
       expect(controller.currentSpec.videoActive, isTrue);
 
-      // Sampel tercekik ke-2 berurutan masuk tingkat jeda (7).
+      // Sampel tercekik ke-2 berurutan dengan kongesti masuk tingkat jeda (7).
       now = now.add(const Duration(milliseconds: 500));
       final paused = controller.evaluate(
         const SenderOutboundStatsSample(
-          fractionLost: 0.0,
+          fractionLost: 0.06,
           rttMs: 90,
           availableOutgoingBitrateKbps: 120,
         ),

@@ -72,9 +72,19 @@ class CallConnectionQualityEvaluator {
 
     final ssrcChanged =
         sample.ssrc != null && prev.ssrc != null && sample.ssrc != prev.ssrc;
+    final freezeReset =
+        sample.freezeCount != null &&
+        prev.freezeCount != null &&
+        sample.freezeCount! < prev.freezeCount!;
+    final framesReset =
+        sample.framesDecoded != null &&
+        prev.framesDecoded != null &&
+        sample.framesDecoded! < prev.framesDecoded!;
     final countersReset =
         sample.bytesReceived < prev.bytesReceived ||
-        sample.packetsReceived < prev.packetsReceived;
+        sample.packetsReceived < prev.packetsReceived ||
+        freezeReset ||
+        framesReset;
     if (ssrcChanged || countersReset) {
       // SSRC berganti / counter reset (mis. pasca ICE restart):
       // jadikan sampel ini baseline baru tanpa memicu false-positive lemah.
@@ -101,10 +111,34 @@ class CallConnectionQualityEvaluator {
     final bitrateKbps = (deltaBytes * 8.0) / elapsedMs; // bit/ms == kbps
     final jitterMs = sample.jitterMs;
 
+    final deltaFreezeCount =
+        (sample.freezeCount != null && prev.freezeCount != null)
+        ? (sample.freezeCount! - prev.freezeCount!).clamp(0, 1 << 20)
+        : 0;
+    final deltaFreezeDurationSec =
+        (sample.totalFreezesDurationSec != null &&
+            prev.totalFreezesDurationSec != null)
+        ? (sample.totalFreezesDurationSec! - prev.totalFreezesDurationSec!)
+              .clamp(0.0, 3600.0)
+        : 0.0;
+    final hasNewFreeze = deltaFreezeCount > 0 || deltaFreezeDurationSec >= 0.3;
+
+    final bool isStalled;
+    if (sample.framesDecoded != null && prev.framesDecoded != null) {
+      final deltaFrames = (sample.framesDecoded! - prev.framesDecoded!).clamp(
+        0,
+        1 << 30,
+      );
+      isStalled = bitrateKbps < 35.0 && deltaFrames == 0;
+    } else {
+      // Platform tanpa framesDecoded: hanya tandai macet bila aliran benar-benar berhenti.
+      isStalled = bitrateKbps < 15.0 && deltaReceived == 0;
+    }
+
     final isBadSample =
-        lossRatio > 0.05 || jitterMs > 50.0 || bitrateKbps < 150.0;
+        lossRatio > 0.05 || jitterMs > 50.0 || hasNewFreeze || isStalled;
     final isGoodSample =
-        lossRatio < 0.02 && jitterMs < 30.0 && bitrateKbps >= 300.0;
+        lossRatio < 0.02 && jitterMs < 30.0 && !hasNewFreeze && !isStalled;
 
     if (isBadSample) {
       _consecutiveBad++;

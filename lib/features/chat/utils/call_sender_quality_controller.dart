@@ -211,6 +211,7 @@ class CallSenderQualityController {
   static const int conservativeInitialLevel = 2;
   static const int lowMotionSafeLevel = 4;
   static const int dataSaverMaxLevel = 4;
+  static const int appLimitedAvailFloorLevel = 5;
 
   static int get lowestActiveLevel => ladder.length - 2;
   static int get pausedLevel => ladder.length - 1;
@@ -528,14 +529,35 @@ class CallSenderQualityController {
             (videoRtt != null && videoRtt > 400.0));
     final isHighJitter =
         sample.hasVideoRemoteFeedback && sample.jitterMs > 60.0;
+    final isAudioOrPairCongested =
+        (sample.audioFractionLost != null && sample.audioFractionLost! > 0.05) ||
+        (sample.audioRttMs != null && sample.audioRttMs! > 400.0) ||
+        (sample.candidatePairRttMs != null && sample.candidatePairRttMs! > 400.0);
+    final hasCongestion =
+        isSevere || isModerateLossOrRtt || isHighJitter || isAudioOrPairCongested;
 
     // A. Penurunan cepat (1 sampel) saat tingkat aktif masih di atas terendah aktif.
     if (_level < lowestActiveLevel) {
       int? immediateTarget;
       String? immediateReason;
+      bool seedBadTowardPause = false;
       if (bitrateCapLevel != null && bitrateCapLevel > _level) {
-        immediateTarget = bitrateCapLevel;
-        immediateReason = 'degrade_bitrate_cap';
+        if (hasCongestion) {
+          immediateTarget = bitrateCapLevel;
+          immediateReason = 'degrade_bitrate_cap';
+          seedBadTowardPause = isBitrateCriticallyStarved;
+        } else {
+          // Opsi A: avail rendah tanpa bukti kongesti nyata dibatasi sampai
+          // Level 5 (140 kbps, tetap aktif) dan tidak menanam counter jeda.
+          final cappedTarget = bitrateCapLevel.clamp(
+            0,
+            appLimitedAvailFloorLevel,
+          );
+          if (cappedTarget > _level) {
+            immediateTarget = cappedTarget;
+            immediateReason = 'degrade_bitrate_cap';
+          }
+        }
       }
       if (isSevere) {
         final severeTarget = (_level + 2).clamp(0, lowestActiveLevel);
@@ -547,19 +569,15 @@ class CallSenderQualityController {
       if (immediateTarget != null) {
         _level = immediateTarget;
         _consecutiveGood = 0;
-        _consecutiveBad = isBitrateCriticallyStarved ? 1 : 0;
+        _consecutiveBad = seedBadTowardPause ? 1 : 0;
         _lastDegradedAt = _clock();
         _lastTransitionReason = immediateReason;
         return _level;
       }
     }
 
-    // B. Tingkat aktif terendah tetap buruk/tercekik -> jeda setelah 2 sampel berurutan.
-    if (_level == lowestActiveLevel &&
-        (isSevere ||
-            isModerateLossOrRtt ||
-            isHighJitter ||
-            isBitrateCriticallyStarved)) {
+    // B. Tingkat aktif terendah tetap buruk karena kongesti nyata -> jeda setelah 2 sampel berurutan.
+    if (_level == lowestActiveLevel && hasCongestion) {
       _consecutiveBad++;
       _consecutiveGood = 0;
       if (_consecutiveBad >= 2) {
@@ -568,7 +586,7 @@ class CallSenderQualityController {
         _enteredPausedAt = now;
         _lastDegradedAt = now;
         _consecutiveBad = 0;
-        _lastTransitionReason = isBitrateCriticallyStarved
+        _lastTransitionReason = (isBitrateCriticallyStarved && hasCongestion)
             ? 'degrade_bitrate_cap'
             : (isSevere
                   ? 'degrade_severe'
@@ -597,19 +615,16 @@ class CallSenderQualityController {
     // D. Naik lambat anti-osilasi (dibatasi plafon efektif hemat data / permintaan penerima).
     if (_level > _effectiveMinLevel) {
       final targetLevel = _level - 1;
-      final nextCapKbps = ladder[targetLevel].maxBitrate / 1000.0;
-      final hasBitrateHeadroom =
-          avail == null ||
-          (budgetKbps! >= nextCapKbps * climbHeadroomFactor &&
-              bitrateCapLevel! <= targetLevel);
-      final isGood =
+      final isHealthyRtcp =
           sample.hasVideoRemoteFeedback &&
           videoLost != null &&
           videoRtt != null &&
           videoLost < 0.02 &&
           videoRtt < 250.0 &&
-          sample.jitterMs < 35.0 &&
-          hasBitrateHeadroom;
+          sample.jitterMs < 35.0;
+      // Opsi A: saat RTCP video valid & sehat tanpa kongesti audio/pair, izinkan
+      // naik bertahap hingga _effectiveMinLevel meski avail application-limited.
+      final isGood = isHealthyRtcp && !isAudioOrPairCongested;
       if (isGood) {
         _consecutiveBad = 0;
         _consecutiveGood++;
@@ -634,9 +649,7 @@ class CallSenderQualityController {
   int _evaluatePausedRecovery(SenderOutboundStatsSample sample) {
     final hasAudioFeedback =
         sample.audioRttMs != null || sample.audioFractionLost != null;
-    final hasPairFeedback =
-        sample.candidatePairRttMs != null &&
-        sample.availableOutgoingBitrateKbps != null;
+    final hasPairFeedback = sample.candidatePairRttMs != null;
     final hasLiveRecoverySignal = hasAudioFeedback || hasPairFeedback;
 
     final bool liveAllGood;
@@ -646,17 +659,12 @@ class CallSenderQualityController {
               sample.audioFractionLost! < 0.02) &&
           (sample.audioRttMs == null || sample.audioRttMs! < 250.0) &&
           (sample.candidatePairRttMs == null ||
-              sample.candidatePairRttMs! < 250.0) &&
-          (sample.availableOutgoingBitrateKbps == null ||
-              sample.availableOutgoingBitrateKbps! >= 180.0);
+              sample.candidatePairRttMs! < 250.0);
     } else if (sample.hasVideoRemoteFeedback &&
         sample.fractionLost != null &&
         sample.rttMs != null) {
       liveAllGood =
-          sample.fractionLost! < 0.02 &&
-          sample.rttMs! < 250.0 &&
-          (sample.availableOutgoingBitrateKbps == null ||
-              sample.availableOutgoingBitrateKbps! >= 180.0);
+          sample.fractionLost! < 0.02 && sample.rttMs! < 250.0;
     } else {
       liveAllGood = false;
     }
@@ -773,23 +781,28 @@ class CallSenderQualityController {
       }
     }
 
-    final hasVideoRemoteFeedback = remoteInboundVideo != null;
+    final double? fractionLost =
+        (remoteInboundVideo != null &&
+                remoteInboundVideo['fractionLost'] != null)
+            ? _toDouble(remoteInboundVideo['fractionLost'])
+            : null;
+    final double? rttMs =
+        (remoteInboundVideo != null &&
+                remoteInboundVideo['roundTripTime'] != null)
+            ? _toMillis(_toDouble(remoteInboundVideo['roundTripTime']))
+            : null;
+    final double jitterMs =
+        (remoteInboundVideo != null && remoteInboundVideo['jitter'] != null)
+            ? _toMillis(_toDouble(remoteInboundVideo['jitter']))
+            : 0.0;
+    final hasVideoRemoteFeedback = fractionLost != null && rttMs != null;
+
     if (!hasVideoRemoteFeedback &&
         remoteInboundAudio == null &&
         availableOutgoingKbps == null &&
         candidatePairRttMs == null) {
       return null;
     }
-
-    final double? fractionLost = hasVideoRemoteFeedback
-        ? _toDouble(remoteInboundVideo['fractionLost'])
-        : null;
-    final double? rttMs = hasVideoRemoteFeedback
-        ? _toMillis(_toDouble(remoteInboundVideo['roundTripTime']))
-        : null;
-    final double jitterMs = hasVideoRemoteFeedback
-        ? _toMillis(_toDouble(remoteInboundVideo['jitter']))
-        : 0.0;
 
     return SenderOutboundStatsSample(
       fractionLost: fractionLost,

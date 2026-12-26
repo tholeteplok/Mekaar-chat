@@ -55,16 +55,54 @@ void main() {
         isTrue,
       );
 
-      // Uji ambang bitrate < 150 kbps
-      final bitrateEval = CallConnectionQualityEvaluator();
-      bitrateEval.evaluate(makeSample(tSec: 0, lost: 0, recv: 100, bytes: 100000, jitterMs: 10));
-      // 2 detik, deltaBytes = 25000 -> 25000 * 8 / 2000 = 100 kbps (< 150 kbps)
+      // Uji adegan statis bitrate rendah (100 kbps) TANPA gejala kongesti -> TIDAK memicu lemah
+      final staticEval = CallConnectionQualityEvaluator();
+      staticEval.evaluate(makeSample(tSec: 0, lost: 0, recv: 100, bytes: 100000, jitterMs: 10));
       expect(
-        bitrateEval.evaluate(makeSample(tSec: 2, lost: 0, recv: 200, bytes: 125000, jitterMs: 10)),
+        staticEval.evaluate(makeSample(tSec: 2, lost: 0, recv: 200, bytes: 125000, jitterMs: 10)),
         isFalse,
       );
       expect(
-        bitrateEval.evaluate(makeSample(tSec: 4, lost: 0, recv: 300, bytes: 150000, jitterMs: 10)),
+        staticEval.evaluate(makeSample(tSec: 4, lost: 0, recv: 300, bytes: 150000, jitterMs: 10)),
+        isFalse,
+      );
+
+      // Uji aliran benar-benar macet (< 35 kbps && deltaFramesDecoded == 0) -> memicu lemah
+      final stallEval = CallConnectionQualityEvaluator();
+      stallEval.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 0,
+          packetsLost: 0,
+          packetsReceived: 10,
+          bytesReceived: 10000,
+          jitterMs: 5,
+          framesDecoded: 20,
+        ),
+      );
+      expect(
+        stallEval.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 2000,
+            packetsLost: 0,
+            packetsReceived: 12,
+            bytesReceived: 12000, // 8 kbps
+            jitterMs: 5,
+            framesDecoded: 20,
+          ),
+        ),
+        isFalse,
+      );
+      expect(
+        stallEval.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 4000,
+            packetsLost: 0,
+            packetsReceived: 14,
+            bytesReceived: 14000, // 8 kbps
+            jitterMs: 5,
+            framesDecoded: 20,
+          ),
+        ),
         isTrue,
       );
     });
@@ -235,7 +273,7 @@ void main() {
       final callScreen =
           File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
       expect(callScreen.contains('_statsPollTimer?.cancel()'), isTrue);
-      expect(callScreen.contains('if (_isVideoCall && _isWeakConnection)'), isTrue);
+      expect(callScreen.contains('if (isVideoCall && isWeakConnection)'), isTrue);
     });
   });
 }

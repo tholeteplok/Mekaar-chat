@@ -133,10 +133,10 @@ void main() {
       expect(evalWithTick(badRtt), 2);
       expect(evalWithTick(badRtt), 3);
 
-      // Trigger C: availableOutgoingBitrate < 180 kbps langsung lompat ke tingkat aktif terendah (6),
-      // lalu sampel tercekik berikutnya masuk jeda (7).
+      // Trigger C: availableOutgoingBitrate < 180 kbps DENGAN kongesti nyata (loss 6%)
+      // langsung lompat ke tingkat aktif terendah (6), lalu sampel tercekik berikutnya masuk jeda (7).
       const badBitrate = SenderOutboundStatsSample(
-        fractionLost: 0.0,
+        fractionLost: 0.06,
         rttMs: 100,
         availableOutgoingBitrateKbps: 140,
       );
