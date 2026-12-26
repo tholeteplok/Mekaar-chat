@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -69,7 +70,7 @@ class ChatDeletionDialogs {
       context: context,
       title: 'Tarik Pesan?',
       message: isGuardian
-          ? 'Konten pesan akan hilang dari layar. Log sistem tetap mencatat snapshot penghapusan demi integritas bukti.'
+          ? 'Pesan hilang dari layar. Catatan penghapusan tetap tersimpan.'
           : 'Pesan akan dihapus untuk semua orang. Jika belum dibaca, pesan ini akan ditarik tanpa jejak.',
       isDestructive: true,
       actions: [
@@ -269,8 +270,8 @@ class ChatDeletionDialogs {
       context: context,
       title: 'Bersihkan Riwayat di Perangkat Ini?',
       message: isGuardian
-          ? 'Seluruh riwayat chat akan dibersihkan dari tampilan Anda saja, namun log percakapan tetap diarsipkan demi kepatuhan Room Guardian.'
-          : 'Semua pesan di ruangan ini hanya akan dibersihkan dari tampilan Anda. Rekan obrolan tetap dapat melihat riwayat percakapan di perangkat mereka.',
+          ? MekaarCopy.clearHistoryGuardianConfirmMessage
+          : MekaarCopy.clearHistoryConfirmMessage,
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context),
@@ -311,8 +312,7 @@ class ChatDeletionDialogs {
     MekaarDialog.showConfirmation<void>(
       context: context,
       title: 'Hapus Percakapan dari Daftar Anda?',
-      message:
-          'Obrolan ini hanya akan dihapus dari daftar pesan Anda. Percakapan di sisi rekan obrolan tidak akan terhapus.',
+      message: MekaarCopy.deleteChatConfirmMessage,
       isDestructive: true,
       actions: [
         TextButton(

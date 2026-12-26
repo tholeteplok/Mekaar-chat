@@ -5,6 +5,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/custom_app_bar.dart';
@@ -179,9 +180,7 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
                                   color: MekaarColors.guardianTeal,
                                 ),
                                 title: 'Catatan Penting',
-                                message:
-                                    'Dengan menambahkan Guardian via QR, Anda memberikan izin kepada orang ini untuk memantau keberadaan Anda HANYA saat Anda mengaktifkan tombol SOS.\n\n'
-                                    'Guardian TIDAK BISA memantau Anda secara diam-diam. Akses hanya tersedia saat SOS aktif dan tercatat di Riwayat SOS.',
+                                message: MekaarCopy.guardianConsentNotice,
                                 actions: [
                                   TextButton(
                                     onPressed: () =>

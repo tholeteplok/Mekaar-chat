@@ -25,8 +25,7 @@ class MekaarPrivacyConsentBottomSheet extends StatefulWidget {
 
     final result = await MekaarBottomSheet.show<bool>(
       context: context,
-      title: 'Sebelum Mulai: Cara Kerja Ruang Aman Ini',
-      subtitle: 'Transparansi penuh tentang perlindungan dan pengorbanannya.',
+      title: 'Sebelum Mulai',
       showDragHandle: true,
       isScrollControlled: true,
       builder: (sheetContext) => const MekaarPrivacyConsentBottomSheet(),
@@ -89,12 +88,12 @@ class _MekaarPrivacyConsentBottomSheetState
                 children: [
                   _buildBulletItem(
                     context,
-                    'Percakapanmu terenkripsi ujung ke ujung — hanya kamu dan lawan bicaramu yang bisa membaca isinya.',
+                    'Percakapan Anda terenkripsi ujung ke ujung — hanya Anda dan lawan bicara Anda yang bisa membaca isinya.',
                   ),
                   const SizedBox(height: 10),
                   _buildBulletItem(
                     context,
-                    'Tanpa nomor HP. Identitasmu di sini hanya username pilihanmu.',
+                    'Tanpa nomor HP. Identitas Anda di sini hanya username pilihan Anda.',
                   ),
                   const SizedBox(height: 10),
                   _buildBulletItem(
@@ -128,23 +127,23 @@ class _MekaarPrivacyConsentBottomSheetState
                 children: [
                   _buildBulletItem(
                     context,
-                    'Ganti HP atau install ulang = semua riwayat percakapan hilang selamanya. Ini disengaja: kunci enkripsimu ikut musnah bersama perangkat lama, dan tidak ada salinan yang bisa dipulihkan oleh siapa pun, termasuk pengelola server.',
+                    'Ganti HP/install ulang = riwayat hilang selamanya. Kunci ikut musnah; tak ada salinan yang bisa dipulihkan.',
                     isBoldHighlight: true,
                   ),
                   const SizedBox(height: 10),
                   _buildBulletItem(
                     context,
-                    'Masuk kembali dengan akunmu hanya memulihkan akun dan kontakmu, bukan isi percakapan.',
+                    'Masuk kembali dengan akun Anda hanya memulihkan akun dan kontak Anda, bukan isi percakapan.',
                   ),
                   const SizedBox(height: 10),
                   _buildBulletItem(
                     context,
-                    'Lupa PIN berarti memulai sebagai identitas baru dan melakukan verifikasi ulang ke kontak-kontakmu.',
+                    'Lupa PIN berarti memulai sebagai identitas baru dan melakukan verifikasi ulang ke kontak-kontak Anda.',
                   ),
                   const SizedBox(height: 10),
                   _buildBulletItem(
                     context,
-                    'Kami tidak dapat mencegah lawan bicaramu menyimpan tangkapan layar atau memotret layar dengan perangkat lain.',
+                    'Kami tidak dapat mencegah lawan bicara Anda menyimpan tangkapan layar atau memotret layar dengan perangkat lain.',
                   ),
                 ],
               ),
@@ -171,7 +170,7 @@ class _MekaarPrivacyConsentBottomSheetState
                   const SizedBox(height: 10),
                   _buildBulletItem(
                     context,
-                    'Perlindungan ini berlaku selama perangkatmu terkunci dan PIN-mu tidak diketahui orang lain.',
+                    'Perlindungan ini berlaku selama perangkat Anda terkunci dan PIN Anda tidak diketahui orang lain.',
                   ),
                 ],
               ),
@@ -183,8 +182,7 @@ class _MekaarPrivacyConsentBottomSheetState
               tileKey: const ValueKey('privacy_consent_checkbox_tile'),
               controlKey: const ValueKey('privacy_consent_checkbox'),
               value: _isAcknowledged,
-              label:
-                  'Saya paham: jika saya berganti perangkat, riwayat percakapan saya akan hilang permanen, dan itu adalah bagian dari perlindungannya.',
+              label: 'Saya paham riwayat hilang permanen bila ganti perangkat.',
               activeColor: MekaarColors.primaryOf(context),
               borderRadius: BorderRadius.circular(MekaarRadius.md),
               padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),

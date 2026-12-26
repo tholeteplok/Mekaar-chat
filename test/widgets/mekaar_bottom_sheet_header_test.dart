@@ -197,7 +197,7 @@ void main() {
         ),
         (
           'lib/core/widgets/mekaar_privacy_consent_bottom_sheet.dart',
-          "title: 'Sebelum Mulai: Cara Kerja Ruang Aman Ini'",
+          "title: 'Sebelum Mulai'",
         ),
         (
           'lib/features/sos/screens/sos_active_screen.dart',

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/session_visibility_gate.dart';
@@ -125,8 +126,7 @@ class _GuardianTrackingScreenState
           size: 28,
         ),
         title: 'Bunyikan Sirine?',
-        message:
-            'Sirine darurat akan dibunyikan pada perangkat untuk membantu menemukan dan memberi sinyal peringatan kepada orang di sekitar $userName.',
+        message: MekaarCopy.sosSirenConfirmMessage(userName),
         isDestructive: true,
         actions: [
           TextButton(

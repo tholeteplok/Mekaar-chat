@@ -164,7 +164,7 @@ class _ConnectedDevicesScreenState
       ),
       title: 'Keluarkan & Logout?',
       message:
-          'Sesi pada "${device.deviceLabel ?? device.platform}" akan diputuskan dan data akun akan dikeluarkan.\n\n⚠️ Jika perangkat hilang atau dicuri, segera amankan akun dengan mengubah kata sandi/PIN serta gunakan fitur pelacakan bawaan perangkat (Find My Device / Find My) sebelum mengeluarkan sesi.',
+          'Sesi "${device.deviceLabel ?? device.platform}" diputuskan. Perangkat hilang? Amankan akun dan lacak dulu sebelum mengeluarkan sesi.',
       isDestructive: true,
       actions: [
         TextButton(
@@ -225,7 +225,7 @@ class _ConnectedDevicesScreenState
       ),
       title: 'Keluarkan Semua Perangkat Lain?',
       message:
-          '$count perangkat lain akan dikeluarkan dan sesi login-nya akan diputuskan secara remote.\n\n⚠️ Perangkat yang dikeluarkan tidak akan bisa lagi menerima perintah pelacakan jarak jauh.',
+          '$count perangkat lain dikeluarkan dan tak bisa lagi dilacak jarak jauh.',
       isDestructive: true,
       actions: [
         TextButton(

@@ -6,6 +6,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/widgets/mekaar_about_section.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -741,7 +742,7 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                       if (hasChanged) ...[
                                         const SizedBox(height: 10),
                                         Text(
-                                          'Kunci keamanan lawan bicara berubah sejak terakhir dilihat (mis. ganti perangkat atau reset kunci). Cocokkan sidik jari secara langsung sebelum menandai terverifikasi ulang.',
+                                          'Kunci keamanan lawan berubah. Cocokkan sidik jari sebelum menandai terverifikasi.',
                                           style: TextStyle(
                                             color: MekaarColors.warnAmber,
                                             fontSize: 12,
@@ -977,8 +978,7 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                           MekaarDialog.showConfirmation<void>(
                             context: context,
                             title: 'Hapus Chat dari Daftar Anda?',
-                            message:
-                                'Obrolan ini hanya akan dihapus dari daftar pesan Anda. Kontak ini tetap tersimpan di daftar kontak Anda, dan rekan obrolan tetap dapat melihat percakapan ini.',
+                            message: MekaarCopy.deleteChatConfirmMessage,
                             isDestructive: true,
                             actions: [
                               TextButton(

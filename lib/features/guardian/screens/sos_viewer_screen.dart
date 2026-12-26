@@ -9,6 +9,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/mekaar_map_preview.dart';
 import '../../../data/services/alarm_service.dart';
@@ -298,8 +299,7 @@ class _SOSViewerScreenState extends ConsumerState<SOSViewerScreen> {
           size: 28,
         ),
         title: 'Bunyikan Sirine?',
-        message:
-            'Sirine darurat akan dibunyikan pada perangkat untuk membantu menemukan dan memberi sinyal peringatan kepada orang di sekitar $userName.',
+        message: MekaarCopy.sosSirenConfirmMessage(userName),
         isDestructive: true,
         actions: [
           TextButton(

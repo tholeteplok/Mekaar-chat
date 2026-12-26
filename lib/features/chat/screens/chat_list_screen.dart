@@ -560,8 +560,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     MekaarDialog.showConfirmation<void>(
       context: context,
       title: 'Keluar dari Grup?',
-      message:
-          'Apakah Anda yakin ingin keluar dari "$groupName"? Anda tidak akan menerima pesan grup ini lagi.',
+      message: 'Anda tidak akan menerima pesan grup ini lagi.',
       isDestructive: true,
       actions: [
         TextButton(
@@ -589,8 +588,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                 MekaarDialog.showConfirmation<void>(
                   context: context,
                   title: 'Alihkan Kepemilikan Grup',
-                  message:
-                      'Anda adalah pemilik grup ini. Silakan alihkan kepemilikan grup ke salah satu anggota di Info Grup terlebih dahulu sebelum keluar.',
+                  message: MekaarCopy.groupOwnerLeaveBlockedMessage,
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(context),
@@ -839,8 +837,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     MekaarDialog.showConfirmation<void>(
       context: context,
       title: 'Hapus Chat dari Daftar Anda?',
-      message:
-          'Obrolan ini hanya akan dihapus dari daftar pesan Anda. Rekan obrolan tetap dapat melihat percakapan ini.',
+      message: MekaarCopy.deleteChatConfirmMessage,
       isDestructive: true,
       actions: [
         TextButton(

@@ -87,7 +87,7 @@ class _SendChatInviteDialogState extends ConsumerState<SendChatInviteDialog> {
       icon: Icon(SolarIconsOutline.shieldUser, color: MekaarColors.accentOf(context), size: 28),
       title: 'Kirim Permintaan Chat',
       message:
-          'Pengguna @${widget.receiverUsername} mengaktifkan proteksi undangan. Harap isi keterangan perkenalan agar pengundang mengenali Anda.',
+          '@${widget.receiverUsername} hanya menerima undangan dengan keterangan perkenalan.',
       actions: [
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,

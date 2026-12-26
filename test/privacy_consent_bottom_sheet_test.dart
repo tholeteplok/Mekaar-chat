@@ -55,25 +55,25 @@ void main() {
       await tester.pumpAndSettle();
 
       // Header tanpa ikon generik
-      expect(find.text('Sebelum Mulai: Cara Kerja Ruang Aman Ini'), findsOneWidget);
+      expect(find.text('Sebelum Mulai'), findsOneWidget);
       expect(find.byKey(MekaarBottomSheet.headerIconChipKey), findsNothing);
       expect(find.byIcon(SolarIconsBold.shieldCheck), findsNothing);
 
       // 1. Yang Dilindungi
       expect(find.text('Yang Dilindungi'), findsOneWidget);
       expect(
-        find.textContaining('Percakapanmu terenkripsi ujung ke ujung'),
+        find.textContaining('Percakapan Anda terenkripsi ujung ke ujung'),
         findsOneWidget,
       );
       expect(
-        find.textContaining('Tanpa nomor HP. Identitasmu di sini hanya username'),
+        find.textContaining('Tanpa nomor HP. Identitas Anda di sini hanya username'),
         findsOneWidget,
       );
 
       // 2. Yang Dikorbankan
       expect(find.text('Yang Dikorbankan (baca ini baik-baik)'), findsOneWidget);
       expect(
-        find.textContaining('Ganti HP atau install ulang = semua riwayat percakapan hilang selamanya'),
+        find.textContaining('Ganti HP/install ulang = riwayat hilang selamanya'),
         findsOneWidget,
       );
       expect(
@@ -90,7 +90,7 @@ void main() {
 
       // Checkbox & Tombol
       expect(
-        find.textContaining('Saya paham: jika saya berganti perangkat'),
+        find.textContaining('Saya paham riwayat hilang permanen bila ganti perangkat'),
         findsOneWidget,
       );
       expect(find.text('Saya Paham & Lanjutkan'), findsOneWidget);

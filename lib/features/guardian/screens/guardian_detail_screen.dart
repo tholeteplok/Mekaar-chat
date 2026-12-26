@@ -139,8 +139,7 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
     final confirmed = await MekaarDialog.showConfirmation<bool>(
       context: context,
       title: 'Jadikan Guardian Permanen?',
-      message:
-          'Akses darurat untuk ${widget.guardian.name} tidak akan memiliki tanggal kedaluwarsa otomatis dan tetap aktif sampai Anda mencabut, memutus, atau menghapus hubungan ini secara manual.',
+      message: 'Akses ${widget.guardian.name} berlaku sampai Anda mencabutnya.',
       isDestructive: true,
       actions: [
         TextButton(
@@ -517,7 +516,7 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
       context: context,
       title: 'Blokir Guardian?',
       message:
-          'Hubungan dengan ${widget.guardian.name} akan diputus, dihapus dari daftar Guardian, dan kontak ini akan diblokir total dari mengirim pesan maupun undangan.',
+          'Hubungan diputus dan ${widget.guardian.name} diblokir dari pesan dan undangan.',
       isDestructive: true,
       actions: [
         TextButton(
@@ -900,7 +899,7 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
                     ),
                     const SizedBox(height: 4),
                     Text(
-                      'Audio dan video SOS hanya disiarkan langsung ke Guardian saat darurat. Tidak ada rekaman yang disimpan di server atau cloud demi menjaga privasi penuh.',
+                      'Audio/video SOS hanya disiarkan langsung ke Guardian. Tidak disimpan di server.',
                       style: MekaarTypography.bodySM.copyWith(
                         color: MekaarColors.textSecondaryOf(context),
                         height: 1.35,

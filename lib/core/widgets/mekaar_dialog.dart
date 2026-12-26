@@ -189,8 +189,7 @@ class MekaarDialog extends StatelessWidget {
       ),
       title: 'Belum Ada Guardian Aktif',
       message:
-          'Tidak ada Guardian aktif yang akan menerima notifikasi SOS Anda. '
-          'Anda tetap dapat mengaktifkan SOS untuk merekam sesi dan lokasi darurat.',
+          'SOS tetap merekam sesi dan lokasi, tapi tidak ada Guardian yang menerima.',
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),
@@ -219,8 +218,7 @@ class MekaarDialog extends StatelessWidget {
       ),
       title: 'Izin Lokasi Tidak Aktif',
       message:
-          'Izin lokasi dinonaktifkan di perangkat ini sehingga koordinat GPS tidak dapat dilacak secara langsung oleh wali darurat Anda. '
-          'Perekaman audio darurat dan status SOS akan tetap berjalan.',
+          'Tanpa izin lokasi, Guardian tidak bisa melacak GPS. Audio darurat dan SOS tetap berjalan.',
       actions: [
         FilledButton(
           onPressed: () => Navigator.pop(context, true),
@@ -244,9 +242,7 @@ class MekaarDialog extends StatelessWidget {
       ),
       title: 'Hentikan Berbagi Lokasi Live?',
       message:
-          'Berbagi lokasi akan dihentikan. Titik lokasi terakhir Anda tetap '
-          'tersimpan di riwayat chat kecuali Anda memilih menghapus pesan '
-          'lokasi ini untuk semua orang.',
+          'Berbagi lokasi berhenti. Titik terakhir tetap di riwayat, kecuali dihapus untuk semua.',
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, null),
@@ -274,8 +270,7 @@ class MekaarDialog extends StatelessWidget {
     required BuildContext context,
     String title = 'Izin Lokasi Diperlukan',
     String message =
-        'Fitur Teman Sekitar membutuhkan akses lokasi untuk mendeteksi jarak kasar secara aman (nama & foto profil Anda tampil; posisi persis Anda tidak dibagikan). '
-        'Karena izin sebelumnya dinonaktifkan di perangkat ini, silakan aktifkan izin lokasi di Pengaturan Aplikasi.',
+        'Posisi persis tidak dibagikan. Aktifkan izin lokasi di Pengaturan Aplikasi.',
     String confirmLabel = 'Buka Pengaturan',
     String cancelLabel = 'Nanti Saja',
   }) async {
@@ -674,10 +669,7 @@ class _MekaarDeleteContactDialogState
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            'Kontak dan undangan akan dihapus dari kedua daftar. '
-            'Tanpa centang, riwayat privat hanya dihapus di perangkat ini dan '
-            '$targetLabel tetap melihatnya. Jika dicentang, seluruh riwayat '
-            'privat akan dihapus permanen untuk kedua pihak. $guardianNote',
+            'Kontak dan undangan dihapus dari kedua daftar. $guardianNote',
             style: TextStyle(
               fontSize: 14,
               height: 1.45,

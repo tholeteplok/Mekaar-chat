@@ -182,7 +182,8 @@ abstract final class MekaarCopy {
       'Kosongkan isi obrolan dan berkas sesi ini';
   static const String sessionResetConfirmTitle = 'Reset Sesi?';
   static const String sessionResetConfirmMessage =
-      'Isi obrolan, media, draf, cache, dan berkas sesi ini akan dikosongkan untuk diri Anda sendiri. Lawan bicara tidak melihat perubahan apa pun. Kontak, keanggotaan grup, guardian, dan permintaan obrolan masuk/keluar tetap dipertahankan. Proses ini memerlukan koneksi jaringan dan Anda akan menetapkan PIN baru untuk sesi ini.';
+      'Isi sesi ini dikosongkan untuk Anda saja; lawan tidak melihat perubahan. '
+      'Kontak, grup, dan Guardian tetap. Perlu jaringan + PIN baru.';
   static const String sessionResetVerifyTitle = 'Verifikasi Akun';
   static const String sessionResetNewPinTitle = 'Tetapkan PIN Baru Sesi';
   static const String sessionResetPartialNotice =
@@ -200,7 +201,7 @@ abstract final class MekaarCopy {
   static const String autoLockDisableDialogTitle =
       'Nonaktifkan PIN Layar Masuk?';
   static const String autoLockDisableDialogMessage =
-      'Jika Kunci Otomatis dimatikan, aplikasi tidak akan meminta PIN saat dibuka maupun saat kembali dari latar belakang. Siapa pun yang memegang perangkat dapat langsung membaca percakapan Anda. Tombol SOS tetap tersedia di layar Guardian.';
+      'Tanpa Kunci Otomatis, siapa pun yang memegang perangkat bisa membaca percakapan Anda. SOS tetap tersedia.';
   static const String autoLockDisableKeepActiveAction = 'Tetap Aktif';
   static const String autoLockDisableProceedAction = 'Lanjutkan';
   static const String autoLockDisableDecoyVerifyTitle =
@@ -341,8 +342,26 @@ abstract final class MekaarCopy {
 
   // Temuan #7: Kode QR Profil
   static const String myQrPermanentNotice =
-      'Kode ini permanen untuk akunmu. Bagikan hanya kepada orang yang kamu percaya — siapa pun yang memindainya dapat mengirim permintaan pertemanan kepadamu.';
+      'Kode ini permanen untuk akun Anda. Bagikan hanya kepada orang yang Anda percaya — siapa pun yang memindainya dapat mengirim permintaan pertemanan kepada Anda.';
 
   // Tema Obrolan
   static const String chatThemeUseGradientTitle = 'Gunakan Gradasi 2 Warna';
+
+  // Copy terpusat bersama (menghilangkan duplikasi antar dialog/sheet/consent)
+  static const String deleteChatConfirmMessage =
+      'Hanya dihapus dari daftar Anda. Rekan tetap melihat percakapan ini.';
+  static const String clearHistoryConfirmMessage =
+      'Hanya dibersihkan dari tampilan Anda. Rekan tetap melihat riwayatnya.';
+  static const String clearHistoryGuardianConfirmMessage =
+      'Hanya dibersihkan dari tampilan Anda. Rekan tetap melihat riwayatnya. Log Guardian tetap tersimpan.';
+  static const String groupOwnerLeaveBlockedMessage =
+      'Alihkan kepemilikan grup di Info Grup sebelum keluar.';
+  static String sosSirenConfirmMessage(String name) =>
+      'Sirine dibunyikan di perangkat $name untuk menarik perhatian orang sekitar.';
+  static const String guardianConsentNotice =
+      'Guardian hanya bisa memantau saat SOS Anda aktif — tidak diam-diam. Semua akses tercatat di Riwayat SOS.';
+  static const String diagnosticOptInDisclosure =
+      'Opsional, mati secara bawaan, bisa dimatikan kapan saja. Laporan tanpa identitas, disimpan 30 hari — penghapusan per pengguna tidak memungkinkan. Vault/Guest tidak dihitung.';
+  static const String legalHoldClearHistoryMessage =
+      'Belum bisa dibersihkan: peserta dalam penahanan hukum. Pesan tetap di server.';
 }

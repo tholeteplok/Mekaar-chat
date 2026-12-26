@@ -131,8 +131,7 @@ class _SwapGuardianScreenState extends ConsumerState<SwapGuardianScreen> {
             color: AppColors.blue,
             icon: SolarIconsOutline.refresh,
             content: Text(
-              'Tukar Posisi memungkinkan ${widget.guardian.name} juga menjadi guardian Anda '
-              'dengan izin yang sama. Kedua pihak harus menyetujui.',
+              '${widget.guardian.name} juga menjadi Guardian Anda. Kedua pihak harus menyetujui.',
               style: MekaarTypography.bodySM.copyWith(
                 color: MekaarColors.textSecondaryOf(context),
               ),

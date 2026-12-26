@@ -42,23 +42,20 @@ class NearbyConsentDialog extends StatelessWidget {
     final points = [
       (
         icon: SolarIconsOutline.radar2,
-        title: 'Hanya Radius Kasar (Bukan GPS Presisi)',
-        desc:
-            'Jarak ditampilkan dalam band diskrit (Dekatmu, Sekitarmu, Di kotamu). Koordinat mentah Anda tidak pernah dibagikan ke orang lain.',
+        title: 'Hanya Radius Kasar',
+        desc: 'Jarak kasar saja, koordinat tidak dibagikan.',
         color: MekaarColors.guardianTeal,
       ),
       (
         icon: SolarIconsOutline.usersGroupRounded,
-        title: 'Mutual Opt-In Dua Arah',
-        desc:
-            'Anda hanya dapat melihat teman yang juga mengaktifkan fitur ini. Begitu dinonaktifkan, Anda langsung hilang dari canvas teman seketika.',
+        title: 'Aktif Dua Arah',
+        desc: 'Hanya terlihat oleh yang juga mengaktifkan fitur ini.',
         color: AppColors.blue,
       ),
       (
         icon: SolarIconsOutline.lockKeyhole,
-        title: 'Kontrol & Perlindungan Privasi',
-        desc:
-            'Data lokasi bersifat sementara (tanpa histori) dan fitur dapat dimatikan kapan saja langsung dari Pengaturan Privasi.',
+        title: 'Kontrol Privasi',
+        desc: 'Tanpa riwayat lokasi. Matikan kapan saja di Pengaturan Privasi.',
         color: MekaarColors.softCoral,
       ),
     ];

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/session_visibility_gate.dart';
@@ -58,9 +59,7 @@ class _AddGuardianScreenState extends ConsumerState<AddGuardianScreen> {
         color: AppColors.blue,
       ),
       title: 'Catatan Penting',
-      message:
-          'Dengan menambahkan Guardian, Anda memberikan izin kepada orang ini untuk memantau keberadaan Anda HANYA saat Anda mengaktifkan tombol SOS.\n\n'
-          'Guardian TIDAK BISA memantau Anda secara diam-diam. Akses hanya tersedia saat SOS aktif dan tercatat di Riwayat SOS.',
+      message: MekaarCopy.guardianConsentNotice,
       actions: [
         TextButton(
           onPressed: () => Navigator.pop(context, false),

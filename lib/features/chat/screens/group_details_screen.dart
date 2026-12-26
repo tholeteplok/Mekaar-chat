@@ -7,6 +7,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
@@ -733,8 +734,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
           context: context,
           builder: (ctx) => MekaarDialog(
             title: 'Alihkan Kepemilikan Terlebih Dahulu',
-            message:
-                'Anda adalah pemilik grup ini. Silakan alihkan kepemilikan grup ke salah satu anggota terlebih dahulu sebelum keluar.',
+            message: MekaarCopy.groupOwnerLeaveBlockedMessage,
             isDestructive: false,
             actions: [
               ElevatedButton(
@@ -804,7 +804,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
       builder: (ctx) => MekaarDialog(
         title: 'Bubarkan Grup Permanen?',
         message:
-            'Grup "${widget.groupName}" akan dibubarkan secara permanen dan seluruh anggota akan dikeluarkan. Tindakan ini tidak dapat dibatalkan.',
+            'Grup dibubarkan dan semua anggota dikeluarkan. Tidak bisa dibatalkan.',
         isDestructive: true,
         actions: [
           TextButton(
@@ -846,8 +846,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
       context: context,
       builder: (dCtx) => MekaarDialog(
         title: 'Tingkatkan Keamanan Grup ke E2EE?',
-        message:
-            'Aktifkan enkripsi Signal Sender Keys dari ujung ke ujung. Server Mekaar dan pihak ketiga tidak akan dapat membaca isi pesan obrolan grup ini.\n\nPesan sebelum peningkatan tidak dapat diubah.',
+        message: 'Aktifkan E2EE grup. Pesan lama tidak berubah.',
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dCtx, false),

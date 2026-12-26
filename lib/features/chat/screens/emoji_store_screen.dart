@@ -259,9 +259,7 @@ class _PackCard extends ConsumerWidget {
         ),
         title: Text('Hapus "${pack.name}"?', style: MekaarTypography.headingSM),
         content: Text(
-          'File emoji (${pack.formattedSize}) akan dihapus dari perangkat '
-          'untuk menghemat penyimpanan. Riwayat chat tidak terpengaruh — '
-          'emoji tetap bisa dilihat lewat internet.',
+          'File emoji dihapus dari perangkat. Riwayat chat tidak terpengaruh.',
           style: MekaarTypography.bodySM.copyWith(
             color: MekaarColors.textSecondaryOf(context),
           ),
