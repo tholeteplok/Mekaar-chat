@@ -21,7 +21,7 @@ import '../../core/utils/call_history_presenter.dart';
 import '../../core/widgets/mekaar_in_app_notification_banner.dart';
 
 /// Jenis navigasi yang dihasilkan dari tap notifikasi.
-enum NotificationRouteType { message, call, sos }
+enum NotificationRouteType { message, call, sos, chatRequests }
 
 enum PostUnlockRouteTarget { openRoute, chatListSilent, deferVaultSosSilent }
 
@@ -181,6 +181,12 @@ class NotificationService {
         otherUserId: route.userId,
       )) {
         return PostUnlockRouteTarget.deferVaultSosSilent;
+      }
+      return PostUnlockRouteTarget.openRoute;
+    }
+    if (route.type == NotificationRouteType.chatRequests) {
+      if (gate.isDuress) {
+        return PostUnlockRouteTarget.chatListSilent;
       }
       return PostUnlockRouteTarget.openRoute;
     }
@@ -1073,7 +1079,19 @@ class NotificationService {
   static Future<void> showNormalNotification({
     required String title,
     required String body,
-  }) => showMessageNotification(title: title, body: body);
+    NotificationRoute? route,
+  }) => showMessageNotification(title: title, body: body, route: route);
+
+  /// Notifikasi lokal generik untuk undangan grup pending baru tanpa
+  /// membocorkan nama grup maupun pengundang, dan menavigasi ke Permintaan Chat.
+  static Future<void> showGroupInvitationNotification({
+    bool allowInAppBanner = true,
+  }) => showMessageNotification(
+    title: 'Undangan Grup Baru',
+    body: 'Buka Permintaan Chat untuk meninjau undangan.',
+    route: const NotificationRoute(type: NotificationRouteType.chatRequests),
+    allowInAppBanner: allowInAppBanner,
+  );
 
   static int _tripNotificationId(String tripId) => 0x54524950 ^ tripId.hashCode;
 

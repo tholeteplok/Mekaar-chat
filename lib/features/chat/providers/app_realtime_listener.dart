@@ -4,6 +4,7 @@ import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/services/opt_in_diagnostics_service.dart';
+import '../../../core/services/session_visibility_gate.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/services/e2ee_service.dart';
@@ -317,16 +318,24 @@ class AppRealtimeListener {
             column: 'invitee_id',
             value: userId,
           ),
-          callback: (payload) {
-            _ref.invalidate(pendingGroupInvitationsProvider);
-            _ref.invalidate(chatRequestsOverviewProvider);
-            unawaited(
-              NotificationService.showNormalNotification(
-                title: 'Undangan Grup Baru',
-                body: 'Buka Permintaan Chat untuk meninjau undangan.',
-              ).catchError((_) {}),
-            );
-          },
+          callback: handleGroupInvitationChange,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.update,
+          schema: 'public',
+          table: 'group_invitations',
+          filter: PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'invitee_id',
+            value: userId,
+          ),
+          callback: handleGroupInvitationChange,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'group_invitations',
+          callback: handleGroupInvitationChange,
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.all,
@@ -345,7 +354,7 @@ class AppRealtimeListener {
             _log.i(
               '[REALTIME][app_events_$userId] Status: SUBSCRIBED '
               '(messages, calls, sos_sessions, profiles, guardians, room_participants, '
-              'chat_requests, user_contacts aktif).',
+              'chat_requests, group_invitations, user_contacts aktif).',
             );
           } else if (status == RealtimeSubscribeStatus.channelError) {
             _log.e(
@@ -467,6 +476,40 @@ class AppRealtimeListener {
     );
     unawaited(
       _ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false),
+    );
+  }
+
+  /// Handler realtime `group_invitations` (INSERT/UPDATE/DELETE) agar banner
+  /// gabungan, daftar undangan grup, dan notifikasi lokal tetap sinkron serta
+  /// mematuhi gerbang visibilitas sesi (Master / Guest / Decoy).
+  void handleGroupInvitationChange(PostgresChangePayload payload) {
+    final userId = _ref.read(supabaseServiceProvider).currentUserId;
+    if (userId == null || LocalMessageDatabase.instance.isDecoy) return;
+
+    final isDelete = payload.eventType == PostgresChangeEvent.delete;
+    final record = payload.newRecord.isNotEmpty
+        ? payload.newRecord
+        : payload.oldRecord;
+    final inviteeId = record['invitee_id'] as String?;
+    if (!isDelete && inviteeId != userId) return;
+
+    _ref.invalidate(pendingGroupInvitationsProvider);
+    _ref.invalidate(chatRequestsOverviewProvider);
+    _ref.invalidate(pendingRequestsCountStreamProvider);
+
+    if (isDelete) return;
+
+    final gate = _ref.read(sessionVisibilityGateProvider);
+    final inviterId = record['inviter_id'] as String?;
+    final roomId = record['room_id'] as String?;
+    if (gate.isDuress ||
+        gate.isUserHiddenInSession(inviterId) ||
+        gate.isRoomHiddenInSession(roomId: roomId, isGroup: true)) {
+      return;
+    }
+
+    unawaited(
+      NotificationService.showGroupInvitationNotification().catchError((_) {}),
     );
   }
 

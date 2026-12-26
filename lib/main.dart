@@ -18,6 +18,7 @@ import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
 import 'package:mekaar_chat/data/repositories/trip_repository.dart';
 import 'package:mekaar_chat/data/repositories/call_repository.dart';
+import 'package:mekaar_chat/data/repositories/chat_request_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/services/deep_link_service.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
@@ -666,6 +667,22 @@ void handleNotificationRoute(
           'userName': route.userName ?? 'Korban',
         },
       );
+    case NotificationRouteType.chatRequests:
+      try {
+        final container = ProviderScope.containerOf(context, listen: false);
+        final gate = container.read(sessionVisibilityGateProvider);
+        if (NotificationService.resolvePostUnlockNotificationTarget(
+              route: route,
+              gate: gate,
+            ) !=
+            PostUnlockRouteTarget.openRoute) {
+          Navigator.of(context).popUntil((r) => r.isFirst);
+          return;
+        }
+        container.invalidate(pendingGroupInvitationsProvider);
+        container.invalidate(pendingRequestsCountStreamProvider);
+      } catch (_) {}
+      Navigator.pushNamed(context, AppRoutes.chatRequests);
   }
 }
 

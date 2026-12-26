@@ -463,6 +463,7 @@ class AutoLockController {
       NotificationRouteType.message => route.roomId ?? '',
       NotificationRouteType.call => route.callId ?? route.roomId ?? '',
       NotificationRouteType.sos => route.sessionId ?? '',
+      NotificationRouteType.chatRequests => 'chat_requests',
     };
     return '${route.type.name}:$target';
   }

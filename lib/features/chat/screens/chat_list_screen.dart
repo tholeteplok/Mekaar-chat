@@ -147,6 +147,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
+      ref.invalidate(pendingGroupInvitationsProvider);
       ref.invalidate(pendingRequestsCountStreamProvider);
       _checkForAppUpdate(initialDelay: const Duration(milliseconds: 800));
     }
@@ -1161,7 +1162,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                     );
                   },
                 ),
-                // Chat Requests Banner (jika ada permintaan pending)
+                // Banner gabungan generik (permintaan chat 1:1 + undangan grup pending)
                 Consumer(
                   builder: (context, ref, _) {
                     final count =
@@ -1181,6 +1182,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                           AppRoutes.chatRequests,
                         ).then((_) {
                           if (mounted) {
+                            ref.invalidate(pendingGroupInvitationsProvider);
                             ref.invalidate(pendingRequestsCountStreamProvider);
                           }
                         }),
@@ -1194,7 +1196,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                           ),
                           icon: SolarIconsOutline.userPlus,
                           content: Text(
-                            '$count Permintaan Chat Masuk Baru',
+                            '$count Undangan & Permintaan Masuk',
                             style: const TextStyle(
                               fontWeight: FontWeight.bold,
                               fontSize: 13,
@@ -1246,6 +1248,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                       }
                     },
                     onRefresh: () {
+                      ref.invalidate(pendingGroupInvitationsProvider);
                       ref.invalidate(pendingRequestsCountStreamProvider);
                       return ref.read(chatRoomsProvider.notifier).refreshRooms();
                     },

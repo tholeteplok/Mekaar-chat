@@ -1567,6 +1567,8 @@ class PushNotificationService {
             route.callerId != null;
       case NotificationRouteType.sos:
         return route.sessionId != null && route.sessionId!.isNotEmpty;
+      case NotificationRouteType.chatRequests:
+        return true;
     }
   }
 

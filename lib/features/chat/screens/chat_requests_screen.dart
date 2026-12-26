@@ -24,6 +24,9 @@ import '../../../data/repositories/contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 
+export '../../../data/repositories/chat_request_repository.dart'
+    show pendingGroupInvitationsProvider;
+
 /// Data gabungan bagian Masuk dan Terkirim pada layar Permintaan Chat.
 class ChatRequestsOverview {
   final List<ChatRequest> incoming;
@@ -47,16 +50,6 @@ final incomingRequestsProvider = FutureProvider<List<ChatRequest>>((ref) async {
   final repo = ref.watch(chatRequestRepositoryProvider);
   return repo.fetchIncomingRequests();
 });
-
-final pendingGroupInvitationsProvider =
-    FutureProvider<List<GroupInvitation>>((ref) async {
-      final repo = ref.watch(chatRequestRepositoryProvider);
-      try {
-        return await repo.fetchPendingGroupInvitations();
-      } catch (_) {
-        return const <GroupInvitation>[];
-      }
-    });
 
 final outgoingRealRequestsProvider = FutureProvider<List<ChatRequest>>((
   ref,
@@ -87,7 +80,7 @@ final chatRequestsOverviewProvider =
       final rawOutgoingReal = await ref.watch(
         outgoingRealRequestsProvider.future,
       );
-      final groupInvitations = await ref.watch(
+      final rawGroupInvitations = await ref.watch(
         pendingGroupInvitationsProvider.future,
       );
       final pseudoOutgoing =
@@ -97,6 +90,7 @@ final chatRequestsOverviewProvider =
 
       final incoming = gate.filterChatRequests(rawIncoming);
       final realOutgoing = gate.filterChatRequests(rawOutgoingReal);
+      final groupInvitations = gate.filterGroupInvitations(rawGroupInvitations);
       final outgoing = <ChatRequest>[...realOutgoing, ...pseudoOutgoing]
         ..sort((a, b) => b.createdAt.toUtc().compareTo(a.createdAt.toUtc()));
 

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../data/models/chat_request_model.dart';
 import '../../data/models/contact_model.dart';
+import '../../data/models/group_invitation_model.dart';
 import '../../data/models/guardian_model.dart';
 import '../../data/models/trip_model.dart';
 import '../../data/repositories/contact_repository.dart';
@@ -134,6 +135,22 @@ class SessionVisibilityGate {
           (r) =>
               !isUserHiddenInSession(r.senderId) &&
               !isUserHiddenInSession(r.receiverId),
+        )
+        .toList(growable: false);
+  }
+
+  /// Menyaring undangan grup dari pengundang vault atau untuk ruang grup
+  /// yang disembunyikan pada sesi aktif.
+  List<GroupInvitation> filterGroupInvitations(
+    Iterable<GroupInvitation> invitations,
+  ) {
+    if (isDuress) return const <GroupInvitation>[];
+    if (!isGuest) return invitations.toList(growable: false);
+    return invitations
+        .where(
+          (inv) =>
+              !isUserHiddenInSession(inv.inviterId) &&
+              !isRoomHiddenInSession(roomId: inv.roomId, isGroup: true),
         )
         .toList(growable: false);
   }

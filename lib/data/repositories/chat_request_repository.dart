@@ -531,18 +531,53 @@ final chatRequestRepositoryProvider = Provider<ChatRequestRepository>((ref) {
   return ChatRequestRepository(supabaseService, blockRepository);
 });
 
+/// Daftar undangan grup pending aktif (belum kedaluwarsa) milik pengguna sesi ini.
+/// Menggunakan `autoDispose` dan memantau `authProvider.user?.id` agar pergantian
+/// akun tidak menahan cache undangan milik akun sebelumnya.
+final pendingGroupInvitationsProvider =
+    FutureProvider.autoDispose<List<GroupInvitation>>((ref) async {
+      final repo = ref.watch(chatRequestRepositoryProvider);
+      ref.watch(authProvider.select((s) => s.user?.id));
+      try {
+        final nowUtc = DateTime.now().toUtc();
+        final items = await repo.fetchPendingGroupInvitations();
+        return items
+            .where((inv) => !inv.isExpiredAt(nowUtc))
+            .toList(growable: false);
+      } catch (_) {
+        return const <GroupInvitation>[];
+      }
+    });
+
+/// Hitungan gabungan generik untuk banner daftar chat:
+/// permintaan chat 1:1 pending yang terlihat sesi + undangan grup pending yang
+/// terlihat sesi (Master / Guest / Duress).
 final pendingRequestsCountStreamProvider = StreamProvider.autoDispose<int>((ref) {
   final repo = ref.watch(chatRequestRepositoryProvider);
   final gate = ref.watch(sessionVisibilityGateProvider);
-  if (!gate.isGuest) {
-    return repo.streamPendingRequestsCount();
+  ref.watch(authProvider.select((s) => s.user?.id));
+  if (gate.isDuress) {
+    return Stream.value(0);
   }
-  return repo.streamPendingRequestsCount().asyncMap((_) async {
-    try {
-      final incoming = await repo.fetchIncomingRequests();
-      return gate.filterChatRequests(incoming).length;
-    } catch (_) {
-      return 0;
+
+  final visibleGroupCount = ref.watch(
+    pendingGroupInvitationsProvider.select((asyncVal) {
+      final items = asyncVal.valueOrNull;
+      if (items == null || items.isEmpty) return 0;
+      return gate.filterGroupInvitations(items).length;
+    }),
+  );
+
+  return repo.streamPendingRequestsCount().asyncMap((directCount) async {
+    int visibleDirectCount = directCount;
+    if (gate.isGuest) {
+      try {
+        final incoming = await repo.fetchIncomingRequests();
+        visibleDirectCount = gate.filterChatRequests(incoming).length;
+      } catch (_) {
+        visibleDirectCount = 0;
+      }
     }
+    return visibleDirectCount + visibleGroupCount;
   });
 });
