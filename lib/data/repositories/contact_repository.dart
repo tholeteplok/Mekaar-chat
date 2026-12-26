@@ -126,7 +126,7 @@ class ContactRepository {
   /// siapa pihak yang sedang berada di bawah penahanan bukti hukum (Legal Hold).
   static String formatDeleteContactError(Object error) {
     if (ChatRepository.isLegalHoldBlockedError(error)) {
-      return 'Penghapusan kontak tidak dapat dilakukan saat ini karena sedang berada dalam penahanan bukti hukum (Legal Hold).';
+      return 'Kontak tidak bisa dihapus: penahanan hukum.';
     }
     return ErrorResolver.resolve(error);
   }

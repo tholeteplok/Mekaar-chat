@@ -67,7 +67,7 @@ void main() {
       // Verifikasi dialog keselamatan in-app 1-tap
       expect(find.text('Izin Lokasi Tidak Aktif'), findsOneWidget);
       expect(
-        find.textContaining('tidak dapat dilacak secara langsung oleh wali darurat'),
+        find.textContaining('Guardian tidak bisa melacak GPS'),
         findsOneWidget,
       );
       expect(find.text('Mengerti & Lanjutkan SOS'), findsOneWidget);
@@ -110,8 +110,7 @@ void main() {
         ),
       );
 
-      expect(find.text('Mode Offline'), findsOneWidget);
-      expect(find.text('Menampilkan riwayat obrolan tersimpan'), findsOneWidget);
+      expect(find.text('Offline — menampilkan riwayat tersimpan'), findsOneWidget);
       expect(find.byIcon(SolarIconsOutline.cloudCross), findsOneWidget);
     });
   });
@@ -128,8 +127,7 @@ void main() {
         ),
       );
 
-      expect(find.text('Menghubungkan'), findsOneWidget);
-      expect(find.text('Menyambungkan kembali ke server...'), findsOneWidget);
+      expect(find.text('Menghubungkan kembali…'), findsOneWidget);
       expect(find.byIcon(SolarIconsOutline.restart), findsOneWidget);
     });
   });

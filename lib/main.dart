@@ -94,10 +94,9 @@ void main() async {
         SupabaseService.markInitialized();
         logger.i("Supabase initialized successfully");
       } catch (e) {
-        final message =
-            'Supabase gagal initialize. Periksa SUPABASE_URL, SUPABASE_ANON_KEY, dan koneksi ke server Supabase.';
+        final message = 'Aplikasi gagal dimulai.';
         SupabaseService.markInitializationFailed(message);
-        logger.e("$message Error: $e");
+        logger.e('Supabase gagal initialize. Periksa SUPABASE_URL, SUPABASE_ANON_KEY, dan koneksi. Error: $e');
       }
     }
   }
@@ -692,11 +691,11 @@ void handleNotificationRoute(
 
 String? _validateSupabaseConfig(String supabaseUrl, String supabaseAnonKey) {
   if (supabaseUrl.isEmpty) {
-    return 'SUPABASE_URL kosong. Periksa file .env dan lakukan full restart aplikasi.';
+    return 'Konfigurasi server belum aktif.';
   }
 
   if (supabaseAnonKey.isEmpty) {
-    return 'SUPABASE_ANON_KEY kosong. Periksa file .env dan lakukan full restart aplikasi.';
+    return 'Konfigurasi server belum aktif.';
   }
 
   final uri = Uri.tryParse(supabaseUrl);

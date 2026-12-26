@@ -402,8 +402,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
           state = SOSState(
             status: SOSStatus.active,
             activeSession: session,
-            message:
-                'Pembatalan terlambat diterima dan sesi SOS sudah aktif. Akhiri Mode Darurat untuk mencoba lagi.',
+            message: 'SOS sudah aktif. Akhiri Mode Darurat dulu.',
           );
           _startSessionTimers(session.id);
           _startLocationStreaming(session.id);
@@ -591,8 +590,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
         state = SOSState(
           status: SOSStatus.failed,
           signatureDegraded: signatureDegraded,
-          message:
-              'SOS gagal dimulai dan tidak dapat disimpan di perangkat. Periksa koneksi lalu coba lagi.',
+          message: 'SOS gagal dimulai. Periksa koneksi, lalu coba lagi.',
         );
       }
       return;

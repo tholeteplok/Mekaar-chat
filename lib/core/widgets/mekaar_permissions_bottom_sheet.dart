@@ -53,7 +53,7 @@ class MekaarPermissionsBottomSheet extends StatelessWidget {
       children: [
 
         Text(
-          'Untuk perlindungan maksimal dan respon darurat aktif, Mekaar memerlukan izin akses:',
+          'Izin yang dibutuhkan:',
           style: MekaarTypography.bodySM.copyWith(
             color: MekaarColors.textSecondaryOf(context),
             height: 1.4,
@@ -66,8 +66,7 @@ class MekaarPermissionsBottomSheet extends StatelessWidget {
           context,
           icon: SolarIconsOutline.mapPoint,
           title: 'Lokasi GPS Presisi',
-          description:
-              'Mengirim koordinat real-time saat SOS aktif dan pelacakan rute aman.',
+          description: 'SOS & pelacakan rute.',
           iconBg: isDark ? const Color(0xFF1E304F) : const Color(0xFFE8F4FC),
           iconColor: AppColors.blue,
         ),
@@ -76,8 +75,7 @@ class MekaarPermissionsBottomSheet extends StatelessWidget {
           context,
           icon: SolarIconsOutline.videocamera,
           title: 'Kamera',
-          description:
-              'Merekam bukti video kondisi darurat dan pemindaian kode QR kontak.',
+          description: 'Bukti darurat & pindai QR.',
           iconBg: isDark ? const Color(0xFF1E304F) : const Color(0xFFE8F4FC),
           iconColor: AppColors.blue,
         ),
@@ -86,8 +84,7 @@ class MekaarPermissionsBottomSheet extends StatelessWidget {
           context,
           icon: SolarIconsOutline.microphone,
           title: 'Mikrofon',
-          description:
-              'Mengirim audio darurat sekitar secara langsung ke Guardian terhubung.',
+          description: 'Kirim ke Guardian saat SOS.',
           iconBg: isDark ? const Color(0xFF1E304F) : const Color(0xFFE8F4FC),
           iconColor: AppColors.blue,
         ),

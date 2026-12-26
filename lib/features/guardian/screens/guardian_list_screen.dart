@@ -713,8 +713,7 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
         stateIcon: SolarIconsOutline.serverSquare,
         stateIconColor: MekaarColors.warnAmber,
         title: 'Gagal Memuat Guardian',
-        message:
-            'Daftar Guardian tidak dapat dimuat. Silakan periksa jaringan Anda lalu coba lagi.',
+        message: 'Guardian gagal dimuat. Periksa koneksi, lalu coba lagi.',
         actionLabel: 'Coba Lagi',
         onAction: () => onRetry(),
       ),

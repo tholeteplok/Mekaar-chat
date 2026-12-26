@@ -4001,7 +4001,7 @@ class ChatRepository {
         }
         if (envelope == null) {
           throw Exception(
-            'Kunci enkripsi penerima belum aktif. Pesan ditahan demi keamanan (Fail-Closed).',
+            'Kunci penerima belum aktif. Pesan ditahan.',
           );
         }
         finalContent = envelope;
@@ -4339,7 +4339,7 @@ class ChatRepository {
       );
       if (envelope == null) {
         throw Exception(
-          'Kunci enkripsi penerima belum aktif. Edit ditahan demi keamanan (Fail-Closed).',
+          'Kunci penerima belum aktif. Pesan ditahan.',
         );
       }
       return envelope;
@@ -4447,7 +4447,7 @@ class ChatRepository {
     DateTime? now,
   }) {
     if (isGuardianRoom) {
-      return 'Pesan di ruang Guardian tidak dapat diedit demi integritas bukti hukum.';
+      return 'Pesan di ruang Guardian tidak bisa diedit.';
     }
     if (message.isDeleted) {
       return 'Pesan yang sudah dihapus tidak dapat diedit.';

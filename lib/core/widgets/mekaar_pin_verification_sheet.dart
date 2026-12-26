@@ -228,7 +228,7 @@ class _MekaarPinVerificationSheetState
             ),
             const SizedBox(height: 8),
             Text(
-              'Anda perlu membuat PIN 6 digit terlebih dahulu untuk mengamankan brankas dan arsip.',
+              'Buat PIN 6 digit dulu untuk Brankas.',
               style: MekaarTypography.bodyMD.copyWith(
                 color: MekaarColors.textSecondaryOf(context),
               ),
@@ -288,7 +288,7 @@ class _MekaarPinVerificationSheetState
             ),
             const SizedBox(height: 8),
             Text(
-              'Terlalu banyak percobaan PIN yang salah. Demi keamanan, silakan tunggu $rem menit sebelum mencoba lagi.',
+              'Terlalu banyak PIN salah. Tunggu $rem menit.',
               style: MekaarTypography.bodyMD.copyWith(
                 color: MekaarColors.textSecondaryOf(context),
               ),

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../../core/constants/strings.dart';
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../data/repositories/chat_repository.dart';
@@ -342,8 +343,7 @@ class ChatScreenController extends ChangeNotifier {
       if (res.outcome == RoomDeletionOutcome.heldByLegalHold) {
         _showLegalHoldBlockedDialog(
           title: 'Pembersihan Ditahan',
-          message:
-              'Riwayat ruangan ini belum dapat dibersihkan dari server karena salah satu peserta sedang dalam penahanan hukum (legal hold). Pesan masih tersimpan di server dan tetap dapat dilihat peserta lain.',
+          message: MekaarCopy.legalHoldClearHistoryMessage,
         );
         return;
       }
@@ -372,8 +372,7 @@ class ChatScreenController extends ChangeNotifier {
       if (outcome == RoomDeletionOutcome.heldByLegalHold) {
         _showLegalHoldBlockedDialog(
           title: 'Penghapusan Ditahan',
-          message:
-              'Riwayat ruangan ini belum dapat dihapus dari server karena salah satu peserta sedang dalam penahanan hukum (legal hold). Pesan masih tersimpan di server dan tetap dapat dilihat peserta lain.',
+          message: MekaarCopy.legalHoldClearHistoryMessage,
         );
         return;
       }

@@ -336,8 +336,7 @@ class UpdateService {
         return 'Waktu terbit metadata rilis tidak valid (berada di masa depan).';
       }
       if (maxMetadataAge != null && now.difference(publishedUtc) > maxMetadataAge) {
-        return 'Metadata rilis terlalu lama tidak diperbarui (melebihi batas '
-            '${maxMetadataAge.inDays} hari). Silakan periksa halaman rilis resmi.';
+        return 'Metadata rilis terlalu lama (> ${maxMetadataAge.inDays} hari). Coba lagi nanti.';
       }
     }
 
@@ -624,20 +623,17 @@ class UpdateService {
         if (!remainingDuration.isNegative && remainingDuration.inSeconds > 0) {
           final minutes =
               math.max(1, (remainingDuration.inSeconds / 60).ceil());
-          return 'Batas pengecekan server pembaruan tercapai (HTTP $statusCode). '
-              'Coba lagi dalam sekitar $minutes menit.';
+          return 'Server pembaruan sibuk. Coba lagi dalam $minutes menit.';
         }
       }
-      return 'Batas pengecekan server pembaruan tercapai (HTTP $statusCode). '
-          'Silakan coba lagi beberapa menit lagi.';
+      return 'Server pembaruan sibuk. Coba lagi nanti.';
     }
 
     if (statusCode == 403) {
-      return 'Akses ke server pembaruan ditolak sementara (HTTP 403). '
-          'Silakan coba lagi nanti atau periksa halaman rilis resmi.';
+      return 'Server pembaruan sibuk. Coba lagi nanti.';
     }
 
-    return 'Gagal memeriksa pembaruan (HTTP $statusCode)';
+    return 'Gagal memeriksa pembaruan.';
   }
 
   Future<void> _recordLastCheckedAt({

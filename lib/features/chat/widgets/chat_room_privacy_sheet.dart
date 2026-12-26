@@ -368,7 +368,7 @@ class _ChatRoomPrivacySheetState extends ConsumerState<ChatRoomPrivacySheet> {
         context: context,
         title: 'Aktifkan Hapus Saat Keluar? (Kedua Pihak)',
         message:
-            'Saat Anda atau rekan obrolan meninggalkan ruangan ini, seluruh riwayat pesan akan langsung hangus dan dimusnahkan secara permanen untuk kedua belah pihak di perangkat maupun server.\n\nApakah Anda yakin ingin mengaktifkannya?',
+            'Saat salah satu keluar, riwayat hangus permanen untuk kedua pihak. Aktifkan?',
         isDestructive: true,
         actions: [
           TextButton(

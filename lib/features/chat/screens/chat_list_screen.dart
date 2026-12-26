@@ -1130,7 +1130,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                         ),
                         icon: SolarIconsOutline.shieldWarning,
                         content: Text(
-                          'Inisialisasi enkripsi v2 gagal. Ketuk Coba Lagi.',
+                          'Enkripsi v2 gagal dimuat.',
                           style: MekaarTypography.labelLG.copyWith(
                             color: MekaarColors.textPrimaryOf(context),
                           ),

@@ -95,7 +95,7 @@ class MekaarCryptoDonationBottomSheet extends StatelessWidget {
       children: [
 
         Text(
-          'Mekaar dibangun tanpa iklan & tanpa komersialisasi data. Kontribusi sukarela Anda membantu pemeliharaan server relay, infrastruktur WebRTC, dan riset privasi.',
+          'Tanpa iklan, tanpa jual data. Kontribusi sukarela membantu server dan riset privasi.',
           style: MekaarTypography.bodySM.copyWith(
             color: MekaarColors.textSecondaryOf(context),
             height: 1.4,
@@ -135,7 +135,7 @@ class MekaarCryptoDonationBottomSheet extends StatelessWidget {
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Pastikan aset digital dikirim melalui jaringan yang sesuai agar transaksi valid.',
+                  'Kirim lewat jaringan yang sesuai agar transaksi valid.',
                   style: MekaarTypography.caption.copyWith(
                     color: MekaarColors.textSecondaryOf(context),
                     fontSize: 12,

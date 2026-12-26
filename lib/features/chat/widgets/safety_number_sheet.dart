@@ -56,9 +56,7 @@ class SafetyNumberSheet extends StatelessWidget {
       context: context,
       title: 'Lawan belum memakai Protokol v2',
       message:
-          '$peerDisplayName belum mengaktifkan enkripsi pasca-kuantum (v2). '
-          'Aplikasi tidak akan menurunkan keamanan secara diam-diam. '
-          'Batalkan atau pilih kirim dengan enkripsi lama (v1) secara sadar.',
+          '$peerDisplayName belum memakai enkripsi v2. Kirim dengan v1 hanya bila Anda sadar memilihnya.',
       isDestructive: false,
       actions: [
         TextButton(
@@ -87,8 +85,7 @@ class SafetyNumberSheet extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'Bandingkan 60 digit di bawah dengan perangkat $peerDisplayName '
-          'untuk memastikan tidak ada pihak ketiga di antara percakapan.',
+          'Bandingkan 60 digit ini dengan perangkat $peerDisplayName.',
           style: MekaarTypography.bodySM.copyWith(
             color: MekaarColors.textSecondaryOf(context),
           ),

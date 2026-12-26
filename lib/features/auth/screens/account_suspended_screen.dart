@@ -120,7 +120,7 @@ class _AccountSuspendedScreenState
               ),
               const SizedBox(height: MekaarSpacing.lg),
               Text(
-                'Sistem RLS dan akses ruang chat Anda telah dikunci demi keamanan pengguna lain. Jika Anda merasa ini adalah kekeliruan, Anda dapat mengajukan banding ke tim keselamatan.',
+                'Akun dibekukan. Merasa keliru? Ajukan banding ke tim keselamatan.',
                 style: MekaarTypography.bodySM.copyWith(
                   color: MekaarColors.textSecondaryOf(context),
                   height: 1.4,
@@ -276,7 +276,7 @@ class _AccountSuspendedScreenState
           context: context,
           title: 'PIN Master Diperlukan',
           message:
-              'Akun ini dilindungi PIN Master, tetapi PIN tidak tersimpan di perangkat ini. Demi keamanan, penghapusan akun harus dilakukan dari perangkat yang memiliki PIN Master terdaftar.',
+              'Penghapusan harus dari perangkat ber-PIN Master terdaftar.',
           isDestructive: true,
           actions: [
             TextButton(
@@ -289,7 +289,7 @@ class _AccountSuspendedScreenState
       case SuspendedPinGateDecision.blockVerificationError:
         MekaarSnackbar.error(
           context,
-          'Gagal memverifikasi status PIN Master secara aman. Pastikan koneksi stabil atau gunakan perangkat yang memiliki PIN terdaftar.',
+          'Verifikasi PIN gagal. Periksa koneksi atau pakai perangkat terdaftar.',
         );
         return;
       case SuspendedPinGateDecision.allowPasswordOrGoogleOnly:

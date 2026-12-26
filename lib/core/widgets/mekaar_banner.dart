@@ -51,8 +51,7 @@ class MekaarBanner extends StatelessWidget {
   factory MekaarBanner.offlineMode({
     Key? key,
     EdgeInsetsGeometry? margin,
-    String title = 'Mode Offline',
-    String subtitle = 'Menampilkan riwayat obrolan tersimpan',
+    String title = 'Offline — menampilkan riwayat tersimpan',
   }) {
     return MekaarBanner(
       key: key,
@@ -65,29 +64,13 @@ class MekaarBanner extends StatelessWidget {
           final isDark = Theme.of(context).brightness == Brightness.dark;
           final textColor =
               isDark ? const Color(0xFFFFD54F) : const Color(0xFF8D6E00);
-          final subColor =
-              isDark ? Colors.white.withValues(alpha: 0.7) : const Color(0xFF6D4C00);
 
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                title,
-                style: MekaarTypography.labelLG.copyWith(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: MekaarTypography.caption.copyWith(
-                  color: subColor,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
+          return Text(
+            title,
+            style: MekaarTypography.labelLG.copyWith(
+              color: textColor,
+              fontWeight: FontWeight.w700,
+            ),
           );
         },
       ),
@@ -98,8 +81,7 @@ class MekaarBanner extends StatelessWidget {
   factory MekaarBanner.reconnecting({
     Key? key,
     EdgeInsetsGeometry? margin,
-    String title = 'Menghubungkan',
-    String subtitle = 'Menyambungkan kembali ke server...',
+    String title = 'Menghubungkan kembali…',
   }) {
     return MekaarBanner(
       key: key,
@@ -112,29 +94,13 @@ class MekaarBanner extends StatelessWidget {
           final isDark = Theme.of(context).brightness == Brightness.dark;
           final textColor =
               isDark ? const Color(0xFFFFD54F) : const Color(0xFF8D6E00);
-          final subColor =
-              isDark ? Colors.white.withValues(alpha: 0.7) : const Color(0xFF6D4C00);
 
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                title,
-                style: MekaarTypography.labelLG.copyWith(
-                  color: textColor,
-                  fontWeight: FontWeight.w700,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: MekaarTypography.caption.copyWith(
-                  color: subColor,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ],
+          return Text(
+            title,
+            style: MekaarTypography.labelLG.copyWith(
+              color: textColor,
+              fontWeight: FontWeight.w700,
+            ),
           );
         },
       ),
@@ -157,7 +123,7 @@ class MekaarBanner extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         content: Builder(
           builder: (context) => Text(
-            'Berkas dikirim utuh beserta nama dan propertinya (mis. penulis dokumen).',
+            'Berkas dikirim utuh, termasuk nama dan metadata.',
             style: MekaarTypography.caption.copyWith(
               color: MekaarColors.textPrimaryOf(context),
               fontWeight: FontWeight.w500,
@@ -188,7 +154,7 @@ class MekaarBanner extends StatelessWidget {
             ),
             const SizedBox(height: 2),
             Text(
-              'Lokasi GPS, info kamera, dan nama berkas asli ikut terkirim ke penerima.',
+              'GPS, info kamera, dan nama asli ikut terkirim.',
               style: MekaarTypography.caption.copyWith(
                 color: MekaarColors.textSecondaryOf(context),
                 fontWeight: FontWeight.w500,

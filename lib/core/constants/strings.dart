@@ -69,9 +69,7 @@ abstract final class MekaarCopy {
       'angka di bawah ini atau pindai kode QR di layar ponselnya.';
 
   static String safetyNumberChangedNotice(String contactName) =>
-      'Kode keamanan dengan $contactName telah diperbarui. Hal ini wajar terjadi '
-      'jika $contactName baru saja mengganti ponsel atau memasang ulang Mekaar. '
-      'Ketuk untuk mencocokkan kode.';
+      'Kode keamanan $contactName diperbarui — wajar bila ganti ponsel/install ulang. Ketuk untuk mencocokkan.';
 
   static const String keyVerifiedBadgeLabel = 'Kontak telah dicocokkan';
   static const String privacyAssuranceNote =
@@ -328,9 +326,9 @@ abstract final class MekaarCopy {
   static const String storageChatDatabaseTitle = 'Basis Data Obrolan';
   static const String storageVaultFilesTitle = 'Brankas Berkas';
   static const String storageTotalTitle = 'Total Penyimpanan';
-  static const String storageServerRetentionTitle = 'Retensi Media Server';
+  static const String storageServerRetentionTitle = 'Media di server: 7 hari';
   static const String storageServerRetentionSubtitle =
-      'Berkas media di server otomatis dibersihkan setelah 7 hari (atau seketika saat pesan ditarik untuk semua) demi keamanan dan efisiensi ruang.';
+      'Simpan yang penting ke Brankas Berkas.';
   static const String storageCallsSectionTitle = 'Panggilan';
   static const String callDataSaverTitle = 'Hemat Data Panggilan';
   static const String callDataSaverSubtitle =

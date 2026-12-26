@@ -4,6 +4,7 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/widgets/mekaar_diagnostic_sample_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -55,10 +56,7 @@ class DiagnosticsSettingsScreen extends ConsumerWidget {
               MekaarSpacing.lg,
             ),
             child: Text(
-              'Fitur ini bersifat opt-in (mati secara bawaan) dan dapat dimatikan kapan saja di Pengaturan. '
-              'Laporan disimpan tanpa identitas akun maupun waktu persis selama 30 hari, '
-              'sehingga penghapusan per pengguna tidak memungkinkan secara teknis. '
-              'Aktivitas ruang vault, sesi decoy, dan sesi tamu (Guest) tidak pernah dihitung.',
+              MekaarCopy.diagnosticOptInDisclosure,
               style: MekaarTypography.bodySM.copyWith(
                 color: MekaarColors.textSecondaryOf(context),
               ),

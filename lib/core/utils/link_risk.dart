@@ -69,7 +69,7 @@ class LinkAssessment {
       case LinkRisk.veryLong:
         return 'Tautan sangat panjang (>300 karakter), berpotensi menyembunyikan parameter manipulatif.';
       case LinkRisk.blockedScheme:
-        return 'Protokol tautan tidak didukung dan berisiko mengeksploitasi sistem perangkat. Diblokir demi keamanan.';
+        return 'Tautan ini tidak didukung dan diblokir.';
     }
   }
 }

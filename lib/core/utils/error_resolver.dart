@@ -49,47 +49,49 @@ class ErrorResolver {
   /// - `PostgrestException` -> "Gagal memproses data di server. Silakan coba beberapa saat lagi. [ERR_SERVER_DATA]"
   static String resolve(
     dynamic error, {
-    String defaultAction = 'Silakan coba beberapa saat lagi.',
+    String defaultAction = 'Coba lagi.',
   }) {
     if (error == null) {
-      return 'Terjadi kendala yang tidak diketahui. $defaultAction [ERR_UNKNOWN]';
+      debugPrint('[ErrorResolver] code=ERR_UNKNOWN err=null');
+      return 'Terjadi kendala. $defaultAction';
     }
 
     final errStr = error.toString().toLowerCase();
 
     // 0. Penolakan spesifik operasi sensitif (hapus akun / legal hold / SOS)
     if (errStr.contains('legal_hold_blocked')) {
-      return 'Akun Anda sedang dalam penahanan bukti hukum (Legal Hold) sehingga penghapusan akun diblokir sementara.';
+      return 'Penghapusan diblokir penahanan hukum.';
     }
     if (errStr.contains('invalid_password')) {
-      return 'Kata sandi yang dimasukkan tidak sesuai.';
+      return 'Kata sandi tidak sesuai.';
     }
     if (errStr.contains('account_suspended')) {
-      return 'Akun yang sedang dalam status penangguhan tidak dapat dihapus langsung. Hubungi tim dukungan.';
+      return 'Akun ditangguhkan tidak bisa dihapus. Hubungi dukungan.';
     }
     if (errStr.contains('active_sos_blocked')) {
-      return 'Akhiri sesi SOS darurat aktif terlebih dahulu sebelum menghapus akun.';
+      return 'Akhiri SOS aktif sebelum menghapus akun.';
     }
     if (errStr.contains('sudah mengirim permintaan chat sebelumnya')) {
-      return 'Anda sudah mengirim permintaan chat sebelumnya. Tunggu persetujuan.';
+      return 'Permintaan chat sudah dikirim. Tunggu persetujuan.';
     }
     if (error is AlreadyContactException ||
         errStr.contains('sudah menjadi kontak')) {
       return 'Sudah menjadi kontak';
     }
     if (errStr.contains('tanpa persetujuan penerima')) {
-      return 'Penerima perlu menyetujui undangan chat terlebih dahulu sebelum obrolan dapat dimulai.';
+      return 'Penerima harus menyetujui undangan dulu.';
     }
     if (error is ProtocolV2PendingApprovalException ||
         ProtocolV2Service.isPendingApprovalBundleError(error)) {
-      return 'Menunggu persetujuan penerima. Pesan baru dapat dikirim setelah undangan diterima.';
+      return 'Menunggu persetujuan penerima.';
     }
 
     // 1. Timeout / Realtime subscribe timeout
     if (errStr.contains('timedout') ||
         errStr.contains('timeout') ||
         error is TimeoutException) {
-      return 'Koneksi internet lambat atau terputus. Mohon periksa jaringan Anda lalu coba lagi. [ERR_TIMEOUT]';
+      debugPrint('[ErrorResolver] code=ERR_TIMEOUT err=$error');
+      return 'Koneksi terputus. Periksa jaringan, lalu coba lagi.';
     }
 
     // 2. Network / Socket / Host lookup failure
@@ -100,28 +102,32 @@ class ErrorResolver {
         errStr.contains('connection refused') ||
         errStr.contains('connection reset') ||
         errStr.contains('clientexception')) {
-      return 'Tidak dapat terhubung ke internet. Pastikan perangkat Anda terhubung ke jaringan. [ERR_NETWORK]';
+      debugPrint('[ErrorResolver] code=ERR_NETWORK err=$error');
+      return 'Koneksi terputus. Periksa jaringan, lalu coba lagi.';
     }
 
     // 3. Supabase Realtime errors
     if (errStr.contains('realtimesubscribeexception') ||
         errStr.contains('channel error') ||
         errStr.contains('realtime')) {
-      return 'Gagal menyinkronkan data secara langsung. Periksa koneksi Anda lalu coba lagi. [ERR_REALTIME]';
+      debugPrint('[ErrorResolver] code=ERR_REALTIME err=$error');
+      return 'Koneksi terputus. Periksa jaringan, lalu coba lagi.';
     }
 
     // 4. Supabase Postgrest (Database) errors
     if (error is PostgrestException || errStr.contains('postgrestexception')) {
-      return 'Gagal memproses data di server. $defaultAction [ERR_SERVER_DATA]';
+      debugPrint('[ErrorResolver] code=ERR_SERVER_DATA err=$error');
+      return 'Server bermasalah. Coba lagi nanti.';
     }
 
     // 5. Supabase Auth errors
     if (error is AuthException || errStr.contains('authexception')) {
+      debugPrint('[ErrorResolver] code=ERR_AUTH err=$error');
       final msg = (error is AuthException) ? error.message : '';
       if (msg.isNotEmpty && !msg.toLowerCase().contains('exception')) {
-        return '$msg [ERR_AUTH]';
+        return msg;
       }
-      return 'Sesi autentikasi bermasalah. Silakan masuk kembali jika kendala berlanjut. [ERR_AUTH]';
+      return 'Sesi berakhir. Masuk kembali.';
     }
 
     // 6. E2EE Crypto errors
@@ -129,11 +135,13 @@ class ErrorResolver {
         errStr.contains('crypto') ||
         errStr.contains('dekripsi') ||
         errStr.contains('enkripsi')) {
-      return 'Kendala pada enkripsi keamanan obrolan. $defaultAction [ERR_SECURITY_E2EE]';
+      debugPrint('[ErrorResolver] code=ERR_SECURITY_E2EE err=$error');
+      return 'Kendala enkripsi obrolan. Coba lagi.';
     }
 
     // 7. Fallback untuk error lain tanpa menampilkan stack trace mentah
-    return 'Terjadi kendala saat memuat data. $defaultAction [ERR_LOAD_FAILED]';
+    debugPrint('[ErrorResolver] code=ERR_LOAD_FAILED err=$error');
+    return 'Gagal memuat data. Coba lagi.';
   }
 
   /// Memetakan error ke MikaPose secara presisi per konteks sesuai standar MEKAAR:

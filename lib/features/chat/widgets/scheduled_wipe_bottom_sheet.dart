@@ -206,7 +206,7 @@ class _ScheduledWipeBottomSheetState extends State<ScheduledWipeBottomSheet> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'Pembersihan ini berlaku bilateral: menghapus riwayat pesan secara permanen dari server dan kedua perangkat peserta.',
+                    'Menghapus riwayat permanen dari server dan kedua perangkat.',
                     style: TextStyle(
                       fontSize: 11.5,
                       color: MekaarColors.textSecondaryOf(context),

@@ -165,28 +165,14 @@ class CallE2eeBadge extends StatelessWidget {
               const SizedBox(height: 16),
               Text(
                 hasBoundFingerprint
-                    ? 'Panggilan ini dilindungi enkripsi end-to-end langsung antar-perangkat (WebRTC DTLS-SRTP). '
-                        'Keempat emoji di atas diturunkan langsung dari sidik jari sertifikat DTLS kedua perangkat.'
-                    : 'Pertukaran kunci enkripsi WebRTC DTLS-SRTP sedang berlangsung. '
-                        'Empat emoji verifikasi kriptografis akan muncul segera setelah negosiasi sesi kedua perangkat selesai.',
+                    ? 'Panggilan terenkripsi ujung-ke-ujung. Emoji sama di kedua layar = kunci cocok.'
+                    : 'Menyiapkan enkripsi panggilan…',
                 textAlign: TextAlign.center,
                 style: MekaarTypography.bodySM.copyWith(
                   color: MekaarColors.textSecondaryOf(ctx),
                   height: 1.45,
                 ),
               ),
-              if (hasBoundFingerprint) ...[
-                const SizedBox(height: 12),
-                Text(
-                  'Jika 4 emoji di atas persis sama dengan yang tampil di layar $chatName, kunci sesi media kedua perangkat cocok dan terlindungi dari penyadapan aktif.',
-                  textAlign: TextAlign.center,
-                  style: MekaarTypography.bodySM.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: MekaarColors.textPrimaryOf(ctx),
-                    height: 1.45,
-                  ),
-                ),
-              ],
               const SizedBox(height: 24),
               if (onToggleCallDataSaver != null) ...[
                 Builder(

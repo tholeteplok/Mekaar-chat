@@ -211,7 +211,7 @@ class _UnifiedUpdateSheetState extends ConsumerState<_UnifiedUpdateSheet> {
     } else if (result == InstallResult.permissionRequired) {
       MekaarSnackbar.info(
         context,
-        'Silakan izinkan pemasangan aplikasi dari sumber ini pada pengaturan perangkat.',
+        'Izinkan pemasangan dari sumber ini di Pengaturan.',
       );
     } else if (result == InstallResult.corruptApk) {
       if (!widget.info.isMandatory) {
@@ -219,12 +219,12 @@ class _UnifiedUpdateSheetState extends ConsumerState<_UnifiedUpdateSheet> {
       }
       MekaarSnackbar.error(
         context,
-        'Berkas unduhan rusak atau tidak kompatibel. Cache telah dibersihkan, silakan unduh ulang.',
+        'Unduhan rusak. Cache dibersihkan — unduh ulang.',
       );
     } else {
       MekaarSnackbar.error(
         context,
-        'Gagal membuka installer otomatis. Anda dapat membuka file dari folder Unduhan.',
+        'Installer gagal dibuka. Buka file dari folder Unduhan.',
       );
     }
   }

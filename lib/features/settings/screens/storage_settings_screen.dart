@@ -454,11 +454,6 @@ class _StorageSettingsScreenState
                         ),
                       ),
                     ),
-                    const SizedBox(width: MekaarSpacing.sm),
-                    MekaarBadge(
-                      label: 'TTL 7 Hari',
-                      color: MekaarColors.safeTextOf(context),
-                    ),
                   ],
                 ),
                 const SizedBox(height: MekaarSpacing.xs),

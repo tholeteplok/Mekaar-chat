@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
+import '../constants/strings.dart';
 import '../constants/typography.dart';
 import '../services/opt_in_diagnostics_service.dart';
 import 'mekaar_bottom_sheet.dart';
@@ -30,10 +31,7 @@ class MekaarDiagnosticSampleSheet {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Fitur ini bersifat opt-in (mati secara bawaan) dan dapat dimatikan kapan saja di Pengaturan. '
-              'Laporan disimpan tanpa identitas akun maupun waktu persis selama 30 hari, '
-              'sehingga penghapusan per pengguna tidak memungkinkan secara teknis. '
-              'Aktivitas ruang vault, sesi decoy, dan sesi tamu (Guest) tidak pernah dihitung.',
+              MekaarCopy.diagnosticOptInDisclosure,
               style: MekaarTypography.bodySM.copyWith(
                 color: MekaarColors.textSecondaryOf(ctx),
               ),

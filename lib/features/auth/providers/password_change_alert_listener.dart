@@ -523,7 +523,7 @@ class PasswordChangeAlertListener {
       context: context,
       title: '🚨 Password Diubah di Sesi Lain',
       message:
-          'Sistem mendeteksi bahwa kata sandi akun Mekaar Anda baru saja diubah melalui perangkat/sesi lain.\n\nDemi keamanan data & pesan E2EE Anda, harap verifikasi identitas atau keluar dari sesi ini.',
+          'Kata sandi diubah dari sesi lain. Verifikasi identitas atau keluar.',
       icon: const Icon(
         SolarIconsOutline.shieldWarning,
         color: MekaarColors.sosRed,
@@ -563,9 +563,7 @@ class PasswordChangeAlertListener {
   Future<void> _triggerE2eeResetAlert() async {
     _log.w('⚠️ E2EE IDENTITY RESET DETECTED FROM OTHER SESSION!');
     const message =
-        'Kunci enkripsi akun Anda telah direset dari sesi lain. '
-        'Riwayat terenkripsi lama mungkin tidak dapat dibaca lagi. '
-        'Jika ini bukan Anda, segera amankan akun Anda.';
+        'Kunci direset dari sesi lain; riwayat lama mungkin tak terbaca. Bukan Anda? Amankan akun segera.';
 
     await NotificationService.showNormalNotification(
       title: 'Peringatan Kunci Enkripsi Direset',

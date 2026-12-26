@@ -19,7 +19,7 @@ class StartHangoutSheet extends ConsumerStatefulWidget {
       context: context,
       title: 'Sesi Hangout',
       subtitle:
-          'Suar (Beacon) menyiarkan lokasi berkala tiap 5 menit ke Guardian penerima dan dapat dihentikan kapan saja.',
+          'Lokasi dibagikan ke Guardian tiap 5 menit. Bisa dihentikan kapan saja.',
       icon: SolarIconsOutline.mapPoint,
       iconColor: AppColors.blue,
       showDragHandle: true,

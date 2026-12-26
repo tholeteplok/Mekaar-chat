@@ -1058,7 +1058,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       if (userRequestedRelay && !isRelayOnly && mounted) {
         MekaarSnackbar.warning(
           context,
-          'Server TURN privat tidak tersedia saat ini. Panggilan dilanjutkan tanpa mode paksa relay.',
+          'Mode relay tidak tersedia.',
         );
       }
       final rtcConfiguration = WebRtcConfig.buildIceConfiguration(
@@ -1255,7 +1255,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
             if (isPermanent) {
               MekaarSnackbar.error(
                 context,
-                'Izin mikrofon diblokir. Buka Pengaturan > Izin Aplikasi untuk mengaktifkan.',
+                'Izin mikrofon diblokir. Aktifkan di Pengaturan > Izin Aplikasi.',
               );
               // Otomatis buka settings jika sudah permanently denied
               PermissionsHelper.openSettings();
@@ -1748,7 +1748,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         if (permanent && mounted) {
           MekaarSnackbar.info(
             context,
-            'Izin perangkat di sekitar diblokir. Buka Pengaturan untuk mengaktifkan Bluetooth.',
+            'Izin Bluetooth diblokir. Aktifkan di Pengaturan.',
           );
           await PermissionsHelper.openSettings();
         }
@@ -1775,7 +1775,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       } else {
         MekaarSnackbar.info(
           context,
-          'Izin Bluetooth aktif. Jika earphone belum muncul, sambungkan ulang earphone atau mulai panggilan baru.',
+          'Izin Bluetooth aktif. Sambungkan ulang earphone jika belum muncul.',
         );
       }
       return;
@@ -1899,7 +1899,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       HapticService.trigger(MekaarHapticIntent.selection);
       MekaarSnackbar.info(
         context,
-        'Panggilan ini adalah panggilan suara. Untuk berbagi kamera, mulai panggilan video.',
+        'Ini panggilan suara. Mulai panggilan video untuk kamera.',
       );
     }
   }
@@ -3514,26 +3514,13 @@ class CallTopOverlayStack extends StatelessWidget {
               width: 1,
             ),
           ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'Mode audio saja sementara • Sinyal lemah',
-                textAlign: TextAlign.center,
-                style: MekaarTypography.caption.copyWith(
-                  color: Colors.white,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                'Suara tetap aktif • Video pulih bertahap',
-                textAlign: TextAlign.center,
-                style: MekaarTypography.caption.copyWith(
-                  color: Colors.white70,
-                ),
-              ),
-            ],
+          child: Text(
+            'Sinyal lemah — video dijeda, suara tetap aktif.',
+            textAlign: TextAlign.center,
+            style: MekaarTypography.caption.copyWith(
+              color: Colors.white,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       );
