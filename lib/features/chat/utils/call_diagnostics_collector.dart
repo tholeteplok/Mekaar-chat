@@ -272,6 +272,13 @@ class CallDiagnosticsCollector {
   }) : _clock = clock ?? DateTime.now,
        _maxTransitions = maxTransitions < 1 ? 1 : maxTransitions;
 
+  int get _computedAvgRttMs =>
+      _rttSamples > 0 ? (_rttSumMs / _rttSamples).round() : 0;
+  int get _computedAvgLossPctX10 =>
+      _lossSamples > 0 ? ((_lossPctSum / _lossSamples) * 10).round() : 0;
+  int get _computedAvgJitterMs =>
+      _jitterSamples > 0 ? (_jitterSumMs / _jitterSamples).round() : 0;
+
   CallDiagnosticsSnapshot get latestSnapshot => _latest;
 
   void recordSessionContext({
@@ -598,11 +605,9 @@ class CallDiagnosticsCollector {
       remoteQualityRequestsReceived: _remoteQualityRequestsReceived,
       transitions: List<CallLadderTransitionEvent>.unmodifiable(_transitions),
       totalLadderTransitions: _totalLadderTransitions,
-      avgRttMs: _rttSamples > 0 ? (_rttSumMs / _rttSamples).round() : 0,
-      avgLossPctX10:
-          _lossSamples > 0 ? ((_lossPctSum / _lossSamples) * 10).round() : 0,
-      avgJitterMs:
-          _jitterSamples > 0 ? (_jitterSumMs / _jitterSamples).round() : 0,
+      avgRttMs: _computedAvgRttMs,
+      avgLossPctX10: _computedAvgLossPctX10,
+      avgJitterMs: _computedAvgJitterMs,
       maxFreezeCount: _maxFreezeCount,
     );
     return _latest;
@@ -772,6 +777,11 @@ class CallDiagnosticsCollector {
       remoteQualityRequestsSent: _remoteQualityRequestsSent,
       remoteQualityRequestsReceived: _remoteQualityRequestsReceived,
       transitions: List<CallLadderTransitionEvent>.unmodifiable(_transitions),
+      totalLadderTransitions: _totalLadderTransitions,
+      avgRttMs: _computedAvgRttMs,
+      avgLossPctX10: _computedAvgLossPctX10,
+      avgJitterMs: _computedAvgJitterMs,
+      maxFreezeCount: _maxFreezeCount,
     );
   }
 

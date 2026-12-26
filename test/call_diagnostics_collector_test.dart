@@ -418,6 +418,24 @@ void main() {
       final collectorSrc = File(
         'lib/features/chat/utils/call_diagnostics_collector.dart',
       ).readAsStringSync();
+      // Pastikan kedua pembangun CallDiagnosticsSnapshot menyertakan kelima field agregat.
+      final snapshotCtorCount = RegExp(
+        r'CallDiagnosticsSnapshot\(\s*videoOutboundCodec:',
+      ).allMatches(collectorSrc).length;
+      expect(snapshotCtorCount, 2);
+      for (final field in const [
+        'totalLadderTransitions: _totalLadderTransitions,',
+        'avgRttMs: _computedAvgRttMs,',
+        'avgLossPctX10: _computedAvgLossPctX10,',
+        'avgJitterMs: _computedAvgJitterMs,',
+        'maxFreezeCount: _maxFreezeCount,',
+      ]) {
+        expect(
+          RegExp(RegExp.escape(field)).allMatches(collectorSrc).length,
+          2,
+          reason: 'Field $field wajib ada di ingestStats dan _rebuildMetadataSnapshot',
+        );
+      }
       for (final forbidden in const [
         'supabase',
         'package:http',
@@ -427,6 +445,44 @@ void main() {
       ]) {
         expect(collectorSrc.contains(forbidden), isFalse);
       }
+    });
+
+    test('telemetri_agregat_bertahan_setelah_rebuild_metadata', () {
+      final collector = CallDiagnosticsCollector();
+      collector.ingestStats([
+        StatsReport('r-v', 'remote-inbound-rtp', 1000, {
+          'kind': 'video',
+          'roundTripTime': 0.085,
+          'fractionLost': 0.025,
+          'jitter': 0.018,
+        }),
+        StatsReport('in-v', 'inbound-rtp', 1000, {
+          'kind': 'video',
+          'freezeCount': 4,
+        }),
+      ]);
+
+      // recordRemoteQualityCap memicu _rebuildMetadataSnapshot() setiap polling
+      collector.recordRemoteQualityCap(250, receivedNew: true);
+      var snap = collector.latestSnapshot;
+      expect(snap.avgRttMs, 85);
+      expect(snap.avgLossPctX10, 25);
+      expect(snap.avgJitterMs, 18);
+      expect(snap.maxFreezeCount, 4);
+      expect(snap.remoteQualityRequestsReceived, 1);
+
+      // recordLadderTransition juga memicu _rebuildMetadataSnapshot() tanpa ingestStats lanjutan
+      collector.recordLadderTransition(
+        fromLevel: 1,
+        toLevel: 4,
+        reason: 'degrade_bitrate_cap',
+      );
+      snap = collector.latestSnapshot;
+      expect(snap.totalLadderTransitions, 1);
+      expect(snap.avgRttMs, 85);
+      expect(snap.avgLossPctX10, 25);
+      expect(snap.avgJitterMs, 18);
+      expect(snap.maxFreezeCount, 4);
     });
   });
 }

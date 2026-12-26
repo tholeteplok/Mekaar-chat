@@ -2491,274 +2491,155 @@ class _CallScreenState extends ConsumerState<CallScreen>
               ),
             ),
 
-            // Pill status pemulihan jaringan di atas video aktif (Celah #2 + Celah #3)
-            if (showRemoteVideo && _isReconnecting)
-              Positioned(
-                top: 64,
-                left: 20,
-                right: 20,
-                child: SafeArea(
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.65),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: MekaarColors.stealthWarning.withValues(
-                            alpha: 0.55,
-                          ),
-                          width: 1,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.sync_rounded,
-                            color: MekaarColors.stealthWarning,
-                            size: 15,
-                          ),
-                          const SizedBox(width: 6),
-                          Flexible(
-                            child: Text(
-                              _displayCallStatus,
-                              maxLines: 1,
+            // Pill/chip/banner status atas & blok Avatar disatukan dalam satu tumpukan
+            // terjangkar atas agar tidak pernah saling menimpa pada textScaler besar,
+            // layar pendek, atau landscape.
+            Positioned(
+              top: 64,
+              left: 20,
+              right: 20,
+              bottom: showRemoteVideo ? null : 136,
+              child: SafeArea(
+                bottom: false,
+                child: CallTopOverlayStack(
+                  showRemoteVideo: showRemoteVideo,
+                  isVideoCall: _isVideoCall,
+                  isVideoOn: _isVideoOn,
+                  isReconnecting: _isReconnecting,
+                  remoteMicMuted: _remoteMicMuted,
+                  isWeakConnection: _isWeakConnection,
+                  isVideoPausedByWeakSignal: _isVideoPausedByWeakSignal,
+                  showDataSaverSuggestion:
+                      _showDataSaverSuggestion && !_isCallDataSaverActive,
+                  chatName: widget.chatName,
+                  reconnectingLabel: _displayCallStatus,
+                  onAcceptDataSaver: () => _setCallDataSaverForSession(true),
+                  onDismissDataSaver: () {
+                    _dataSaverSuggestionTracker.dismiss();
+                    if (mounted) {
+                      setState(() => _showDataSaverSuggestion = false);
+                    } else {
+                      _showDataSaverSuggestion = false;
+                    }
+                  },
+                  avatarSection: showRemoteVideo
+                      ? null
+                      : Column(
+                          key: const Key('call_remote_avatar_block'),
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.35),
+                                    blurRadius: 28,
+                                    spreadRadius: 2,
+                                    offset: const Offset(0, 10),
+                                  ),
+                                ],
+                              ),
+                              child: Avatar(
+                                initial: widget.chatName.isNotEmpty
+                                    ? widget.chatName[0].toUpperCase()
+                                    : 'U',
+                                imageUrl: _avatarUrl,
+                                size: 110,
+                              ),
+                            ),
+                            const SizedBox(height: 24),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                if (_statusIsError) ...[
+                                  const Icon(
+                                    MekaarIcons.errorOutline,
+                                    color: MekaarColors.errorDarkInk,
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: 6),
+                                ] else if (_isReconnecting) ...[
+                                  const Icon(
+                                    Icons.sync_rounded,
+                                    color: MekaarColors.stealthWarning,
+                                    size: 16,
+                                  ),
+                                  const SizedBox(width: 6),
+                                ],
+                                Flexible(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      Flexible(
+                                        child: Text(
+                                          _displayCallStatus,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            color: _statusIsError
+                                                ? MekaarColors.errorDarkInk
+                                                : (_isReconnecting
+                                                      ? MekaarColors
+                                                            .stealthWarning
+                                                      : Colors.white70),
+                                            letterSpacing: 0.3,
+                                          ),
+                                        ),
+                                      ),
+                                      if (_connectedAt != null)
+                                        ValueListenableBuilder<int>(
+                                          valueListenable: _callDurationSeconds,
+                                          builder: (context, seconds, _) =>
+                                              Text(
+                                                ' (${formatCallDurationClock(seconds)})',
+                                                style: const TextStyle(
+                                                  fontSize: 15,
+                                                  color: Colors.white70,
+                                                  letterSpacing: 0.3,
+                                                ),
+                                              ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Text(
+                              widget.chatName,
+                              maxLines: 2,
                               overflow: TextOverflow.ellipsis,
-                              style: MekaarTypography.caption.copyWith(
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                fontSize: 26,
                                 color: Colors.white,
-                                fontWeight: FontWeight.w600,
+                                fontWeight: FontWeight.bold,
+                                letterSpacing: 0.4,
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-            // Chip info lawan bicara mematikan mikrofon di atas video aktif (T1)
-            if (showRemoteVideo && _remoteMicMuted)
-              Positioned(
-                top: _isReconnecting ? 106 : 64,
-                left: 20,
-                right: 20,
-                child: SafeArea(
-                  child: Center(
-                    child: CallRemoteMutedChip(chatName: widget.chatName),
-                  ),
-                ),
-              ),
-
-            // Chip indikator "Koneksi lemah" khusus panggilan video (frosted glass)
-            if (_isVideoCall && _isWeakConnection)
-              Positioned(
-                top: (_isReconnecting ? 106 : 64) +
-                    (showRemoteVideo && _remoteMicMuted ? 42 : 0),
-                left: 20,
-                right: 20,
-                child: const SafeArea(
-                  child: Center(child: CallWeakConnectionChip()),
-                ),
-              ),
-
-            // Keterangan video dijeda sementara saat tingkat jeda (prioritas suara)
-            if (_isVideoCall && _isVideoOn && _isVideoPausedByWeakSignal)
-              Positioned(
-                top: (_isReconnecting ? 106 : 64) +
-                    (showRemoteVideo && _remoteMicMuted ? 42 : 0) +
-                    (_isWeakConnection ? 42 : 0),
-                left: 20,
-                right: 20,
-                child: SafeArea(
-                  child: Center(
-                    child: Container(
-                      key: const Key('call_sender_audio_only_chip'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: MekaarSpacing.md,
-                        vertical: MekaarSpacing.xs,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.72),
-                        borderRadius: BorderRadius.circular(MekaarRadius.lg),
-                        border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.16),
-                          width: 1,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            'Mode audio saja sementara • Sinyal lemah',
-                            textAlign: TextAlign.center,
-                            style: MekaarTypography.caption.copyWith(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            'Suara tetap aktif • Video pulih bertahap',
-                            textAlign: TextAlign.center,
-                            style: MekaarTypography.caption.copyWith(
-                              color: Colors.white70,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-            // Saran opsional hemat data saat seluler lemah bertahan (tanpa blur / tanpa pengumuman berulang)
-            if (_isVideoCall &&
-                _showDataSaverSuggestion &&
-                !_isCallDataSaverActive)
-              Positioned(
-                top: (_isReconnecting ? 106 : 64) +
-                    (showRemoteVideo && _remoteMicMuted ? 42 : 0) +
-                    (_isWeakConnection ? 42 : 0) +
-                    (_isVideoOn && _isVideoPausedByWeakSignal ? 56 : 0),
-                left: 20,
-                right: 20,
-                child: SafeArea(
-                  child: Center(
-                    child: CallDataSaverSuggestionBanner(
-                      onAccept: () => _setCallDataSaverForSession(true),
-                      onDismiss: () {
-                        _dataSaverSuggestionTracker.dismiss();
-                        if (mounted) {
-                          setState(() => _showDataSaverSuggestion = false);
-                        } else {
-                          _showDataSaverSuggestion = false;
-                        }
-                      },
-                    ),
-                  ),
-                ),
-              ),
-
-            // 3. Konten Utama: Avatar, Status, Nama (Hanya tampil jika bukan video penuh)
-            if (!showRemoteVideo)
-              Positioned(
-                top: 110,
-                left: 20,
-                right: 20,
-                child: Column(
-                  children: [
-                    Container(
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.35),
-                            blurRadius: 28,
-                            spreadRadius: 2,
-                            offset: const Offset(0, 10),
-                          ),
-                        ],
-                      ),
-                      child: Avatar(
-                        initial: widget.chatName.isNotEmpty
-                            ? widget.chatName[0].toUpperCase()
-                            : 'U',
-                        imageUrl: _avatarUrl,
-                        size: 110,
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        if (_statusIsError) ...[
-                          const Icon(
-                            MekaarIcons.errorOutline,
-                            color: MekaarColors.errorDarkInk,
-                            size: 16,
-                          ),
-                          const SizedBox(width: 6),
-                        ] else if (_isReconnecting) ...[
-                          const Icon(
-                            Icons.sync_rounded,
-                            color: MekaarColors.stealthWarning,
-                            size: 16,
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        Flexible(
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Flexible(
-                                child: Text(
-                                  _displayCallStatus,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 15,
-                                    color: _statusIsError
-                                        ? MekaarColors.errorDarkInk
-                                        : (_isReconnecting
-                                              ? MekaarColors.stealthWarning
-                                              : Colors.white70),
-                                    letterSpacing: 0.3,
-                                  ),
-                                ),
+                            if (_isVideoCall &&
+                                _hasRemoteVideoTrack &&
+                                _remoteVideoState !=
+                                    CallVideoMediaState.active) ...[
+                              const SizedBox(height: 12),
+                              CallRemoteVideoPlaceholder(
+                                chatName: widget.chatName,
+                                videoState: _remoteVideoState,
                               ),
-                              if (_connectedAt != null)
-                                ValueListenableBuilder<int>(
-                                  valueListenable: _callDurationSeconds,
-                                  builder: (context, seconds, _) => Text(
-                                    ' (${formatCallDurationClock(seconds)})',
-                                    style: const TextStyle(
-                                      fontSize: 15,
-                                      color: Colors.white70,
-                                      letterSpacing: 0.3,
-                                    ),
-                                  ),
-                                ),
                             ],
-                          ),
+                            if (_remoteMicMuted) ...[
+                              const SizedBox(height: 12),
+                              CallRemoteMutedChip(chatName: widget.chatName),
+                            ],
+                          ],
                         ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      widget.chatName,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        fontSize: 26,
-                        color: Colors.white,
-                        fontWeight: FontWeight.bold,
-                        letterSpacing: 0.4,
-                      ),
-                    ),
-                    if (_isVideoCall &&
-                        _hasRemoteVideoTrack &&
-                        _remoteVideoState != CallVideoMediaState.active) ...[
-                      const SizedBox(height: 12),
-                      CallRemoteVideoPlaceholder(
-                        chatName: widget.chatName,
-                        videoState: _remoteVideoState,
-                      ),
-                    ],
-                    if (_remoteMicMuted) ...[
-                      const SizedBox(height: 12),
-                      CallRemoteMutedChip(chatName: widget.chatName),
-                    ],
-                  ],
                 ),
               ),
+            ),
 
             // 4. Video PiP Self-View (dapat digeser & snap sudut) & Flip Camera
             if (_isVideoCall &&
@@ -3522,6 +3403,174 @@ class _CallFloatingPipViewState extends State<CallFloatingPipView> {
         overflow: TextOverflow.ellipsis,
         textAlign: textAlign,
         style: style,
+      ),
+    );
+  }
+}
+
+/// Tumpukan status atas panggilan video/suara & blok avatar anti-overlap.
+@visibleForTesting
+class CallTopOverlayStack extends StatelessWidget {
+  final bool showRemoteVideo;
+  final bool isVideoCall;
+  final bool isVideoOn;
+  final bool isReconnecting;
+  final bool remoteMicMuted;
+  final bool isWeakConnection;
+  final bool isVideoPausedByWeakSignal;
+  final bool showDataSaverSuggestion;
+  final String chatName;
+  final String reconnectingLabel;
+  final VoidCallback onAcceptDataSaver;
+  final VoidCallback onDismissDataSaver;
+  final Widget? avatarSection;
+
+  const CallTopOverlayStack({
+    super.key,
+    required this.showRemoteVideo,
+    required this.isVideoCall,
+    required this.isVideoOn,
+    required this.isReconnecting,
+    required this.remoteMicMuted,
+    required this.isWeakConnection,
+    required this.isVideoPausedByWeakSignal,
+    required this.showDataSaverSuggestion,
+    required this.chatName,
+    required this.reconnectingLabel,
+    required this.onAcceptDataSaver,
+    required this.onDismissDataSaver,
+    this.avatarSection,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final topItems = <Widget>[];
+    void addTopItem(Widget item) {
+      if (topItems.isNotEmpty) {
+        topItems.add(const SizedBox(height: MekaarSpacing.xs));
+      }
+      topItems.add(Center(child: item));
+    }
+
+    if (showRemoteVideo && isReconnecting) {
+      addTopItem(
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.65),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(
+              color: MekaarColors.stealthWarning.withValues(alpha: 0.55),
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(
+                Icons.sync_rounded,
+                color: MekaarColors.stealthWarning,
+                size: 15,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  reconnectingLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: MekaarTypography.caption.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (showRemoteVideo && remoteMicMuted) {
+      addTopItem(CallRemoteMutedChip(chatName: chatName));
+    }
+
+    if (isVideoCall && isWeakConnection) {
+      addTopItem(const CallWeakConnectionChip());
+    }
+
+    if (isVideoCall && isVideoOn && isVideoPausedByWeakSignal) {
+      addTopItem(
+        Container(
+          key: const Key('call_sender_audio_only_chip'),
+          padding: const EdgeInsets.symmetric(
+            horizontal: MekaarSpacing.md,
+            vertical: MekaarSpacing.xs,
+          ),
+          decoration: BoxDecoration(
+            color: Colors.black.withValues(alpha: 0.72),
+            borderRadius: BorderRadius.circular(MekaarRadius.lg),
+            border: Border.all(
+              color: Colors.white.withValues(alpha: 0.16),
+              width: 1,
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'Mode audio saja sementara • Sinyal lemah',
+                textAlign: TextAlign.center,
+                style: MekaarTypography.caption.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                'Suara tetap aktif • Video pulih bertahap',
+                textAlign: TextAlign.center,
+                style: MekaarTypography.caption.copyWith(
+                  color: Colors.white70,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (isVideoCall && showDataSaverSuggestion) {
+      addTopItem(
+        CallDataSaverSuggestionBanner(
+          onAccept: onAcceptDataSaver,
+          onDismiss: onDismissDataSaver,
+        ),
+      );
+    }
+
+    final statusColumn = topItems.isEmpty
+        ? null
+        : Column(
+            key: const Key('call_top_status_column'),
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: topItems,
+          );
+
+    if (showRemoteVideo || avatarSection == null) {
+      return statusColumn ?? const SizedBox.shrink();
+    }
+
+    return SingleChildScrollView(
+      physics: const BouncingScrollPhysics(),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          ?statusColumn,
+          SizedBox(height: statusColumn != null ? 16 : 36),
+          avatarSection!,
+        ],
       ),
     );
   }
