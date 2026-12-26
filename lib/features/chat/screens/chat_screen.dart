@@ -2919,16 +2919,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           }
                         : (_effectiveOtherUserId != null &&
                                   widget.chatId != 'room_welcome_mekaar'
-                              ? () => _pushNamedWithoutActiveRoom(
-                                  AppRoutes.contactSettings,
-                                  arguments: {
-                                    'roomId': widget.chatId,
-                                    'chatName': _effectiveChatName,
-                                    'chatAvatar': _effectiveAvatarInitial,
-                                    'otherUserId': _effectiveOtherUserId!,
-                                    'isGuardian': widget.isGuardian,
-                                  },
-                                )
+                              ? () async {
+                                  final res = await _pushNamedWithoutActiveRoom(
+                                    AppRoutes.contactSettings,
+                                    arguments: {
+                                      'roomId': widget.chatId,
+                                      'chatName': _effectiveChatName,
+                                      'chatAvatar': _effectiveAvatarInitial,
+                                      'otherUserId': _effectiveOtherUserId!,
+                                      'isGuardian': widget.isGuardian,
+                                    },
+                                  );
+                                  if (mounted && res == 'room_deleted') {
+                                    Navigator.of(this.context).pop();
+                                  }
+                                }
                               : () {}),
                     onInitiateCall: _initiateCall,
                     canPinMessages:
@@ -2962,7 +2967,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           }
                         } else if (_effectiveOtherUserId != null &&
                             widget.chatId != 'room_welcome_mekaar') {
-                          _pushNamedWithoutActiveRoom(
+                          final res = await _pushNamedWithoutActiveRoom(
                             AppRoutes.contactSettings,
                             arguments: {
                               'roomId': widget.chatId,
@@ -2972,6 +2977,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               'isGuardian': widget.isGuardian,
                             },
                           );
+                          if (mounted && res == 'room_deleted') {
+                            Navigator.of(this.context).pop();
+                          }
                         }
                       } else if (value == 'search') {
                         setState(() => _isSearching = true);
@@ -3141,8 +3149,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           'otherUserId': peerId,
                           'isGuardian': widget.isGuardian,
                         },
-                      ).then((_) {
-                        if (mounted) _checkPeerKeyTrust();
+                      ).then((res) {
+                        if (!mounted) return;
+                        if (res == 'room_deleted') {
+                          Navigator.of(this.context).pop();
+                          return;
+                        }
+                        _checkPeerKeyTrust();
                       });
                     }
 

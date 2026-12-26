@@ -731,10 +731,14 @@ class LocalMessageDatabase {
   ///   dalam transaksi yang sama (termasuk saat snapshot kosong `[]`).
   /// - **T2b (Anti-Resurrection):** Snapshot dengan [snapshotGeneration] lebih lama
   ///   dari tombstone `deleteCachedRoom(roomId)` tidak akan menghidupkan kembali room tersebut.
-  Future<void> saveRoomsCache(
+  /// Mengembalikan daftar `room_id` bilateral (`normal`/`guardian`/`direct`) yang
+  /// di-prune dari cache karena tidak lagi ada di snapshot otoritatif server.
+  /// Room `group` dan `self_device` tidak pernah dimasukkan ke daftar hasil ini.
+  Future<List<String>> saveRoomsCache(
     List<Map<String, dynamic>> rooms, {
     int? snapshotGeneration,
   }) async {
+    final prunedBilateralRoomIds = <String>[];
     try {
       final db = await database;
       final effectiveGeneration = snapshotGeneration ?? _roomsCacheGeneration;
@@ -746,6 +750,8 @@ class LocalMessageDatabase {
             _roomsCacheTableName,
             columns: [
               'room_id',
+              'room_type',
+              'is_group',
               'scheduled_wipe_mode',
               'scheduled_wipe_time',
               'scheduled_wipe_target_at',
@@ -839,6 +845,17 @@ class LocalMessageDatabase {
         final idsToPrune =
             existingWipes.keys.where((id) => !keptIds.contains(id)).toList();
         if (idsToPrune.isNotEmpty) {
+          for (final id in idsToPrune) {
+            final row = existingWipes[id];
+            final rawRoomType =
+                (row?['room_type'] as String? ?? '').toLowerCase();
+            final isGroupInt = (row?['is_group'] as int?) ?? 0;
+            if (isGroupInt == 0 &&
+                rawRoomType != 'group' &&
+                rawRoomType != 'self_device') {
+              prunedBilateralRoomIds.add(id);
+            }
+          }
           for (int i = 0; i < idsToPrune.length; i += _sqlInChunkSize) {
             final chunk = idsToPrune.sublist(
               i,
@@ -854,8 +871,10 @@ class LocalMessageDatabase {
           }
         }
       });
+      return prunedBilateralRoomIds;
     } catch (e) {
       _logger.w('Gagal menyimpan local rooms cache: $e');
+      return const [];
     }
   }
 

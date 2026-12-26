@@ -56,8 +56,12 @@ class FakeContactRepository implements ContactRepository {
   }
 
   @override
-  Future<void> deleteContact(String contactUserId) async {
+  Future<DeleteContactResult> deleteContact(
+    String contactUserId, {
+    ContactHistoryDeleteMode historyMode = ContactHistoryDeleteMode.selfOnly,
+  }) async {
     contacts.removeWhere((c) => c.contactUserId == contactUserId);
+    return DeleteContactResult(deleted: true, historyMode: historyMode);
   }
 
   @override

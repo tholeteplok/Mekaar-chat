@@ -642,11 +642,12 @@ BEGIN
 
   INSERT INTO _probe_188_results VALUES (
     '16_sesama_anggota_grup_aktif_direct_room_berhasil',
+    -- Pasca migrasi 194, jalur sesama anggota grup aktif (SKDM) tidak mendaftarkan user_contacts.
     CASE WHEN v_uc_before = 0
           AND v_sqlstate = '42501'
           AND v_st2 = 'NO_ERROR'
           AND v_room_id IS NOT NULL
-          AND v_uc_after = 2
+          AND v_uc_after = 0
       THEN 'PASS' ELSE 'FAIL' END,
     format('uc_before=%s guardian_sqlstate=%s normal_sqlstate=%s room=%s uc_after=%s',
       v_uc_before, v_sqlstate, v_st2, COALESCE(v_room_id::TEXT, 'null'), v_uc_after)

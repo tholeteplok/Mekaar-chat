@@ -1,22 +1,82 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import '../../core/utils/error_resolver.dart';
+import '../../core/widgets/mekaar_dialog.dart' show ContactHistoryDeleteMode;
 import '../models/contact_model.dart';
-import '../services/local_message_database.dart';
 import '../services/supabase_service.dart';
+import 'chat_repository.dart';
 import 'private_contact_repository.dart';
 import '../../features/auth/providers/auth_provider.dart';
 import '../../features/chat/providers/chat_provider.dart';
 import '../../features/chat/providers/private_vault_provider.dart';
 
+export '../../core/widgets/mekaar_dialog.dart' show ContactHistoryDeleteMode;
+
 final contactRepositoryProvider = Provider<ContactRepository>((ref) {
   final supabaseService = ref.watch(supabaseServiceProvider);
   final privateContactRepo = ref.watch(privateContactRepositoryProvider);
+  final chatRepository = ref.watch(chatRepositoryProvider);
   return ContactRepository(
     supabaseService,
     privateContactRepo: privateContactRepo,
+    chatRepository: chatRepository,
   );
 });
+
+class DeleteContactResult {
+  final bool deleted;
+  final ContactHistoryDeleteMode historyMode;
+  final List<String> deletedRoomIds;
+  final List<String> clearedRoomIds;
+  final List<String> preservedGuardianRoomIds;
+
+  const DeleteContactResult({
+    required this.deleted,
+    required this.historyMode,
+    this.deletedRoomIds = const [],
+    this.clearedRoomIds = const [],
+    this.preservedGuardianRoomIds = const [],
+  });
+
+  /// Daftar room bilateral yang harus dibersihkan dari cache/RAM/SQLite lokal.
+  /// Room Guardian aktif (`preservedGuardianRoomIds`) dan grup tidak pernah masuk.
+  List<String> get localCleanupRoomIds => <String>{
+        ...deletedRoomIds,
+        ...clearedRoomIds,
+      }.toList(growable: false);
+
+  factory DeleteContactResult.fromRpcResponse(
+    Object? raw, {
+    required ContactHistoryDeleteMode fallbackMode,
+  }) {
+    if (raw is! Map) {
+      throw StateError('Respons penghapusan kontak dari server tidak valid.');
+    }
+    List<String> parseIdList(Object? value) {
+      if (value is! List) return const [];
+      return value
+          .map((e) => e?.toString().trim() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toSet()
+          .toList(growable: false);
+    }
+
+    final modeStr = raw['history_mode']?.toString().trim();
+    final mode = ContactHistoryDeleteMode.values.firstWhere(
+      (m) => m.rpcValue == modeStr,
+      orElse: () => fallbackMode,
+    );
+
+    return DeleteContactResult(
+      deleted: raw['deleted'] == true,
+      historyMode: mode,
+      deletedRoomIds: parseIdList(raw['deleted_room_ids']),
+      clearedRoomIds: parseIdList(raw['cleared_room_ids']),
+      preservedGuardianRoomIds: parseIdList(raw['preserved_guardian_room_ids']),
+    );
+  }
+}
 
 class ContactHarvestFetchResult {
   final List<ContactItem> items;
@@ -31,14 +91,40 @@ class ContactHarvestFetchResult {
 class ContactRepository {
   final SupabaseService _supabaseService;
   final PrivateContactRepository _privateContactRepo;
+  final ChatRepository? _chatRepository;
+  final Future<Object?> Function(
+    String contactUserId,
+    ContactHistoryDeleteMode historyMode,
+  )? _deleteContactRpcOverride;
+  final Future<void> Function(String roomId)? _purgeRoomLocalOverride;
 
   ContactRepository(
     this._supabaseService, {
     PrivateContactRepository? privateContactRepo,
-  }) : _privateContactRepo = privateContactRepo ?? PrivateContactRepository();
+    ChatRepository? chatRepository,
+    @visibleForTesting
+    Future<Object?> Function(
+      String contactUserId,
+      ContactHistoryDeleteMode historyMode,
+    )? deleteContactRpcOverride,
+    @visibleForTesting
+    Future<void> Function(String roomId)? purgeRoomLocalOverride,
+  })  : _privateContactRepo = privateContactRepo ?? PrivateContactRepository(),
+        _chatRepository = chatRepository,
+        _deleteContactRpcOverride = deleteContactRpcOverride,
+        _purgeRoomLocalOverride = purgeRoomLocalOverride;
 
   String? get currentUserId => _supabaseService.currentUserId;
   PrivateContactRepository get privateContactRepo => _privateContactRepo;
+
+  /// Mengubah error penghapusan kontak menjadi pesan ramah tanpa membocorkan
+  /// siapa pihak yang sedang berada di bawah penahanan bukti hukum (Legal Hold).
+  static String formatDeleteContactError(Object error) {
+    if (ChatRepository.isLegalHoldBlockedError(error)) {
+      return 'Penghapusan kontak tidak dapat dilakukan saat ini karena sedang berada dalam penahanan bukti hukum (Legal Hold).';
+    }
+    return ErrorResolver.resolve(error);
+  }
 
   /// Mengambil daftar kontak langsung dari `user_contacts_view` dengan daftar
   /// kolom eksplisit yang menyebut `is_vaulted` dan `vault_slot`, tanpa menelan error.
@@ -170,43 +256,55 @@ class ContactRepository {
     }
   }
 
-  /// Menghapus kontak sekaligus membersihkan riwayat percakapan bilateral.
-  Future<void> deleteContact(String contactUserId) async {
+  /// Menghapus kontak melalui RPC `delete_contact_and_chat` dengan pilihan
+  /// perlakuan riwayat privat eksplisit (`keep`, `selfOnly`, `bothSides`).
+  ///
+  /// Tidak ada fallback manual dan tidak ada pencarian room tanpa filter;
+  /// seluruh error (termasuk `LEGAL_HOLD_BLOCKED`) diteruskan ke pemanggil.
+  Future<DeleteContactResult> deleteContact(
+    String contactUserId, {
+    ContactHistoryDeleteMode historyMode = ContactHistoryDeleteMode.selfOnly,
+  }) async {
     final userId = _supabaseService.currentUserId;
-    if (userId == null) return;
-
-    // 1. Panggil RPC di database
-    try {
-      await _supabaseService.client.rpc(
-        'delete_contact_and_chat',
-        params: {'p_contact_user_id': contactUserId},
-      );
-    } catch (_) {
-      // Fallback manual jika RPC belum diaplikasikan
-      await _supabaseService.client
-          .from('user_contacts')
-          .delete()
-          .eq('user_id', userId)
-          .eq('contact_user_id', contactUserId);
+    if (_deleteContactRpcOverride == null && userId == null) {
+      throw StateError('Pengguna belum masuk.');
     }
 
-    // 2. Bersihkan cache lokal jika ada pesan tersimpan & cache panggilan
-    try {
-      final directRoom = await _supabaseService.client
-          .from('room_participants')
-          .select('room_id')
-          .eq('profile_id', contactUserId)
-          .maybeSingle();
+    final Object? rawResponse;
+    if (_deleteContactRpcOverride != null) {
+      rawResponse = await _deleteContactRpcOverride(contactUserId, historyMode);
+    } else {
+      rawResponse = await _supabaseService.client.rpc(
+        'delete_contact_and_chat',
+        params: {
+          'p_contact_user_id': contactUserId,
+          'p_history_mode': historyMode.rpcValue,
+        },
+      );
+    }
 
-      if (directRoom != null && directRoom['room_id'] != null) {
-        final roomId = directRoom['room_id'] as String;
-        unawaited(LocalMessageDatabase.instance.deleteRoomMessages(roomId));
-        try {
-          final prefs = await SharedPreferences.getInstance();
-          await prefs.remove('hidden_call_ids_$roomId');
-        } catch (_) {}
+    final result = DeleteContactResult.fromRpcResponse(
+      rawResponse,
+      fallbackMode: historyMode,
+    );
+
+    final roomIdsToClean = result.localCleanupRoomIds;
+    if (roomIdsToClean.isNotEmpty) {
+      if (_purgeRoomLocalOverride == null && _chatRepository == null) {
+        throw StateError(
+          'ChatRepository belum terpasang untuk pembersihan lokal room.',
+        );
       }
-    } catch (_) {}
+      for (final roomId in roomIdsToClean) {
+        if (_purgeRoomLocalOverride != null) {
+          await _purgeRoomLocalOverride(roomId);
+        } else {
+          await _chatRepository!.purgeRoomLocalState(roomId);
+        }
+      }
+    }
+
+    return result;
   }
 
   /// Menambahkan pengguna lain ke buku kontak
@@ -366,9 +464,16 @@ class ContactsNotifier extends StateNotifier<AsyncValue<List<ContactItem>>> {
     );
   }
 
-  /// Menghapus kontak dan otomatis merefresh state kontak serta kamar chat
-  Future<void> deleteContact(String contactUserId) async {
-    await _repo.deleteContact(contactUserId);
+  /// Menghapus kontak dan otomatis merefresh state kontak serta kamar chat.
+  /// Error diteruskan ke pemanggil sebelum melepas penanda vault atau mengklaim sukses.
+  Future<DeleteContactResult> deleteContact(
+    String contactUserId, {
+    ContactHistoryDeleteMode historyMode = ContactHistoryDeleteMode.selfOnly,
+  }) async {
+    final result = await _repo.deleteContact(
+      contactUserId,
+      historyMode: historyMode,
+    );
     // Hapus dari set private vault jika kontak tersembunyi untuk mencegah orphan data
     try {
       await _ref
@@ -379,6 +484,7 @@ class ContactsNotifier extends StateNotifier<AsyncValue<List<ContactItem>>> {
     await refreshContacts(forceLoading: false);
     // Refresh juga chat rooms agar chat yang dibersihkan langsung hilang dari layar pesan
     _ref.invalidate(chatRoomsProvider);
+    return result;
   }
 }
 

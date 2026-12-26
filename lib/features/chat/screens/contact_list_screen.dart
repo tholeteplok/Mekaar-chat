@@ -360,39 +360,58 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     );
   }
 
-  void _confirmBulkDeleteContacts(List<ContactItem> selectedContacts) {
+  Future<void> _confirmBulkDeleteContacts(
+    List<ContactItem> selectedContacts,
+  ) async {
     if (selectedContacts.isEmpty) return;
-    MekaarDialog.showConfirmation<void>(
+    final mode = await MekaarDialog.showDeleteContactConfirmation(
       context: context,
       title: 'Hapus ${selectedContacts.length} Kontak?',
-      message:
-          'Kontak terpilih akan dihapus dari daftar kontak Anda beserta riwayat obrolan bilateralnya.',
-      isDestructive: true,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Batal'),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: MekaarColors.sosRed,
-            foregroundColor: Colors.white,
-          ),
-          onPressed: () async {
-            Navigator.pop(context);
-            final count = selectedContacts.length;
-            final notifier = ref.read(userContactsProvider.notifier);
-            for (final contact in selectedContacts) {
-              await notifier.deleteContact(contact.contactUserId);
-            }
-            if (!mounted) return;
-            _exitSelectionMode();
-            MekaarSnackbar.success(context, '$count kontak berhasil dihapus.');
-          },
-          child: const Text('Hapus Kontak & Chat'),
-        ),
-      ],
+      isBulk: true,
+      isActiveGuardian: selectedContacts.any((c) => c.isGuardian),
     );
+    if (mode == null || !mounted) return;
+
+    final notifier = ref.read(userContactsProvider.notifier);
+    var succeededCount = 0;
+    final failedNames = <String>[];
+    String? firstErrorMessage;
+
+    for (final contact in selectedContacts) {
+      try {
+        await notifier.deleteContact(
+          contact.contactUserId,
+          historyMode: mode,
+        );
+        succeededCount++;
+      } catch (e) {
+        failedNames.add(contact.effectiveName);
+        firstErrorMessage ??= ContactRepository.formatDeleteContactError(e);
+      }
+    }
+
+    if (!mounted) return;
+    if (succeededCount > 0) {
+      _exitSelectionMode();
+    }
+
+    if (failedNames.isEmpty) {
+      final msg = mode == ContactHistoryDeleteMode.keep
+          ? '$succeededCount kontak berhasil dihapus.'
+          : '$succeededCount kontak dan riwayat privat berhasil dihapus.';
+      MekaarSnackbar.success(context, msg);
+    } else if (succeededCount == 0) {
+      MekaarSnackbar.error(
+        context,
+        firstErrorMessage ?? 'Gagal menghapus ${failedNames.length} kontak.',
+      );
+    } else {
+      MekaarSnackbar.error(
+        context,
+        '$succeededCount kontak terhapus, ${failedNames.length} gagal '
+        '(${failedNames.join(', ')}): ${firstErrorMessage ?? 'Terjadi kendala.'}',
+      );
+    }
   }
 
   @override
@@ -1427,39 +1446,47 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     );
   }
 
-  void _confirmDeleteContact(BuildContext context, ContactItem contact) {
-    MekaarDialog.showConfirmation<void>(
+  Future<void> _confirmDeleteContact(
+    BuildContext context,
+    ContactItem contact,
+  ) async {
+    final mode = await MekaarDialog.showDeleteContactConfirmation(
       context: context,
       title: 'Hapus Kontak ${contact.effectiveName}?',
-      message:
-          'Kontak ini akan dihapus dari daftar kontak Anda. Seluruh riwayat obrolan bilateral dengannya juga akan dibersihkan secara otomatis.',
-      isDestructive: true,
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Batal'),
-        ),
-        ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: MekaarColors.sosRed,
-            foregroundColor: Colors.white,
-          ),
-          onPressed: () async {
-            Navigator.pop(context);
-            await ref
-                .read(userContactsProvider.notifier)
-                .deleteContact(contact.contactUserId);
-            if (context.mounted) {
-              MekaarSnackbar.success(
-                context,
-                'Kontak dan obrolan berhasil dihapus.',
-              );
-            }
-          },
-          child: const Text('Hapus Kontak & Chat'),
-        ),
-      ],
+      contactName: contact.effectiveName,
+      isActiveGuardian: contact.isGuardian,
     );
+    if (mode == null || !mounted) return;
+
+    try {
+      final result = await ref
+          .read(userContactsProvider.notifier)
+          .deleteContact(
+            contact.contactUserId,
+            historyMode: mode,
+          );
+      if (!context.mounted) return;
+      final guardianKept = result.preservedGuardianRoomIds.isNotEmpty;
+      final String msg;
+      if (mode == ContactHistoryDeleteMode.keep) {
+        msg = 'Kontak berhasil dihapus. Riwayat privat tetap disimpan.';
+      } else if (mode == ContactHistoryDeleteMode.bothSides) {
+        msg = guardianKept
+            ? 'Kontak dan obrolan privat dihapus permanen. Ruang Guardian aktif dipertahankan.'
+            : 'Kontak dan obrolan privat berhasil dihapus di kedua perangkat.';
+      } else {
+        msg = guardianKept
+            ? 'Kontak dihapus dan obrolan privat dibersihkan di perangkat ini. Ruang Guardian aktif dipertahankan.'
+            : 'Kontak dihapus dan obrolan privat dibersihkan di perangkat ini.';
+      }
+      MekaarSnackbar.success(context, msg);
+    } catch (e) {
+      if (!context.mounted) return;
+      MekaarSnackbar.error(
+        context,
+        ContactRepository.formatDeleteContactError(e),
+      );
+    }
   }
 
   PopupMenuItem<String> _buildFilterMenuItem({

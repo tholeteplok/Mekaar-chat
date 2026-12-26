@@ -121,13 +121,17 @@ class _SpyUserContactsNotifier extends StateNotifier<AsyncValue<List<ContactItem
   Future<void> refreshContacts({bool forceLoading = false}) async {}
 
   @override
-  Future<void> deleteContact(String contactUserId) async {
+  Future<DeleteContactResult> deleteContact(
+    String contactUserId, {
+    ContactHistoryDeleteMode historyMode = ContactHistoryDeleteMode.selfOnly,
+  }) async {
     deletedContactIds.add(contactUserId);
     state.whenData((list) {
       state = AsyncValue.data(
         list.where((c) => c.contactUserId != contactUserId).toList(),
       );
     });
+    return DeleteContactResult(deleted: true, historyMode: historyMode);
   }
 
   @override

@@ -7,6 +7,16 @@ import '../constants/icons.dart';
 /// Pilihan aksi saat pengguna menghentikan berbagi Lokasi Live (LK-06).
 enum StopLiveLocationAction { stopOnly, stopAndDelete }
 
+/// Pilihan eksplisit perlakuan riwayat obrolan privat saat menghapus kontak.
+enum ContactHistoryDeleteMode {
+  keep('keep'),
+  selfOnly('self_only'),
+  bothSides('both_sides');
+
+  final String rpcValue;
+  const ContactHistoryDeleteMode(this.rpcValue);
+}
+
 class MekaarDialog extends StatelessWidget {
   final Widget? icon;
   final String title;
@@ -310,6 +320,27 @@ class MekaarDialog extends StatelessWidget {
     return confirmed ?? false;
   }
 
+  /// Menampilkan dialog terpusat hapus kontak dengan pilihan eksplisit riwayat privat
+  /// (`keep`, `selfOnly`, `bothSides`), menjaga grup & ruang Guardian aktif.
+  static Future<ContactHistoryDeleteMode?> showDeleteContactConfirmation({
+    required BuildContext context,
+    required String title,
+    String? contactName,
+    bool isBulk = false,
+    bool isActiveGuardian = false,
+  }) {
+    return showDialog<ContactHistoryDeleteMode>(
+      context: context,
+      barrierDismissible: true,
+      builder: (_) => _MekaarDeleteContactDialog(
+        title: title,
+        contactName: contactName,
+        isBulk: isBulk,
+        isActiveGuardian: isActiveGuardian,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -590,6 +621,144 @@ class _MekaarTypedConfirmDialogState
               : null,
           onPressed: _matches ? () => Navigator.pop(context, true) : null,
           child: Text(widget.confirmLabel),
+        ),
+      ],
+    );
+  }
+}
+
+class _MekaarDeleteContactDialog extends StatefulWidget {
+  final String title;
+  final String? contactName;
+  final bool isBulk;
+  final bool isActiveGuardian;
+
+  const _MekaarDeleteContactDialog({
+    required this.title,
+    this.contactName,
+    required this.isBulk,
+    required this.isActiveGuardian,
+  });
+
+  @override
+  State<_MekaarDeleteContactDialog> createState() =>
+      _MekaarDeleteContactDialogState();
+}
+
+class _MekaarDeleteContactDialogState
+    extends State<_MekaarDeleteContactDialog> {
+  bool _clearSelfHistory = true;
+  bool _deleteBothSides = false;
+
+  ContactHistoryDeleteMode get _selectedMode {
+    if (!_clearSelfHistory) return ContactHistoryDeleteMode.keep;
+    return _deleteBothSides
+        ? ContactHistoryDeleteMode.bothSides
+        : ContactHistoryDeleteMode.selfOnly;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final trimmedName = widget.contactName?.trim();
+    final targetLabel = widget.isBulk
+        ? 'mereka'
+        : ((trimmedName != null && trimmedName.isNotEmpty)
+            ? trimmedName
+            : 'lawan');
+    final guardianNote = widget.isActiveGuardian
+        ? ' Ruang Guardian aktif tetap dipertahankan.'
+        : ' Ruang Guardian yang masih aktif tetap dipertahankan.';
+
+    return MekaarDialog(
+      title: widget.title,
+      isDestructive: true,
+      customContent: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Kontak dan undangan akan dihapus dari kedua daftar. '
+            'Percakapan grup bersama tidak terpengaruh.$guardianNote',
+            style: TextStyle(
+              fontSize: 14,
+              height: 1.45,
+              color: colorScheme.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: MekaarSpacing.sm),
+          CheckboxListTile(
+            key: const Key('delete_contact_clear_self_checkbox'),
+            value: _clearSelfHistory,
+            controlAffinity: ListTileControlAffinity.leading,
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            activeColor: MekaarColors.sosDeep,
+            title: Text(
+              'Hapus riwayat obrolan privat di perangkat saya',
+              style: TextStyle(
+                fontSize: 13,
+                color: colorScheme.onSurface,
+              ),
+            ),
+            onChanged: (value) {
+              setState(() {
+                _clearSelfHistory = value ?? false;
+                if (!_clearSelfHistory) {
+                  _deleteBothSides = false;
+                }
+              });
+            },
+          ),
+          CheckboxListTile(
+            key: const Key('delete_contact_both_sides_checkbox'),
+            value: _deleteBothSides,
+            controlAffinity: ListTileControlAffinity.leading,
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            activeColor: MekaarColors.sosDeep,
+            title: Text(
+              'Hapus juga riwayat privat untuk $targetLabel',
+              style: TextStyle(
+                fontSize: 13,
+                color: _clearSelfHistory
+                    ? colorScheme.onSurface
+                    : colorScheme.onSurfaceVariant,
+              ),
+            ),
+            subtitle: Text(
+              'Permanen di kedua perangkat',
+              style: TextStyle(
+                fontSize: 12,
+                color: _clearSelfHistory
+                    ? MekaarColors.errorTextOf(context)
+                    : colorScheme.onSurfaceVariant,
+              ),
+            ),
+            onChanged: _clearSelfHistory
+                ? (value) {
+                    setState(() {
+                      _deleteBothSides = value ?? false;
+                    });
+                  }
+                : null,
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, null),
+          child: const Text('Batal'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: MekaarColors.sosDeep,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.pop(context, _selectedMode),
+          child: Text(
+            _clearSelfHistory ? 'Hapus Kontak & Chat' : 'Hapus Kontak',
+          ),
         ),
       ],
     );

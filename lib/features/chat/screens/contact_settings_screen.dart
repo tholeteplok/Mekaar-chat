@@ -1013,41 +1013,54 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                         isDestructive: true,
                         title: 'Hapus Kontak',
                         subtitle:
-                            'Hapus dari buku kontak dan bersihkan seluruh riwayat chat',
-                        onTap: () {
-                          MekaarDialog.showConfirmation<void>(
+                            'Hapus dari kedua daftar kontak; riwayat privat opsional',
+                        onTap: () async {
+                          final mode =
+                              await MekaarDialog.showDeleteContactConfirmation(
                             context: context,
                             title: 'Hapus Kontak ${widget.chatName}?',
-                            message:
-                                'Kontak ini akan dihapus dari daftar kontak Anda. Seluruh riwayat obrolan bilateral dengannya juga akan dibersihkan secara otomatis.',
-                            isDestructive: true,
-                            actions: [
-                              TextButton(
-                                onPressed: () => Navigator.pop(context),
-                                child: const Text('Batal'),
-                              ),
-                              ElevatedButton(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: MekaarColors.sosRed,
-                                  foregroundColor: Colors.white,
-                                ),
-                                onPressed: () async {
-                                  Navigator.pop(context);
-                                  await ref
-                                      .read(userContactsProvider.notifier)
-                                      .deleteContact(widget.otherUserId);
-                                  if (context.mounted) {
-                                    MekaarSnackbar.success(
-                                      context,
-                                      'Kontak dan obrolan berhasil dihapus.',
-                                    );
-                                    Navigator.of(context).pop();
-                                  }
-                                },
-                                child: const Text('Hapus Kontak & Chat'),
-                              ),
-                            ],
+                            contactName: widget.chatName,
+                            isActiveGuardian: widget.isGuardian,
                           );
+                          if (mode == null || !context.mounted) return;
+                          try {
+                            final result = await ref
+                                .read(userContactsProvider.notifier)
+                                .deleteContact(
+                                  widget.otherUserId,
+                                  historyMode: mode,
+                                );
+                            if (!context.mounted) return;
+                            final roomRemoved =
+                                widget.roomId.isNotEmpty &&
+                                result.localCleanupRoomIds
+                                    .contains(widget.roomId);
+                            final guardianKept =
+                                result.preservedGuardianRoomIds.isNotEmpty;
+                            final String msg;
+                            if (mode == ContactHistoryDeleteMode.keep) {
+                              msg = 'Kontak berhasil dihapus. Riwayat privat tetap disimpan.';
+                            } else if (mode ==
+                                ContactHistoryDeleteMode.bothSides) {
+                              msg = guardianKept
+                                  ? 'Kontak dan obrolan privat dihapus permanen. Ruang Guardian aktif dipertahankan.'
+                                  : 'Kontak dan obrolan privat berhasil dihapus di kedua perangkat.';
+                            } else {
+                              msg = guardianKept
+                                  ? 'Kontak dihapus dan obrolan privat dibersihkan di perangkat ini. Ruang Guardian aktif dipertahankan.'
+                                  : 'Kontak dihapus dan obrolan privat dibersihkan di perangkat ini.';
+                            }
+                            MekaarSnackbar.success(context, msg);
+                            Navigator.of(context).pop(
+                              roomRemoved ? 'room_deleted' : 'contact_deleted',
+                            );
+                          } catch (e) {
+                            if (!context.mounted) return;
+                            MekaarSnackbar.error(
+                              context,
+                              ContactRepository.formatDeleteContactError(e),
+                            );
+                          }
                         },
                       ),
                       const SettingsDivider(),

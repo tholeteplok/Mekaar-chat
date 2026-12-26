@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
 import '../../core/services/opt_in_diagnostics_service.dart';
@@ -1583,10 +1584,12 @@ class ChatRepository {
         totalSw: inboxSw,
       );
       unawaited(
-        LocalMessageDatabase.instance.saveRoomsCache(
-          parsedRooms,
-          snapshotGeneration: snapshotGeneration,
-        ),
+        LocalMessageDatabase.instance
+            .saveRoomsCache(
+              parsedRooms,
+              snapshotGeneration: snapshotGeneration,
+            )
+            .then(purgeOrphanedBilateralRoomsLocalData),
       );
       return parsedRooms;
     }
@@ -2395,10 +2398,12 @@ class ChatRepository {
       return bTime.compareTo(aTime);
     });
     unawaited(
-      LocalMessageDatabase.instance.saveRoomsCache(
-        roomsList,
-        snapshotGeneration: snapshotGeneration,
-      ),
+      LocalMessageDatabase.instance
+          .saveRoomsCache(
+            roomsList,
+            snapshotGeneration: snapshotGeneration,
+          )
+          .then(purgeOrphanedBilateralRoomsLocalData),
     );
     return roomsList;
   }
@@ -4870,6 +4875,74 @@ class ChatRepository {
         params: {'p_room_id': roomId},
       );
     } catch (_) {}
+  }
+
+  /// Membersihkan seluruh jejak lokal sebuah room secara sinkron & terukur:
+  /// pool RAM, `_decryptedContentCache`, media terdekripsi, SQLite pesan/panggilan,
+  /// entri `local_rooms_cache` (opsional), dan prefs `hidden_call_ids_<roomId>`.
+  Future<void> purgeRoomLocalState(
+    String roomId, {
+    bool deleteCachedRoomEntry = true,
+  }) async {
+    if (roomId.isEmpty) return;
+
+    final messageIds = <String>{};
+    final pool = _activeRoomMessagePools[roomId];
+    if (pool != null) {
+      messageIds.addAll(pool.keys);
+    }
+    try {
+      final persisted = await LocalMessageDatabase.instance.getMessagesForRoom(
+        roomId,
+        limit: 10000,
+      );
+      for (final msg in persisted) {
+        if (msg.id.isNotEmpty) {
+          messageIds.add(msg.id);
+        }
+      }
+    } catch (_) {}
+
+    for (final msgId in messageIds) {
+      _decryptedContentCache.remove(msgId);
+      try {
+        await BubbleMediaHelper.shredDecryptedCacheForMessage(msgId);
+      } catch (_) {}
+    }
+
+    if (pool != null) {
+      pool.clear();
+    }
+    final controller = _activeRoomControllers[roomId];
+    if (controller != null && !controller.isClosed) {
+      controller.add(const []);
+    }
+
+    await LocalMessageDatabase.instance.deleteRoomMessages(roomId);
+    await LocalMessageDatabase.instance.deleteRoomCalls(roomId);
+    if (deleteCachedRoomEntry) {
+      await LocalMessageDatabase.instance.deleteCachedRoom(roomId);
+    }
+
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('hidden_call_ids_$roomId');
+    } catch (_) {}
+  }
+
+  /// Membersihkan pesan, panggilan, pool RAM, media terdekripsi, dan prefs untuk
+  /// room bilateral yatim yang baris `local_rooms_cache`-nya sudah di-prune oleh
+  /// `saveRoomsCache` tanpa menambahkan tombstone `deleteCachedRoom`.
+  Future<void> purgeOrphanedBilateralRoomsLocalData(
+    List<String> roomIds,
+  ) async {
+    for (final roomId in roomIds) {
+      if (roomId.isEmpty) continue;
+      await purgeRoomLocalState(
+        roomId,
+        deleteCachedRoomEntry: false,
+      );
+    }
   }
 
   /// Ambil pengaturan privasi per-room untuk current user.

@@ -34,7 +34,11 @@ class _FakeContactsNotifier
   Future<void> addContact(String contactUserId, {String? aliasName}) async {}
 
   @override
-  Future<void> deleteContact(String contactUserId) async {}
+  Future<DeleteContactResult> deleteContact(
+    String contactUserId, {
+    ContactHistoryDeleteMode historyMode = ContactHistoryDeleteMode.selfOnly,
+  }) async =>
+      DeleteContactResult(deleted: true, historyMode: historyMode);
 }
 
 class _FakeHiddenContactUserIdsNotifier extends StateNotifier<Set<String>>
