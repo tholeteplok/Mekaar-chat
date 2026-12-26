@@ -276,7 +276,10 @@ class ChatBubble extends ConsumerWidget {
     }
 
     final isDeleted = message.isDeleted;
-    final isSticker = !isDeleted && _isStickerOrGifMessage(message);
+    final isSentinel =
+        !isDeleted && E2eeSentinelPresenter.isSentinel(message.content);
+    final isSticker =
+        !isDeleted && !isSentinel && _isStickerOrGifMessage(message);
     final emojiCount = (message.type == MessageType.text && !isDeleted)
         ? _getEmojiOnlyCount(message.content)
         : 0;
@@ -296,8 +299,10 @@ class ChatBubble extends ConsumerWidget {
     );
 
     // Deteksi media (gambar & video) & payload caption cerdas
-    final isImage = message.type == MessageType.image && !isDeleted;
-    final isVideo = message.type == MessageType.video && !isDeleted;
+    final isImage =
+        message.type == MessageType.image && !isDeleted && !isSentinel;
+    final isVideo =
+        message.type == MessageType.video && !isDeleted && !isSentinel;
     final isMedia = isImage || isVideo;
     final mediaPayload = isMedia
         ? parseMediaPayload(message)
@@ -1210,112 +1215,43 @@ class ChatBubble extends ConsumerWidget {
       );
     }
 
-    switch (message.type) {
-      case MessageType.text:
-        final sentinelKind = !message.isDeleted
-            ? E2eeSentinelPresenter.classify(
-                message.content,
-                createdAt: message.createdAt,
-              )
-            : null;
-        if (sentinelKind == E2eeSentinelKind.pendingFresh ||
-            sentinelKind == E2eeSentinelKind.pendingStale ||
-            sentinelKind == E2eeSentinelKind.unrecoverableCounter) {
-          final isStalePending = E2eeSentinelPresenter.isStaleOrUnrecoverable(
-            message.content,
-            createdAt: message.createdAt,
-          );
-          final labelText = E2eeSentinelPresenter.humanTextFor(
-            message.content,
-            createdAt: message.createdAt,
-          )!;
-          final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    SolarIconsOutline.lockKeyholeMinimalisticUnlocked,
-                    size: 16,
-                    color: MekaarColors.textMutedOf(context),
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      labelText,
-                      style: resolveBubbleTextStyle(
-                        color: MekaarColors.textMutedOf(context),
-                        fontSize: 13,
-                        fontStyle: FontStyle.italic,
-                        fontFamily: fontFamily,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              if (isStalePending &&
-                  !isMe &&
-                  !alreadyRequestedByMe &&
-                  onRequestResend != null) ...[
-                const SizedBox(height: MekaarSpacing.xs),
-                Semantics(
-                  button: true,
-                  excludeSemantics: true,
-                  label: 'Minta kirim ulang pesan',
-                  onTap: () => onRequestResend!(message),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(MekaarRadius.sm),
-                    onTap: () => onRequestResend!(message),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 2,
-                        horizontal: 4,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            MekaarIcons.restart,
-                            size: 14,
-                            color: MekaarColors.primary,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            'Minta kirim ulang',
-                            style: resolveBubbleTextStyle(
-                              color: MekaarColors.primary,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              fontFamily: fontFamily,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          );
-        }
-        if (sentinelKind == E2eeSentinelKind.undecryptable) {
-          return Row(
+    // Tangani sentinel E2EE untuk seluruh tipe pesan (teks maupun media)
+    // sebelum switch(type) agar media rusak/tanpa kunci tidak pernah jatuh
+    // ke jalur download/spinner.
+    final sentinelKind = E2eeSentinelPresenter.classify(
+      message.content,
+      createdAt: message.createdAt,
+    );
+    if (sentinelKind == E2eeSentinelKind.pendingFresh ||
+        sentinelKind == E2eeSentinelKind.pendingStale ||
+        sentinelKind == E2eeSentinelKind.unrecoverableCounter) {
+      final isStalePending = E2eeSentinelPresenter.isStaleOrUnrecoverable(
+        message.content,
+        createdAt: message.createdAt,
+      );
+      final labelText = E2eeSentinelPresenter.humanTextFor(
+        message.content,
+        createdAt: message.createdAt,
+      )!;
+      final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(
-                SolarIconsOutline.shieldWarning,
+                SolarIconsOutline.lockKeyholeMinimalisticUnlocked,
                 size: 16,
-                color: MekaarColors.sosCoral,
+                color: MekaarColors.textMutedOf(context),
               ),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
-                  E2eeSentinelPresenter.undecryptableText,
+                  labelText,
                   style: resolveBubbleTextStyle(
-                    color: MekaarColors.sosCoral,
+                    color: MekaarColors.textMutedOf(context),
                     fontSize: 13,
                     fontStyle: FontStyle.italic,
                     fontFamily: fontFamily,
@@ -1323,8 +1259,79 @@ class ChatBubble extends ConsumerWidget {
                 ),
               ),
             ],
-          );
-        }
+          ),
+          if (isStalePending &&
+              !isMe &&
+              !alreadyRequestedByMe &&
+              onRequestResend != null) ...[
+            const SizedBox(height: MekaarSpacing.xs),
+            Semantics(
+              button: true,
+              excludeSemantics: true,
+              label: 'Minta kirim ulang pesan',
+              onTap: () => onRequestResend!(message),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(MekaarRadius.sm),
+                onTap: () => onRequestResend!(message),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 2,
+                    horizontal: 4,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        MekaarIcons.restart,
+                        size: 14,
+                        color: MekaarColors.primary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Minta kirim ulang',
+                        style: resolveBubbleTextStyle(
+                          color: MekaarColors.primary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: fontFamily,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ],
+      );
+    }
+    if (sentinelKind == E2eeSentinelKind.undecryptable) {
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            SolarIconsOutline.shieldWarning,
+            size: 16,
+            color: MekaarColors.sosCoral,
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              E2eeSentinelPresenter.undecryptableText,
+              style: resolveBubbleTextStyle(
+                color: MekaarColors.sosCoral,
+                fontSize: 13,
+                fontStyle: FontStyle.italic,
+                fontFamily: fontFamily,
+              ),
+            ),
+          ),
+        ],
+      );
+    }
+
+    switch (message.type) {
+      case MessageType.text:
         if (!message.isDeleted &&
             (message.content.startsWith('📍 Auto Check-In') ||
                 message.content.startsWith('⚠️ Peringatan Keterlambatan'))) {

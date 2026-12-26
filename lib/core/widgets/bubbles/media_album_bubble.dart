@@ -13,6 +13,7 @@ import '../../constants/comic_theme_tokens.dart';
 import '../../constants/icons.dart';
 import '../../constants/motion.dart';
 import '../../theme/chat_preset_resolver.dart';
+import '../../utils/e2ee_sentinel_presenter.dart';
 import '../animations.dart';
 import '../avatar.dart';
 import '../comic_theme_widgets.dart';
@@ -576,12 +577,30 @@ class MediaAlbumBubble extends ConsumerWidget {
       return buildImage(cached);
     }
 
+    if (E2eeSentinelPresenter.isSentinel(msg.content) ||
+        hasFailedMediaInMemory(
+          msg.id,
+          url: msg.mediaUrl,
+          isEncrypted: msg.isEncrypted,
+          fileKeyB64: payload!.fileKeyB64,
+        )) {
+      return Container(
+        color: MekaarColors.surface2Of(context),
+        child: Center(
+          child: Icon(
+            MekaarIcons.brokenImage,
+            color: MekaarColors.textMutedOf(context),
+          ),
+        ),
+      );
+    }
+
     return FutureBuilder<File?>(
       future: getOrDecryptMedia(
         messageId: msg.id,
         url: msg.mediaUrl,
         isEncrypted: msg.isEncrypted,
-        fileKeyB64: payload!.fileKeyB64,
+        fileKeyB64: payload.fileKeyB64,
         roomId: msg.roomId,
         isViewOnce: msg.isViewOnce,
       ),

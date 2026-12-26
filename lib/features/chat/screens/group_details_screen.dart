@@ -10,6 +10,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/utils/video_file_detector.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
@@ -1553,6 +1554,27 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     final payload = parseMediaPayload(msg);
     final isVideo = msg.type == MessageType.video;
 
+    if (E2eeSentinelPresenter.isSentinel(msg.content) ||
+        hasFailedMediaInMemory(
+          msg.id,
+          url: msg.mediaUrl,
+          isEncrypted: msg.isEncrypted,
+          fileKeyB64: payload.fileKeyB64,
+        )) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(MekaarRadius.md),
+        child: Container(
+          color: MekaarColors.surfaceOf(context),
+          child: Center(
+            child: Icon(
+              MekaarIcons.brokenImage,
+              color: MekaarColors.textMutedOf(context),
+            ),
+          ),
+        ),
+      );
+    }
+
     return FutureBuilder<File?>(
       future: getOrDecryptMedia(
         messageId: msg.id,
@@ -1619,7 +1641,8 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                           ),
                         ),
                       )
-                    else
+                    else if (snapshot.connectionState ==
+                        ConnectionState.waiting)
                       Container(
                         color: MekaarColors.surfaceOf(context),
                         child: const Center(
@@ -1627,6 +1650,16 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                             width: 20,
                             height: 20,
                             child: CircularProgressIndicator(strokeWidth: 2),
+                          ),
+                        ),
+                      )
+                    else
+                      Container(
+                        color: MekaarColors.surfaceOf(context),
+                        child: Center(
+                          child: Icon(
+                            MekaarIcons.brokenImage,
+                            color: MekaarColors.textMutedOf(context),
                           ),
                         ),
                       ),

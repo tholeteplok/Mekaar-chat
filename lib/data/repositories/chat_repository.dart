@@ -359,6 +359,13 @@ class ChatRepository {
   /// Cooldown throttle pemeriksaan penyusutan anggota grup (KG-02).
   final Map<String, DateTime> _lastGroupShrinkCheckAt = {};
 
+  /// Cache daftar ID anggota aktif grup hasil pemeriksaan keanggotaan terakhir.
+  final Map<String, Set<String>> _roomActiveMemberIds = {};
+
+  /// Cooldown 60 detik percobaan `syncPendingControlMessages` per pengirim/keyId
+  /// agar polling 12 detik tidak memblokir UI 1.2 detik terus-menerus.
+  final Map<String, DateTime> _lastPendingKeySyncAttempt = {};
+
   /// Pelacakan idempoten pesan kontrol internal (SKDM / SK Request) yang sudah diproses.
   final Set<String> _processedControlMessageIds = {};
 
@@ -417,6 +424,7 @@ class ChatRepository {
       final memberIds = (membersResp as List)
           .map((r) => r['profile_id'] as String)
           .toList();
+      _roomActiveMemberIds[roomId] = memberIds.toSet();
       await GroupKeyDistributionService.instance.checkAndRekeyIfMembershipShrunk(
         groupId: roomId,
         currentUserId: userId,
@@ -436,6 +444,8 @@ class ChatRepository {
     _inFlightGroupDecrypts.clear();
     _recentlyIngestedAtByRoom.clear();
     _lastGroupShrinkCheckAt.clear();
+    _roomActiveMemberIds.clear();
+    _lastPendingKeySyncAttempt.clear();
     _processedControlMessageIds.clear();
     _inFlightControlMessageIds.clear();
     _roomEncryptionVersions.clear();
@@ -2988,29 +2998,49 @@ class ChatRepository {
                           );
                         } on GroupE2eeMissingSenderStateException {
                           if (m.senderId != userId) {
+                            final activeMembers = _roomActiveMemberIds[roomId];
+                            if (activeMembers != null &&
+                                !activeMembers.contains(m.senderId)) {
+                              return m.copyWith(
+                                content: GroupE2eeService.undecryptableSentinel,
+                              );
+                            }
                             final env = GroupMessageEnvelope.tryParse(m.content);
                             final keyId = env?.keyId ?? 1;
-                            await GroupKeyDistributionService.instance
-                                .syncPendingControlMessages()
-                                .timeout(
-                                  const Duration(milliseconds: 1200),
-                                  onTimeout: () => 0,
-                                );
+                            final syncKey = '$roomId:${m.senderId}:$keyId';
+                            final nowUtc = DateTime.now().toUtc();
+                            final lastAttempt =
+                                _lastPendingKeySyncAttempt[syncKey];
+                            final canSyncNow =
+                                lastAttempt == null ||
+                                nowUtc.difference(lastAttempt) >=
+                                    const Duration(seconds: 60);
+                            if (canSyncNow) {
+                              _lastPendingKeySyncAttempt[syncKey] = nowUtc;
+                              await GroupKeyDistributionService.instance
+                                  .syncPendingControlMessages()
+                                  .timeout(
+                                    const Duration(milliseconds: 1200),
+                                    onTimeout: () => 0,
+                                  );
+                            }
                             try {
                               plain = await decryptGroupMessageOnce(
                                 roomId: roomId,
                                 msg: m,
                               );
                             } on GroupE2eeMissingSenderStateException {
-                              unawaited(
-                                GroupKeyDistributionService.instance
-                                    .requestSenderKeyFromMember(
-                                  groupId: roomId,
-                                  currentUserId: userId,
-                                  targetSenderId: m.senderId,
-                                  keyId: keyId,
-                                ),
-                              );
+                              if (canSyncNow) {
+                                unawaited(
+                                  GroupKeyDistributionService.instance
+                                      .requestSenderKeyFromMember(
+                                    groupId: roomId,
+                                    currentUserId: userId,
+                                    targetSenderId: m.senderId,
+                                    keyId: keyId,
+                                  ),
+                                );
+                              }
                               // Jangan simpan sentinel tertunda ke SQLite agar selalu dicoba ulang saat room dibuka
                               return m.copyWith(
                                 content: GroupE2eeService.pendingKeySentinel,
@@ -3135,22 +3165,32 @@ class ChatRepository {
 
           decryptSw.stop();
           final List<Message> toPersist = [];
+          var poolChanged = false;
           for (final dm in decryptedMsgs) {
             if (dm == null) continue;
+            final prev = messagePool[dm.id];
             final resolution = resolvePoolMessageUpdate(
               incoming: dm,
-              existing: messagePool[dm.id],
+              existing: prev,
               cachedPlaintext: _decryptedContentCache[dm.id],
             );
             if (resolution.shouldRemove) {
-              messagePool.remove(dm.id);
+              if (messagePool.remove(dm.id) != null) {
+                poolChanged = true;
+              }
               continue;
             }
-            if (resolution.messageToStore != null) {
+            final next = resolution.messageToStore;
+            if (next != null) {
               if (resolution.shouldPersist) {
-                toPersist.add(resolution.messageToStore!);
+                toPersist.add(next);
               }
-              messagePool[dm.id] = resolution.messageToStore!;
+              if (prev == null ||
+                  !isMessagePersistenceEqual(prev, next) ||
+                  prev.isSending != next.isSending) {
+                poolChanged = true;
+              }
+              messagePool[dm.id] = next;
             }
           }
 
@@ -3158,7 +3198,7 @@ class ChatRepository {
             unawaited(LocalMessageDatabase.instance.saveMessagesBatch(toPersist));
           }
 
-          if (!controller.isClosed) {
+          if (!controller.isClosed && (!hasEmittedData || poolChanged)) {
             hasEmittedData = true;
             final sorted = messagePool.values.toList()
               ..sort((a, b) => a.createdAt.compareTo(b.createdAt));

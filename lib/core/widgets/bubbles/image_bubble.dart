@@ -15,6 +15,7 @@ import '../../constants/dimensions.dart';
 import '../../constants/icons.dart';
 import '../../constants/media_attachment_limits.dart';
 import '../../constants/motion.dart';
+import '../../utils/e2ee_sentinel_presenter.dart';
 import '../animations.dart';
 import '../comic_theme_widgets.dart';
 import '../mekaar_snackbar.dart';
@@ -228,8 +229,20 @@ class ImageBubble extends ConsumerWidget {
       return _buildImageContent(context, cached, heroTag: heroTag);
     }
 
-    // 2. Jika belum ada di memori RAM/disk, muat via FutureBuilder sekali saja
+    // 2. Jika sentinel atau sudah tercatat gagal pada pasangan (url, key) yang sama,
+    // render placeholder statis langsung tanpa FutureBuilder maupun spinner.
     final payload = parseMediaPayload(message);
+    if (E2eeSentinelPresenter.isSentinel(message.content) ||
+        hasFailedMediaInMemory(
+          message.id,
+          url: message.mediaUrl,
+          isEncrypted: message.isEncrypted,
+          fileKeyB64: payload.fileKeyB64,
+        )) {
+      return _buildUnavailablePlaceholder(context);
+    }
+
+    // 3. Jika belum ada di memori RAM/disk, muat via FutureBuilder sekali saja
     return FutureBuilder<File?>(
       future: getOrDecryptMedia(
         messageId: message.id,
@@ -271,63 +284,67 @@ class ImageBubble extends ConsumerWidget {
         }
 
         if (file == null) {
-          final isExpired = !isSticker &&
-              MediaAttachmentLimits.isServerMediaExpired(message.createdAt);
-          void handleExpiredTap() {
-            MekaarSnackbar.warning(
-              context,
-              MediaAttachmentLimits.expiredMediaMessage,
-            );
-          }
-
-          return Semantics(
-            button: isExpired,
-            excludeSemantics: isExpired,
-            label: isExpired ? 'Media kedaluwarsa' : null,
-            onTap: isExpired ? handleExpiredTap : null,
-            child: MekaarFocusable(
-              enabled: isExpired,
-              borderRadius: borderRadius,
-              onActivate: isExpired ? handleExpiredTap : null,
-              child: GestureDetector(
-                onTap: isExpired ? handleExpiredTap : null,
-                child: Container(
-                  height: isSticker ? 120 : 180,
-                  width: isSticker ? 120 : 220,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(
-                    color: MekaarColors.surface2Of(context),
-                    borderRadius: borderRadius,
-                  ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        MekaarIcons.brokenImage,
-                        color: MekaarColors.textMutedOf(context),
-                      ),
-                      if (isExpired) ...[
-                        const SizedBox(height: 6),
-                        Text(
-                          'Dihapus dari server (> ${MediaAttachmentLimits.serverRetentionDays} hari)',
-                          textAlign: TextAlign.center,
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: MekaarColors.textMutedOf(context),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
+          return _buildUnavailablePlaceholder(context);
         }
 
         return _buildImageContent(context, file, heroTag: heroTag);
       },
+    );
+  }
+
+  Widget _buildUnavailablePlaceholder(BuildContext context) {
+    final isExpired = !isSticker &&
+        MediaAttachmentLimits.isServerMediaExpired(message.createdAt);
+    void handleExpiredTap() {
+      MekaarSnackbar.warning(
+        context,
+        MediaAttachmentLimits.expiredMediaMessage,
+      );
+    }
+
+    return Semantics(
+      button: isExpired,
+      excludeSemantics: isExpired,
+      label: isExpired ? 'Media kedaluwarsa' : null,
+      onTap: isExpired ? handleExpiredTap : null,
+      child: MekaarFocusable(
+        enabled: isExpired,
+        borderRadius: borderRadius,
+        onActivate: isExpired ? handleExpiredTap : null,
+        child: GestureDetector(
+          onTap: isExpired ? handleExpiredTap : null,
+          child: Container(
+            height: isSticker ? 120 : 180,
+            width: isSticker ? 120 : 220,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: MekaarColors.surface2Of(context),
+              borderRadius: borderRadius,
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  MekaarIcons.brokenImage,
+                  color: MekaarColors.textMutedOf(context),
+                ),
+                if (isExpired) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    'Dihapus dari server (> ${MediaAttachmentLimits.serverRetentionDays} hari)',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: MekaarColors.textMutedOf(context),
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

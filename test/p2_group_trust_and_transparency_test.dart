@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/utils/e2ee_sentinel_presenter.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/chat/providers/e2ee_room_status_provider.dart';
@@ -152,13 +153,11 @@ void main() {
         );
 
         expect(
-          find.text('Pesan terenkripsi sedang memulihkan kunci...'),
+          find.text(E2eeSentinelPresenter.pendingKeyFreshText),
           findsOneWidget,
         );
         expect(
-          find.text(
-            'Pesan terenkripsi lama tidak dapat dipulihkan di perangkat ini',
-          ),
+          find.text(E2eeSentinelPresenter.staleOrUnrecoverableText),
           findsOneWidget,
         );
       },

@@ -169,7 +169,7 @@ void main() {
             createdAt: t2158,
             now: screenTime,
           ),
-          'Pesan terenkripsi lama tidak dapat dipulihkan di perangkat ini',
+          E2eeSentinelPresenter.staleOrUnrecoverableText,
         );
         expect(
           E2eeSentinelPresenter.classify(
@@ -185,7 +185,7 @@ void main() {
             createdAt: t2207,
             now: screenTime,
           ),
-          'Pesan terenkripsi sedang memulihkan kunci...',
+          E2eeSentinelPresenter.pendingKeyFreshText,
         );
 
         // Once valid SKDM is processed, BOTH 21:58 and 22:07 recover cleanly

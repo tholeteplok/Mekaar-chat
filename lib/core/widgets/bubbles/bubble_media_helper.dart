@@ -10,6 +10,7 @@ import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/media_upload_service.dart';
 import '../../constants/media_attachment_limits.dart';
 import '../../constants/typography.dart';
+import '../../utils/e2ee_sentinel_presenter.dart';
 
 /// Helper terpusat untuk me-resolve TextStyle pada bubble chat yang menjamin
 /// penggunaan font aktif (dari preferensi pengguna atau tema bubble khusus)
@@ -72,6 +73,11 @@ final Map<String, File> _decryptedFileMemoryCache = <String, File>{};
 final Map<String, Future<File?>> _inFlightMediaFutures =
     <String, Future<File?>>{};
 
+/// Negative cache in-memory terikat `(messageId -> '$url|$effectiveKey')` agar
+/// media yang gagal diunduh/didekripsi tidak memutar spinner atau mengunduh ulang
+/// setiap kali widget rebuild selama kunci & URL masih sama.
+final Map<String, String> _failedMediaSignatures = <String, String>{};
+
 /// Direktori temporer yang di-cache di memori agar pengecekan disk dapat berjalan sinkron (0ms)
 String? _cachedTempDirPath;
 
@@ -79,6 +85,47 @@ String? _cachedTempDirPath;
 void clearDecryptedMediaMemoryCache() {
   _decryptedFileMemoryCache.clear();
   _inFlightMediaFutures.clear();
+  _failedMediaSignatures.clear();
+}
+
+String _extractEffectiveMediaKey(String raw) {
+  var effectiveKey = raw.trim();
+  if (effectiveKey.startsWith('{') && effectiveKey.endsWith('}')) {
+    try {
+      final decoded = jsonDecode(effectiveKey);
+      if (decoded is Map<String, dynamic> && decoded['key'] != null) {
+        effectiveKey = decoded['key'].toString().trim();
+      }
+    } catch (_) {}
+  }
+  return effectiveKey;
+}
+
+/// Cek sinkron apakah media ini tidak layak diunduh/didekripsi atau sudah pernah
+/// gagal untuk pasangan `(url, fileKeyB64)` yang sama pada sesi ini.
+bool hasFailedMediaInMemory(
+  String messageId, {
+  required String? url,
+  required bool isEncrypted,
+  required String fileKeyB64,
+}) {
+  if (url == null || url.isEmpty) return true;
+  final effectiveKey = _extractEffectiveMediaKey(fileKeyB64);
+  if (isEncrypted &&
+      (effectiveKey.isEmpty || E2eeSentinelPresenter.isSentinel(effectiveKey))) {
+    return true;
+  }
+  return _failedMediaSignatures[messageId] == '$url|$effectiveKey';
+}
+
+@visibleForTesting
+void markFailedMediaForTesting(
+  String messageId, {
+  required String url,
+  required String fileKeyB64,
+}) {
+  final effectiveKey = _extractEffectiveMediaKey(fileKeyB64);
+  _failedMediaSignatures[messageId] = '$url|$effectiveKey';
 }
 
 /// Inisialisasi awal direktori temporer (dapat dipanggil saat startup atau pre-warming)
@@ -93,6 +140,7 @@ Future<void> prewarmMediaCacheDir() async {
 /// ke memory cache seketika agar tidak terjadi kedipan / spinner pada pengirim.
 void registerLocalMedia(String messageId, File file, {String? url}) {
   if (file.existsSync()) {
+    _failedMediaSignatures.remove(messageId);
     _decryptedFileMemoryCache[messageId] = file;
     if (_cachedTempDirPath != null) {
       try {
@@ -119,6 +167,9 @@ void registerLocalMedia(String messageId, File file, {String? url}) {
 ({String fileKeyB64, String caption, String? kind, String? albumId}) parseMediaPayload(
   Message message,
 ) {
+  if (E2eeSentinelPresenter.isSentinel(message.content)) {
+    return (fileKeyB64: '', caption: '', kind: null, albumId: null);
+  }
   final content = message.content.trim();
   if (content.startsWith('{') && content.endsWith('}')) {
     try {
@@ -422,12 +473,14 @@ void setDecryptedTempDirPathForTesting(String? path) {
 
 @visibleForTesting
 void setDecryptedMemoryCacheForTesting(String messageId, File file) {
+  _failedMediaSignatures.remove(messageId);
   _decryptedFileMemoryCache[messageId] = file;
 }
 
 @visibleForTesting
 void clearDecryptedMemoryCacheForTesting() {
   _decryptedFileMemoryCache.clear();
+  _failedMediaSignatures.clear();
 }
 
 // Helper function to download, decrypt, and cache E2EE media locally with memory caching.
@@ -439,11 +492,21 @@ Future<File?> _getOrDecryptMedia({
   String? roomId,
   bool isViewOnce = false,
 }) async {
-  if (url == null || url.isEmpty) return null;
+  if (hasFailedMediaInMemory(
+    messageId,
+    url: url,
+    isEncrypted: isEncrypted,
+    fileKeyB64: fileKeyB64,
+  )) {
+    return null;
+  }
+
+  final effectiveKey = _extractEffectiveMediaKey(fileKeyB64);
 
   // 1. Cek memory cache tercepat (0ms delay)
   final inMemory = getDecryptedFromMemory(messageId, url);
   if (inMemory != null && inMemory.existsSync()) {
+    _failedMediaSignatures.remove(messageId);
     return inMemory;
   }
 
@@ -456,7 +519,7 @@ Future<File?> _getOrDecryptMedia({
     messageId: messageId,
     url: url,
     isEncrypted: isEncrypted,
-    fileKeyB64: fileKeyB64,
+    fileKeyB64: effectiveKey,
     roomId: roomId,
     isViewOnce: isViewOnce,
   );
@@ -465,7 +528,10 @@ Future<File?> _getOrDecryptMedia({
   try {
     final result = await future;
     if (result != null) {
+      _failedMediaSignatures.remove(messageId);
       _decryptedFileMemoryCache[messageId] = result;
+    } else {
+      _failedMediaSignatures[messageId] = '$url|$effectiveKey';
     }
     return result;
   } finally {

@@ -15,11 +15,9 @@ enum E2eeSentinelKind {
 class E2eeSentinelPresenter {
   const E2eeSentinelPresenter._();
 
-  static const String pendingKeyFreshText =
-      'Pesan terenkripsi sedang memulihkan kunci...';
-  static const String staleOrUnrecoverableText =
-      'Pesan terenkripsi lama tidak dapat dipulihkan di perangkat ini';
-  static const String undecryptableText = 'Pesan tidak dapat didekripsi';
+  static const String pendingKeyFreshText = 'Memulihkan kunci pesan...';
+  static const String staleOrUnrecoverableText = 'Pesan tidak dapat dipulihkan';
+  static const String undecryptableText = 'Pesan tidak dapat dibaca';
   static const Duration pendingKeyStaleThreshold = Duration(minutes: 5);
 
   /// Mengklasifikasikan [content] jika merupakan sentinel E2EE internal.

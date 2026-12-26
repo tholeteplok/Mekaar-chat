@@ -5,6 +5,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/utils/e2ee_sentinel_presenter.dart';
 import 'package:mekaar_chat/core/utils/group_resend_marker_resolver.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/data/models/group_skdm_models.dart';
@@ -546,7 +547,7 @@ void main() {
         );
 
         expect(
-          find.text('Pesan terenkripsi lama tidak dapat dipulihkan di perangkat ini'),
+          find.text(E2eeSentinelPresenter.staleOrUnrecoverableText),
           findsOneWidget,
         );
         expect(find.text('Minta kirim ulang'), findsOneWidget);
