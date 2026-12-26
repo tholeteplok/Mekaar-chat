@@ -509,7 +509,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Hapus 2 Kontak?'), findsOneWidget);
 
-      await tester.tap(find.text('Hapus Kontak & Chat'));
+      await tester.tap(find.text('Hapus Kontak'));
       await tester.pumpAndSettle();
 
       expect(
@@ -537,7 +537,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('contact_bulk_delete_btn')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Hapus Kontak & Chat'));
+      await tester.tap(find.text('Hapus Kontak'));
       await tester.pumpAndSettle();
 
       expect(guestContacts.deletedContactIds, ['user-ani']);

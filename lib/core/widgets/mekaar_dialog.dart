@@ -7,9 +7,8 @@ import '../constants/icons.dart';
 /// Pilihan aksi saat pengguna menghentikan berbagi Lokasi Live (LK-06).
 enum StopLiveLocationAction { stopOnly, stopAndDelete }
 
-/// Pilihan eksplisit perlakuan riwayat obrolan privat saat menghapus kontak.
+/// Pilihan perlakuan riwayat obrolan privat saat menghapus kontak.
 enum ContactHistoryDeleteMode {
-  keep('keep'),
   selfOnly('self_only'),
   bothSides('both_sides');
 
@@ -320,8 +319,9 @@ class MekaarDialog extends StatelessWidget {
     return confirmed ?? false;
   }
 
-  /// Menampilkan dialog terpusat hapus kontak dengan pilihan eksplisit riwayat privat
-  /// (`keep`, `selfOnly`, `bothSides`), menjaga grup & ruang Guardian aktif.
+  /// Menampilkan dialog terpusat hapus kontak dengan satu kotak centang
+  /// riwayat privat (`selfOnly` bawaan atau `bothSides` bila dicentang),
+  /// menjaga grup bersama & ruang Guardian aktif.
   static Future<ContactHistoryDeleteMode?> showDeleteContactConfirmation({
     required BuildContext context,
     required String title,
@@ -647,15 +647,11 @@ class _MekaarDeleteContactDialog extends StatefulWidget {
 
 class _MekaarDeleteContactDialogState
     extends State<_MekaarDeleteContactDialog> {
-  bool _clearSelfHistory = true;
   bool _deleteBothSides = false;
 
-  ContactHistoryDeleteMode get _selectedMode {
-    if (!_clearSelfHistory) return ContactHistoryDeleteMode.keep;
-    return _deleteBothSides
-        ? ContactHistoryDeleteMode.bothSides
-        : ContactHistoryDeleteMode.selfOnly;
-  }
+  ContactHistoryDeleteMode get _selectedMode => _deleteBothSides
+      ? ContactHistoryDeleteMode.bothSides
+      : ContactHistoryDeleteMode.selfOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -667,8 +663,8 @@ class _MekaarDeleteContactDialogState
             ? trimmedName
             : 'lawan');
     final guardianNote = widget.isActiveGuardian
-        ? ' Ruang Guardian aktif tetap dipertahankan.'
-        : ' Ruang Guardian yang masih aktif tetap dipertahankan.';
+        ? 'Grup bersama dan ruang Guardian aktif tidak terpengaruh.'
+        : 'Grup bersama dan ruang Guardian yang masih aktif tidak terpengaruh.';
 
     return MekaarDialog(
       title: widget.title,
@@ -679,7 +675,9 @@ class _MekaarDeleteContactDialogState
         children: [
           Text(
             'Kontak dan undangan akan dihapus dari kedua daftar. '
-            'Percakapan grup bersama tidak terpengaruh.$guardianNote',
+            'Tanpa centang, riwayat privat hanya dihapus di perangkat ini dan '
+            '$targetLabel tetap melihatnya. Jika dicentang, seluruh riwayat '
+            'privat akan dihapus permanen untuk kedua pihak. $guardianNote',
             style: TextStyle(
               fontSize: 14,
               height: 1.45,
@@ -687,29 +685,6 @@ class _MekaarDeleteContactDialogState
             ),
           ),
           const SizedBox(height: MekaarSpacing.sm),
-          CheckboxListTile(
-            key: const Key('delete_contact_clear_self_checkbox'),
-            value: _clearSelfHistory,
-            controlAffinity: ListTileControlAffinity.leading,
-            contentPadding: EdgeInsets.zero,
-            dense: true,
-            activeColor: MekaarColors.sosDeep,
-            title: Text(
-              'Hapus riwayat obrolan privat di perangkat saya',
-              style: TextStyle(
-                fontSize: 13,
-                color: colorScheme.onSurface,
-              ),
-            ),
-            onChanged: (value) {
-              setState(() {
-                _clearSelfHistory = value ?? false;
-                if (!_clearSelfHistory) {
-                  _deleteBothSides = false;
-                }
-              });
-            },
-          ),
           CheckboxListTile(
             key: const Key('delete_contact_both_sides_checkbox'),
             value: _deleteBothSides,
@@ -721,27 +696,21 @@ class _MekaarDeleteContactDialogState
               'Hapus juga riwayat privat untuk $targetLabel',
               style: TextStyle(
                 fontSize: 13,
-                color: _clearSelfHistory
-                    ? colorScheme.onSurface
-                    : colorScheme.onSurfaceVariant,
+                color: colorScheme.onSurface,
               ),
             ),
             subtitle: Text(
               'Permanen di kedua perangkat',
               style: TextStyle(
                 fontSize: 12,
-                color: _clearSelfHistory
-                    ? MekaarColors.errorTextOf(context)
-                    : colorScheme.onSurfaceVariant,
+                color: MekaarColors.errorTextOf(context),
               ),
             ),
-            onChanged: _clearSelfHistory
-                ? (value) {
-                    setState(() {
-                      _deleteBothSides = value ?? false;
-                    });
-                  }
-                : null,
+            onChanged: (value) {
+              setState(() {
+                _deleteBothSides = value ?? false;
+              });
+            },
           ),
         ],
       ),
@@ -756,9 +725,7 @@ class _MekaarDeleteContactDialogState
             foregroundColor: Colors.white,
           ),
           onPressed: () => Navigator.pop(context, _selectedMode),
-          child: Text(
-            _clearSelfHistory ? 'Hapus Kontak & Chat' : 'Hapus Kontak',
-          ),
+          child: const Text('Hapus Kontak'),
         ),
       ],
     );

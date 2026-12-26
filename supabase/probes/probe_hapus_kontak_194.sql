@@ -5,11 +5,11 @@
 --   Migrasi 194_delete_contact_explicit_history_guardian_guard_and_skdm_no_contact.sql
 --   sudah diterapkan (live) di atas migrasi 188–193.
 -- Hasil diharapkan:
---   Seluruh 12 skenario mengembalikan status = PASS. Seluruh mutasi uji
+--   Seluruh 13 skenario mengembalikan status = PASS. Seluruh mutasi uji
 --   dibungkus BEGIN ... ROLLBACK sehingga tidak meninggalkan data kotor.
 --
 -- Skenario:
--- 01_keep_hapus_kontak_dua_arah_riwayat_dan_grup_utuh
+-- 01_mode_keep_ditolak_tanpa_mutasi
 -- 02_self_only_hapus_kontak_dan_sembunyikan_pemanggil_lawan_utuh
 -- 03_both_sides_hapus_kontak_dan_room_privat_grup_utuh
 -- 04_kontak_hanya_grup_bersama_grup_utuh
@@ -17,10 +17,11 @@
 -- 06_guardian_nonaktif_bisa_dibersihkan_saat_both_sides
 -- 07_bukan_kontak_tidak_mengubah_apapun
 -- 08_hapus_diri_sendiri_ditolak
--- 09_legal_hold_salah_satu_pihak_menolak_tanpa_hapus_separuh
+-- 09_legal_hold_kontak_terhapus_room_bukti_utuh_both_sides
 -- 10_idempoten_penghapusan_kedua_kosong_tanpa_error
 -- 11_skdm_grup_pasca_hapus_kontak_tidak_hidupkan_kontak
 -- 12_anon_dan_public_tidak_bisa_execute
+-- 13_legal_hold_guardian_aktif_kontak_terhapus_semua_room_utuh_self_only
 -- ==============================================================================
 
 BEGIN;
@@ -38,6 +39,7 @@ DECLARE
   v_third UUID := gen_random_uuid();
   v_stranger UUID := gen_random_uuid();
   v_hold_peer UUID := gen_random_uuid();
+  v_hold_guard_peer UUID := gen_random_uuid();
   v_g_only_peer UUID := gen_random_uuid();
   v_guard_active_peer UUID := gen_random_uuid();
   v_guard_expired_peer UUID := gen_random_uuid();
@@ -52,6 +54,8 @@ DECLARE
   v_room_guard_exp UUID := gen_random_uuid();
   v_dm_stranger UUID := gen_random_uuid();
   v_dm_hold UUID := gen_random_uuid();
+  v_dm_hold_guard UUID := gen_random_uuid();
+  v_room_hold_guard UUID := gen_random_uuid();
   v_grp_shared UUID := gen_random_uuid();
   v_grp_only UUID := gen_random_uuid();
   v_skdm_room UUID;
@@ -65,6 +69,8 @@ DECLARE
   v_msg_guard_exp UUID := gen_random_uuid();
   v_msg_stranger UUID := gen_random_uuid();
   v_msg_hold UUID := gen_random_uuid();
+  v_msg_hold_guard_dm UUID := gen_random_uuid();
+  v_msg_hold_guard_room UUID := gen_random_uuid();
 
   v_call_self UUID := gen_random_uuid();
   v_call_both UUID := gen_random_uuid();
@@ -99,6 +105,7 @@ BEGIN
     (v_third,              'authenticated', 'authenticated', 'p194_t_'  || v_third::TEXT              || '@example.test', '', NOW(), NOW(), NOW()),
     (v_stranger,           'authenticated', 'authenticated', 'p194_s_'  || v_stranger::TEXT           || '@example.test', '', NOW(), NOW(), NOW()),
     (v_hold_peer,          'authenticated', 'authenticated', 'p194_h_'  || v_hold_peer::TEXT          || '@example.test', '', NOW(), NOW(), NOW()),
+    (v_hold_guard_peer,    'authenticated', 'authenticated', 'p194_hg_' || v_hold_guard_peer::TEXT    || '@example.test', '', NOW(), NOW(), NOW()),
     (v_g_only_peer,        'authenticated', 'authenticated', 'p194_go_' || v_g_only_peer::TEXT        || '@example.test', '', NOW(), NOW(), NOW()),
     (v_guard_active_peer,  'authenticated', 'authenticated', 'p194_ga_' || v_guard_active_peer::TEXT  || '@example.test', '', NOW(), NOW(), NOW()),
     (v_guard_expired_peer, 'authenticated', 'authenticated', 'p194_ge_' || v_guard_expired_peer::TEXT || '@example.test', '', NOW(), NOW(), NOW()),
@@ -112,6 +119,7 @@ BEGIN
     (v_third,              'p194_t_'  || left(v_third::TEXT, 8),              'p194_t_'  || v_third::TEXT              || '@example.test', repeat('0', 64)),
     (v_stranger,           'p194_s_'  || left(v_stranger::TEXT, 8),           'p194_s_'  || v_stranger::TEXT           || '@example.test', repeat('0', 64)),
     (v_hold_peer,          'p194_h_'  || left(v_hold_peer::TEXT, 8),          'p194_h_'  || v_hold_peer::TEXT          || '@example.test', repeat('0', 64)),
+    (v_hold_guard_peer,    'p194_hg_' || left(v_hold_guard_peer::TEXT, 8),    'p194_hg_' || v_hold_guard_peer::TEXT    || '@example.test', repeat('0', 64)),
     (v_g_only_peer,        'p194_go_' || left(v_g_only_peer::TEXT, 8),        'p194_go_' || v_g_only_peer::TEXT        || '@example.test', repeat('0', 64)),
     (v_guard_active_peer,  'p194_ga_' || left(v_guard_active_peer::TEXT, 8),  'p194_ga_' || v_guard_active_peer::TEXT  || '@example.test', repeat('0', 64)),
     (v_guard_expired_peer, 'p194_ge_' || left(v_guard_expired_peer::TEXT, 8), 'p194_ge_' || v_guard_expired_peer::TEXT || '@example.test', repeat('0', 64)),
@@ -120,9 +128,10 @@ BEGIN
   ON CONFLICT (id) DO NOTHING;
 
   UPDATE public.profiles SET chat_invitation_mode = 'approved_only'
-  WHERE id IN (v_a, v_b, v_third, v_stranger, v_hold_peer, v_g_only_peer, v_guard_active_peer, v_guard_expired_peer, v_keep_peer, v_self_peer);
+  WHERE id IN (v_a, v_b, v_third, v_stranger, v_hold_peer, v_hold_guard_peer, v_g_only_peer, v_guard_active_peer, v_guard_expired_peer, v_keep_peer, v_self_peer);
 
-  UPDATE public.profiles SET legal_hold_active = TRUE WHERE id = v_hold_peer;
+  UPDATE public.profiles SET legal_hold_active = TRUE
+  WHERE id IN (v_hold_peer, v_hold_guard_peer);
 
   -- Seed kontak dua arah + chat_requests + blokir pihak ketiga
   INSERT INTO public.user_contacts (user_id, contact_user_id) VALUES
@@ -133,67 +142,82 @@ BEGIN
     (v_a, v_guard_active_peer),  (v_guard_active_peer, v_a),
     (v_a, v_guard_expired_peer), (v_guard_expired_peer, v_a),
     (v_a, v_hold_peer),          (v_hold_peer, v_a),
+    (v_a, v_hold_guard_peer),    (v_hold_guard_peer, v_a),
     (v_a, v_third),              (v_third, v_a);
 
   INSERT INTO public.chat_requests (sender_id, receiver_id, invitation_note, status) VALUES
-    (v_a, v_keep_peer,          'Undangan keep.',          'accepted'),
-    (v_a, v_self_peer,          'Undangan self.',          'accepted'),
-    (v_a, v_b,                  'Undangan both.',          'accepted'),
-    (v_b, v_a,                  'Undangan balik both.',    'rejected'),
-    (v_a, v_guard_active_peer,  'Undangan guard aktif.',   'accepted'),
-    (v_a, v_hold_peer,          'Undangan legal hold.',    'accepted');
+    (v_a, v_keep_peer,          'Undangan keep.',              'accepted'),
+    (v_a, v_self_peer,          'Undangan self.',              'accepted'),
+    (v_a, v_b,                  'Undangan both.',              'accepted'),
+    (v_b, v_a,                  'Undangan balik both.',        'rejected'),
+    (v_a, v_guard_active_peer,  'Undangan guard aktif.',       'accepted'),
+    (v_a, v_hold_peer,          'Undangan legal hold.',        'accepted'),
+    (v_hold_peer, v_a,          'Undangan balik legal hold.',  'rejected'),
+    (v_a, v_hold_guard_peer,    'Undangan hold guardian.',     'accepted');
 
   INSERT INTO public.guardians (owner_id, guardian_id, status) VALUES
     (v_a, v_guard_active_peer,  'active'),
-    (v_a, v_guard_expired_peer, 'expired');
+    (v_a, v_guard_expired_peer, 'expired'),
+    (v_a, v_hold_guard_peer,    'active');
 
   INSERT INTO public.user_blocks (blocker_id, blocked_id) VALUES
     (v_a, v_stranger);
 
   -- Seed rooms
   INSERT INTO public.chat_rooms (id, room_type, name, created_by) VALUES
-    (v_dm_keep,        'normal',   NULL,         v_a),
-    (v_dm_self,        'normal',   NULL,         v_a),
-    (v_dm_both,        'normal',   NULL,         v_a),
-    (v_dm_guard_act,   'normal',   NULL,         v_a),
-    (v_room_guard_act, 'guardian', NULL,         v_a),
-    (v_room_guard_exp, 'guardian', NULL,         v_a),
-    (v_dm_stranger,    'normal',   NULL,         v_a),
-    (v_dm_hold,        'normal',   NULL,         v_a),
-    (v_grp_shared,     'group',    'Grup 194',   v_a),
-    (v_grp_only,       'group',    'Grup Only',  v_a);
+    (v_dm_keep,         'normal',   NULL,         v_a),
+    (v_dm_self,         'normal',   NULL,         v_a),
+    (v_dm_both,         'normal',   NULL,         v_a),
+    (v_dm_guard_act,    'normal',   NULL,         v_a),
+    (v_room_guard_act,  'guardian', NULL,         v_a),
+    (v_room_guard_exp,  'guardian', NULL,         v_a),
+    (v_dm_stranger,     'normal',   NULL,         v_a),
+    (v_dm_hold,         'normal',   NULL,         v_a),
+    (v_dm_hold_guard,   'normal',   NULL,         v_a),
+    (v_room_hold_guard, 'guardian', NULL,         v_a),
+    (v_grp_shared,      'group',    'Grup 194',   v_a),
+    (v_grp_only,        'group',    'Grup Only',  v_a);
 
   INSERT INTO public.room_participants (room_id, profile_id, role) VALUES
-    (v_dm_keep,        v_a, 'member'), (v_dm_keep,        v_keep_peer, 'member'),
-    (v_dm_self,        v_a, 'member'), (v_dm_self,        v_self_peer, 'member'),
-    (v_dm_both,        v_a, 'member'), (v_dm_both,        v_b, 'member'),
-    (v_dm_guard_act,   v_a, 'member'), (v_dm_guard_act,   v_guard_active_peer, 'member'),
-    (v_room_guard_act, v_a, 'member'), (v_room_guard_act, v_guard_active_peer, 'member'),
-    (v_room_guard_exp, v_a, 'member'), (v_room_guard_exp, v_guard_expired_peer, 'member'),
-    (v_dm_stranger,    v_a, 'member'), (v_dm_stranger,    v_stranger, 'member'),
-    (v_dm_hold,        v_a, 'member'), (v_dm_hold,        v_hold_peer, 'member'),
-    (v_grp_shared,     v_a, 'owner'),  (v_grp_shared,     v_b, 'member'), (v_grp_shared, v_keep_peer, 'member'), (v_grp_shared, v_guard_active_peer, 'member'),
-    (v_grp_only,       v_a, 'owner'),  (v_grp_only,       v_g_only_peer, 'member');
+    (v_dm_keep,         v_a, 'member'), (v_dm_keep,         v_keep_peer, 'member'),
+    (v_dm_self,         v_a, 'member'), (v_dm_self,         v_self_peer, 'member'),
+    (v_dm_both,         v_a, 'member'), (v_dm_both,         v_b, 'member'),
+    (v_dm_guard_act,    v_a, 'member'), (v_dm_guard_act,    v_guard_active_peer, 'member'),
+    (v_room_guard_act,  v_a, 'member'), (v_room_guard_act,  v_guard_active_peer, 'member'),
+    (v_room_guard_exp,  v_a, 'member'), (v_room_guard_exp,  v_guard_expired_peer, 'member'),
+    (v_dm_stranger,     v_a, 'member'), (v_dm_stranger,     v_stranger, 'member'),
+    (v_dm_hold,         v_a, 'member'), (v_dm_hold,         v_hold_peer, 'member'),
+    (v_dm_hold_guard,   v_a, 'member'), (v_dm_hold_guard,   v_hold_guard_peer, 'member'),
+    (v_room_hold_guard, v_a, 'member'), (v_room_hold_guard, v_hold_guard_peer, 'member'),
+    (v_grp_shared,      v_a, 'owner'),  (v_grp_shared,      v_b, 'member'), (v_grp_shared, v_keep_peer, 'member'), (v_grp_shared, v_guard_active_peer, 'member'),
+    (v_grp_only,        v_a, 'owner'),  (v_grp_only,        v_g_only_peer, 'member');
 
   INSERT INTO public.messages (id, room_id, sender_id, content, msg_type) VALUES
-    (v_msg_keep,      v_dm_keep,        v_a, 'keep',      'text'),
-    (v_msg_self,      v_dm_self,        v_a, 'self',      'text'),
-    (v_msg_both,      v_dm_both,        v_a, 'both',      'text'),
-    (v_msg_grp,       v_grp_shared,     v_a, 'grp',       'text'),
-    (v_msg_grp_only,  v_grp_only,       v_a, 'grp-only',  'text'),
-    (v_msg_guard_act, v_room_guard_act, v_a, 'guard-act', 'text'),
-    (v_msg_guard_exp, v_room_guard_exp, v_a, 'guard-exp', 'text'),
-    (v_msg_stranger,  v_dm_stranger,    v_a, 'stranger',  'text'),
-    (v_msg_hold,      v_dm_hold,        v_a, 'hold',      'text');
+    (v_msg_keep,            v_dm_keep,         v_a, 'keep',          'text'),
+    (v_msg_self,            v_dm_self,         v_a, 'self',          'text'),
+    (v_msg_both,            v_dm_both,         v_a, 'both',          'text'),
+    (v_msg_grp,             v_grp_shared,      v_a, 'grp',           'text'),
+    (v_msg_grp_only,        v_grp_only,        v_a, 'grp-only',      'text'),
+    (v_msg_guard_act,       v_room_guard_act,  v_a, 'guard-act',     'text'),
+    (v_msg_guard_exp,       v_room_guard_exp,  v_a, 'guard-exp',     'text'),
+    (v_msg_stranger,        v_dm_stranger,     v_a, 'stranger',      'text'),
+    (v_msg_hold,            v_dm_hold,         v_a, 'hold',          'text'),
+    (v_msg_hold_guard_dm,   v_dm_hold_guard,   v_a, 'hold-guard-dm', 'text'),
+    (v_msg_hold_guard_room, v_room_hold_guard, v_a, 'hold-guard-rm', 'text');
 
   INSERT INTO public.calls (id, room_id, caller_id, receiver_id, call_type, status) VALUES
     (v_call_self, v_dm_self, v_a, v_self_peer, 'voice', 'ended'),
     (v_call_both, v_dm_both, v_a, v_b,         'voice', 'ended');
 
-  -- ── 01: mode 'keep' — kontak/undangan 2 arah hilang, riwayat & grup utuh ──
+  -- ── 01: mode 'keep' ditolak (22023) tanpa mutasi apapun ──
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_a, 'role', 'authenticated')::TEXT, TRUE);
   SET LOCAL ROLE authenticated;
-  v_res := public.delete_contact_and_chat(v_keep_peer, 'keep');
+  BEGIN
+    PERFORM public.delete_contact_and_chat(v_keep_peer, 'keep');
+    v_sqlstate := 'NO_ERROR';
+  EXCEPTION WHEN OTHERS THEN
+    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
+  END;
   RESET ROLE;
 
   SELECT COUNT(*)::INT INTO v_uc_cnt FROM public.user_contacts
@@ -205,15 +229,12 @@ BEGIN
   SELECT deleted_at INTO v_caller_del FROM public.room_participants WHERE room_id = v_dm_keep AND profile_id = v_a;
 
   INSERT INTO _probe_194_results VALUES (
-    '01_keep_hapus_kontak_dua_arah_riwayat_dan_grup_utuh',
-    CASE WHEN (v_res->>'deleted')::BOOLEAN = TRUE
-          AND v_res->>'history_mode' = 'keep'
-          AND jsonb_array_length(v_res->'deleted_room_ids') = 0
-          AND jsonb_array_length(v_res->'cleared_room_ids') = 0
-          AND v_uc_cnt = 0 AND v_cr_cnt = 0
+    '01_mode_keep_ditolak_tanpa_mutasi',
+    CASE WHEN v_sqlstate = '22023'
+          AND v_uc_cnt = 2 AND v_cr_cnt = 1
           AND v_room_cnt = 1 AND v_msg_cnt = 2 AND v_caller_del IS NULL
       THEN 'PASS' ELSE 'FAIL' END,
-    format('uc=%s cr=%s room=%s msg=%s caller_del=%s res=%s', v_uc_cnt, v_cr_cnt, v_room_cnt, v_msg_cnt, v_caller_del, v_res)
+    format('sqlstate=%s uc=%s cr=%s room=%s msg=%s caller_del=%s', v_sqlstate, v_uc_cnt, v_cr_cnt, v_room_cnt, v_msg_cnt, v_caller_del)
   );
 
   -- ── 02: mode 'self_only' — kontak hilang 2 arah, room disembunyikan pemanggil saja ──
@@ -360,32 +381,34 @@ BEGIN
     format('sqlstate=%s', v_sqlstate)
   );
 
-  -- ── 09: Legal Hold salah satu pihak menolak tanpa hapus separuh ──
+  -- ── 09: Legal Hold — kontak & undangan terhapus 2 arah, room bukti & pesan utuh (both_sides) ──
   SET LOCAL ROLE authenticated;
-  BEGIN
-    PERFORM public.delete_contact_and_chat(v_hold_peer, 'both_sides');
-    v_sqlstate := 'NO_ERROR';
-  EXCEPTION WHEN OTHERS THEN
-    GET STACKED DIAGNOSTICS v_sqlstate = RETURNED_SQLSTATE;
-    IF SQLERRM NOT LIKE '%LEGAL_HOLD_BLOCKED%' THEN
-      v_sqlstate := 'WRONG_MSG:' || v_sqlstate;
-    END IF;
-  END;
+  v_res := public.delete_contact_and_chat(v_hold_peer, 'both_sides');
   RESET ROLE;
 
   SELECT COUNT(*)::INT INTO v_uc_cnt FROM public.user_contacts
   WHERE (user_id = v_a AND contact_user_id = v_hold_peer) OR (user_id = v_hold_peer AND contact_user_id = v_a);
   SELECT COUNT(*)::INT INTO v_cr_cnt FROM public.chat_requests
-  WHERE (sender_id = v_a AND receiver_id = v_hold_peer);
+  WHERE (sender_id = v_a AND receiver_id = v_hold_peer) OR (sender_id = v_hold_peer AND receiver_id = v_a);
   SELECT COUNT(*)::INT INTO v_room_cnt FROM public.chat_rooms WHERE id = v_dm_hold;
   SELECT COUNT(*)::INT INTO v_msg_cnt FROM public.messages WHERE id = v_msg_hold;
+  SELECT deleted_at INTO v_caller_del FROM public.room_participants WHERE room_id = v_dm_hold AND profile_id = v_a;
+  SELECT COUNT(*)::INT INTO v_hm_caller FROM public.hidden_messages WHERE profile_id = v_a AND message_id = v_msg_hold;
 
   INSERT INTO _probe_194_results VALUES (
-    '09_legal_hold_salah_satu_pihak_menolak_tanpa_hapus_separuh',
-    CASE WHEN v_sqlstate = 'P0001'
-          AND v_uc_cnt = 2 AND v_cr_cnt = 1 AND v_room_cnt = 1 AND v_msg_cnt = 1
+    '09_legal_hold_kontak_terhapus_room_bukti_utuh_both_sides',
+    CASE WHEN (v_res->>'deleted')::BOOLEAN = TRUE
+          AND v_res->>'history_mode' = 'both_sides'
+          AND jsonb_array_length(v_res->'deleted_room_ids') = 0
+          AND jsonb_array_length(v_res->'cleared_room_ids') = 0
+          AND jsonb_array_length(v_res->'preserved_guardian_room_ids') = 0
+          AND (v_res->'preserved_legal_hold_room_ids') @> jsonb_build_array(v_dm_hold::TEXT)
+          AND v_uc_cnt = 0 AND v_cr_cnt = 0
+          AND v_room_cnt = 1 AND v_msg_cnt = 1
+          AND v_caller_del IS NULL AND v_hm_caller = 0
       THEN 'PASS' ELSE 'FAIL' END,
-    format('sqlstate=%s uc=%s cr=%s room=%s msg=%s', v_sqlstate, v_uc_cnt, v_cr_cnt, v_room_cnt, v_msg_cnt)
+    format('uc=%s cr=%s room=%s msg=%s caller_del=%s hm=%s res=%s',
+      v_uc_cnt, v_cr_cnt, v_room_cnt, v_msg_cnt, v_caller_del, v_hm_caller, v_res)
   );
 
   -- ── 10: Idempoten — penghapusan kedua untuk v_b kembali kosong tanpa error ──
@@ -398,6 +421,7 @@ BEGIN
     CASE WHEN (v_res2->>'deleted')::BOOLEAN = FALSE
           AND jsonb_array_length(v_res2->'deleted_room_ids') = 0
           AND jsonb_array_length(v_res2->'cleared_room_ids') = 0
+          AND jsonb_array_length(v_res2->'preserved_legal_hold_room_ids') = 0
       THEN 'PASS' ELSE 'FAIL' END,
     format('res=%s', v_res2)
   );
@@ -436,6 +460,45 @@ BEGIN
       THEN 'PASS' ELSE 'FAIL' END,
     format('dropped_1arg=%s no_pub=%s no_anon=%s auth=%s no_sr_explicit=%s',
       v_old_1arg_dropped, v_priv_pub, v_priv_anon, v_priv_auth, v_priv_sr)
+  );
+
+  -- ── 13: Legal Hold + Guardian aktif (self_only) — kontak hilang, semua room & pesan utuh, tidak dobel ──
+  SET LOCAL ROLE authenticated;
+  v_res := public.delete_contact_and_chat(v_hold_guard_peer, 'self_only');
+  RESET ROLE;
+
+  SELECT COUNT(*)::INT INTO v_uc_cnt FROM public.user_contacts
+  WHERE (user_id = v_a AND contact_user_id = v_hold_guard_peer) OR (user_id = v_hold_guard_peer AND contact_user_id = v_a);
+  SELECT COUNT(*)::INT INTO v_cr_cnt FROM public.chat_requests
+  WHERE (sender_id = v_a AND receiver_id = v_hold_guard_peer) OR (sender_id = v_hold_guard_peer AND receiver_id = v_a);
+  SELECT COUNT(*)::INT INTO v_room_cnt FROM public.chat_rooms WHERE id IN (v_dm_hold_guard, v_room_hold_guard);
+  SELECT COUNT(*)::INT INTO v_msg_cnt FROM public.messages WHERE id IN (v_msg_hold_guard_dm, v_msg_hold_guard_room);
+  SELECT COUNT(*)::INT INTO v_hm_caller FROM public.hidden_messages
+  WHERE profile_id = v_a AND message_id IN (v_msg_hold_guard_dm, v_msg_hold_guard_room);
+  SELECT COUNT(*)::INT INTO v_guard_cnt FROM public.guardians
+  WHERE owner_id = v_a AND guardian_id = v_hold_guard_peer AND status = 'active';
+  SELECT deleted_at INTO v_caller_del FROM public.room_participants
+  WHERE room_id = v_dm_hold_guard AND profile_id = v_a;
+  SELECT deleted_at INTO v_peer_del FROM public.room_participants
+  WHERE room_id = v_room_hold_guard AND profile_id = v_a;
+
+  INSERT INTO _probe_194_results VALUES (
+    '13_legal_hold_guardian_aktif_kontak_terhapus_semua_room_utuh_self_only',
+    CASE WHEN (v_res->>'deleted')::BOOLEAN = TRUE
+          AND v_res->>'history_mode' = 'self_only'
+          AND jsonb_array_length(v_res->'deleted_room_ids') = 0
+          AND jsonb_array_length(v_res->'cleared_room_ids') = 0
+          AND (v_res->'preserved_legal_hold_room_ids') @> jsonb_build_array(v_dm_hold_guard::TEXT)
+          AND NOT ((v_res->'preserved_legal_hold_room_ids') @> jsonb_build_array(v_room_hold_guard::TEXT))
+          AND (v_res->'preserved_guardian_room_ids') @> jsonb_build_array(v_room_hold_guard::TEXT)
+          AND NOT ((v_res->'preserved_guardian_room_ids') @> jsonb_build_array(v_dm_hold_guard::TEXT))
+          AND v_uc_cnt = 0 AND v_cr_cnt = 0
+          AND v_room_cnt = 2 AND v_msg_cnt = 2
+          AND v_hm_caller = 0 AND v_caller_del IS NULL AND v_peer_del IS NULL
+          AND v_guard_cnt = 1
+      THEN 'PASS' ELSE 'FAIL' END,
+    format('uc=%s cr=%s rooms=%s msgs=%s hm=%s dm_del=%s guard_del=%s guard_row=%s res=%s',
+      v_uc_cnt, v_cr_cnt, v_room_cnt, v_msg_cnt, v_hm_caller, v_caller_del, v_peer_del, v_guard_cnt, v_res)
   );
 END $$;
 

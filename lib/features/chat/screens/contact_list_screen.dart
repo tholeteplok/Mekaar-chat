@@ -374,15 +374,19 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
 
     final notifier = ref.read(userContactsProvider.notifier);
     var succeededCount = 0;
+    var hasLegalHoldPreserved = false;
     final failedNames = <String>[];
     String? firstErrorMessage;
 
     for (final contact in selectedContacts) {
       try {
-        await notifier.deleteContact(
+        final result = await notifier.deleteContact(
           contact.contactUserId,
           historyMode: mode,
         );
+        if (result.preservedLegalHoldRoomIds.isNotEmpty) {
+          hasLegalHoldPreserved = true;
+        }
         succeededCount++;
       } catch (e) {
         failedNames.add(contact.effectiveName);
@@ -396,8 +400,8 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
     }
 
     if (failedNames.isEmpty) {
-      final msg = mode == ContactHistoryDeleteMode.keep
-          ? '$succeededCount kontak berhasil dihapus.'
+      final msg = hasLegalHoldPreserved
+          ? '$succeededCount kontak berhasil dihapus. Riwayat privat sebagian kontak dipertahankan karena penahanan bukti hukum.'
           : '$succeededCount kontak dan riwayat privat berhasil dihapus.';
       MekaarSnackbar.success(context, msg);
     } else if (succeededCount == 0) {
@@ -406,10 +410,13 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
         firstErrorMessage ?? 'Gagal menghapus ${failedNames.length} kontak.',
       );
     } else {
+      final holdNote = hasLegalHoldPreserved
+          ? ' Riwayat privat sebagian kontak dipertahankan karena penahanan bukti hukum.'
+          : '';
       MekaarSnackbar.error(
         context,
         '$succeededCount kontak terhapus, ${failedNames.length} gagal '
-        '(${failedNames.join(', ')}): ${firstErrorMessage ?? 'Terjadi kendala.'}',
+        '(${failedNames.join(', ')}): ${firstErrorMessage ?? 'Terjadi kendala.'}$holdNote',
       );
     }
   }
@@ -1466,10 +1473,13 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
             historyMode: mode,
           );
       if (!context.mounted) return;
+      final legalHoldPreserved =
+          result.preservedLegalHoldRoomIds.isNotEmpty;
       final guardianKept = result.preservedGuardianRoomIds.isNotEmpty;
       final String msg;
-      if (mode == ContactHistoryDeleteMode.keep) {
-        msg = 'Kontak berhasil dihapus. Riwayat privat tetap disimpan.';
+      if (legalHoldPreserved) {
+        msg =
+            'Kontak dihapus. Riwayat privat dipertahankan karena penahanan bukti hukum.';
       } else if (mode == ContactHistoryDeleteMode.bothSides) {
         msg = guardianKept
             ? 'Kontak dan obrolan privat dihapus permanen. Ruang Guardian aktif dipertahankan.'

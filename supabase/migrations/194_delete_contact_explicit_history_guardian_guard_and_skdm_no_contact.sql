@@ -8,21 +8,27 @@
 --    - Menghapus relasi `user_contacts` kedua arah dan `chat_requests` kedua arah
 --      dalam satu transaksi atomik; `guardians`, `user_blocks`, kontak pihak ketiga,
 --      dan ruang grup bersama tidak diubah.
---    - Pilihan riwayat privat eksplisit (`p_history_mode`):
---      * `'keep'`: hanya memutus kontak dan undangan dua arah; riwayat privat utuh.
+--    - Pilihan riwayat privat (`p_history_mode`):
 --      * `'self_only'` (default): memutus kontak/undangan + soft-hide room privat
 --        sasaran bagi pemanggil saja (salinan lawan tetap utuh).
 --      * `'both_sides'` (opt-in): memutus kontak/undangan + best-effort hapus
 --        objek storage `chat-media` + hard-delete room privat sasaran.
+--      * Nilai selain `'self_only'` dan `'both_sides'` ditolak `22023` tanpa mutasi.
 --    - Pengecualian Guardian aktif: selama terdapat baris `public.guardians`
 --      dengan `status = 'active'` antara pemanggil dan kontak, room bilateral
 --      bertipe `'guardian'` tidak disembunyikan/dihapus pada mode mana pun dan
 --      dikembalikan melalui `preserved_guardian_room_ids`.
---    - Legal Hold atomik: bila salah satu pihak berstatus `legal_hold_active`
---      atau room bilateral ber-hold, seluruh transaksi dibatalkan dengan
---      `LEGAL_HOLD_BLOCKED` tanpa mutasi separuh.
+--    - Legal Hold hanya melindungi room bukti: baris `public.profiles` kedua
+--      pihak dikunci `ORDER BY id ASC FOR SHARE` sebelum membaca
+--      `legal_hold_active` (terserialisasi terhadap `admin_set_legal_hold`).
+--      Relasi `user_contacts` dan `chat_requests` kedua arah tetap terhapus
+--      dalam transaksi yang sama, sementara seluruh room bilateral sasaran
+--      dilewati (tidak disembunyikan/dihapus pada mode mana pun) dan
+--      dikembalikan melalui `preserved_legal_hold_room_ids` (room guardian
+--      aktif tetap hanya di `preserved_guardian_room_ids`, tidak dobel).
 --    - Kembalian JSONB: `deleted`, `history_mode`, `deleted_room_ids`,
---      `cleared_room_ids`, `preserved_guardian_room_ids`.
+--      `cleared_room_ids`, `preserved_guardian_room_ids`,
+--      `preserved_legal_hold_room_ids`.
 --    - Hak akses: `REVOKE ALL ... FROM PUBLIC, anon`; `GRANT EXECUTE ... TO authenticated`.
 --
 -- 2. `public.get_or_create_direct_room(UUID, TEXT, BOOLEAN)` (diff dari 189):
@@ -53,12 +59,13 @@ DECLARE
   v_history_mode TEXT;
   v_locked_contacts INT := 0;
   v_has_active_guardian BOOLEAN := FALSE;
+  v_is_legal_hold BOOLEAN := FALSE;
   v_now TIMESTAMPTZ := clock_timestamp();
   v_room_rec RECORD;
   v_room_id UUID;
-  v_all_bilateral_room_ids UUID[] := ARRAY[]::UUID[];
   v_target_room_ids UUID[] := ARRAY[]::UUID[];
   v_preserved_guardian_room_ids UUID[] := ARRAY[]::UUID[];
+  v_preserved_legal_hold_room_ids UUID[] := ARRAY[]::UUID[];
   v_deleted_room_ids UUID[] := ARRAY[]::UUID[];
   v_cleared_room_ids UUID[] := ARRAY[]::UUID[];
 BEGIN
@@ -71,7 +78,7 @@ BEGIN
   END IF;
 
   v_history_mode := COALESCE(NULLIF(BTRIM(p_history_mode), ''), 'self_only');
-  IF v_history_mode NOT IN ('keep', 'self_only', 'both_sides') THEN
+  IF v_history_mode NOT IN ('self_only', 'both_sides') THEN
     RAISE EXCEPTION 'Mode riwayat hapus kontak tidak didukung: %', v_history_mode
       USING ERRCODE = '22023';
   END IF;
@@ -93,7 +100,8 @@ BEGIN
       'history_mode', v_history_mode,
       'deleted_room_ids', '[]'::JSONB,
       'cleared_room_ids', '[]'::JSONB,
-      'preserved_guardian_room_ids', '[]'::JSONB
+      'preserved_guardian_room_ids', '[]'::JSONB,
+      'preserved_legal_hold_room_ids', '[]'::JSONB
     );
   END IF;
 
@@ -141,7 +149,6 @@ BEGIN
     ORDER BY cr.id
     FOR UPDATE OF cr
   LOOP
-    v_all_bilateral_room_ids := array_append(v_all_bilateral_room_ids, v_room_rec.id);
     IF v_room_rec.room_type = 'guardian' AND v_has_active_guardian THEN
       v_preserved_guardian_room_ids := array_append(
         v_preserved_guardian_room_ids,
@@ -152,24 +159,23 @@ BEGIN
     END IF;
   END LOOP;
 
-  -- Guard Legal Hold sebelum mutasi baris apa pun (pesan netral tanpa bocorkan pihak).
-  IF EXISTS (
+  -- Kunci baris profiles kedua pihak secara deterministik (pola migrasi 163)
+  -- sebelum membaca legal_hold_active agar terserialisasi terhadap admin_set_legal_hold.
+  PERFORM 1
+  FROM public.profiles p
+  WHERE p.id IN (v_caller_id, p_contact_user_id)
+  ORDER BY p.id ASC
+  FOR SHARE;
+
+  SELECT EXISTS (
     SELECT 1
     FROM public.profiles p
     WHERE p.id IN (v_caller_id, p_contact_user_id)
       AND COALESCE(p.legal_hold_active, FALSE) = TRUE
-  ) THEN
-    RAISE EXCEPTION 'LEGAL_HOLD_BLOCKED: Penghapusan kontak diblokir sementara karena penahanan bukti hukum aktif.';
-  END IF;
-
-  FOREACH v_room_id IN ARRAY v_all_bilateral_room_ids
-  LOOP
-    IF public._is_room_under_legal_hold(v_room_id) THEN
-      RAISE EXCEPTION 'LEGAL_HOLD_BLOCKED: Penghapusan kontak diblokir sementara karena penahanan bukti hukum aktif.';
-    END IF;
-  END LOOP;
+  ) INTO v_is_legal_hold;
 
   -- Hapus kontak dan undangan kedua arah (tanpa menyentuh guardians / user_blocks).
+  -- Relasi kontak tetap diputus walaupun salah satu pihak berstatus legal_hold_active.
   DELETE FROM public.user_contacts
   WHERE (user_id = v_caller_id AND contact_user_id = p_contact_user_id)
      OR (user_id = p_contact_user_id AND contact_user_id = v_caller_id);
@@ -178,7 +184,13 @@ BEGIN
   WHERE (sender_id = v_caller_id AND receiver_id = p_contact_user_id)
      OR (sender_id = p_contact_user_id AND receiver_id = v_caller_id);
 
-  IF v_history_mode = 'self_only' AND cardinality(v_target_room_ids) > 0 THEN
+  IF v_is_legal_hold THEN
+    -- Legal Hold melindungi seluruh room bukti bilateral; lewati pemrosesan
+    -- room sasaran pada mode mana pun dan kembalikan di preserved_legal_hold_room_ids.
+    -- Room guardian aktif tetap hanya di preserved_guardian_room_ids (tidak dobel).
+    v_preserved_legal_hold_room_ids := v_target_room_ids;
+
+  ELSIF v_history_mode = 'self_only' AND cardinality(v_target_room_ids) > 0 THEN
     FOREACH v_room_id IN ARRAY v_target_room_ids
     LOOP
       UPDATE public.room_participants
@@ -233,7 +245,8 @@ BEGIN
     'history_mode', v_history_mode,
     'deleted_room_ids', COALESCE(to_jsonb(v_deleted_room_ids), '[]'::JSONB),
     'cleared_room_ids', COALESCE(to_jsonb(v_cleared_room_ids), '[]'::JSONB),
-    'preserved_guardian_room_ids', COALESCE(to_jsonb(v_preserved_guardian_room_ids), '[]'::JSONB)
+    'preserved_guardian_room_ids', COALESCE(to_jsonb(v_preserved_guardian_room_ids), '[]'::JSONB),
+    'preserved_legal_hold_room_ids', COALESCE(to_jsonb(v_preserved_legal_hold_room_ids), '[]'::JSONB)
   );
 END;
 $$;

@@ -30,6 +30,7 @@ class DeleteContactResult {
   final List<String> deletedRoomIds;
   final List<String> clearedRoomIds;
   final List<String> preservedGuardianRoomIds;
+  final List<String> preservedLegalHoldRoomIds;
 
   const DeleteContactResult({
     required this.deleted,
@@ -37,10 +38,12 @@ class DeleteContactResult {
     this.deletedRoomIds = const [],
     this.clearedRoomIds = const [],
     this.preservedGuardianRoomIds = const [],
+    this.preservedLegalHoldRoomIds = const [],
   });
 
   /// Daftar room bilateral yang harus dibersihkan dari cache/RAM/SQLite lokal.
-  /// Room Guardian aktif (`preservedGuardianRoomIds`) dan grup tidak pernah masuk.
+  /// Room Guardian aktif (`preservedGuardianRoomIds`), room dalam penahanan
+  /// bukti hukum (`preservedLegalHoldRoomIds`), dan grup tidak pernah masuk.
   List<String> get localCleanupRoomIds => <String>{
         ...deletedRoomIds,
         ...clearedRoomIds,
@@ -74,6 +77,8 @@ class DeleteContactResult {
       deletedRoomIds: parseIdList(raw['deleted_room_ids']),
       clearedRoomIds: parseIdList(raw['cleared_room_ids']),
       preservedGuardianRoomIds: parseIdList(raw['preserved_guardian_room_ids']),
+      preservedLegalHoldRoomIds:
+          parseIdList(raw['preserved_legal_hold_room_ids']),
     );
   }
 }
@@ -257,10 +262,11 @@ class ContactRepository {
   }
 
   /// Menghapus kontak melalui RPC `delete_contact_and_chat` dengan pilihan
-  /// perlakuan riwayat privat eksplisit (`keep`, `selfOnly`, `bothSides`).
+  /// perlakuan riwayat privat (`selfOnly` atau `bothSides`).
   ///
   /// Tidak ada fallback manual dan tidak ada pencarian room tanpa filter;
-  /// seluruh error (termasuk `LEGAL_HOLD_BLOCKED`) diteruskan ke pemanggil.
+  /// seluruh error (termasuk `LEGAL_HOLD_BLOCKED` dari server lama) diteruskan
+  /// ke pemanggil.
   Future<DeleteContactResult> deleteContact(
     String contactUserId, {
     ContactHistoryDeleteMode historyMode = ContactHistoryDeleteMode.selfOnly,

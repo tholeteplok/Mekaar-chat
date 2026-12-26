@@ -82,10 +82,14 @@ class _PartialFailContactsNotifier
     implements ContactsNotifier {
   final List<(String id, ContactHistoryDeleteMode mode)> calls = [];
   final Set<String> legalHoldIds;
+  final Map<String, List<String>> preservedLegalHoldRoomsByContact;
+  final Map<String, List<String>> preservedGuardianRoomsByContact;
 
   _PartialFailContactsNotifier(
     List<ContactItem> initial, {
-    required this.legalHoldIds,
+    this.legalHoldIds = const {},
+    this.preservedLegalHoldRoomsByContact = const {},
+    this.preservedGuardianRoomsByContact = const {},
   }) : super(AsyncValue.data(initial));
 
   @override
@@ -105,7 +109,14 @@ class _PartialFailContactsNotifier
         list.where((c) => c.contactUserId != contactUserId).toList(),
       );
     });
-    return DeleteContactResult(deleted: true, historyMode: historyMode);
+    return DeleteContactResult(
+      deleted: true,
+      historyMode: historyMode,
+      preservedLegalHoldRoomIds:
+          preservedLegalHoldRoomsByContact[contactUserId] ?? const [],
+      preservedGuardianRoomIds:
+          preservedGuardianRoomsByContact[contactUserId] ?? const [],
+    );
   }
 
   @override
@@ -371,11 +382,26 @@ void main() {
       expect(prefs.getStringList('hidden_call_ids_grp-1'), ['c-grp-1']);
     });
 
-    test('hapus_kontak_riwayat_dipertahankan_keep_tidak_membersihkan_room_lokal', () async {
+    test('hapus_kontak_legal_hold_kontak_terhapus_room_tidak_dibersihkan_lokal', () async {
+      SharedPreferences.setMockInitialValues({
+        'hidden_call_ids_dm-hold': ['c-hold'],
+        'hidden_call_ids_dm-hold-guard': ['c-hold-guard'],
+      });
       await LocalMessageDatabase.instance.saveRoomsCache([
-        _roomMap(id: 'dm-keep', name: 'Ani', roomType: 'normal'),
+        _roomMap(id: 'dm-hold', name: 'Ani Hold', roomType: 'normal'),
+        _roomMap(
+          id: 'dm-hold-guard',
+          name: 'Ani Hold',
+          roomType: 'guardian',
+          isGuardian: true,
+        ),
+        _roomMap(id: 'grp-hold', name: 'Grup Hold', roomType: 'group', isGroup: true),
       ]);
-      await _seedMessage(db, id: 'm-keep', roomId: 'dm-keep');
+      await _seedMessage(db, id: 'm-hold', roomId: 'dm-hold');
+      await _seedMessage(db, id: 'm-hold-guard', roomId: 'dm-hold-guard');
+      await _seedMessage(db, id: 'm-grp-hold', roomId: 'grp-hold');
+      await _seedCall(db, id: 'c-hold', roomId: 'dm-hold');
+      await _seedCall(db, id: 'c-hold-guard', roomId: 'dm-hold-guard');
 
       final cleaned = <String>[];
       ContactHistoryDeleteMode? sentMode;
@@ -390,23 +416,59 @@ void main() {
             'history_mode': mode.rpcValue,
             'deleted_room_ids': <String>[],
             'cleared_room_ids': <String>[],
-            'preserved_guardian_room_ids': <String>[],
+            'preserved_guardian_room_ids': ['dm-hold-guard'],
+            'preserved_legal_hold_room_ids': ['dm-hold'],
           };
         },
         purgeRoomLocalOverride: (roomId) async => cleaned.add(roomId),
       );
 
-      final result = await repo.deleteContact(
-        'peer-1',
-        historyMode: ContactHistoryDeleteMode.keep,
+      final resultSelf = await repo.deleteContact(
+        'peer-hold',
+        historyMode: ContactHistoryDeleteMode.selfOnly,
       );
+      expect(sentMode, ContactHistoryDeleteMode.selfOnly);
+      expect(resultSelf.deleted, isTrue);
+      expect(resultSelf.preservedLegalHoldRoomIds, ['dm-hold']);
+      expect(resultSelf.preservedGuardianRoomIds, ['dm-hold-guard']);
+      expect(resultSelf.localCleanupRoomIds, isEmpty);
 
-      expect(sentMode, ContactHistoryDeleteMode.keep);
-      expect(result.historyMode, ContactHistoryDeleteMode.keep);
-      expect(result.localCleanupRoomIds, isEmpty);
+      final resultBoth = await repo.deleteContact(
+        'peer-hold',
+        historyMode: ContactHistoryDeleteMode.bothSides,
+      );
+      expect(sentMode, ContactHistoryDeleteMode.bothSides);
+      expect(resultBoth.deleted, isTrue);
+      expect(resultBoth.preservedLegalHoldRoomIds, ['dm-hold']);
+      expect(resultBoth.preservedGuardianRoomIds, ['dm-hold-guard']);
+      expect(resultBoth.localCleanupRoomIds, isEmpty);
+
       expect(cleaned, isEmpty);
-      expect(await _countRows(db, 'local_rooms_cache', 'dm-keep'), 1);
-      expect(await _countRows(db, 'local_messages', 'dm-keep'), 1);
+      expect(await _countRows(db, 'local_rooms_cache', 'dm-hold'), 1);
+      expect(await _countRows(db, 'local_messages', 'dm-hold'), 1);
+      expect(await _countRows(db, 'local_calls', 'dm-hold'), 1);
+      expect(await _countRows(db, 'local_rooms_cache', 'dm-hold-guard'), 1);
+      expect(await _countRows(db, 'local_messages', 'dm-hold-guard'), 1);
+      expect(await _countRows(db, 'local_calls', 'dm-hold-guard'), 1);
+      expect(await _countRows(db, 'local_rooms_cache', 'grp-hold'), 1);
+      expect(await _countRows(db, 'local_messages', 'grp-hold'), 1);
+
+      final prefs = await SharedPreferences.getInstance();
+      expect(prefs.getStringList('hidden_call_ids_dm-hold'), ['c-hold']);
+      expect(prefs.getStringList('hidden_call_ids_dm-hold-guard'), ['c-hold-guard']);
+
+      // Toleransi respons server lama tanpa field preserved_legal_hold_room_ids.
+      final legacyParsed = DeleteContactResult.fromRpcResponse(
+        {
+          'deleted': true,
+          'history_mode': 'self_only',
+          'deleted_room_ids': <String>[],
+          'cleared_room_ids': <String>[],
+          'preserved_guardian_room_ids': <String>[],
+        },
+        fallbackMode: ContactHistoryDeleteMode.selfOnly,
+      );
+      expect(legacyParsed.preservedLegalHoldRoomIds, isEmpty);
     });
 
     test('hapus_kontak_guardian_aktif_dikecualikan_dan_grup_utuh', () async {
@@ -635,7 +697,7 @@ void main() {
 
       await tester.tap(find.byKey(const ValueKey('contact_bulk_delete_btn')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Hapus Kontak & Chat'));
+      await tester.tap(find.text('Hapus Kontak'));
       await tester.pumpAndSettle();
 
       expect(contactsNotifier.calls, hasLength(2));
@@ -644,70 +706,233 @@ void main() {
       expect(find.text('2 kontak dan riwayat privat berhasil dihapus.'), findsNothing);
     });
 
-    testWidgets('dialog_hapus_kontak_pilihan_eksplisit_keep_self_only_both_sides', (tester) async {
-      ContactHistoryDeleteMode? lastResult = ContactHistoryDeleteMode.keep;
+    testWidgets('hapus_massal_campuran_legal_hold_kontak_terhapus_pesan_menyebut_penahanan', (tester) async {
+      final nowUtc = DateTime.utc(2026, 12, 26, 1, 0);
+      final contactsNotifier = _PartialFailContactsNotifier(
+        [
+          ContactItem(
+            id: 'c1',
+            contactUserId: 'user-ani',
+            username: 'ani',
+            displayName: 'Ani',
+            createdAt: nowUtc,
+            roomId: 'room-ani',
+          ),
+          ContactItem(
+            id: 'c2',
+            contactUserId: 'user-budi-hold',
+            username: 'budi',
+            displayName: 'Budi',
+            createdAt: nowUtc.subtract(const Duration(minutes: 5)),
+            roomId: 'room-budi-hold',
+          ),
+        ],
+        preservedLegalHoldRoomsByContact: const {
+          'user-budi-hold': ['room-budi-hold'],
+        },
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(
+              (_) => _FakeAuthNotifier(
+                AuthState(unlockMode: AuthUnlockMode.master, isPinSet: true),
+              ),
+            ),
+            contactRepositoryProvider.overrideWithValue(_FakeContactRepo()),
+            userContactsProvider.overrideWith((_) => contactsNotifier),
+            nearbyFriendsProvider.overrideWith((_) => _FakeNearbyFriendsNotifier()),
+          ],
+          child: const MaterialApp(home: ContactListScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('Ani'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pilih Beberapa'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Budi'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const ValueKey('contact_bulk_delete_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hapus Kontak'));
+      await tester.pumpAndSettle();
+
+      expect(contactsNotifier.calls, hasLength(2));
+      expect(
+        find.text(
+          '2 kontak berhasil dihapus. Riwayat privat sebagian kontak dipertahankan karena penahanan bukti hukum.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('hapus_kontak_tunggal_legal_hold_pesan_prioritas_penahanan', (tester) async {
+      final nowUtc = DateTime.utc(2026, 12, 26, 1, 0);
+      final contactsNotifier = _PartialFailContactsNotifier(
+        [
+          ContactItem(
+            id: 'c1',
+            contactUserId: 'user-hold',
+            username: 'rina',
+            displayName: 'Rina',
+            isGuardian: true,
+            createdAt: nowUtc,
+            roomId: 'room-hold',
+          ),
+        ],
+        preservedLegalHoldRoomsByContact: const {
+          'user-hold': ['room-hold'],
+        },
+        preservedGuardianRoomsByContact: const {
+          'user-hold': ['room-guard'],
+        },
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith(
+              (_) => _FakeAuthNotifier(
+                AuthState(unlockMode: AuthUnlockMode.master, isPinSet: true),
+              ),
+            ),
+            contactRepositoryProvider.overrideWithValue(_FakeContactRepo()),
+            userContactsProvider.overrideWith((_) => contactsNotifier),
+            nearbyFriendsProvider.overrideWith((_) => _FakeNearbyFriendsNotifier()),
+          ],
+          child: const MaterialApp(home: ContactListScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('Rina'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hapus Kontak'));
+      await tester.pumpAndSettle();
+
+      // Centang hapus kedua sisi agar sekaligus memverifikasi prioritas pesan hold
+      // di atas pesan mode/guardian.
+      await tester.tap(find.byKey(const Key('delete_contact_both_sides_checkbox')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hapus Kontak'));
+      await tester.pumpAndSettle();
+
+      expect(contactsNotifier.calls, [
+        ('user-hold', ContactHistoryDeleteMode.bothSides),
+      ]);
+      expect(
+        find.text(
+          'Kontak dihapus. Riwayat privat dipertahankan karena penahanan bukti hukum.',
+        ),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('dialog_hapus_kontak_satu_checkbox_bawaan_tidak_tercentang', (tester) async {
+      ContactHistoryDeleteMode? lastResult;
 
       await tester.pumpWidget(
         MaterialApp(
           home: Builder(
             builder: (context) => Scaffold(
-              body: Center(
-                child: ElevatedButton(
-                  onPressed: () async {
-                    lastResult = await MekaarDialog.showDeleteContactConfirmation(
-                      context: context,
-                      title: 'Hapus Kontak Rina?',
-                      contactName: 'Rina',
-                      isActiveGuardian: true,
-                    );
-                  },
-                  child: const Text('Buka Dialog'),
-                ),
+              body: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  ElevatedButton(
+                    onPressed: () async {
+                      lastResult = await MekaarDialog.showDeleteContactConfirmation(
+                        context: context,
+                        title: 'Hapus Kontak Rina?',
+                        contactName: 'Rina',
+                        isActiveGuardian: true,
+                      );
+                    },
+                    child: const Text('Buka Dialog Tunggal'),
+                  ),
+                  ElevatedButton(
+                    onPressed: () async {
+                      lastResult = await MekaarDialog.showDeleteContactConfirmation(
+                        context: context,
+                        title: 'Hapus 2 Kontak?',
+                        isBulk: true,
+                      );
+                    },
+                    child: const Text('Buka Dialog Massal'),
+                  ),
+                ],
               ),
             ),
           ),
         ),
       );
 
-      // 1. Default -> selfOnly
-      await tester.tap(find.text('Buka Dialog'));
+      // 1. Bawaan tidak tercentang -> tepat 1 checkbox, tombol selalu 'Hapus Kontak', hasil selfOnly
+      await tester.tap(find.text('Buka Dialog Tunggal'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('Ruang Guardian aktif tetap dipertahankan.'), findsOneWidget);
-      expect(find.text('Hapus Kontak & Chat'), findsOneWidget);
-      await tester.tap(find.text('Hapus Kontak & Chat'));
-      await tester.pumpAndSettle();
-      expect(lastResult, ContactHistoryDeleteMode.selfOnly);
-
-      // 2. Uncheck Checkbox 1 -> tombol 'Hapus Kontak' & hasil keep (Checkbox 2 ikut mati)
-      await tester.tap(find.text('Buka Dialog'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('delete_contact_clear_self_checkbox')));
-      await tester.pumpAndSettle();
-      expect(find.text('Hapus Kontak'), findsOneWidget);
+      expect(find.byType(CheckboxListTile), findsOneWidget);
       final bothTile = tester.widget<CheckboxListTile>(
         find.byKey(const Key('delete_contact_both_sides_checkbox')),
       );
       expect(bothTile.value, isFalse);
-      expect(bothTile.onChanged, isNull);
+      expect(bothTile.onChanged, isNotNull);
+      expect(find.text('Hapus juga riwayat privat untuk Rina'), findsOneWidget);
+      expect(
+        find.textContaining('Kontak dan undangan akan dihapus dari kedua daftar.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Tanpa centang, riwayat privat hanya dihapus di perangkat ini dan Rina tetap melihatnya.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('seluruh riwayat privat akan dihapus permanen untuk kedua pihak.'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Grup bersama dan ruang Guardian aktif tidak terpengaruh.'),
+        findsOneWidget,
+      );
+      expect(find.text('Hapus Kontak'), findsOneWidget);
+      expect(find.text('Hapus Kontak & Chat'), findsNothing);
       await tester.tap(find.text('Hapus Kontak'));
       await tester.pumpAndSettle();
-      expect(lastResult, ContactHistoryDeleteMode.keep);
+      expect(lastResult, ContactHistoryDeleteMode.selfOnly);
 
-      // 3. Check Checkbox 2 -> bothSides
-      await tester.tap(find.text('Buka Dialog'));
+      // 2. Centang checkbox -> tombol tetap 'Hapus Kontak', hasil bothSides
+      await tester.tap(find.text('Buka Dialog Tunggal'));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('delete_contact_both_sides_checkbox')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Hapus Kontak & Chat'));
+      final checkedTile = tester.widget<CheckboxListTile>(
+        find.byKey(const Key('delete_contact_both_sides_checkbox')),
+      );
+      expect(checkedTile.value, isTrue);
+      expect(find.text('Hapus Kontak'), findsOneWidget);
+      expect(find.text('Hapus Kontak & Chat'), findsNothing);
+      await tester.tap(find.text('Hapus Kontak'));
       await tester.pumpAndSettle();
       expect(lastResult, ContactHistoryDeleteMode.bothSides);
 
-      // 4. Batal -> null
-      await tester.tap(find.text('Buka Dialog'));
+      // 3. Batal -> null
+      await tester.tap(find.text('Buka Dialog Tunggal'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Batal'));
       await tester.pumpAndSettle();
       expect(lastResult, isNull);
+
+      // 4. Dialog massal -> tepat 1 checkbox dengan label sasaran massal 'mereka'
+      await tester.tap(find.text('Buka Dialog Massal'));
+      await tester.pumpAndSettle();
+      expect(find.byType(CheckboxListTile), findsOneWidget);
+      expect(find.text('Hapus juga riwayat privat untuk mereka'), findsOneWidget);
+      expect(find.text('Hapus Kontak'), findsOneWidget);
+      await tester.tap(find.text('Hapus Kontak'));
+      await tester.pumpAndSettle();
+      expect(lastResult, ContactHistoryDeleteMode.selfOnly);
     });
   });
 
@@ -892,10 +1117,85 @@ void main() {
       expect(prefs.getStringList('hidden_call_ids_dm-orphan'), isNull);
       expect(prefs.getStringList('hidden_call_ids_grp-stay'), ['c-grp']);
     });
+
+    test('pesan_direct_masuk_saat_rpc_berjalan_pada_pasangan_legal_hold_room_utuh', () async {
+      await LocalMessageDatabase.instance.saveRoomsCache([
+        _roomMap(id: 'dm-hold-race', name: 'Rina Hold', roomType: 'normal'),
+      ]);
+      await _seedMessage(db, id: 'm-hold-1', roomId: 'dm-hold-race', content: 'bukti lama');
+
+      final snapshotGen =
+          LocalMessageDatabase.instance.currentRoomsCacheGeneration;
+
+      final repo = ContactRepository(
+        fakeSupabase,
+        privateContactRepo: _FakePrivateContactRepo(),
+        chatRepository: chatRepo,
+        deleteContactRpcOverride: (_, mode) async => {
+          'deleted': true,
+          'history_mode': mode.rpcValue,
+          'deleted_room_ids': <String>[],
+          'cleared_room_ids': <String>[],
+          'preserved_guardian_room_ids': <String>[],
+          'preserved_legal_hold_room_ids': ['dm-hold-race'],
+        },
+      );
+
+      final result = await repo.deleteContact(
+        'peer-hold-race',
+        historyMode: ContactHistoryDeleteMode.bothSides,
+      );
+      expect(result.deleted, isTrue);
+      expect(result.preservedLegalHoldRoomIds, ['dm-hold-race']);
+      expect(result.localCleanupRoomIds, isEmpty);
+
+      // Pesan baru masuk bersamaan pada room legal hold tetap tersimpan utuh.
+      await _seedMessage(
+        db,
+        id: 'm-hold-2',
+        roomId: 'dm-hold-race',
+        content: 'bukti baru',
+        createdAt: '2026-12-26T02:00:00Z',
+      );
+      await LocalMessageDatabase.instance.saveRoomsCache(
+        [
+          _roomMap(
+            id: 'dm-hold-race',
+            name: 'Rina Hold',
+            roomType: 'normal',
+            timestamp: '2026-12-26T02:00:00Z',
+          ),
+        ],
+        snapshotGeneration: snapshotGen,
+      );
+
+      expect(await _countRows(db, 'local_rooms_cache', 'dm-hold-race'), 1);
+      expect(await _countRows(db, 'local_messages', 'dm-hold-race'), 2);
+    });
   });
 
   group('Struktural dan kriteria mesin migrasi 194', () {
     test('contact_repository_migrasi_194_dan_probes_memenuhi_kriteria_mesin', () {
+      expect(
+        ContactHistoryDeleteMode.values,
+        const [
+          ContactHistoryDeleteMode.selfOnly,
+          ContactHistoryDeleteMode.bothSides,
+        ],
+      );
+
+      final dialogSrc = File(
+        'lib/core/widgets/mekaar_dialog.dart',
+      ).readAsStringSync();
+      final deleteDialogIdx = dialogSrc.indexOf('class _MekaarDeleteContactDialog');
+      expect(deleteDialogIdx, greaterThan(0));
+      final deleteDialogSlice = dialogSrc.substring(deleteDialogIdx);
+      expect(
+        RegExp(r'CheckboxListTile\(').allMatches(deleteDialogSlice).length,
+        1,
+      );
+      expect(dialogSrc.contains("keep('keep')"), isFalse);
+
       final contactRepoSrc = File(
         'lib/data/repositories/contact_repository.dart',
       ).readAsStringSync();
@@ -909,6 +1209,7 @@ void main() {
         RegExp(r"'delete_contact_and_chat'").allMatches(contactRepoSrc).length,
         1,
       );
+      expect(contactRepoSrc, contains('preserved_legal_hold_room_ids'));
 
       final sql194 = File(
         'supabase/migrations/194_delete_contact_explicit_history_guardian_guard_and_skdm_no_contact.sql',
@@ -916,9 +1217,15 @@ void main() {
       expect(sql194, contains('DROP FUNCTION IF EXISTS public.delete_contact_and_chat(UUID);'));
       expect(sql194, contains('RETURNS JSONB'));
       expect(sql194.contains('RETURNS BOOLEAN'), isFalse);
-      expect(sql194, contains('LEGAL_HOLD_BLOCKED'));
+      expect(sql194.contains("'keep'"), isFalse);
+      expect(sql194.contains('_is_room_under_legal_hold'), isFalse);
+      expect(sql194.contains('LEGAL_HOLD_BLOCKED'), isFalse);
+      expect(sql194, contains("IF v_history_mode NOT IN ('self_only', 'both_sides') THEN"));
+      expect(sql194, contains('ORDER BY p.id ASC'));
+      expect(sql194, contains('FOR SHARE;'));
       expect(sql194, contains('v_has_active_guardian'));
       expect(sql194, contains('preserved_guardian_room_ids'));
+      expect(sql194, contains('preserved_legal_hold_room_ids'));
       expect(sql194, contains('v_group_basis_only'));
       expect(sql194, contains('IF NOT v_group_basis_only THEN'));
       expect(sql194.contains('service_role'), isFalse);
@@ -930,8 +1237,17 @@ void main() {
       ).readAsStringSync();
       expect(probe194, contains('BEGIN;'));
       expect(probe194, contains('ROLLBACK;'));
+      expect(probe194, contains('13 skenario'));
+      expect(
+        probe194.contains('01_keep_hapus_kontak_dua_arah_riwayat_dan_grup_utuh'),
+        isFalse,
+      );
+      expect(
+        probe194.contains('09_legal_hold_salah_satu_pihak_menolak_tanpa_hapus_separuh'),
+        isFalse,
+      );
       for (final scenario in const [
-        '01_keep_hapus_kontak_dua_arah_riwayat_dan_grup_utuh',
+        '01_mode_keep_ditolak_tanpa_mutasi',
         '02_self_only_hapus_kontak_dan_sembunyikan_pemanggil_lawan_utuh',
         '03_both_sides_hapus_kontak_dan_room_privat_grup_utuh',
         '04_kontak_hanya_grup_bersama_grup_utuh',
@@ -939,10 +1255,11 @@ void main() {
         '06_guardian_nonaktif_bisa_dibersihkan_saat_both_sides',
         '07_bukan_kontak_tidak_mengubah_apapun',
         '08_hapus_diri_sendiri_ditolak',
-        '09_legal_hold_salah_satu_pihak_menolak_tanpa_hapus_separuh',
+        '09_legal_hold_kontak_terhapus_room_bukti_utuh_both_sides',
         '10_idempoten_penghapusan_kedua_kosong_tanpa_error',
         '11_skdm_grup_pasca_hapus_kontak_tidak_hidupkan_kontak',
         '12_anon_dan_public_tidak_bisa_execute',
+        '13_legal_hold_guardian_aktif_kontak_terhapus_semua_room_utuh_self_only',
       ]) {
         expect(probe194, contains(scenario), reason: 'Skenario hilang: $scenario');
       }

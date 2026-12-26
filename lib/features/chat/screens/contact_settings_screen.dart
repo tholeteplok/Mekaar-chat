@@ -1013,7 +1013,7 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                         isDestructive: true,
                         title: 'Hapus Kontak',
                         subtitle:
-                            'Hapus dari kedua daftar kontak; riwayat privat opsional',
+                            'Hapus dari kedua daftar kontak dan bersihkan riwayat privat',
                         onTap: () async {
                           final mode =
                               await MekaarDialog.showDeleteContactConfirmation(
@@ -1035,11 +1035,14 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                 widget.roomId.isNotEmpty &&
                                 result.localCleanupRoomIds
                                     .contains(widget.roomId);
+                            final legalHoldPreserved =
+                                result.preservedLegalHoldRoomIds.isNotEmpty;
                             final guardianKept =
                                 result.preservedGuardianRoomIds.isNotEmpty;
                             final String msg;
-                            if (mode == ContactHistoryDeleteMode.keep) {
-                              msg = 'Kontak berhasil dihapus. Riwayat privat tetap disimpan.';
+                            if (legalHoldPreserved) {
+                              msg =
+                                  'Kontak dihapus. Riwayat privat dipertahankan karena penahanan bukti hukum.';
                             } else if (mode ==
                                 ContactHistoryDeleteMode.bothSides) {
                               msg = guardianKept
