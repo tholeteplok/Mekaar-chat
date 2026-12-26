@@ -570,11 +570,11 @@ final pendingRequestsCountStreamProvider = StreamProvider.autoDispose<int>((ref)
 
   return repo.streamPendingRequestsCount().asyncMap((directCount) async {
     int visibleDirectCount = directCount;
-    if (gate.isGuest) {
-      try {
-        final incoming = await repo.fetchIncomingRequests();
-        visibleDirectCount = gate.filterChatRequests(incoming).length;
-      } catch (_) {
+    try {
+      final incoming = await repo.fetchIncomingRequests();
+      visibleDirectCount = gate.filterChatRequests(incoming).length;
+    } catch (_) {
+      if (gate.isGuest) {
         visibleDirectCount = 0;
       }
     }

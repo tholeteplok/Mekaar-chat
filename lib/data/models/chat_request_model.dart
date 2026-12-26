@@ -45,7 +45,9 @@ class ChatRequest {
       status: map['status'] as String? ?? 'pending',
       viaQrCode: map['via_qr_code'] as bool? ?? false,
       createdAt: DateTime.parse(map['created_at'] as String),
-      updatedAt: DateTime.parse(map['updated_at'] as String),
+      updatedAt: DateTime.parse(
+        (map['updated_at'] ?? map['created_at']) as String,
+      ),
       senderUsername: map['sender_profile']?['username'] as String?,
       senderAvatarUrl: map['sender_profile']?['avatar_url'] as String?,
       receiverUsername:

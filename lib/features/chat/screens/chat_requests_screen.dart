@@ -46,20 +46,22 @@ class ChatRequestsOverview {
   );
 }
 
-final incomingRequestsProvider = FutureProvider<List<ChatRequest>>((ref) async {
-  final repo = ref.watch(chatRequestRepositoryProvider);
-  return repo.fetchIncomingRequests();
-});
+final incomingRequestsProvider =
+    FutureProvider.autoDispose<List<ChatRequest>>((ref) async {
+      final repo = ref.watch(chatRequestRepositoryProvider);
+      ref.watch(authProvider.select((s) => s.user?.id));
+      return repo.fetchIncomingRequests();
+    });
 
-final outgoingRealRequestsProvider = FutureProvider<List<ChatRequest>>((
-  ref,
-) async {
-  final repo = ref.watch(chatRequestRepositoryProvider);
-  return repo.fetchOutgoingRequests();
-});
+final outgoingRealRequestsProvider =
+    FutureProvider.autoDispose<List<ChatRequest>>((ref) async {
+      final repo = ref.watch(chatRequestRepositoryProvider);
+      ref.watch(authProvider.select((s) => s.user?.id));
+      return repo.fetchOutgoingRequests();
+    });
 
 final chatRequestsOverviewProvider =
-    FutureProvider<ChatRequestsOverview>((ref) async {
+    FutureProvider.autoDispose<ChatRequestsOverview>((ref) async {
       final gate = ref.watch(sessionVisibilityGateProvider);
       if (gate.isDuress) {
         return ChatRequestsOverview.empty;

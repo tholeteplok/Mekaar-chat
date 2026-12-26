@@ -44,6 +44,7 @@ import '../../../data/models/contact_model.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../settings/providers/block_provider.dart';
 import '../../../data/repositories/chat_request_repository.dart';
+import 'chat_requests_screen.dart';
 import '../widgets/chat_list_tile.dart';
 import '../widgets/mekaar_share_target_dialog.dart';
 import '../../../data/services/share_intent_service.dart';
@@ -147,7 +148,10 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
+      ref.invalidate(incomingRequestsProvider);
+      ref.invalidate(outgoingRealRequestsProvider);
       ref.invalidate(pendingGroupInvitationsProvider);
+      ref.invalidate(chatRequestsOverviewProvider);
       ref.invalidate(pendingRequestsCountStreamProvider);
       _checkForAppUpdate(initialDelay: const Duration(milliseconds: 800));
     }
@@ -1177,15 +1181,26 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                         vertical: 4,
                       ),
                       child: InkWell(
-                        onTap: () => Navigator.pushNamed(
-                          context,
-                          AppRoutes.chatRequests,
-                        ).then((_) {
-                          if (mounted) {
-                            ref.invalidate(pendingGroupInvitationsProvider);
-                            ref.invalidate(pendingRequestsCountStreamProvider);
-                          }
-                        }),
+                        onTap: () {
+                          ref.invalidate(incomingRequestsProvider);
+                          ref.invalidate(outgoingRealRequestsProvider);
+                          ref.invalidate(pendingGroupInvitationsProvider);
+                          ref.invalidate(chatRequestsOverviewProvider);
+                          Navigator.pushNamed(
+                            context,
+                            AppRoutes.chatRequests,
+                          ).then((_) {
+                            if (mounted) {
+                              ref.invalidate(incomingRequestsProvider);
+                              ref.invalidate(outgoingRealRequestsProvider);
+                              ref.invalidate(pendingGroupInvitationsProvider);
+                              ref.invalidate(chatRequestsOverviewProvider);
+                              ref.invalidate(
+                                pendingRequestsCountStreamProvider,
+                              );
+                            }
+                          });
+                        },
                         borderRadius: BorderRadius.circular(MekaarRadius.md),
                         child: MekaarBanner(
                           color: AppColors.blue,
@@ -1248,7 +1263,10 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                       }
                     },
                     onRefresh: () {
+                      ref.invalidate(incomingRequestsProvider);
+                      ref.invalidate(outgoingRealRequestsProvider);
                       ref.invalidate(pendingGroupInvitationsProvider);
+                      ref.invalidate(chatRequestsOverviewProvider);
                       ref.invalidate(pendingRequestsCountStreamProvider);
                       return ref.read(chatRoomsProvider.notifier).refreshRooms();
                     },

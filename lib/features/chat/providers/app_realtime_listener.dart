@@ -304,10 +304,22 @@ class AppRealtimeListener {
           },
         )
         .onPostgresChanges(
+          event: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'chat_requests',
+          callback: handleChatRequestInsertOrDelete,
+        )
+        .onPostgresChanges(
           event: PostgresChangeEvent.update,
           schema: 'public',
           table: 'chat_requests',
           callback: handleChatRequestUpdate,
+        )
+        .onPostgresChanges(
+          event: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'chat_requests',
+          callback: handleChatRequestInsertOrDelete,
         )
         .onPostgresChanges(
           event: PostgresChangeEvent.insert,
@@ -445,6 +457,48 @@ class AppRealtimeListener {
     }());
   }
 
+  void _invalidateRequestProviders({bool includeGroupInvitations = false}) {
+    if (_ref.exists(pendingRequestsCountStreamProvider)) {
+      _ref.invalidate(pendingRequestsCountStreamProvider);
+    }
+    if (includeGroupInvitations && _ref.exists(pendingGroupInvitationsProvider)) {
+      _ref.invalidate(pendingGroupInvitationsProvider);
+    }
+    if (_ref.exists(incomingRequestsProvider)) {
+      _ref.invalidate(incomingRequestsProvider);
+    }
+    if (_ref.exists(outgoingRealRequestsProvider)) {
+      _ref.invalidate(outgoingRealRequestsProvider);
+    }
+    if (_ref.exists(chatRequestsOverviewProvider)) {
+      _ref.invalidate(chatRequestsOverviewProvider);
+    }
+  }
+
+  /// Handler realtime `chat_requests` INSERT / DELETE agar banner gabungan
+  /// dan layar Permintaan Chat langsung segar tanpa menunggu reopen layar.
+  void handleChatRequestInsertOrDelete(PostgresChangePayload payload) {
+    final userId = _ref.read(supabaseServiceProvider).currentUserId;
+    if (userId == null || LocalMessageDatabase.instance.isDecoy) return;
+    final record = payload.newRecord.isNotEmpty
+        ? payload.newRecord
+        : payload.oldRecord;
+    final senderId = record['sender_id'] as String?;
+    final receiverId = record['receiver_id'] as String?;
+    final isDelete = payload.eventType == PostgresChangeEvent.delete;
+    // Pada DELETE tanpa REPLICA IDENTITY FULL, sender_id/receiver_id bisa kosong;
+    // tetap lakukan invalidasi ringan agar banner & daftar tidak basi.
+    if (!isDelete && senderId != userId && receiverId != userId) return;
+    if (isDelete &&
+        (senderId != null || receiverId != null) &&
+        senderId != userId &&
+        receiverId != userId) {
+      return;
+    }
+
+    _invalidateRequestProviders();
+  }
+
   /// Handler realtime `chat_requests` UPDATE agar pengirim & penerima langsung
   /// menyegarkan banner, daftar permintaan, kontak, dan daftar obrolan saat status berubah.
   void handleChatRequestUpdate(PostgresChangePayload payload) {
@@ -459,10 +513,7 @@ class AppRealtimeListener {
       return;
     }
 
-    _ref.invalidate(pendingRequestsCountStreamProvider);
-    _ref.invalidate(incomingRequestsProvider);
-    _ref.invalidate(outgoingRealRequestsProvider);
-    _ref.invalidate(chatRequestsOverviewProvider);
+    _invalidateRequestProviders();
 
     if (status != 'accepted') return;
 
@@ -498,9 +549,7 @@ class AppRealtimeListener {
     final inviteeId = record['invitee_id'] as String?;
     if (inviteeId != userId) return;
 
-    _ref.invalidate(pendingGroupInvitationsProvider);
-    _ref.invalidate(chatRequestsOverviewProvider);
-    _ref.invalidate(pendingRequestsCountStreamProvider);
+    _invalidateRequestProviders(includeGroupInvitations: true);
 
     if (isDelete) return;
 
@@ -533,10 +582,7 @@ class AppRealtimeListener {
       '(event: ${payload.eventType.name}), menyegarkan kontak, banner & daftar obrolan...',
     );
     // Bila event realtime chat_requests hilang, perubahan user_contacts tetap menyegarkan banner.
-    _ref.invalidate(pendingRequestsCountStreamProvider);
-    _ref.invalidate(incomingRequestsProvider);
-    _ref.invalidate(outgoingRealRequestsProvider);
-    _ref.invalidate(chatRequestsOverviewProvider);
+    _invalidateRequestProviders();
     unawaited(
       _ref.read(userContactsProvider.notifier).refreshContacts(
             forceLoading: false,

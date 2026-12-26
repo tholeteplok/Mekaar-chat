@@ -15,6 +15,7 @@ import 'package:mekaar_chat/data/services/turn_credentials_service.dart';
 import 'package:mekaar_chat/features/chat/providers/message_notification_listener.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/chat_requests_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
 import 'package:mekaar_chat/data/repositories/trip_repository.dart';
 import 'package:mekaar_chat/data/repositories/call_repository.dart';
@@ -679,7 +680,10 @@ void handleNotificationRoute(
           Navigator.of(context).popUntil((r) => r.isFirst);
           return;
         }
+        container.invalidate(incomingRequestsProvider);
+        container.invalidate(outgoingRealRequestsProvider);
         container.invalidate(pendingGroupInvitationsProvider);
+        container.invalidate(chatRequestsOverviewProvider);
         container.invalidate(pendingRequestsCountStreamProvider);
       } catch (_) {}
       Navigator.pushNamed(context, AppRoutes.chatRequests);

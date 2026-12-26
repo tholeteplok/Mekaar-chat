@@ -113,6 +113,16 @@ class _StubChatRoomsNotifier
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _StaleStreamFakeChatRequestRepo extends _CombinedFakeChatRequestRepo {
+  int staleStreamValue;
+
+  _StaleStreamFakeChatRequestRepo({this.staleStreamValue = 1});
+
+  @override
+  Stream<int> streamPendingRequestsCount() =>
+      Stream<int>.value(staleStreamValue);
+}
+
 class _CombinedFakeChatRequestRepo extends Fake implements ChatRequestRepository {
   final Map<String, List<ChatRequest>> incomingByUser = {};
   final Map<String, List<GroupInvitation>> groupInvitesByUser = {};
@@ -1148,6 +1158,189 @@ void main() {
         RegExp(r'\b(INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b', caseSensitive: false)
             .hasMatch(probe195),
         isFalse,
+      );
+    });
+  });
+
+  group('Regresi banner ada tapi Permintaan Chat kosong', () {
+    test('banner_selaras_dengan_fetch_saat_stream_basi_master', () async {
+      final repo = _StaleStreamFakeChatRequestRepo(staleStreamValue: 1);
+      final container = ProviderContainer(
+        overrides: [
+          sessionVisibilityGateProvider.overrideWithValue(
+            const SessionVisibilityGate(
+              isGuest: false,
+              isDuress: false,
+              vaultedUserIds: {},
+              vaultedRoomIds: {},
+            ),
+          ),
+          chatRequestRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Stream basi mengembalikan 1, namun fetchIncomingRequests() & groupInvites kosong
+      expect(await _readSettledCount(container), 0);
+
+      // Saat fetch juga memiliki 1 permintaan, banner cocok = 1
+      final now = DateTime.now().toUtc();
+      repo.incoming.add(
+        ChatRequest(
+          id: 'req-1',
+          senderId: 'sender-1',
+          receiverId: 'user-me',
+          invitationNote: 'Halo, izin terhubung ya.',
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      container.invalidate(pendingRequestsCountStreamProvider);
+      expect(await _readSettledCount(container), 1);
+    });
+
+    test('permintaan_masuk_baru_tidak_tampil_kosong_dari_cache_lama', () async {
+      final repo = _CombinedFakeChatRequestRepo();
+      final store = PseudoPendingRequestStore(
+        secureStorage: _MemoryKvAdapter(),
+        legacyStorage: _MemoryKvAdapter(),
+      );
+      final fakeClient = _createDummySupabaseClient();
+      addTearDown(fakeClient.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          supabaseServiceProvider.overrideWithValue(
+            _FakeSupabaseService(fakeClient, uid: 'user-me'),
+          ),
+          sessionVisibilityGateProvider.overrideWithValue(
+            const SessionVisibilityGate(
+              isGuest: false,
+              isDuress: false,
+              vaultedUserIds: {},
+              vaultedRoomIds: {},
+            ),
+          ),
+          pseudoPendingRequestStoreProvider.overrideWithValue(store),
+          chatRequestRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      // Buka pertama saat kosong
+      final sub1 = container.listen(chatRequestsOverviewProvider, (_, _) {});
+      final first = await container.read(chatRequestsOverviewProvider.future);
+      expect(first.incoming, isEmpty);
+      sub1.close();
+
+      // Biarkan autoDispose membersihkan cache provider
+      await Future<void>.delayed(Duration.zero);
+
+      // Tambah permintaan masuk baru
+      final now = DateTime.now().toUtc();
+      repo.incoming.add(
+        ChatRequest(
+          id: 'req-fresh',
+          senderId: 'sender-fresh',
+          receiverId: 'user-me',
+          invitationNote: 'Permintaan baru setelah layar ditutup.',
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+
+      // Buka lagi: tidak boleh menahan cache kosong lama
+      final sub2 = container.listen(chatRequestsOverviewProvider, (_, _) {});
+      addTearDown(sub2.close);
+      final second = await container.read(chatRequestsOverviewProvider.future);
+      expect(second.incoming.map((r) => r.id).toList(), ['req-fresh']);
+    });
+
+    test('realtime_chat_requests_insert_dan_delete_menyegarkan_overview', () async {
+      final repo = _CombinedFakeChatRequestRepo();
+      final store = PseudoPendingRequestStore(
+        secureStorage: _MemoryKvAdapter(),
+        legacyStorage: _MemoryKvAdapter(),
+      );
+      final fakeClient = _createDummySupabaseClient();
+      addTearDown(fakeClient.dispose);
+      final container = ProviderContainer(
+        overrides: [
+          supabaseServiceProvider.overrideWithValue(
+            _FakeSupabaseService(fakeClient, uid: 'user-me'),
+          ),
+          sessionVisibilityGateProvider.overrideWithValue(
+            const SessionVisibilityGate(
+              isGuest: false,
+              isDuress: false,
+              vaultedUserIds: {},
+              vaultedRoomIds: {},
+            ),
+          ),
+          pseudoPendingRequestStoreProvider.overrideWithValue(store),
+          chatRequestRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      final sub = container.listen(chatRequestsOverviewProvider, (_, _) {});
+      addTearDown(sub.close);
+      expect((await container.read(chatRequestsOverviewProvider.future)).incoming, isEmpty);
+
+      final listener = container.read(appRealtimeListenerProvider);
+      final now = DateTime.now().toUtc();
+      repo.incoming.add(
+        ChatRequest(
+          id: 'req-rt-1',
+          senderId: 'sender-rt',
+          receiverId: 'user-me',
+          invitationNote: 'Halo dari event realtime INSERT.',
+          status: 'pending',
+          createdAt: now,
+          updatedAt: now,
+        ),
+      );
+      listener.handleChatRequestInsertOrDelete(
+        PostgresChangePayload(
+          eventType: PostgresChangeEvent.insert,
+          schema: 'public',
+          table: 'chat_requests',
+          commitTimestamp: now,
+          errors: null,
+          oldRecord: const {},
+          newRecord: const {
+            'id': 'req-rt-1',
+            'sender_id': 'sender-rt',
+            'receiver_id': 'user-me',
+            'status': 'pending',
+          },
+        ),
+      );
+      expect(
+        (await container.read(chatRequestsOverviewProvider.future))
+            .incoming
+            .map((r) => r.id)
+            .toList(),
+        ['req-rt-1'],
+      );
+
+      // Event DELETE tanpa kolom sender_id/receiver_id (belum REPLICA IDENTITY FULL)
+      repo.incoming.clear();
+      listener.handleChatRequestInsertOrDelete(
+        PostgresChangePayload(
+          eventType: PostgresChangeEvent.delete,
+          schema: 'public',
+          table: 'chat_requests',
+          commitTimestamp: now,
+          errors: null,
+          oldRecord: const {'id': 'req-rt-1'},
+          newRecord: const {},
+        ),
+      );
+      expect(
+        (await container.read(chatRequestsOverviewProvider.future)).incoming,
+        isEmpty,
       );
     });
   });
