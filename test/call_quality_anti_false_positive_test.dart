@@ -549,7 +549,7 @@ void main() {
       expect(lossReq?.reason, 'receiver_loss');
       expect(lossReq?.maxBitrateKbps, 250);
 
-      // 2 sampel jitter nyata > 50ms (plafon 250) -> tetap 'receiver_jitter' pada interval 2 dtk!
+      // 2 sampel jitter nyata > 65ms (plafon 250) -> tetap 'receiver_jitter' pada interval 2 dtk!
       now = now.add(const Duration(seconds: 1));
       advisor.evaluate(
         const VideoInboundStatsSample(
@@ -557,7 +557,7 @@ void main() {
           packetsLost: 12,
           packetsReceived: 388,
           bytesReceived: 250000,
-          jitterMs: 60,
+          jitterMs: 70,
           framesDecoded: 70,
         ),
         dataSaverEnabled: true,
@@ -569,7 +569,7 @@ void main() {
           packetsLost: 12,
           packetsReceived: 488,
           bytesReceived: 300000,
-          jitterMs: 60,
+          jitterMs: 70,
           framesDecoded: 90,
         ),
         dataSaverEnabled: true,
@@ -617,6 +617,197 @@ void main() {
         advSrc.contains("candidate.reason == 'receiver_low_bitrate'"),
         isTrue,
       );
+    });
+  });
+
+  group('Regresi timeline v2-v2 27 Des 2026', () {
+    test('dedup_rtcp_stale_500ms_tidak_memicu_l6_ke_l7', () {
+      var now = DateTime.utc(2026, 12, 27, 0, 10, 0);
+      final ctrl = CallSenderQualityController(
+        initialLevel: CallSenderQualityController.lowestActiveLevel,
+        clock: () => now,
+      );
+      // 1 laporan RTCP dengan timestamp sama dibaca berulang 4x pada polling 500ms
+      const staleSevere = SenderOutboundStatsSample(
+        fractionLost: 0.2,
+        rttMs: 550,
+        jitterMs: 25,
+        availableOutgoingBitrateKbps: 150,
+        videoRemoteTimestampMs: 1700000059000,
+      );
+      for (var i = 0; i < 4; i++) {
+        now = now.add(const Duration(milliseconds: 500));
+        expect(
+          ctrl.evaluate(staleSevere),
+          CallSenderQualityController.lowestActiveLevel,
+        );
+      }
+      expect(ctrl.isPaused, isFalse);
+
+      // Laporan RTCP BARU (timestamp berbeda) baru dihitung sebagai sampel ke-2 -> L7
+      now = now.add(const Duration(seconds: 1));
+      expect(
+        ctrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.2,
+            rttMs: 550,
+            jitterMs: 25,
+            availableOutgoingBitrateKbps: 150,
+            videoRemoteTimestampMs: 1700000060500,
+          ),
+        ),
+        CallSenderQualityController.pausedLevel,
+      );
+    });
+
+    test('l6_tidak_jeda_ke_l7_saat_kapasitas_sehat_580kbps_rtt_46ms', () {
+      var now = DateTime.utc(2026, 12, 27, 0, 12, 0);
+      final ctrl = CallSenderQualityController(
+        initialLevel: CallSenderQualityController.lowestActiveLevel,
+        clock: () => now,
+      );
+      // 5 laporan RTCP berbeda dengan loss 8% (1 paket di 80 kbps), tapi RTT 46ms & avail 580.9 kbps
+      for (var i = 0; i < 5; i++) {
+        now = now.add(const Duration(seconds: 1));
+        expect(
+          ctrl.evaluate(
+            SenderOutboundStatsSample(
+              fractionLost: 0.08,
+              rttMs: 46,
+              jitterMs: 12,
+              availableOutgoingBitrateKbps: 580.9,
+              videoRemoteTimestampMs: 1700000050000 + i * 1000,
+            ),
+          ),
+          CallSenderQualityController.lowestActiveLevel,
+        );
+      }
+      expect(ctrl.isPaused, isFalse);
+    });
+
+    test('double_penalty_t10s_diredam_setelah_remote_request', () {
+      var now = DateTime.utc(2026, 12, 27, 0, 14, 0);
+      final ctrl = CallSenderQualityController(
+        initialLevel: 1,
+        clock: () => now,
+      );
+      final next = ctrl.applyRemoteQualityRequest(
+        const CallVideoQualityRequest(
+          maxBitrateKbps: 250,
+          maxFramerate: 18,
+          ttlMs: 10000,
+          reason: 'receiver_jitter',
+        ),
+      );
+      expect(next, 4);
+
+      // Selama masa tenang 4 detik pasca remote_request, jitter sedang tidak langsung menurunkan L4->L5
+      for (var i = 0; i < 3; i++) {
+        now = now.add(const Duration(seconds: 1));
+        expect(
+          ctrl.evaluate(
+            SenderOutboundStatsSample(
+              fractionLost: 0.0,
+              rttMs: 46,
+              jitterMs: 75,
+              availableOutgoingBitrateKbps: 500,
+              videoRemoteTimestampMs: 1700000010000 + i * 1000,
+            ),
+          ),
+          4,
+        );
+      }
+    });
+
+    test('zona_jitter_35_60ms_tidak_turun_bitrate_cap_t25s', () {
+      var now = DateTime.utc(2026, 12, 27, 0, 16, 0);
+      final ctrl = CallSenderQualityController(
+        initialLevel: 4,
+        clock: () => now,
+      );
+      // Jitter 45 ms (di antara 35..60 ms) + avail rendah sementara -> tetap Level 4
+      expect(
+        ctrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.0,
+            rttMs: 46,
+            jitterMs: 45,
+            availableOutgoingBitrateKbps: 180,
+          ),
+        ),
+        4,
+      );
+    });
+
+    test('freeze_reconfig_tanpa_loss_t51s_tidak_tembak_80kbps', () {
+      var now = DateTime.utc(2026, 12, 27, 0, 18, 0);
+      final advisor = CallReceiverQualityAdvisor(clock: () => now);
+      // Baseline
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 0,
+          packetsLost: 0,
+          packetsReceived: 100,
+          bytesReceived: 100000,
+          jitterMs: 10,
+          freezeCount: 0,
+          totalFreezesDurationSec: 0.0,
+          framesDecoded: 10,
+        ),
+        dataSaverEnabled: false,
+      );
+      // Lewati startup grace 4 detik
+      now = now.add(const Duration(seconds: 5));
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 5000,
+          packetsLost: 0,
+          packetsReceived: 300,
+          bytesReceived: 200000,
+          jitterMs: 12,
+          freezeCount: 0,
+          totalFreezesDurationSec: 0.0,
+          framesDecoded: 80,
+        ),
+        dataSaverEnabled: false,
+      );
+
+      // 1 freeze reconfig bersih (loss 0, jitter 12 ms, durasi 0.4s) -> null!
+      now = now.add(const Duration(seconds: 1));
+      expect(
+        advisor.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 6000,
+            packetsLost: 0,
+            packetsReceived: 320,
+            bytesReceived: 210000, // 80 kbps
+            jitterMs: 12,
+            freezeCount: 1,
+            totalFreezesDurationSec: 0.4,
+            framesDecoded: 90,
+          ),
+          dataSaverEnabled: false,
+        ),
+        isNull,
+      );
+
+      // Freeze bersih ke-2 berurutan -> moderat 250 kbps (L4), bukan 80 kbps (L6)!
+      now = now.add(const Duration(seconds: 1));
+      final req = advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 7000,
+          packetsLost: 0,
+          packetsReceived: 340,
+          bytesReceived: 220000, // 80 kbps
+          jitterMs: 12,
+          freezeCount: 2,
+          totalFreezesDurationSec: 0.8,
+          framesDecoded: 100,
+        ),
+        dataSaverEnabled: false,
+      );
+      expect(req?.reason, 'receiver_freeze');
+      expect(req?.maxBitrateKbps, CallReceiverQualityAdvisor.dataSaverMaxBitrateKbps);
     });
   });
 }

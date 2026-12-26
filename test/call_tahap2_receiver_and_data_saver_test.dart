@@ -314,18 +314,37 @@ void main() {
       // Baseline awal -> tidak mengirim
       expect(advisor.evaluate(extracted, dataSaverEnabled: false), isNull);
 
-      // Freeze baru pada bitrate sehat -> langsung minta 140 kbps
+      // Freeze bersih di masa pemanasan awal (<= 4 dtk) tidak memicu permintaan
       now = now.add(const Duration(seconds: 1));
+      expect(
+        advisor.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 1700000001000,
+            packetsLost: 0,
+            packetsReceived: 200,
+            bytesReceived: 250000, // 400 kbps
+            jitterMs: 15,
+            ssrc: 101,
+            freezeCount: 2,
+            totalFreezesDurationSec: 0.7,
+          ),
+          dataSaverEnabled: false,
+        ),
+        isNull,
+      );
+
+      // Freeze baru dengan gejala jaringan (jitter > 65 ms) pada bitrate sehat -> langsung minta 140 kbps
+      now = now.add(const Duration(seconds: 4));
       final freezeReq = advisor.evaluate(
         const VideoInboundStatsSample(
-          timestampMs: 1700000001000,
+          timestampMs: 1700000005000,
           packetsLost: 0,
-          packetsReceived: 200,
-          bytesReceived: 250000, // 400 kbps
-          jitterMs: 15,
+          packetsReceived: 300,
+          bytesReceived: 450000, // 400 kbps
+          jitterMs: 70,
           ssrc: 101,
-          freezeCount: 2,
-          totalFreezesDurationSec: 0.9,
+          freezeCount: 3,
+          totalFreezesDurationSec: 1.2,
         ),
         dataSaverEnabled: false,
       );
@@ -337,32 +356,32 @@ void main() {
       expect(
         advisor.evaluate(
           const VideoInboundStatsSample(
-            timestampMs: 1700000002000,
+            timestampMs: 1700000006000,
             packetsLost: 0,
-            packetsReceived: 300,
-            bytesReceived: 300000,
-            jitterMs: 15,
+            packetsReceived: 400,
+            bytesReceived: 500000,
+            jitterMs: 70,
             ssrc: 101,
-            freezeCount: 3,
-            totalFreezesDurationSec: 1.4,
+            freezeCount: 4,
+            totalFreezesDurationSec: 1.7,
           ),
           dataSaverEnabled: false,
         ),
         isNull,
       );
 
-      // Eskalasi lebih ketat (bitrate < 180 + freeze -> 80 kbps) lolos throttle segera
+      // Eskalasi lebih ketat (bitrate < 180 + freeze jaringan -> 80 kbps) lolos throttle segera
       now = now.add(const Duration(milliseconds: 500));
       final escalationReq = advisor.evaluate(
         const VideoInboundStatsSample(
-          timestampMs: 1700000002500,
+          timestampMs: 1700000006500,
           packetsLost: 0,
-          packetsReceived: 320,
-          bytesReceived: 305000, // 80 kbps
-          jitterMs: 20,
+          packetsReceived: 420,
+          bytesReceived: 505000, // 80 kbps
+          jitterMs: 70,
           ssrc: 101,
-          freezeCount: 4,
-          totalFreezesDurationSec: 2.0,
+          freezeCount: 5,
+          totalFreezesDurationSec: 2.3,
         ),
         dataSaverEnabled: false,
       );
@@ -373,7 +392,7 @@ void main() {
       expect(
         advisor.evaluate(
           const VideoInboundStatsSample(
-            timestampMs: 1700000007500,
+            timestampMs: 1700000011500,
             packetsLost: 0,
             packetsReceived: 5,
             bytesReceived: 5000,
@@ -391,7 +410,7 @@ void main() {
       now = now.add(const Duration(seconds: 1));
       final dsReq = advisor.evaluate(
         const VideoInboundStatsSample(
-          timestampMs: 1700000008500,
+          timestampMs: 1700000012500,
           packetsLost: 0,
           packetsReceived: 105,
           bytesReceived: 105000,

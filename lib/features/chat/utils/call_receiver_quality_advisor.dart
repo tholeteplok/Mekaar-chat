@@ -9,12 +9,21 @@ class CallReceiverQualityAdvisor {
   static const int dataSaverMaxFramerate = 18;
   static const Duration minSendInterval = Duration(seconds: 2);
   static const Duration dataSaverRefreshInterval = Duration(seconds: 5);
+  static const Duration startupGracePeriod = Duration(seconds: 4);
+  static const Duration severeMinDuration = Duration(milliseconds: 1800);
+  static const Duration moderateMinDuration = Duration(milliseconds: 1800);
+  static const double moderateJitterMsThreshold = 65.0;
+  static const double severeJitterMsThreshold = 100.0;
 
   final DateTime Function() _clock;
 
   VideoInboundStatsSample? _previous;
+  DateTime? _baselineStartedAt;
   int _consecutiveSevere = 0;
   int _consecutiveModerate = 0;
+  int _consecutiveCleanFreeze = 0;
+  int _severeDurationMs = 0;
+  int _moderateDurationMs = 0;
   DateTime? _lastSentAt;
   int? _lastSentMaxBitrateKbps;
 
@@ -23,8 +32,12 @@ class CallReceiverQualityAdvisor {
 
   void reset() {
     _previous = null;
+    _baselineStartedAt = null;
     _consecutiveSevere = 0;
     _consecutiveModerate = 0;
+    _consecutiveCleanFreeze = 0;
+    _severeDurationMs = 0;
+    _moderateDurationMs = 0;
     _lastSentAt = null;
     _lastSentMaxBitrateKbps = null;
   }
@@ -33,8 +46,12 @@ class CallReceiverQualityAdvisor {
   /// agar delta lama tidak memicu permintaan palsu.
   void resetBaseline() {
     _previous = null;
+    _baselineStartedAt = null;
     _consecutiveSevere = 0;
     _consecutiveModerate = 0;
+    _consecutiveCleanFreeze = 0;
+    _severeDurationMs = 0;
+    _moderateDurationMs = 0;
   }
 
   /// Membangun permintaan segera saat mode hemat data aktif di panggilan ini
@@ -59,6 +76,7 @@ class CallReceiverQualityAdvisor {
     final now = _clock();
     final prev = _previous;
     _previous = sample;
+    _baselineStartedAt ??= now;
 
     CallVideoQualityRequest? dynamicRequest;
 
@@ -82,9 +100,15 @@ class CallReceiverQualityAdvisor {
       if (ssrcChanged || countersReset) {
         _consecutiveSevere = 0;
         _consecutiveModerate = 0;
+        _consecutiveCleanFreeze = 0;
+        _severeDurationMs = 0;
+        _moderateDurationMs = 0;
+        _baselineStartedAt = now;
       } else {
         final elapsedMs = sample.timestampMs - prev.timestampMs;
         if (elapsedMs > 0) {
+          final inStartupGrace =
+              now.difference(_baselineStartedAt!) < startupGracePeriod;
           final deltaLost = (sample.packetsLost - prev.packetsLost).clamp(
             0,
             1 << 30,
@@ -114,6 +138,8 @@ class CallReceiverQualityAdvisor {
 
           final hasNewFreeze =
               deltaFreezeCount > 0 || deltaFreezeDurationSec >= 0.3;
+          final hasNetworkFreezeSymptom =
+              lossRatio > 0.03 || jitterMs > moderateJitterMsThreshold;
           final bool isStalled;
           if (sample.framesDecoded != null && prev.framesDecoded != null) {
             final deltaFrames = (sample.framesDecoded! - prev.framesDecoded!)
@@ -123,39 +149,62 @@ class CallReceiverQualityAdvisor {
             isStalled = bitrateKbps < 15.0 && deltaReceived == 0;
           }
           final hasAnyCongestionSymptom = lossRatio > 0.02 || jitterMs > 30.0;
+          final effectiveStalled =
+              isStalled && (!inStartupGrace || hasAnyCongestionSymptom);
           final isSevere =
               lossRatio > 0.08 ||
-              jitterMs > 80.0 ||
-              isStalled ||
+              jitterMs > severeJitterMsThreshold ||
+              effectiveStalled ||
               (hasAnyCongestionSymptom && bitrateKbps < 120.0);
           final isModerate =
               lossRatio > 0.05 ||
-              jitterMs > 50.0 ||
+              jitterMs > moderateJitterMsThreshold ||
               (hasAnyCongestionSymptom && bitrateKbps < 220.0);
 
           if (hasNewFreeze) {
             _consecutiveSevere = 0;
             _consecutiveModerate = 0;
-            dynamicRequest = bitrateKbps < 180.0
-                ? const CallVideoQualityRequest(
-                    maxBitrateKbps: 80,
-                    maxFramerate: 12,
-                    ttlMs: CallVideoQualityRequest.defaultTtlMs,
-                    reason: 'receiver_freeze',
-                  )
-                : const CallVideoQualityRequest(
-                    maxBitrateKbps: 140,
-                    maxFramerate: 15,
-                    ttlMs: CallVideoQualityRequest.defaultTtlMs,
-                    reason: 'receiver_freeze',
-                  );
+            _severeDurationMs = 0;
+            _moderateDurationMs = 0;
+            if (hasNetworkFreezeSymptom) {
+              _consecutiveCleanFreeze = 0;
+              dynamicRequest = bitrateKbps < 180.0
+                  ? const CallVideoQualityRequest(
+                      maxBitrateKbps: 80,
+                      maxFramerate: 12,
+                      ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                      reason: 'receiver_freeze',
+                    )
+                  : const CallVideoQualityRequest(
+                      maxBitrateKbps: 140,
+                      maxFramerate: 15,
+                      ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                      reason: 'receiver_freeze',
+                    );
+            } else if (!inStartupGrace) {
+              _consecutiveCleanFreeze++;
+              if (_consecutiveCleanFreeze >= 2 ||
+                  deltaFreezeDurationSec >= 1.2) {
+                dynamicRequest = const CallVideoQualityRequest(
+                  maxBitrateKbps: dataSaverMaxBitrateKbps,
+                  maxFramerate: dataSaverMaxFramerate,
+                  ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                  reason: 'receiver_freeze',
+                );
+                _consecutiveCleanFreeze = 0;
+              }
+            }
           } else if (isSevere) {
+            _consecutiveCleanFreeze = 0;
             _consecutiveSevere++;
+            _severeDurationMs += elapsedMs;
             _consecutiveModerate = 0;
-            if (_consecutiveSevere >= 2) {
+            _moderateDurationMs = 0;
+            if (_consecutiveSevere >= 2 &&
+                _severeDurationMs >= severeMinDuration.inMilliseconds) {
               final reason = lossRatio > 0.08
                   ? 'receiver_loss'
-                  : (jitterMs > 80.0
+                  : (jitterMs > severeJitterMsThreshold
                         ? 'receiver_jitter'
                         : 'receiver_low_bitrate');
               dynamicRequest = CallVideoQualityRequest(
@@ -165,14 +214,19 @@ class CallReceiverQualityAdvisor {
                 reason: reason,
               );
               _consecutiveSevere = 0;
+              _severeDurationMs = 0;
             }
           } else if (isModerate) {
+            _consecutiveCleanFreeze = 0;
             _consecutiveSevere = 0;
+            _severeDurationMs = 0;
             _consecutiveModerate++;
-            if (_consecutiveModerate >= 2) {
+            _moderateDurationMs += elapsedMs;
+            if (_consecutiveModerate >= 2 &&
+                _moderateDurationMs >= moderateMinDuration.inMilliseconds) {
               final reason = lossRatio > 0.05
                   ? 'receiver_loss'
-                  : (jitterMs > 50.0
+                  : (jitterMs > moderateJitterMsThreshold
                         ? 'receiver_jitter'
                         : 'receiver_low_bitrate');
               dynamicRequest = CallVideoQualityRequest(
@@ -182,10 +236,14 @@ class CallReceiverQualityAdvisor {
                 reason: reason,
               );
               _consecutiveModerate = 0;
+              _moderateDurationMs = 0;
             }
           } else {
+            _consecutiveCleanFreeze = 0;
             _consecutiveSevere = 0;
             _consecutiveModerate = 0;
+            _severeDurationMs = 0;
+            _moderateDurationMs = 0;
           }
         }
       }

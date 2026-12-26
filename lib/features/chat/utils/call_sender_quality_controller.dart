@@ -102,6 +102,11 @@ class SenderOutboundStatsSample {
   final double? audioRttMs;
   final double? candidatePairRttMs;
 
+  /// Timestamp laporan `remote-inbound-rtp` (ms) untuk deduplikasi sampel
+  /// RTCP stale pada polling 500 ms.
+  final int? videoRemoteTimestampMs;
+  final int? audioRemoteTimestampMs;
+
   const SenderOutboundStatsSample({
     required this.fractionLost,
     required this.rttMs,
@@ -111,6 +116,8 @@ class SenderOutboundStatsSample {
     this.audioFractionLost,
     this.audioRttMs,
     this.candidatePairRttMs,
+    this.videoRemoteTimestampMs,
+    this.audioRemoteTimestampMs,
   }) : hasVideoRemoteFeedback =
            hasVideoRemoteFeedback ?? (fractionLost != null && rttMs != null);
 }
@@ -232,6 +239,8 @@ class CallSenderQualityController {
   static const double safeVideoBitrateFraction = 0.85;
   static const double climbHeadroomFactor = 1.15;
   static const int samplesToClimb = 4;
+  static const int samplesToPauseFromLowestActive = 3;
+  static const Duration postRemoteRequestDegradeGrace = Duration(seconds: 4);
 
   /// Menentukan tingkat awal berdasarkan jenis jaringan.
   static int initialLevelForNetwork({required bool isWifiOrEthernet}) =>
@@ -302,6 +311,9 @@ class CallSenderQualityController {
   int _consecutiveGood = 0;
   DateTime? _enteredPausedAt;
   DateTime? _lastDegradedAt;
+  DateTime? _lastRemoteRequestDegradedAt;
+  int? _lastVideoRemoteTimestampMs;
+  int? _lastAudioRemoteTimestampMs;
   String? _lastTransitionReason;
 
   CallSenderQualityController({
@@ -363,6 +375,9 @@ class CallSenderQualityController {
     _consecutiveGood = 0;
     _enteredPausedAt = null;
     _lastDegradedAt = null;
+    _lastRemoteRequestDegradedAt = null;
+    _lastVideoRemoteTimestampMs = null;
+    _lastAudioRemoteTimestampMs = null;
     _lastTransitionReason = null;
   }
 
@@ -423,6 +438,7 @@ class CallSenderQualityController {
       _consecutiveGood = 0;
       _consecutiveBad = 0;
       _lastDegradedAt = now;
+      _lastRemoteRequestDegradedAt = now;
       _lastTransitionReason = 'remote_request_${request.reason}';
     }
     return _level;
@@ -438,6 +454,9 @@ class CallSenderQualityController {
     _consecutiveGood = 0;
     _enteredPausedAt = null;
     _lastDegradedAt = null;
+    _lastRemoteRequestDegradedAt = null;
+    _lastVideoRemoteTimestampMs = null;
+    _lastAudioRemoteTimestampMs = null;
     _lastTransitionReason = null;
   }
 
@@ -503,6 +522,19 @@ class CallSenderQualityController {
       sample.rttMs! < 250.0 &&
       sample.jitterMs! < 35.0;
 
+  /// Predikat penahan `degrade_bitrate_cap` di zona abu-abu jitter 35..60 ms
+  /// agar `avail` rendah sementara tidak menurunkan level saat belum kongesti.
+  static bool _isVideoRtcpNonCongestedForAvailCap(
+    SenderOutboundStatsSample sample,
+  ) =>
+      sample.hasVideoRemoteFeedback &&
+      sample.fractionLost != null &&
+      sample.rttMs != null &&
+      sample.jitterMs != null &&
+      sample.fractionLost! < 0.02 &&
+      sample.rttMs! < 250.0 &&
+      sample.jitterMs! <= 60.0;
+
   /// Sinyal hidup non-video (audio / candidate-pair) hadir & semuanya sehat.
   /// `audioRttMs <= 0` atau `candidatePairRttMs <= 0` bukan sinyal sehat.
   static bool _hasHealthyLiveSignal(SenderOutboundStatsSample sample) {
@@ -533,8 +565,27 @@ class CallSenderQualityController {
   int evaluate(SenderOutboundStatsSample sample) {
     _lastTransitionReason = null;
     _clearExpiredRemoteRequestIfNeeded();
+    final isDuplicateVideoRtcp =
+        sample.videoRemoteTimestampMs != null &&
+        _lastVideoRemoteTimestampMs != null &&
+        sample.videoRemoteTimestampMs == _lastVideoRemoteTimestampMs;
+    final isDuplicateAudioRtcp =
+        sample.audioRemoteTimestampMs != null &&
+        _lastAudioRemoteTimestampMs != null &&
+        sample.audioRemoteTimestampMs == _lastAudioRemoteTimestampMs;
+    if (sample.videoRemoteTimestampMs != null) {
+      _lastVideoRemoteTimestampMs = sample.videoRemoteTimestampMs;
+    }
+    if (sample.audioRemoteTimestampMs != null) {
+      _lastAudioRemoteTimestampMs = sample.audioRemoteTimestampMs;
+    }
+
     if (_level >= pausedLevel) {
-      return _evaluatePausedRecovery(sample);
+      return _evaluatePausedRecovery(
+        sample,
+        isDuplicateVideoRtcp: isDuplicateVideoRtcp,
+        isDuplicateAudioRtcp: isDuplicateAudioRtcp,
+      );
     }
 
     final videoLost = sample.fractionLost;
@@ -566,16 +617,40 @@ class CallSenderQualityController {
         (sample.candidatePairRttMs != null && sample.candidatePairRttMs! > 400.0);
     final hasCongestion =
         isSevere || isModerateLossOrRtt || isHighJitter || isAudioOrPairCongested;
+    final isFreshVideoCongested =
+        !isDuplicateVideoRtcp &&
+        (isSevere || isModerateLossOrRtt || isHighJitter);
+    final isFreshAudioCongested =
+        !isDuplicateAudioRtcp &&
+        ((sample.audioFractionLost != null && sample.audioFractionLost! > 0.05) ||
+            (sample.audioRttMs != null && sample.audioRttMs! > 400.0));
+    final isFreshPairCongested =
+        sample.candidatePairRttMs != null && sample.candidatePairRttMs! > 400.0;
+    final hasFreshCongestion =
+        isFreshVideoCongested || isFreshAudioCongested || isFreshPairCongested;
+
+    // Kongesti yang hanya berasal dari laporan RTCP stale (timestamp sama pada
+    // polling 500 ms) tidak boleh dihitung ulang sebagai sampel buruk baru.
+    if (hasCongestion && !hasFreshCongestion) {
+      return _level;
+    }
+
     final isHealthyRtcp = isVideoRtcpHealthy(sample);
+    final isNonCongestedForAvail = _isVideoRtcpNonCongestedForAvailCap(sample);
+    final inPostRemoteRequestGrace =
+        _lastRemoteRequestDegradedAt != null &&
+        _clock().difference(_lastRemoteRequestDegradedAt!) <
+            postRemoteRequestDegradeGrace;
 
     // A. Penurunan cepat (1 sampel) saat tingkat aktif masih di atas terendah aktif.
     if (_level < lowestActiveLevel) {
       int? immediateTarget;
       String? immediateReason;
       bool seedBadTowardPause = false;
-      if (bitrateCapLevel != null &&
+      if (!inPostRemoteRequestGrace &&
+          bitrateCapLevel != null &&
           bitrateCapLevel > _level &&
-          (!isHealthyRtcp || isAudioOrPairCongested)) {
+          (!isNonCongestedForAvail || isAudioOrPairCongested)) {
         if (hasCongestion) {
           immediateTarget = bitrateCapLevel;
           immediateReason = 'degrade_bitrate_cap';
@@ -610,11 +685,30 @@ class CallSenderQualityController {
       }
     }
 
-    // B. Tingkat aktif terendah tetap buruk karena kongesti nyata -> jeda setelah 2 sampel berurutan.
-    if (_level == lowestActiveLevel && hasCongestion) {
+    // B. Tingkat aktif terendah tetap buruk karena kongesti nyata -> jeda setelah beberapa sampel segar.
+    if (_level == lowestActiveLevel && hasFreshCongestion) {
+      if (inPostRemoteRequestGrace && !(isSevere && isBitrateCriticallyStarved)) {
+        _consecutiveBad = 0;
+        return _level;
+      }
+      final hasHealthyCapacityAtFloor =
+          avail != null &&
+          avail >= 250.0 &&
+          (videoRtt == null || videoRtt < 250.0) &&
+          !isAudioOrPairCongested;
+      final isHeavyLossAtFloor =
+          sample.hasVideoRemoteFeedback && videoLost != null && videoLost > 0.15;
+      if (hasHealthyCapacityAtFloor && !isHeavyLossAtFloor) {
+        _consecutiveBad = 0;
+        return _level;
+      }
+      final requiredPauseSamples =
+          (isBitrateCriticallyStarved || isSevere)
+              ? 2
+              : samplesToPauseFromLowestActive;
       _consecutiveBad++;
       _consecutiveGood = 0;
-      if (_consecutiveBad >= 2) {
+      if (_consecutiveBad >= requiredPauseSamples) {
         final now = _clock();
         _level = pausedLevel;
         _enteredPausedAt = now;
@@ -633,6 +727,10 @@ class CallSenderQualityController {
 
     // C. Penurunan sedang (2 sampel berurutan -> turun 1 tingkat).
     if (_level < lowestActiveLevel && (isModerateLossOrRtt || isHighJitter)) {
+      if (inPostRemoteRequestGrace) {
+        _consecutiveBad = 0;
+        return _level;
+      }
       _consecutiveBad++;
       _consecutiveGood = 0;
       if (_consecutiveBad >= 2) {
@@ -685,11 +783,24 @@ class CallSenderQualityController {
     return _level;
   }
 
-  int _evaluatePausedRecovery(SenderOutboundStatsSample sample) {
+  int _evaluatePausedRecovery(
+    SenderOutboundStatsSample sample, {
+    bool isDuplicateVideoRtcp = false,
+    bool isDuplicateAudioRtcp = false,
+  }) {
     final hasAnyLiveField =
         sample.audioFractionLost != null ||
         sample.audioRttMs != null ||
         sample.candidatePairRttMs != null;
+
+    if (hasAnyLiveField &&
+        sample.candidatePairRttMs == null &&
+        isDuplicateAudioRtcp) {
+      return _level;
+    }
+    if (!hasAnyLiveField && isDuplicateVideoRtcp) {
+      return _level;
+    }
 
     final bool liveAllGood;
     if (hasAnyLiveField) {
@@ -742,7 +853,9 @@ class CallSenderQualityController {
     }
 
     Map<dynamic, dynamic>? remoteInboundVideo;
+    double? remoteInboundVideoTsRaw;
     Map<dynamic, dynamic>? remoteInboundAudio;
+    double? remoteInboundAudioTsRaw;
     Map<dynamic, dynamic>? bestPair;
     int bestPairPriority = -1;
 
@@ -752,8 +865,10 @@ class CallSenderQualityController {
         final kind = (values['kind'] ?? values['mediaType'])?.toString();
         if (kind == 'video') {
           remoteInboundVideo = values;
+          remoteInboundVideoTsRaw = report.timestamp;
         } else if (kind == 'audio') {
           remoteInboundAudio = values;
+          remoteInboundAudioTsRaw = report.timestamp;
         }
       } else if (report.type == 'candidate-pair') {
         final values = report.values;
@@ -840,6 +955,13 @@ class CallSenderQualityController {
       return null;
     }
 
+    final int? videoRemoteTimestampMs = remoteInboundVideoTsRaw != null
+        ? _parseTimestampMs(remoteInboundVideoTsRaw)
+        : null;
+    final int? audioRemoteTimestampMs = remoteInboundAudioTsRaw != null
+        ? _parseTimestampMs(remoteInboundAudioTsRaw)
+        : null;
+
     return SenderOutboundStatsSample(
       fractionLost: fractionLost,
       rttMs: rttMs,
@@ -849,7 +971,16 @@ class CallSenderQualityController {
       audioFractionLost: audioFractionLost,
       audioRttMs: audioRttMs,
       candidatePairRttMs: candidatePairRttMs,
+      videoRemoteTimestampMs: videoRemoteTimestampMs,
+      audioRemoteTimestampMs: audioRemoteTimestampMs,
     );
+  }
+
+  static int? _parseTimestampMs(double raw) {
+    if (raw <= 0) return null;
+    if (raw > 1e14) return (raw / 1000).round();
+    if (raw < 1e11) return (raw * 1000).round();
+    return raw.round();
   }
 
   static double _toMillis(double raw) => raw <= 10.0 ? raw * 1000.0 : raw;
