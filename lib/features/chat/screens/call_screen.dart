@@ -151,6 +151,26 @@ String localizedCallStatusLabel(String state) {
 }
 
 /// `true` hanya untuk state galat terminal (`failed` / `closed`), bukan transien `disconnected`.
+@visibleForTesting
+({bool shouldSubmit, String failureStage})
+resolveCallDiagnosticSubmissionDecision({
+  required bool wasConnected,
+  required bool isNormalPreConnectCancelOrDecline,
+  required String recordedFailureStage,
+}) {
+  if (wasConnected) {
+    return (shouldSubmit: true, failureStage: 'none');
+  }
+  if (isNormalPreConnectCancelOrDecline && recordedFailureStage == 'none') {
+    return (shouldSubmit: false, failureStage: 'none');
+  }
+  return (
+    shouldSubmit: true,
+    failureStage:
+        recordedFailureStage == 'none' ? 'other' : recordedFailureStage,
+  );
+}
+
 bool isCallStatusErrorState(String state) {
   final normalized = state.toLowerCase();
   return normalized == 'failed' || normalized == 'closed';
@@ -1944,9 +1964,6 @@ class _CallScreenState extends ConsumerState<CallScreen>
       return;
     }
     _isEnding = true;
-    if (!_isConnected && _connectedAt == null) {
-      _isNormalPreConnectCancelOrDecline = true;
-    }
     _callingHandshakeTimer?.cancel();
     _callTimeoutTimer?.cancel();
     _durationTimer?.cancel();
@@ -2008,12 +2025,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
     }
 
     final wasConnected = _connectedAt != null || _isConnected;
-    if (!wasConnected && _isNormalPreConnectCancelOrDecline) {
-      return; // Keputusan 1A
+    final decision = resolveCallDiagnosticSubmissionDecision(
+      wasConnected: wasConnected,
+      isNormalPreConnectCancelOrDecline: _isNormalPreConnectCancelOrDecline,
+      recordedFailureStage: _diagnosticFailureStage,
+    );
+    if (!decision.shouldSubmit) {
+      return; // Keputusan 1A: batal-sendiri / declined / busy tanpa gagal teknis
     }
-    final failureStage = wasConnected
-        ? 'none'
-        : (_diagnosticFailureStage == 'none' ? 'other' : _diagnosticFailureStage);
+    final failureStage = decision.failureStage;
 
     final snap = _diagnosticsCollector.latestSnapshot;
     final networkClass = _isCurrentNetworkCellular

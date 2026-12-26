@@ -7,7 +7,9 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' hide MessageType;
 import 'package:mekaar_chat/core/services/opt_in_diagnostics_service.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/features/auth/screens/login_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/call_screen.dart';
 import 'package:mekaar_chat/features/chat/utils/call_diagnostics_collector.dart';
+import 'package:mekaar_chat/features/settings/screens/diagnostics_settings_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -441,6 +443,133 @@ void main() {
           reason: 'Metode $method harus memiliki pemanggil aktif di lib/',
         );
       }
+    });
+  });
+
+  group('Perbaikan flag pra-hubung & layar Log Diagnostik', () {
+    test('diagnostik_pra_hubung_teknis_terkirim', () {
+      for (final stage in [
+        'permission',
+        'turn_fetch',
+        'signaling',
+        'ice',
+        'peer_timeout',
+        'other',
+      ]) {
+        final d = resolveCallDiagnosticSubmissionDecision(
+          wasConnected: false,
+          isNormalPreConnectCancelOrDecline: false,
+          recordedFailureStage: stage,
+        );
+        expect(d.shouldSubmit, isTrue, reason: 'stage=$stage');
+        expect(d.failureStage, stage);
+      }
+      final fallback = resolveCallDiagnosticSubmissionDecision(
+        wasConnected: false,
+        isNormalPreConnectCancelOrDecline: false,
+        recordedFailureStage: 'none',
+      );
+      expect(fallback.shouldSubmit, isTrue);
+      expect(fallback.failureStage, 'other');
+    });
+
+    test('diagnostik_pra_hubung_normal_ditahan', () {
+      final d = resolveCallDiagnosticSubmissionDecision(
+        wasConnected: false,
+        isNormalPreConnectCancelOrDecline: true,
+        recordedFailureStage: 'none',
+      );
+      expect(d.shouldSubmit, isFalse);
+    });
+
+    test('diagnostik_teknis_menang_atas_batal', () {
+      for (final stage in ['permission', 'ice', 'signaling', 'peer_timeout']) {
+        final d = resolveCallDiagnosticSubmissionDecision(
+          wasConnected: false,
+          isNormalPreConnectCancelOrDecline: true,
+          recordedFailureStage: stage,
+        );
+        expect(d.shouldSubmit, isTrue, reason: 'stage=$stage');
+        expect(d.failureStage, stage);
+      }
+    });
+
+    test('Struktural Tugas 1: tepat 3 titik flag normal & 0 di _finishCall', () {
+      final src = File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
+      final matches = RegExp(r'_isNormalPreConnectCancelOrDecline\s*=\s*true')
+          .allMatches(src)
+          .length;
+      expect(matches, 3);
+
+      final finishStart = src.indexOf('void _finishCall(');
+      expect(finishStart, greaterThan(-1));
+      final finishEnd = src.indexOf('void _popOnce()', finishStart);
+      expect(finishEnd, greaterThan(finishStart));
+      final finishBody = src.substring(finishStart, finishEnd);
+      expect(finishBody.contains('_isNormalPreConnectCancelOrDecline'), isFalse);
+    });
+
+    test('Struktural Tugas 2: settings_screen & keunikan key diagnostik', () {
+      final settingsSrc =
+          File('lib/features/settings/screens/settings_screen.dart').readAsStringSync();
+      expect(settingsSrc.contains('settings_diagnostics_switch'), isFalse);
+      expect(settingsSrc.contains('settings_diagnostics_sample_button'), isFalse);
+      expect(settingsSrc.contains('Lihat contoh data'), isFalse);
+      expect(
+        RegExp(r'AppRoutes\.diagnosticsSettings').allMatches(settingsSrc).length,
+        greaterThanOrEqualTo(2),
+      );
+
+      final diagSrc =
+          File('lib/features/settings/screens/diagnostics_settings_screen.dart')
+              .readAsStringSync();
+      expect(diagSrc.contains('settings_diagnostics_switch'), isTrue);
+      expect(diagSrc.contains('settings_diagnostics_sample_button'), isTrue);
+      expect(diagSrc.contains('isGuestActive'), isFalse);
+      expect(diagSrc.contains('isDecoyActive'), isFalse);
+
+      final libFiles = Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
+      final combined = libFiles.map((f) => f.readAsStringSync()).join('\n');
+      expect(
+        RegExp(r'settings_diagnostics_switch').allMatches(combined).length,
+        1,
+      );
+      expect(
+        RegExp(r'settings_diagnostics_sample_button').allMatches(combined).length,
+        1,
+      );
+    });
+
+    testWidgets('DiagnosticsSettingsScreen toggle & contoh data berfungsi', (tester) async {
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(home: DiagnosticsSettingsScreen()),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Log Diagnostik'), findsOneWidget);
+      final swFinder = find.byKey(const ValueKey('settings_diagnostics_switch'));
+      expect(swFinder, findsOneWidget);
+
+      await tester.tap(swFinder);
+      await tester.pumpAndSettle();
+      expect(OptInDiagnosticsService.instance.optInEnabled, isTrue);
+
+      await tester.tap(swFinder);
+      await tester.pumpAndSettle();
+      expect(OptInDiagnosticsService.instance.optInEnabled, isFalse);
+
+      final sampleFinder =
+          find.byKey(const ValueKey('settings_diagnostics_sample_button'));
+      await tester.ensureVisible(sampleFinder);
+      await tester.tap(sampleFinder);
+      await tester.pumpAndSettle();
+      expect(find.text('Contoh Data Diagnostik'), findsOneWidget);
     });
   });
 }

@@ -57,6 +57,7 @@ import 'package:mekaar_chat/features/chat/screens/archived_chats_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/message_search_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/whats_new_timeline_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/whats_new_contact_detail_screen.dart';
+import 'package:mekaar_chat/features/settings/screens/diagnostics_settings_screen.dart';
 import 'package:mekaar_chat/features/settings/screens/storage_settings_screen.dart';
 import '../constants/motion.dart';
 
@@ -158,6 +159,7 @@ class AppRoutes {
   static const String messageSearch = '/chat/search';
   static const String pinManagement = '/settings/pin-management';
   static const String storageSettings = '/settings/storage';
+  static const String diagnosticsSettings = '/settings/diagnostics';
   static const String whatsNewTimeline = '/whats-new';
   static const String whatsNewDetail = '/whats-new/detail';
 
@@ -468,6 +470,11 @@ class AppRoutes {
 
       case AppRoutes.storageSettings:
         return MekaarPageRoute(builder: (_) => const StorageSettingsScreen());
+
+      case AppRoutes.diagnosticsSettings:
+        return MekaarPageRoute(
+          builder: (_) => const DiagnosticsSettingsScreen(),
+        );
 
       default:
         return MekaarPageRoute(
