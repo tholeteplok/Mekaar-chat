@@ -325,4 +325,298 @@ void main() {
       expect(advSrc.contains('hasAnyCongestionSymptom && bitrateKbps < 220.0'), isTrue);
     });
   });
+
+  group('Amendemen panggilan 26 Des 2026 (unit, interleaving, struktural)', () {
+    test('regresi_anti_osilasi_avail_rendah_rtcp_sehat', () {
+      var now = DateTime.utc(2026, 12, 26, 15, 0, 0);
+      final ctrl = CallSenderQualityController(
+        initialLevel: 5,
+        clock: () => now,
+      );
+      const healthyLowAvail = SenderOutboundStatsSample(
+        fractionLost: 0.0,
+        rttMs: 60,
+        jitterMs: 10,
+        availableOutgoingBitrateKbps: 120,
+      );
+
+      // 4 sampel sehat-valid + cooldown 6 dtk -> naik 5 -> 4
+      now = now.add(const Duration(seconds: 7));
+      for (var i = 0; i < 4; i++) {
+        ctrl.evaluate(healthyLowAvail);
+      }
+      expect(ctrl.currentLevel, 4);
+
+      // Sampel berikutnya tetap avail 120 & RTCP sehat-valid -> TIDAK turun balik ke 5
+      expect(ctrl.evaluate(healthyLowAvail), 4);
+
+      // Lanjut 3 sampel lagi -> naik 4 -> 3
+      for (var i = 0; i < 3; i++) {
+        ctrl.evaluate(healthyLowAvail);
+      }
+      expect(ctrl.currentLevel, 3);
+    });
+
+    test('jitter_absen_dan_audioRtt_0_bukan_sinyal_sehat', () {
+      var now = DateTime.utc(2026, 12, 26, 15, 10, 0);
+      final extracted = CallSenderQualityController.extractOutboundSample([
+        StatsReport('r-v', 'remote-inbound-rtp', 1000, {
+          'kind': 'video',
+          'fractionLost': 0.0,
+          'roundTripTime': 0.05,
+          // jitter sengaja absen -> null
+        }),
+        StatsReport('r-a', 'remote-inbound-rtp', 1000, {
+          'kind': 'audio',
+          'roundTripTime': 0.0, // 0 bukan sinyal sehat
+        }),
+      ])!;
+      expect(extracted.hasVideoRemoteFeedback, isTrue);
+      expect(extracted.jitterMs, isNull);
+      expect(extracted.audioRttMs, isNull);
+
+      // Jitter absen + loss/RTT sehat + avail rendah -> turun berbatas level 5 & tidak bisa naik
+      final ctrl = CallSenderQualityController(clock: () => now);
+      expect(
+        ctrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.0,
+            rttMs: 50,
+            jitterMs: null,
+            availableOutgoingBitrateKbps: 120,
+          ),
+        ),
+        CallSenderQualityController.appLimitedAvailFloorLevel,
+      );
+      now = now.add(const Duration(seconds: 7));
+      for (var i = 0; i < 6; i++) {
+        expect(
+          ctrl.evaluate(
+            const SenderOutboundStatsSample(
+              fractionLost: 0.0,
+              rttMs: 50,
+              jitterMs: null,
+              availableOutgoingBitrateKbps: 2000,
+            ),
+          ),
+          CallSenderQualityController.appLimitedAvailFloorLevel,
+        );
+      }
+
+      // Jitter absen + loss nyata -> tetap degradasi (6 -> 7)
+      final lossCtrl = CallSenderQualityController(clock: () => now);
+      expect(
+        lossCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.10,
+            rttMs: 50,
+            jitterMs: null,
+            availableOutgoingBitrateKbps: 120,
+          ),
+        ),
+        CallSenderQualityController.lowestActiveLevel,
+      );
+      expect(
+        lossCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.10,
+            rttMs: 50,
+            jitterMs: null,
+            availableOutgoingBitrateKbps: 120,
+          ),
+        ),
+        CallSenderQualityController.pausedLevel,
+      );
+
+      // audioRttMs 0 tidak memulihkan jeda
+      now = now.add(const Duration(seconds: 11));
+      for (var i = 0; i < 4; i++) {
+        lossCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: null,
+            rttMs: null,
+            audioRttMs: 0,
+          ),
+        );
+      }
+      expect(lossCtrl.isPaused, isTrue);
+    });
+
+    test('tanpa_rtcp_video_naik_maks_level_5_atau_headroom_avail', () {
+      var now = DateTime.utc(2026, 12, 26, 15, 20, 0);
+      final ctrl = CallSenderQualityController(
+        initialLevel: 6,
+        clock: () => now,
+      );
+      const liveOnlyNoHeadroom = SenderOutboundStatsSample(
+        fractionLost: null,
+        rttMs: null,
+        audioFractionLost: 0.0,
+        audioRttMs: 50,
+        availableOutgoingBitrateKbps: 120,
+      );
+      now = now.add(const Duration(seconds: 7));
+      for (var i = 0; i < 4; i++) {
+        ctrl.evaluate(liveOnlyNoHeadroom);
+      }
+      expect(ctrl.currentLevel, 5); // 6 -> 5
+
+      // Tanpa RTCP & tanpa headroom avail: berhenti di Level 5 (tidak naik 5 -> 4)
+      now = now.add(const Duration(seconds: 7));
+      for (var i = 0; i < 6; i++) {
+        expect(ctrl.evaluate(liveOnlyNoHeadroom), 5);
+      }
+
+      // Dengan headroom avail cukup -> naik melewati 5 (5 -> 4)
+      for (var i = 0; i < 4; i++) {
+        ctrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: null,
+            rttMs: null,
+            audioFractionLost: 0.0,
+            audioRttMs: 50,
+            availableOutgoingBitrateKbps: 1500,
+          ),
+        );
+      }
+      expect(ctrl.currentLevel, 4);
+
+      // RTCP hadir tetapi loss 3% + avail besar -> TIDAK naik
+      final presentBadCtrl = CallSenderQualityController(
+        initialLevel: 5,
+        clock: () => now,
+      );
+      now = now.add(const Duration(seconds: 7));
+      for (var i = 0; i < 6; i++) {
+        expect(
+          presentBadCtrl.evaluate(
+            const SenderOutboundStatsSample(
+              fractionLost: 0.03,
+              rttMs: 80,
+              jitterMs: 10,
+              availableOutgoingBitrateKbps: 2500,
+            ),
+          ),
+          5,
+        );
+      }
+    });
+
+    test('advisor_relabel_hemat_data_hanya_receiver_low_bitrate', () {
+      var now = DateTime.utc(2026, 12, 26, 15, 30, 0);
+      final advisor = CallReceiverQualityAdvisor(clock: () => now);
+      advisor.buildImmediateDataSaverRequest();
+
+      // Baseline
+      now = now.add(const Duration(seconds: 1));
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 1000,
+          packetsLost: 0,
+          packetsReceived: 100,
+          bytesReceived: 100000,
+          jitterMs: 10,
+          framesDecoded: 10,
+        ),
+        dataSaverEnabled: true,
+      );
+
+      // 2 sampel loss nyata > 5% (plafon 250) -> tetap 'receiver_loss' pada interval 2 dtk!
+      now = now.add(const Duration(seconds: 1));
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 2000,
+          packetsLost: 6,
+          packetsReceived: 194,
+          bytesReceived: 150000,
+          jitterMs: 10,
+          framesDecoded: 30,
+        ),
+        dataSaverEnabled: true,
+      );
+      now = now.add(const Duration(seconds: 1)); // total 3 dtk >= 2 dtk (< 5 dtk)
+      final lossReq = advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 3000,
+          packetsLost: 12,
+          packetsReceived: 288,
+          bytesReceived: 200000,
+          jitterMs: 10,
+          framesDecoded: 50,
+        ),
+        dataSaverEnabled: true,
+      );
+      expect(lossReq?.reason, 'receiver_loss');
+      expect(lossReq?.maxBitrateKbps, 250);
+
+      // 2 sampel jitter nyata > 50ms (plafon 250) -> tetap 'receiver_jitter' pada interval 2 dtk!
+      now = now.add(const Duration(seconds: 1));
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 4000,
+          packetsLost: 12,
+          packetsReceived: 388,
+          bytesReceived: 250000,
+          jitterMs: 60,
+          framesDecoded: 70,
+        ),
+        dataSaverEnabled: true,
+      );
+      now = now.add(const Duration(seconds: 1)); // total 2 dtk sejak lossReq
+      final jitterReq = advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 5000,
+          packetsLost: 12,
+          packetsReceived: 488,
+          bytesReceived: 300000,
+          jitterMs: 60,
+          framesDecoded: 90,
+        ),
+        dataSaverEnabled: true,
+      );
+      expect(jitterReq?.reason, 'receiver_jitter');
+      expect(jitterReq?.maxBitrateKbps, 250);
+    });
+
+    test('Struktural kriteria mesin amendemen panggilan', () {
+      // 1. Grep `jitterMs = 0.0` di seluruh lib/ == 0
+      final libFiles = Directory('lib')
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((f) => f.path.endsWith('.dart'))
+          .toList();
+      for (final f in libFiles) {
+        final content = f.readAsStringSync();
+        expect(
+          content.contains('jitterMs = 0.0'),
+          isFalse,
+          reason: 'Ditemukan jitterMs = 0.0 di ${f.path}',
+        );
+      }
+
+      // 2. Field jitterMs bertipe double? & predikat tunggal isVideoRtcpHealthy
+      final ctrlSrc = File(
+        'lib/features/chat/utils/call_sender_quality_controller.dart',
+      ).readAsStringSync();
+      expect(ctrlSrc.contains('final double? jitterMs;'), isTrue);
+      expect(ctrlSrc.contains('static bool isVideoRtcpHealthy('), isTrue);
+      expect(
+        RegExp(r'isVideoRtcpHealthy').allMatches(ctrlSrc).length,
+        greaterThanOrEqualTo(2),
+      );
+      expect(
+        RegExp(r'jitterMs!\s*<\s*35\.0').allMatches(ctrlSrc).length,
+        1,
+      );
+
+      // 3. Relabel advisor memeriksa reason == 'receiver_low_bitrate'
+      final advSrc = File(
+        'lib/features/chat/utils/call_receiver_quality_advisor.dart',
+      ).readAsStringSync();
+      expect(
+        advSrc.contains("candidate.reason == 'receiver_low_bitrate'"),
+        isTrue,
+      );
+    });
+  });
 }

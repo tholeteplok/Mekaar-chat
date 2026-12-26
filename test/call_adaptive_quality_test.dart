@@ -69,6 +69,7 @@ void main() {
       const good = SenderOutboundStatsSample(
         fractionLost: 0.005,
         rttMs: 80.0,
+        jitterMs: 10.0,
         availableOutgoingBitrateKbps: 2200.0,
       );
       for (var i = 0; i < 5; i++) {
@@ -218,6 +219,7 @@ void main() {
       const strongGood = SenderOutboundStatsSample(
         fractionLost: 0.005,
         rttMs: 80.0,
+        jitterMs: 10.0,
         availableOutgoingBitrateKbps: 2200.0,
       );
       now = now.add(const Duration(seconds: 10));

@@ -113,25 +113,62 @@ void main() {
       final controller = CallSenderQualityController(clock: () => now);
 
       expect(controller.currentLevel, 0);
-      // Opsi A: avail rendah (140 kbps) TANPA bukti kongesti dibatasi sampai Level 5 (140 kbps, tetap aktif)
-      final appLimitedCtrl = CallSenderQualityController(clock: () => now);
+      // Varian sehat-valid (dengan jitterMs sehat eksplisit): avail rendah (140/120) tetap Level 0
+      final healthyCtrl = CallSenderQualityController(clock: () => now);
       expect(
-        appLimitedCtrl.evaluate(
+        healthyCtrl.evaluate(
           const SenderOutboundStatsSample(
             fractionLost: 0.0,
             rttMs: 90,
+            jitterMs: 10.0,
+            availableOutgoingBitrateKbps: 140,
+          ),
+        ),
+        0,
+      );
+      expect(
+        healthyCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.0,
+            rttMs: 90,
+            jitterMs: 10.0,
+            availableOutgoingBitrateKbps: 120,
+          ),
+        ),
+        0,
+      );
+
+      // Varian tidak-sehat-tanpa-kongesti (loss 3% atau umpan balik absen): berhenti di Level 5 (140 kbps)
+      final unhealthyCtrl = CallSenderQualityController(clock: () => now);
+      expect(
+        unhealthyCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.03,
+            rttMs: 90,
+            jitterMs: 10.0,
             availableOutgoingBitrateKbps: 140,
           ),
         ),
         CallSenderQualityController.appLimitedAvailFloorLevel,
       );
-      // Sampel ke-2 tanpa kongesti tetap tidak masuk jeda (Level 7)
       expect(
-        appLimitedCtrl.evaluate(
+        unhealthyCtrl.evaluate(
           const SenderOutboundStatsSample(
-            fractionLost: 0.0,
+            fractionLost: 0.03,
             rttMs: 90,
+            jitterMs: 10.0,
             availableOutgoingBitrateKbps: 120,
+          ),
+        ),
+        CallSenderQualityController.appLimitedAvailFloorLevel,
+      );
+      final noRtcpCtrl = CallSenderQualityController(clock: () => now);
+      expect(
+        noRtcpCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: null,
+            rttMs: null,
+            availableOutgoingBitrateKbps: 140,
           ),
         ),
         CallSenderQualityController.appLimitedAvailFloorLevel,
@@ -162,27 +199,29 @@ void main() {
       expect(paused, CallSenderQualityController.pausedLevel);
       expect(controller.currentSpec.videoActive, isFalse);
 
-      // Verifikasi batas anggaran video aman relatif (650 -> budget 511.7 -> level 3; 320 -> budget 231.2 -> level 5)
+      // Varian avail 650/320 sehat-valid tetap Level 0 (tidak turun karena avail application-limited)
       final midController = CallSenderQualityController(clock: () => now);
       expect(
         midController.evaluate(
           const SenderOutboundStatsSample(
             fractionLost: 0.0,
             rttMs: 80,
+            jitterMs: 10.0,
             availableOutgoingBitrateKbps: 650,
           ),
         ),
-        3, // 400 kbps <= 511.7 kbps
+        0,
       );
       expect(
         midController.evaluate(
           const SenderOutboundStatsSample(
             fractionLost: 0.0,
             rttMs: 80,
+            jitterMs: 10.0,
             availableOutgoingBitrateKbps: 320,
           ),
         ),
-        5, // 140 kbps <= 231.2 kbps
+        0,
       );
     });
 

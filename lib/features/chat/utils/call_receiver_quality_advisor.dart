@@ -195,7 +195,8 @@ class CallReceiverQualityAdvisor {
     bool isDataSaverRefreshOnly = false;
     if (dataSaverEnabled) {
       if (candidate == null ||
-          candidate.maxBitrateKbps >= dataSaverMaxBitrateKbps) {
+          (candidate.reason == 'receiver_low_bitrate' &&
+              candidate.maxBitrateKbps >= dataSaverMaxBitrateKbps)) {
         candidate = const CallVideoQualityRequest(
           maxBitrateKbps: dataSaverMaxBitrateKbps,
           maxFramerate: dataSaverMaxFramerate,
