@@ -4588,6 +4588,7 @@ class ChatRepository {
   Future<DateTime?> getMyLastRead(String roomId) async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return null;
+    DateTime? serverLastRead;
     try {
       final response = await _supabaseService.client
           .from('room_participants')
@@ -4597,10 +4598,20 @@ class ChatRepository {
           .limit(1)
           .maybeSingle();
       if (response != null && response['last_read_at'] != null) {
-        return DateTime.parse(response['last_read_at'] as String).toUtc();
+        serverLastRead = DateTime.parse(
+          response['last_read_at'] as String,
+        ).toUtc();
       }
     } catch (_) {}
-    return null;
+    DateTime? localLastRead;
+    try {
+      localLastRead = await LocalMessageDatabase.instance
+          .getRoomLocalLastReadAt(roomId);
+    } catch (_) {}
+    return resolveEffectiveLastReadAt(
+      serverLastReadAt: serverLastRead,
+      localLastReadAt: localLastRead,
+    );
   }
 
   /// Count unread messages in a room for the current user.

@@ -232,6 +232,7 @@ class ChatMessageListView extends ConsumerStatefulWidget {
   final Function(Message)? onRequestResend;
   final Function(Message originalMessage)? onApproveResend;
   final Set<String> inFlightResendRequestIds;
+  final Object? keyRegistryScope;
 
   const ChatMessageListView({
     super.key,
@@ -277,6 +278,7 @@ class ChatMessageListView extends ConsumerStatefulWidget {
     this.onRequestResend,
     this.onApproveResend,
     this.inFlightResendRequestIds = const {},
+    this.keyRegistryScope,
   });
 
   /// Buat daftar data entri secara cepat (O(N) data pointer tanpa alokasi widget eager).
@@ -397,12 +399,15 @@ class ChatMessageListView extends ConsumerStatefulWidget {
       }
     }
     if (entryLastReadAt != null && currentUserId != null) {
+      final lastReadUtc = entryLastReadAt.toUtc();
       final unreadIncoming = visibleMessages
           .where(
             (m) =>
                 m.senderId != currentUserId &&
                 !m.isDeleted &&
-                m.createdAt.isAfter(entryLastReadAt),
+                !m.isSilentDeleted &&
+                !m.isControlEvent &&
+                m.createdAt.toUtc().isAfter(lastReadUtc),
           )
           .toList();
 
@@ -505,9 +510,22 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
   bool get isSelectionMode =>
       widget.selectedMessageIds.isNotEmpty || widget.selectedCallIds.isNotEmpty;
 
+  GlobalKey _keyForMessage(String messageId) {
+    final scope = widget.keyRegistryScope;
+    if (scope != null) {
+      return ChatKeyRegistry.getKeyForScope(scope, messageId);
+    }
+    return ChatKeyRegistry.getKey(messageId);
+  }
+
   @override
   void dispose() {
-    ChatKeyRegistry.clear();
+    final scope = widget.keyRegistryScope;
+    if (scope != null) {
+      ChatKeyRegistry.clearScope(scope);
+    } else {
+      ChatKeyRegistry.clear();
+    }
     super.dispose();
   }
 
@@ -1155,7 +1173,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
             );
 
       return KeyedSubtree(
-        key: ChatKeyRegistry.getKey(primary.id),
+        key: _keyForMessage(primary.id),
         child: RepaintBoundary(
           key: ValueKey('album_bubble_${primary.id}'),
           child: wrappedAlbum,
@@ -1334,7 +1352,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
           );
 
     return KeyedSubtree(
-      key: ChatKeyRegistry.getKey(msg.id),
+      key: _keyForMessage(msg.id),
       child: RepaintBoundary(
         key: ValueKey('bubble_${msg.id}'),
         child: MessageFlash(

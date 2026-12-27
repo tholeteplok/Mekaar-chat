@@ -141,6 +141,44 @@ bool shouldShowChatScrollToBottomButton({
       newMessageCount > 0;
 }
 
+/// Memilih pesan belum dibaca tertua yang benar-benar tampil sebagai bubble di feed obrolan.
+///
+/// Menyaring pesan yang tidak dirender sebagai bubble (mis. pesan permintaan kirim ulang
+/// grup [GroupResendMarkerResolver.isResendRequestMessage], pesan terhapus/silent-deleted,
+/// event kontrol, pesan kedaluwarsa, atau pesan tersembunyi lokal) agar lompatan unread
+/// saat membuka room tidak pernah mengejar ID tak terlihat dan menyeret scroll ke riwayat lama.
+@visibleForTesting
+Message? findOldestVisibleUnreadMessage({
+  required List<Message> messages,
+  required String currentUserId,
+  required DateTime entryLastReadAt,
+  required bool isGroup,
+  Set<String> hiddenMessageIds = const {},
+  DateTime? nowUtc,
+}) {
+  final effectiveNow = (nowUtc ?? DateTime.now().toUtc()).toUtc();
+  final lastReadUtc = entryLastReadAt.toUtc();
+  Message? oldest;
+  for (final m in messages) {
+    if (m.senderId == currentUserId) continue;
+    if (m.isDeleted || m.isSilentDeleted || m.isControlEvent) continue;
+    if (hiddenMessageIds.contains(m.id)) continue;
+    if (m.autoDeleteAt != null &&
+        m.autoDeleteAt!.toUtc().isBefore(effectiveNow)) {
+      continue;
+    }
+    if (isGroup && GroupResendMarkerResolver.isResendRequestMessage(m)) {
+      continue;
+    }
+    if (!m.createdAt.toUtc().isAfter(lastReadUtc)) continue;
+    if (oldest == null ||
+        m.createdAt.toUtc().isBefore(oldest.createdAt.toUtc())) {
+      oldest = m;
+    }
+  }
+  return oldest;
+}
+
 /// Urutan prioritas aksi tombol kembali sistem pada [ChatScreen] (B3).
 enum ChatBackAction {
   closeEmoji,
@@ -433,6 +471,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   DateTime? _otherLastRead;
   DateTime? _entryLastReadAt;
+  final Object _keyRegistryScope = Object();
+  Future<DateTime?>? _preEntryLocalLastReadFuture;
+  bool _hasCompletedEntranceReadSnapshot = false;
   final ValueNotifier<DateTime?> _otherLastSeenNotifier =
       ValueNotifier<DateTime?>(null);
   final ValueNotifier<bool> _showScrollButton = ValueNotifier<bool>(false);
@@ -739,6 +780,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _showScrollButton.value = shouldShow;
     }
     if (hasClients &&
+        !_isJumpingToMessage.value &&
         _scrollController.position.maxScrollExtent > 0 &&
         _scrollController.position.pixels >=
             _scrollController.position.maxScrollExtent - 300) {
@@ -808,6 +850,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           CallRepository.getCachedHiddenCallIds(widget.chatId),
     );
     _entryLastReadAt = widget.initialLastReadAt;
+    if (_entryLastReadAt == null && !LocalMessageDatabase.instance.isDecoy) {
+      _preEntryLocalLastReadFuture = LocalMessageDatabase.instance
+          .getRoomLocalLastReadAt(widget.chatId)
+          .catchError((_) => null);
+    } else {
+      _hasCompletedEntranceReadSnapshot = true;
+    }
     _inChatSearchFocusNode = FocusNode();
     _composerFocusNode = FocusNode();
     _composerFocusNode.addListener(_onComposerFocusChanged);
@@ -933,7 +982,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!mounted) return;
     final repo = ref.read(chatRepositoryProvider);
     if (_entryLastReadAt == null && !LocalMessageDatabase.instance.isDecoy) {
-      final myLastRead = await repo.getMyLastRead(widget.chatId);
+      final preEntryLocalLastRead = _preEntryLocalLastReadFuture != null
+          ? await _preEntryLocalLastReadFuture
+          : null;
+      final repoLastRead = await repo.getMyLastRead(widget.chatId);
+      final myLastRead = ChatRepository.resolveEffectiveLastReadAt(
+        serverLastReadAt: repoLastRead,
+        localLastReadAt: preEntryLocalLastRead,
+      );
       if (mounted && myLastRead != null) {
         setState(() => _entryLastReadAt = myLastRead);
         final currentUserId =
@@ -945,6 +1001,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         );
       }
     }
+    _hasCompletedEntranceReadSnapshot = true;
     ref.read(chatActionsProvider).markRoomRead(widget.chatId);
 
     await _controller.loadRoomSettings();
@@ -1860,18 +1917,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
 
-    final unreadMessages = messages
-        .where(
-          (m) =>
-              m.senderId != currentUserId &&
-              !m.isDeleted &&
-              m.createdAt.isAfter(_entryLastReadAt!),
-        )
-        .toList();
+    final pendingHidden = ref.read(
+      pendingHiddenMessagesProvider(widget.chatId),
+    );
+    final oldestUnread = findOldestVisibleUnreadMessage(
+      messages: messages,
+      currentUserId: currentUserId,
+      entryLastReadAt: _entryLastReadAt!,
+      isGroup: _effectiveIsGroup,
+      hiddenMessageIds: pendingHidden,
+    );
     _hasJumpedToUnread = true;
-    if (unreadMessages.isNotEmpty) {
-      unreadMessages.sort((a, b) => a.createdAt.compareTo(b.createdAt));
-      final oldestUnread = unreadMessages.first;
+    if (oldestUnread != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted ||
             _composerFocusNode.hasFocus ||
@@ -1935,10 +1992,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     }
 
-    final updatedMsgs =
-        ref.read(chatMessagesProvider(widget.chatId)).valueOrNull ?? [];
-    final currentCalls =
+    if (!mounted) return;
+
+    final nowUtc = DateTime.now().toUtc();
+    final updatedDbMsgs =
+        (ref.read(chatMessagesProvider(widget.chatId)).valueOrNull ?? [])
+            .where(
+              (m) => m.autoDeleteAt == null || !m.autoDeleteAt!.isBefore(nowUtc),
+            )
+            .toList();
+    final dbIds = {for (final m in updatedDbMsgs) m.id};
+    final activePending = ref
+        .read(pendingMessagesProvider(widget.chatId))
+        .where(
+          (p) =>
+              !dbIds.contains(p.id) &&
+              (p.autoDeleteAt == null || p.autoDeleteAt!.isAfter(nowUtc)),
+        )
+        .toList();
+    final pendingHidden = ref.read(
+      pendingHiddenMessagesProvider(widget.chatId),
+    );
+    final updatedMsgs = [...updatedDbMsgs, ...activePending]
+        .where((m) => !pendingHidden.contains(m.id))
+        .toList();
+    final rawCalls =
         ref.read(chatCallsProvider(widget.chatId)).valueOrNull ?? [];
+    final currentCalls = _hiddenCallIds.isEmpty
+        ? rawCalls
+        : rawCalls.where((c) => !_hiddenCallIds.contains(c.id)).toList();
     final currentUserId =
         ref.read(authProvider).user?.id ??
         Supabase.instance.client.auth.currentUser?.id;
@@ -1946,23 +2028,45 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final entries = ChatMessageListView.buildItemEntries(
       updatedMsgs,
       currentCalls,
+      entryLastReadAt: _entryLastReadAt,
       currentUserId: currentUserId,
       isGroup: _effectiveIsGroup,
     );
-    final targetIndex = entries.indexWhere(
-      (e) => e.kind == ChatItemKind.message && e.message?.id == id,
-    );
+    String targetKeyId = id;
+    final targetIndex = entries.indexWhere((e) {
+      if (e.kind == ChatItemKind.message && e.message?.id == id) {
+        return true;
+      }
+      if (e.kind == ChatItemKind.mediaAlbum &&
+          (e.albumMessages?.any((m) => m.id == id) ?? false)) {
+        targetKeyId = e.albumMessages!.first.id;
+        return true;
+      }
+      return false;
+    });
 
     if (!mounted) return;
+    if (targetIndex == -1) {
+      if (duration != Duration.zero) {
+        MekaarSnackbar.info(
+          context,
+          'Pesan asli tidak ditemukan atau belum dapat dimuat.',
+        );
+      }
+      return;
+    }
 
     final ok = await jumpToKeyedItem(
       context: context,
       controller: _scrollController,
-      itemKey: ChatKeyRegistry.getKey(id),
+      itemKey: ChatKeyRegistry.getKeyForScope(_keyRegistryScope, targetKeyId),
       startFromBottom: fromBottom,
-      targetIndex: targetIndex != -1 ? targetIndex : null,
+      targetIndex: targetIndex,
       totalItems: entries.length,
       duration: duration,
+      shouldCancel: duration == Duration.zero
+          ? () => _composerFocusNode.hasFocus
+          : null,
       onJumpingChanged: (isJumping) {
         if (mounted) _isJumpingToMessage.value = isJumping;
       },
@@ -1980,7 +2084,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (triggerHaptic) {
       HapticService.trigger(MekaarHapticIntent.selection);
     }
-    _flashId.value = id;
+    _flashId.value = targetKeyId;
     _flashTimer?.cancel();
     _flashTimer = Timer(const Duration(milliseconds: 1400), () {
       if (mounted) _flashId.value = null;
@@ -2453,16 +2557,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           if (!_effectiveIsGroup) {
             unawaited(_controller.refreshOtherLastSeenNow());
           }
-          final canAutoRead = shouldAutoMarkRoomRead(
-            mounted: mounted,
-            lifecycleState: WidgetsBinding.instance.lifecycleState,
-            isCurrentRoute: ModalRoute.of(context)?.isCurrent == true,
-          );
-          if (canAutoRead) {
-            _hasPendingAutoRead = false;
-            actions.markRoomRead(widget.chatId);
-          } else {
-            _hasPendingAutoRead = true;
+          if (prevList != null || _hasCompletedEntranceReadSnapshot) {
+            final canAutoRead = shouldAutoMarkRoomRead(
+              mounted: mounted,
+              lifecycleState: WidgetsBinding.instance.lifecycleState,
+              isCurrentRoute: ModalRoute.of(context)?.isCurrent == true,
+            );
+            if (canAutoRead) {
+              _hasPendingAutoRead = false;
+              actions.markRoomRead(widget.chatId);
+            } else {
+              _hasPendingAutoRead = true;
+            }
           }
         }
 
@@ -2627,6 +2733,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 entryLastReadAt: _entryLastReadAt,
                 currentUserId: currentUserId,
                 isLoadingOlderMessages: _isLoadingOlderMessages,
+                keyRegistryScope: _keyRegistryScope,
               ),
             ),
 

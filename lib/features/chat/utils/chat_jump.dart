@@ -15,8 +15,10 @@ Future<bool> jumpToKeyedItem({
   Duration? duration,
   Curve? curve,
   ValueChanged<bool>? onJumpingChanged,
+  bool Function()? shouldCancel,
 }) async {
   Future<bool> reveal() async {
+    if (shouldCancel?.call() == true) return false;
     final ctx = itemKey.currentContext;
     if (ctx == null) return false;
     final motionDuration = duration ?? context.motion(MekaarMotion.slow);
@@ -30,9 +32,27 @@ Future<bool> jumpToKeyedItem({
   }
 
   if (!controller.hasClients) return false;
+  if (shouldCancel?.call() == true) return false;
 
   // 1. Cek langsung apakah item sudah ter-render di viewport saat ini
   if (await reveal()) return true;
+  if (shouldCancel?.call() == true) return false;
+
+  // Simpan posisi awal sebelum langkah pencarian agar kegagalan/pembatalan
+  // tidak meninggalkan pengguna tersesat di riwayat lama (maxScrollExtent).
+  final savedPixels = controller.position.pixels;
+
+  void restoreSavedPosition() {
+    if (!controller.hasClients) return;
+    final pos = controller.position;
+    final clamped = savedPixels.clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    if ((pos.pixels - clamped).abs() > 0.5) {
+      controller.jumpTo(clamped);
+    }
+  }
+
+  bool isCancelled() =>
+      !context.mounted || !controller.hasClients || shouldCancel?.call() == true;
 
   onJumpingChanged?.call(true);
   try {
@@ -43,6 +63,10 @@ Future<bool> jumpToKeyedItem({
         await WidgetsBinding.instance.endOfFrame;
       } catch (_) {
         await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      if (isCancelled()) {
+        restoreSavedPosition();
+        return false;
       }
       if (await reveal()) return true;
     }
@@ -59,6 +83,10 @@ Future<bool> jumpToKeyedItem({
         } catch (_) {
           await Future<void>.delayed(const Duration(milliseconds: 30));
         }
+        if (isCancelled()) {
+          restoreSavedPosition();
+          return false;
+        }
         if (await reveal()) return true;
       }
     }
@@ -70,7 +98,10 @@ Future<bool> jumpToKeyedItem({
     // 4. Stepping maju (ke arah pesan lebih lama / maxScrollExtent)
     final initialPixels = controller.position.pixels;
     for (var i = 0; i < maxSteps; i++) {
-      if (!context.mounted || !controller.hasClients) return false;
+      if (isCancelled()) {
+        restoreSavedPosition();
+        return false;
+      }
       final pos = controller.position;
 
       if (pos.pixels >= pos.maxScrollExtent &&
@@ -86,6 +117,10 @@ Future<bool> jumpToKeyedItem({
       } catch (_) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
+      if (isCancelled()) {
+        restoreSavedPosition();
+        return false;
+      }
       if (await reveal()) return true;
     }
 
@@ -93,7 +128,10 @@ Future<bool> jumpToKeyedItem({
     if (initialPixels > 0) {
       controller.jumpTo(initialPixels);
       for (var i = 0; i < maxSteps; i++) {
-        if (!context.mounted || !controller.hasClients) return false;
+        if (isCancelled()) {
+          restoreSavedPosition();
+          return false;
+        }
         final pos = controller.position;
         if (pos.pixels <= 0) break;
 
@@ -107,10 +145,15 @@ Future<bool> jumpToKeyedItem({
         } catch (_) {
           await Future<void>.delayed(const Duration(milliseconds: 25));
         }
+        if (isCancelled()) {
+          restoreSavedPosition();
+          return false;
+        }
         if (await reveal()) return true;
       }
     }
 
+    restoreSavedPosition();
     return false;
   } finally {
     onJumpingChanged?.call(false);
