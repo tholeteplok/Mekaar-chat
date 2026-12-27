@@ -1,19 +1,21 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/public_urls.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/utils/public_url_launcher.dart';
 import '../../../core/widgets/mekaar_diagnostic_sample_sheet.dart';
-import '../../../core/widgets/mekaar_privacy_consent_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
-import '../../../core/widgets/mekaar_terms_sheet.dart';
 import '../../../core/widgets/mekaar_toggle_controls.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_wordmark.dart';
+import '../../../data/services/privacy_consent_service.dart';
 import '../../settings/providers/privacy_provider.dart';
 import '../providers/auth_provider.dart';
 
@@ -55,14 +57,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       if (!_acceptedTerms) {
         MekaarSnackbar.warning(
           context,
-          'Setujui Syarat Layanan & Privasi terlebih dahulu untuk mendaftar.',
+          'Setujui Syarat Layanan & Kebijakan Privasi terlebih dahulu untuk mendaftar.',
         );
         return;
       }
-      // Tampilkan Privacy Consent Bottom Sheet sebelum registrasi akun baru
-      final consented =
-          await MekaarPrivacyConsentBottomSheet.show(context: context);
-      if (!consented || !mounted) return;
+      unawaited(PrivacyConsentService.instance.recordConsent());
 
       success = await ref
           .read(authProvider.notifier)
@@ -402,19 +401,58 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           value: _acceptedTerms,
                           onChanged: (v) =>
                               setState(() => _acceptedTerms = v),
-                          label: 'Saya menyetujui Syarat Layanan & Privasi',
+                          label: 'Saya menyetujui Syarat Layanan & Kebijakan Privasi',
                         ),
                         Align(
                           alignment: Alignment.centerLeft,
-                          child: TextButton(
-                            key: const ValueKey('auth_terms_link'),
-                            onPressed: () => MekaarTermsSheet.show(context),
-                            child: Text(
-                              'Baca Syarat Layanan & Privasi',
-                              style: MekaarTypography.caption.copyWith(
-                                color: AppColors.blue,
-                                fontWeight: FontWeight.w600,
+                          child: Wrap(
+                            spacing: 4,
+                            runSpacing: 0,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              TextButton(
+                                key: const ValueKey('auth_terms_link'),
+                                onPressed: () => MekaarPublicUrlLauncher.open(
+                                  context,
+                                  MekaarPublicUrls.terms(),
+                                ),
+                                child: Text(
+                                  'Syarat Layanan',
+                                  style: MekaarTypography.caption.copyWith(
+                                    color: AppColors.blue,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
                               ),
+                              Text(
+                                '·',
+                                style: MekaarTypography.caption.copyWith(
+                                  color: textSecondary,
+                                ),
+                              ),
+                              TextButton(
+                                key: const ValueKey('auth_privacy_link'),
+                                onPressed: () => MekaarPublicUrlLauncher.open(
+                                  context,
+                                  MekaarPublicUrls.privacy(),
+                                ),
+                                child: Text(
+                                  'Kebijakan Privasi',
+                                  style: MekaarTypography.caption.copyWith(
+                                    color: AppColors.blue,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: Text(
+                            'Kunci enkripsi hanya tersimpan di perangkat ini — mengganti ponsel atau menghapus aplikasi akan menghapus riwayat lama.',
+                            style: MekaarTypography.caption.copyWith(
+                              color: textSecondary,
                             ),
                           ),
                         ),

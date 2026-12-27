@@ -197,10 +197,27 @@ class WhatsNewFeedNotifier extends StateNotifier<WhatsNewFeedState> {
     );
   }
 
+  Future<bool> isAutoShowEligibleOnUpgrade() async {
+    final release = state.release;
+    if (release == null || state.verifiedCards.isEmpty) return false;
+    final installedVersion = await _service.getInstalledAppVersion();
+    if (installedVersion == null || installedVersion.isEmpty) return false;
+    return _service.isAutoShowEligibleOnUpgrade(
+      installedVersion: installedVersion,
+      releaseVersion: release.version,
+      space: _space,
+    );
+  }
+
   Future<void> markAutoShown() async {
     final release = state.release;
     if (release == null) return;
-    await _service.markAutoShown(releaseVersion: release.version, space: _space);
+    final installedVersion = await _service.getInstalledAppVersion();
+    await _service.markAutoShown(
+      releaseVersion: release.version,
+      space: _space,
+      installedVersion: installedVersion,
+    );
     if (mounted) {
       state = state.copyWith(shouldAutoOpenOnce: false);
     }

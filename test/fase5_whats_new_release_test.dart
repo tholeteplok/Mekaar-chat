@@ -339,18 +339,9 @@ void main() {
         'lib/features/settings/screens/about_mekaar_screen.dart',
       ).readAsStringSync();
       expect(about.toLowerCase().contains('duress'), isFalse);
-      expect(about.contains('Model Dua PIN'), isTrue);
-      expect(
-        about.contains('maks 30 menit') ||
-            about.contains('maksimal') ||
-            about.contains('paling lama 30 menit'),
-        isTrue,
-      );
-      expect(
-        about.contains('Notifikasi Privat') ||
-            about.contains('Notifikasi saat aplikasi terkunci'),
-        isTrue,
-      );
+      expect(about.contains('MekaarPublicUrls.architecture()'), isTrue);
+      expect(about.contains('MekaarPublicUrls.privacy()'), isTrue);
+      expect(about.contains('MekaarPublicUrls.terms()'), isTrue);
     });
   });
 }

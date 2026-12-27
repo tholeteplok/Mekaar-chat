@@ -6,10 +6,12 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
+import '../../../core/constants/public_urls.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../core/utils/public_url_launcher.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -205,6 +207,23 @@ class _AccountSuspendedScreenState
                     'Keluar dari Akun',
                     style: MekaarTypography.labelLG.copyWith(
                       color: MekaarColors.textSecondaryOf(context),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: MekaarSpacing.sm),
+              Center(
+                child: TextButton(
+                  key: const ValueKey('suspended_support_web_link'),
+                  onPressed: () => MekaarPublicUrlLauncher.open(
+                    context,
+                    MekaarPublicUrls.support(),
+                  ),
+                  child: Text(
+                    'Pusat Dukungan & Panduan',
+                    style: MekaarTypography.caption.copyWith(
+                      color: MekaarColors.accentTextOf(context),
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),

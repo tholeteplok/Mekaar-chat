@@ -3,6 +3,8 @@ import 'package:image_picker/image_picker.dart';
 import '../../../data/services/image_picker_service.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
+import '../../../core/constants/public_urls.dart';
+import '../../../core/utils/public_url_launcher.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/dimensions.dart';
@@ -593,6 +595,24 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                         title: MekaarCopy.deleteAccountTitle,
                         subtitle: MekaarCopy.deleteAccountSubtitle,
                         onTap: _confirmDeleteAccount,
+                      ),
+                    ),
+                    const SizedBox(height: MekaarSpacing.xs),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton(
+                        key: const ValueKey('profile_delete_account_guide_link'),
+                        onPressed: () => MekaarPublicUrlLauncher.open(
+                          context,
+                          MekaarPublicUrls.deleteAccountGuide(),
+                        ),
+                        child: Text(
+                          'Pelajari data yang dihapus & penahanan hukum',
+                          style: MekaarTypography.caption.copyWith(
+                            color: MekaarColors.accentTextOf(context),
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
                       ),
                     ),
 

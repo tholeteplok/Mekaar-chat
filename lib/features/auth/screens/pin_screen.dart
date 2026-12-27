@@ -4,13 +4,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/motion.dart';
+import '../../../core/constants/public_urls.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/pin_verifier_service.dart';
+import '../../../core/utils/public_url_launcher.dart';
 import '../../../core/widgets/mekaar_pin_dots_indicator.dart';
 import '../../../core/widgets/mekaar_pin_keypad.dart';
-import '../../../core/widgets/mekaar_privacy_consent_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/sos_button.dart';
@@ -256,24 +257,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             return;
           }
 
-          // Informed consent check: jika belum pernah menyetujui kontrak privasi
-          final hasConsented =
-              await PrivacyConsentService.instance.hasConsented();
-          if (!hasConsented && mounted) {
-            final consented =
-                await MekaarPrivacyConsentBottomSheet.show(context: context);
-            if (!consented || !mounted) {
-              setState(() {
-                _isValidating = false;
-                _pin = '';
-                _guestPin = '';
-                _setupStage = _SetupStage.guestCreate;
-                _statusMessage =
-                    'Persetujuan privasi diperlukan untuk membuat PIN.';
-              });
-              return;
-            }
-          }
+          unawaited(PrivacyConsentService.instance.recordConsent());
 
           setState(() {
             _isValidating = true;
@@ -667,7 +651,25 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                 child: Consumer(
                   builder: (context, ref, _) {
                     if (_isSetupMode) {
-                      return const SizedBox.shrink();
+                      return Center(
+                        child: TextButton(
+                          key: const ValueKey('pin_setup_privacy_limits_link'),
+                          onPressed: () => MekaarPublicUrlLauncher.open(
+                            context,
+                            MekaarPublicUrls.privacyLimits(),
+                          ),
+                          child: Text(
+                            'Lupa PIN = identitas baru · Pelajari batas privasi',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: textSecondary,
+                              fontWeight: FontWeight.w500,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      );
                     }
                     final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
                     final myGuardians = ref.watch(guardianProvider);

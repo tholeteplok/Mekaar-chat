@@ -188,18 +188,6 @@ void main() {
     test('guardrail_empat_ikon_sheet_generik_dilepas_dan_lima_ikon_spesifik_tetap', () {
       const removedGeneric = <(String path, String titleMarker)>[
         (
-          'lib/features/settings/screens/about_mekaar_screen.dart',
-          "title: 'Syarat Layanan & Privasi'",
-        ),
-        (
-          'lib/core/widgets/mekaar_permissions_bottom_sheet.dart',
-          "title: 'Izin Sensor & Keamanan'",
-        ),
-        (
-          'lib/core/widgets/mekaar_privacy_consent_bottom_sheet.dart',
-          "title: 'Sebelum Mulai'",
-        ),
-        (
           'lib/features/sos/screens/sos_active_screen.dart',
           "title: 'Kirim Pesan Senyap ke Guardian'",
         ),
@@ -232,10 +220,6 @@ void main() {
         (
           'lib/features/guardian/widgets/start_hangout_sheet.dart',
           "title: 'Sesi Hangout'",
-        ),
-        (
-          'lib/features/settings/screens/about_mekaar_screen.dart',
-          "title: 'Arsitektur & Pilar Pertahanan'",
         ),
         (
           'lib/features/settings/screens/settings_screen.dart',

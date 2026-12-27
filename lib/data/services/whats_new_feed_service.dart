@@ -30,6 +30,8 @@ class WhatsNewFeedService {
       'whats_new_last_opened_version_v1';
   static const String prefAutoShownVersionKey =
       'whats_new_auto_shown_version_v1';
+  static const String prefLastSeenInstalledVersionKey =
+      'whats_new_last_seen_installed_version_v1';
   static const String cacheSubdirName = 'whats_new_cache';
   static const String allowedMediaHost = 'media.rhytmu.space';
   static const int maxCardsPerRelease = 5;
@@ -492,14 +494,41 @@ class WhatsNewFeedService {
     return prefs.getString(prefAutoShownVersionKey) != releaseVersion;
   }
 
+  /// Mengecek apakah feed memenuhi syarat auto-tampil khusus saat **upgrade**
+  /// dari versi sebelumnya. Pada instalasi baru (*fresh install*), versi saat
+  /// ini langsung dicatat sebagai baseline dan mengembalikan `false` agar
+  /// pengguna baru tidak diganggu pop-up changelog.
+  Future<bool> isAutoShowEligibleOnUpgrade({
+    required String installedVersion,
+    required String releaseVersion,
+    required VaultSpace space,
+  }) async {
+    if (installedVersion.isEmpty || releaseVersion.isEmpty) return false;
+    final prefs = await _getPrefs();
+    final lastInstalled = prefs.getString(prefLastSeenInstalledVersionKey);
+    if (lastInstalled == null || lastInstalled.isEmpty) {
+      await prefs.setString(prefLastSeenInstalledVersionKey, installedVersion);
+      await prefs.setString(prefAutoShownVersionKey, releaseVersion);
+      return false;
+    }
+    if (lastInstalled == installedVersion) {
+      return false;
+    }
+    return isAutoShowEligible(releaseVersion: releaseVersion, space: space);
+  }
+
   /// Mencatat penanda auto-tampil hanya setelah penampil benar-benar terbuka.
   Future<void> markAutoShown({
     required String releaseVersion,
     required VaultSpace space,
+    String? installedVersion,
   }) async {
     if (releaseVersion.isEmpty) return;
     final prefs = await _getPrefs();
     await prefs.setString(prefAutoShownVersionKey, releaseVersion);
+    if (installedVersion != null && installedVersion.isNotEmpty) {
+      await prefs.setString(prefLastSeenInstalledVersionKey, installedVersion);
+    }
   }
 
   /// Menjalankan auto-tampil sekali: penanda hanya ditulis jika [openViewer]

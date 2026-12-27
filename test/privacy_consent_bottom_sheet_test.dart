@@ -1,212 +1,179 @@
-import 'package:flutter/material.dart';
-import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import 'package:flutter_test/flutter_test.dart';
-import 'package:google_fonts/google_fonts.dart';
-import 'package:shared_preferences/shared_preferences.dart';
-import 'package:solar_icons/solar_icons.dart';
+import 'dart:io';
 
-import 'package:mekaar_chat/core/constants/themes.dart';
-import 'package:mekaar_chat/core/widgets/mekaar_bottom_sheet.dart';
-import 'package:mekaar_chat/core/widgets/mekaar_privacy_consent_bottom_sheet.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/core/constants/public_urls.dart';
+import 'package:mekaar_chat/core/utils/public_url_launcher.dart';
+import 'package:mekaar_chat/data/services/database_key_service.dart';
 import 'package:mekaar_chat/data/services/privacy_consent_service.dart';
+import 'package:mekaar_chat/data/services/whats_new_feed_service.dart';
+import 'package:mekaar_chat/features/auth/screens/login_screen.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  setUpAll(() {
-    GoogleFonts.config.allowRuntimeFetching = false;
-    SharedPreferences.setMockInitialValues({});
-    FlutterSecureStorage.setMockInitialValues({});
-  });
+  final launchedUrls = <Uri>[];
 
   setUp(() async {
     SharedPreferences.setMockInitialValues({});
-    FlutterSecureStorage.setMockInitialValues({});
     await PrivacyConsentService.instance.clearConsent();
+    launchedUrls.clear();
+    MekaarPublicUrlLauncher.testLaunchOverride = (uri) async {
+      launchedUrls.add(uri);
+      return true;
+    };
   });
 
-  Widget buildTestApp({Widget? child}) {
-    return MaterialApp(
-      theme: MekaarTheme.lightTheme(),
-      home: Scaffold(
-        body: Builder(
-          builder: (context) {
-            return Center(
-              child: ElevatedButton(
-                key: const ValueKey('open_sheet_button'),
-                onPressed: () {
-                  MekaarPrivacyConsentBottomSheet.show(context: context);
-                },
-                child: const Text('Buka Lembar Privasi'),
-              ),
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  group('MekaarPrivacyConsentBottomSheet Tests', () {
-    testWidgets('menampilkan seluruh bagian naskah komunikasi privasi secara lengkap', (tester) async {
-      await tester.pumpWidget(buildTestApp());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('open_sheet_button')));
-      await tester.pumpAndSettle();
-
-      // Header tanpa ikon generik
-      expect(find.text('Sebelum Mulai'), findsOneWidget);
-      expect(find.byKey(MekaarBottomSheet.headerIconChipKey), findsNothing);
-      expect(find.byIcon(SolarIconsBold.shieldCheck), findsNothing);
-
-      // 1. Yang Dilindungi
-      expect(find.text('Yang Dilindungi'), findsOneWidget);
-      expect(
-        find.textContaining('Percakapan Anda terenkripsi ujung ke ujung'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('Tanpa nomor HP. Identitas Anda di sini hanya username'),
-        findsOneWidget,
-      );
-
-      // 2. Yang Dikorbankan
-      expect(find.text('Yang Dikorbankan (baca ini baik-baik)'), findsOneWidget);
-      expect(
-        find.textContaining('Ganti HP/install ulang = riwayat hilang selamanya'),
-        findsOneWidget,
-      );
-      expect(
-        find.textContaining('Lupa PIN berarti memulai sebagai identitas baru'),
-        findsOneWidget,
-      );
-
-      // 3. Batas Perlindungan
-      expect(find.text('Batas Perlindungannya'), findsOneWidget);
-      expect(
-        find.textContaining('Server tetap mengetahui siapa terhubung dengan siapa'),
-        findsOneWidget,
-      );
-
-      // Checkbox & Tombol
-      expect(
-        find.textContaining('Saya paham riwayat hilang permanen bila ganti perangkat'),
-        findsOneWidget,
-      );
-      expect(find.text('Saya Paham & Lanjutkan'), findsOneWidget);
-    });
-
-    testWidgets('tombol lanjutkan nonaktif sebelum dicentang, aktif setelah dicentang', (tester) async {
-      tester.view.physicalSize = const Size(800, 1400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      await tester.pumpWidget(buildTestApp());
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.byKey(const ValueKey('open_sheet_button')));
-      await tester.pumpAndSettle();
-
-      final buttonFinder = find.byKey(const ValueKey('privacy_consent_continue_button'));
-      expect(buttonFinder, findsOneWidget);
-
-      // Status awal: tombol tidak bisa ditekan (onPressed == null)
-      ElevatedButton button = tester.widget(buttonFinder);
-      expect(button.onPressed, isNull);
-
-      // Scroll to checkbox & centang
-      await tester.ensureVisible(find.byKey(const ValueKey('privacy_consent_checkbox')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('privacy_consent_checkbox')));
-      await tester.pumpAndSettle();
-
-      button = tester.widget(buttonFinder);
-      expect(button.onPressed, isNotNull);
-
-      // Uncheck checkbox
-      await tester.tap(find.byKey(const ValueKey('privacy_consent_checkbox')));
-      await tester.pumpAndSettle();
-
-      button = tester.widget(buttonFinder);
-      expect(button.onPressed, isNull);
-    });
-
-    testWidgets('menekan tombol lanjutkan menyimpan stempel waktu lokal dan menutup bottom sheet', (tester) async {
-      tester.view.physicalSize = const Size(800, 1400);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-
-      bool? dialogResult;
-
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: MekaarTheme.lightTheme(),
-          home: Scaffold(
-            body: Builder(
-              builder: (context) {
-                return Center(
-                  child: ElevatedButton(
-                    onPressed: () async {
-                      dialogResult = await MekaarPrivacyConsentBottomSheet.show(context: context);
-                    },
-                    child: const Text('Buka Sheet'),
-                  ),
-                );
-              },
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      await tester.tap(find.text('Buka Sheet'));
-      await tester.pumpAndSettle();
-
-      // Scroll to checkbox tap
-      await tester.ensureVisible(find.byKey(const ValueKey('privacy_consent_checkbox')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('privacy_consent_checkbox')));
-      await tester.pumpAndSettle();
-
-      // Ensure button is visible & tap Tombol Lanjutkan
-      final continueButton = find.byKey(const ValueKey('privacy_consent_continue_button'));
-      expect(tester.widget<ElevatedButton>(continueButton).onPressed, isNotNull);
-      await tester.ensureVisible(continueButton);
-      await tester.pumpAndSettle();
-      await tester.tap(continueButton);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.pumpAndSettle();
-
-      // Sheet tertutup & mengembalikan true
-      expect(find.byType(MekaarPrivacyConsentBottomSheet), findsNothing);
-      expect(dialogResult, isTrue);
-
-      // Verifikasi timestamp tersimpan di PrivacyConsentService
-      final hasConsented = await PrivacyConsentService.instance.hasConsented();
-      expect(hasConsented, isTrue);
-
-      final timestamp = await PrivacyConsentService.instance.getConsentTimestamp();
-      expect(timestamp, isNotNull);
-      expect(DateTime.tryParse(timestamp!), isNotNull);
-    });
+  tearDown(() {
+    MekaarPublicUrlLauncher.testLaunchOverride = null;
   });
 
   group('PrivacyConsentService Unit Tests', () {
-    test('recordConsent, getConsentTimestamp, hasConsented, and clearConsent work properly', () async {
+    test('recordConsent menyimpan timestamp ISO-8601 dan clearConsent menghapusnya',
+        () async {
       expect(await PrivacyConsentService.instance.hasConsented(), isFalse);
       expect(await PrivacyConsentService.instance.getConsentTimestamp(), isNull);
 
-      final testTime = DateTime.utc(2026, 11, 17, 10, 0);
+      final testTime = DateTime.parse('2026-12-27T10:00:00Z');
       await PrivacyConsentService.instance.recordConsent(timestamp: testTime);
 
       expect(await PrivacyConsentService.instance.hasConsented(), isTrue);
-      expect(await PrivacyConsentService.instance.getConsentTimestamp(), testTime.toIso8601String());
+      expect(
+        await PrivacyConsentService.instance.getConsentTimestamp(),
+        testTime.toIso8601String(),
+      );
 
       await PrivacyConsentService.instance.clearConsent();
       expect(await PrivacyConsentService.instance.hasConsented(), isFalse);
     });
+  });
+
+  group('MekaarPublicUrls Unit Tests', () {
+    test('memetakan seluruh halaman ID dan EN beserta anchor secara akurat', () {
+      expect(MekaarPublicUrls.githubRepo, 'https://github.com/tholeteplok/Mekaar-chat');
+      expect(
+        MekaarPublicUrls.home().toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/',
+      );
+      expect(
+        MekaarPublicUrls.home(english: true).toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/en/',
+      );
+      expect(
+        MekaarPublicUrls.permissions().toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/privasi/#perizinan',
+      );
+      expect(
+        MekaarPublicUrls.permissions(english: true).toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/en/privacy/#permissions',
+      );
+      expect(
+        MekaarPublicUrls.diagnosticsPolicy().toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/privasi/#diagnostik',
+      );
+      expect(
+        MekaarPublicUrls.privacyLimits().toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/privasi/#batas',
+      );
+      expect(
+        MekaarPublicUrls.terms().toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/syarat/',
+      );
+      expect(
+        MekaarPublicUrls.deleteAccountGuide().toString(),
+        'https://tholeteplok.github.io/Mekaar-chat/hapus-akun/',
+      );
+    });
+  });
+
+  group('WhatsNewFeedService upgrade-only auto-show', () {
+    test(
+      'fresh install tidak auto-open; upgrade dari versi lama baru auto-open sekali',
+      () async {
+        final tempDir = await Directory.systemTemp.createTemp('wn_upgrade_test_');
+        addTearDown(() async {
+          if (await tempDir.exists()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+
+        final service = WhatsNewFeedService(
+          cacheDirProvider: () async => tempDir,
+        );
+
+        // Fresh install -> false dan mencatat baseline versi
+        final fresh = await service.isAutoShowEligibleOnUpgrade(
+          installedVersion: '2.16.11',
+          releaseVersion: '2.16.11',
+          space: VaultSpace.master,
+        );
+        expect(fresh, isFalse);
+
+        // Buka ulang pada versi yang sama -> tetap false
+        final sameVersion = await service.isAutoShowEligibleOnUpgrade(
+          installedVersion: '2.16.11',
+          releaseVersion: '2.16.11',
+          space: VaultSpace.master,
+        );
+        expect(sameVersion, isFalse);
+
+        // Upgrade ke 3.0.0 -> true sekali sampai markAutoShown dipanggil
+        final upgraded = await service.isAutoShowEligibleOnUpgrade(
+          installedVersion: '3.0.0',
+          releaseVersion: '3.0.0',
+          space: VaultSpace.master,
+        );
+        expect(upgraded, isTrue);
+
+        await service.markAutoShown(
+          releaseVersion: '3.0.0',
+          space: VaultSpace.master,
+          installedVersion: '3.0.0',
+        );
+
+        final afterShown = await service.isAutoShowEligibleOnUpgrade(
+          installedVersion: '3.0.0',
+          releaseVersion: '3.0.0',
+          space: VaultSpace.master,
+        );
+        expect(afterShown, isFalse);
+      },
+    );
+  });
+
+  group('LoginScreen tautan legal eksternal', () {
+    testWidgets(
+      'tautan Syarat Layanan dan Kebijakan Privasi membuka URL resmi GitHub Pages',
+      (tester) async {
+        await tester.pumpWidget(
+          const ProviderScope(
+            child: MaterialApp(home: LoginScreen()),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(find.text('Daftar'));
+        await tester.tap(find.text('Daftar'));
+        await tester.pumpAndSettle();
+
+        final termsLink = find.byKey(const ValueKey('auth_terms_link'));
+        final privacyLink = find.byKey(const ValueKey('auth_privacy_link'));
+
+        await tester.ensureVisible(termsLink);
+        await tester.tap(termsLink);
+        await tester.pumpAndSettle();
+
+        await tester.ensureVisible(privacyLink);
+        await tester.tap(privacyLink);
+        await tester.pumpAndSettle();
+
+        expect(
+          launchedUrls,
+          equals([MekaarPublicUrls.terms(), MekaarPublicUrls.privacy()]),
+        );
+      },
+    );
   });
 }

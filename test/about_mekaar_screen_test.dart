@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mekaar_chat/core/widgets/mekaar_sliding_segment_bar.dart';
+import 'package:mekaar_chat/core/constants/public_urls.dart';
+import 'package:mekaar_chat/core/utils/public_url_launcher.dart';
 import 'package:mekaar_chat/data/services/update_service.dart';
 import 'package:mekaar_chat/features/settings/screens/about_mekaar_screen.dart';
 
@@ -14,6 +15,20 @@ class _FakeUpdateService implements UpdateService {
 }
 
 void main() {
+  final launchedUrls = <Uri>[];
+
+  setUp(() {
+    launchedUrls.clear();
+    MekaarPublicUrlLauncher.testLaunchOverride = (uri) async {
+      launchedUrls.add(uri);
+      return true;
+    };
+  });
+
+  tearDown(() {
+    MekaarPublicUrlLauncher.testLaunchOverride = null;
+  });
+
   Widget buildTestWidget() {
     return ProviderScope(
       overrides: [
@@ -26,69 +41,64 @@ void main() {
   }
 
   group('AboutMekaarScreen Tests', () {
-    testWidgets('Merender layar Tentang Mekaar dengan 3 menu konsolidasi utama',
-        (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-      await tester.pumpAndSettle();
+    testWidgets(
+      'Merender layar Tentang Mekaar dengan 5 tautan situs publik resmi',
+      (tester) async {
+        await tester.pumpWidget(buildTestWidget());
+        await tester.pumpAndSettle();
 
-      // Brand & Version
-      expect(find.text('Mekaar'), findsOneWidget);
-      expect(find.text('Privasimu, pilihanmu'), findsOneWidget);
-      expect(find.text('v3.0.0'), findsOneWidget);
+        expect(find.text('Mekaar'), findsOneWidget);
+        expect(find.text('Privasimu, pilihanmu'), findsOneWidget);
+        expect(find.text('v3.0.0'), findsOneWidget);
 
-      // 3 Menu Utama Terpadu (Tanpa duplikasi Filosofi & Fitur)
-      expect(find.text('Arsitektur & Pilar Pertahanan'), findsOneWidget);
-      expect(find.text('3 pilar keselamatan fisik & privasi data riil'),
-          findsOneWidget);
-
-      expect(find.text('Syarat Layanan & Privasi'), findsOneWidget);
-      expect(find.text('Perizinan & Hak Akses'), findsOneWidget);
-    });
+        expect(find.text('Arsitektur & Keamanan'), findsOneWidget);
+        expect(find.text('Kebijakan Privasi'), findsOneWidget);
+        expect(find.text('Syarat Layanan'), findsOneWidget);
+        expect(find.text('Perizinan Perangkat'), findsOneWidget);
+        expect(find.text('Pusat Legal & Hapus Akun'), findsOneWidget);
+      },
+    );
 
     testWidgets(
-        'Membuka bottom sheet Arsitektur & Pilar Pertahanan dan berpindah antar 3 pilar',
-        (tester) async {
-      await tester.pumpWidget(buildTestWidget());
-      await tester.pumpAndSettle();
+      'Mengetuk tombol Quick Hub dan 5 menu membuka URL MekaarPublicUrls yang tepat',
+      (tester) async {
+        await tester.pumpWidget(buildTestWidget());
+        await tester.pumpAndSettle();
 
-      // Tap menu 'Arsitektur & Pilar Pertahanan'
-      await tester.tap(find.text('Arsitektur & Pilar Pertahanan'));
-      await tester.pumpAndSettle();
+        await tester.tap(find.text('Bantuan'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('GitHub'));
+        await tester.pumpAndSettle();
 
-      // Verifikasi bottom sheet terbuka dan segment bar terpasang
-      expect(find.byType(MekaarSlidingSegmentBar), findsOneWidget);
-      expect(find.text('Komunikasi'), findsOneWidget);
-      expect(find.text('Fisik & SOS'), findsOneWidget);
-      expect(find.text('Pertahanan'), findsOneWidget);
+        final tiles = <(String, Uri)>[
+          ('Arsitektur & Keamanan', MekaarPublicUrls.architecture()),
+          ('Kebijakan Privasi', MekaarPublicUrls.privacy()),
+          ('Syarat Layanan', MekaarPublicUrls.terms()),
+          ('Perizinan Perangkat', MekaarPublicUrls.permissions()),
+          ('Pusat Legal & Hapus Akun', MekaarPublicUrls.legal()),
+        ];
 
-      // ── Tab 1: Komunikasi (Data in Motion) ──
-      expect(find.text('Pilar 1: Keamanan Komunikasi'), findsOneWidget);
-      expect(find.text('Enkripsi Ujung-ke-Ujung'), findsOneWidget);
-      expect(find.text('Minim Metadata'), findsOneWidget);
-      expect(find.text('Notifikasi Privat'), findsOneWidget);
-      expect(find.text('Proteksi IP Panggilan'), findsOneWidget);
+        for (final entry in tiles) {
+          final target = find.text(entry.$1);
+          await tester.ensureVisible(target);
+          await tester.tap(target);
+          await tester.pumpAndSettle();
+        }
 
-      // ── Berpindah ke Tab 2: Fisik & SOS (Human Safety) ──
-      await tester.tap(find.text('Fisik & SOS'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Pilar 2: Keselamatan & Respon Krisis'), findsOneWidget);
-      expect(find.text('SOS Tahan 2 Detik'), findsOneWidget);
-      expect(find.text('Jaringan Guardian'), findsOneWidget);
-      expect(find.text('Lokasi Per Sesi'), findsOneWidget);
-      expect(find.text('Teman Sekitar'), findsOneWidget);
-
-      // ── Berpindah ke Tab 3: Pertahanan (Data at Rest & Dua PIN) ──
-      await tester.tap(find.text('Pertahanan'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Pilar 3: Privasi & Brankas Perangkat'), findsOneWidget);
-      expect(find.text('Model Dua PIN'), findsOneWidget);
-      expect(find.text('Brankas Kontak'), findsOneWidget);
-      expect(find.textContaining('Duress'), findsNothing);
-      expect(find.text('Anti-Screenshot'), findsOneWidget);
-      expect(find.text('Pembersihan Otomatis'), findsOneWidget);
-    });
+        expect(
+          launchedUrls,
+          equals([
+            MekaarPublicUrls.support(),
+            Uri.parse('https://github.com/tholeteplok/Mekaar-chat'),
+            MekaarPublicUrls.architecture(),
+            MekaarPublicUrls.privacy(),
+            MekaarPublicUrls.terms(),
+            MekaarPublicUrls.permissions(),
+            MekaarPublicUrls.legal(),
+          ]),
+        );
+      },
+    );
 
     testWidgets('tagline_baru_tiga_permukaan', (tester) async {
       await tester.pumpWidget(

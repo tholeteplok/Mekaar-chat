@@ -13,7 +13,6 @@ import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/utils/error_resolver.dart';
-import '../../../core/utils/permissions.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
@@ -49,7 +48,6 @@ import '../widgets/chat_list_tile.dart';
 import '../widgets/mekaar_share_target_dialog.dart';
 import '../../../data/services/share_intent_service.dart';
 import '../../../core/widgets/mekaar_update_bottom_sheet.dart';
-import '../../../core/widgets/mekaar_permissions_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_pin_verification_sheet.dart';
 import '../../../data/services/update_service.dart';
 import '../../guardian/widgets/active_trip_card.dart';
@@ -119,7 +117,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     });
   }
 
-  static bool _permissionPromptShownThisSession = false;
   static bool _whatsNewCheckedThisSession = false;
   bool _isCheckingAppUpdate = false;
   bool _isUpdateSheetOpen = false;
@@ -135,7 +132,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     _searchFocusNode = FocusNode();
     Future.microtask(() {
       ref.read(chatRoomsProvider.notifier).refreshRooms();
-      _checkAndRequestPermissions();
       _checkForAppUpdate();
       final pendingShare = ref.read(sharedPayloadProvider);
       if (pendingShare != null && pendingShare.isNotEmpty) {
@@ -181,7 +177,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
             mounted &&
             !_isUpdateSheetOpen) {
           final feedNotifier = ref.read(whatsNewFeedProvider.notifier);
-          final eligible = await feedNotifier.isAutoShowEligible();
+          final eligible = await feedNotifier.isAutoShowEligibleOnUpgrade();
           if (eligible && mounted && !_isUpdateSheetOpen) {
             _isUpdateSheetOpen = true;
             var didPresent = false;
@@ -242,38 +238,6 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
     _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
-  }
-
-  Future<void> _checkAndRequestPermissions() async {
-    if (_permissionPromptShownThisSession) return;
-
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final hasAll = await PermissionsHelper.hasAllSOSPermissions();
-
-      if (hasAll) {
-        await prefs.setBool('has_shown_sos_permissions_dialog', true);
-        return;
-      }
-
-      await prefs.remove('has_shown_sos_permissions_dialog');
-      _permissionPromptShownThisSession = true;
-
-      if (!hasAll) {
-        if (!mounted) return;
-
-        await MekaarPermissionsBottomSheet.show(
-          context: context,
-          onGrant: () async {
-            await PermissionsHelper.requestSOSPermissions();
-            final granted = await PermissionsHelper.hasAllSOSPermissions();
-            if (granted) {
-              await prefs.setBool('has_shown_sos_permissions_dialog', true);
-            }
-          },
-        );
-      }
-    } catch (_) {}
   }
 
   Future<void> _handleMuteRoom(Map<String, dynamic> room) async {
