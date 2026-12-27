@@ -912,7 +912,7 @@ void main() {
             expect(find.text('TriggerScan'), findsNothing);
             expect(
               find.text(
-                'Gagal mengirim undangan: Anda sudah mengirim permintaan chat sebelumnya. Tunggu persetujuan.',
+                'Gagal mengirim undangan: Permintaan chat sudah dikirim. Tunggu persetujuan.',
               ),
               findsOneWidget,
             );

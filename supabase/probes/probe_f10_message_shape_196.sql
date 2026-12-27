@@ -321,7 +321,9 @@ BEGIN
   );
 
   -- ── 11. legal hold tetap memblokir mutasi bukti ───────────────────────────
+  PERFORM set_config('request.jwt.claims', '{"role":"service_role"}', TRUE);
   UPDATE public.profiles SET legal_hold_active = TRUE WHERE id = v_a;
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_a::TEXT, 'role', 'authenticated')::TEXT, TRUE);
   v_sqlerrm := '';
   SET LOCAL ROLE authenticated;
   BEGIN

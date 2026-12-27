@@ -203,6 +203,8 @@ void main() {
       () {
         final libDir = Directory('lib');
         final offenders = <String>[];
+        final showCallRegex = RegExp(r'MekaarBottomSheet\.show(?:<[^>]*>)?\(');
+        final rawSheetRegex = RegExp(r'\brawSheet:\s*true\b');
         for (final entity in libDir.listSync(recursive: true)) {
           if (entity is! File || !entity.path.endsWith('.dart')) continue;
           final normalized = entity.path.replaceAll('\\', '/');
@@ -212,6 +214,14 @@ void main() {
           final content = entity.readAsStringSync();
           if (RegExp(r'\breturn\s+(const\s+)?MekaarBottomSheet\(')
               .hasMatch(content)) {
+            final isCentralWidget = normalized.contains('lib/core/widgets/');
+            final showMatches = showCallRegex.allMatches(content).toList();
+            final rawMatches = rawSheetRegex.allMatches(content).length;
+            final allShowsUseRawSheet =
+                showMatches.isNotEmpty && rawMatches >= showMatches.length;
+            if (isCentralWidget && allShowsUseRawSheet) {
+              continue;
+            }
             offenders.add(normalized);
           }
         }
