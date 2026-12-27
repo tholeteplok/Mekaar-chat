@@ -7,6 +7,8 @@
 // 2. Menyertakan batasan praktis secara jujur agar tidak menimbulkan rasa aman semu.
 // 3. Menggunakan penamaan netral/tersamar (Plausible Deniability) pada fitur anti-pemaksaan fisik.
 
+import 'media_attachment_limits.dart';
+
 abstract final class MekaarCopy {
   // ===========================================================================
   // 1. IDENTITAS APLIKASI & ONBOARDING (TENANG, RAMAH, & MUDAH DIPAHAMI)
@@ -362,4 +364,33 @@ abstract final class MekaarCopy {
       'Opsional, mati secara bawaan, bisa dimatikan kapan saja. Laporan tanpa identitas, disimpan 30 hari — penghapusan per pengguna tidak memungkinkan. Vault/Guest tidak dihitung.';
   static const String legalHoldClearHistoryMessage =
       'Belum bisa dibersihkan: peserta dalam penahanan hukum. Pesan tetap di server.';
+
+  /// Daftar 5 syarat layanan & privasi terpusat (tanpa link mati & bebas jargon monetisasi).
+  static List<({String title, String desc})> get termsItems => [
+    (
+      title: 'Komitmen Zero-Knowledge',
+      desc:
+          'Server Mekaar tidak menyimpan kunci privat dan tidak bisa membaca pesan, panggilan, atau media Anda.',
+    ),
+    (
+      title: 'Bebas Iklan & Pelacak',
+      desc:
+          'Tidak ada iklan, pelacak pihak ketiga, atau penjualan data pribadi Anda.',
+    ),
+    (
+      title: 'Kunci di Perangkat Anda',
+      desc: 'Kunci enkripsi disimpan lokal di penyimpanan aman perangkat Anda.',
+    ),
+    (
+      title:
+          'Retensi Media ${MediaAttachmentLimits.serverRetentionDays} Hari',
+      desc:
+          'Media dihapus dari server setelah ${MediaAttachmentLimits.serverRetentionDays} hari. Simpan yang penting ke Brankas Berkas.',
+    ),
+    (
+      title: 'Etika Penggunaan',
+      desc:
+          'Gunakan Mekaar untuk keselamatan pribadi, bukan aktivitas ilegal atau pelecehan.',
+    ),
+  ];
 }

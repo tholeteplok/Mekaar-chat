@@ -247,16 +247,13 @@ class UpdateService {
       );
     }
 
-    final shortfall = requiredBytes - availableBytes;
     return StorageSpaceCheckResult(
       hasEnoughSpace: false,
       requiredBytes: requiredBytes,
       availableBytes: availableBytes,
       errorMessage:
-          'Ruang penyimpanan tidak mencukupi untuk mengunduh pembaruan. '
-          'Dibutuhkan sekitar ${formatBytesMb(requiredBytes)}, '
-          'tersedia ${formatBytesMb(availableBytes)}. '
-          'Kosongkan minimal ${formatBytesMb(shortfall)} lalu coba lagi.',
+          'Penyimpanan kurang: butuh ${formatBytesMb(requiredBytes)}, '
+          'tersedia ${formatBytesMb(availableBytes)}.',
     );
   }
 

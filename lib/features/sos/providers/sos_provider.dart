@@ -761,8 +761,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
           ? SOSState()
           : SOSState(
               status: SOSStatus.queuedOffline,
-              message:
-                  'Permintaan SOS tertunda gagal dibatalkan. Coba akhiri lagi sebelum koneksi kembali.',
+              message: 'SOS tertunda gagal dibatalkan. Coba akhiri lagi.',
             );
       return;
     }
@@ -777,8 +776,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
     } catch (_) {
       state = state.copyWith(
         status: SOSStatus.active,
-        message:
-            'SOS belum berhasil diakhiri. Sesi masih aktif; periksa koneksi lalu coba lagi.',
+        message: 'SOS gagal diakhiri. Periksa koneksi, lalu coba lagi.',
       );
       return;
     }

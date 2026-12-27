@@ -773,13 +773,7 @@ void main() {
           ),
         );
         expect(
-          find.text('Video Mika dijeda sementara karena sinyal lemah'),
-          findsOneWidget,
-        );
-        expect(
-          find.text(
-            'Suara tetap aktif • Video akan pulih bertahap saat sinyal membaik',
-          ),
+          find.text('Sinyal lemah — video dijeda, suara tetap aktif.'),
           findsOneWidget,
         );
 

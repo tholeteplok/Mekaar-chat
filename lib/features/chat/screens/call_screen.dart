@@ -3625,14 +3625,12 @@ class CallRemoteVideoPlaceholder extends StatelessWidget {
   Widget build(BuildContext context) {
     final isPaused = videoState == CallVideoMediaState.pausedWeakSignal;
     final message = isPaused
-        ? 'Video $chatName dijeda sementara karena sinyal lemah'
+        ? 'Sinyal lemah — video dijeda, suara tetap aktif.'
         : 'Kamera $chatName dimatikan';
-    const pausedSubtext =
-        'Suara tetap aktif • Video akan pulih bertahap saat sinyal membaik';
 
     return Semantics(
       excludeSemantics: true,
-      label: isPaused ? '$message. $pausedSubtext' : message,
+      label: message,
       child: Container(
         key: const Key('call_remote_video_placeholder'),
         padding: const EdgeInsets.symmetric(
@@ -3657,32 +3655,15 @@ class CallRemoteVideoPlaceholder extends StatelessWidget {
                 : MekaarIcons.videocamOffWidget(size: 14, color: Colors.white),
             const SizedBox(width: 6),
             Flexible(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    message,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: MekaarTypography.caption.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (isPaused) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      pausedSubtext,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      textAlign: TextAlign.center,
-                      style: MekaarTypography.caption.copyWith(
-                        color: Colors.white70,
-                      ),
-                    ),
-                  ],
-                ],
+              child: Text(
+                message,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.center,
+                style: MekaarTypography.caption.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
           ],

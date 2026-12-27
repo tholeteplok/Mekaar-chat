@@ -3,7 +3,7 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
-import '../constants/media_attachment_limits.dart';
+import '../constants/strings.dart';
 import '../constants/typography.dart';
 import '../services/haptic_service.dart';
 import 'mekaar_bottom_sheet.dart';
@@ -15,38 +15,17 @@ class MekaarTermsSheet {
 
   static void show(BuildContext context) {
     HapticService.trigger(MekaarHapticIntent.selection);
+    const icons = [
+      SolarIconsOutline.shieldKeyhole,
+      SolarIconsOutline.forbiddenCircle,
+      SolarIconsOutline.keySquare,
+      SolarIconsOutline.clockCircle,
+      SolarIconsOutline.usersGroupTwoRounded,
+    ];
+    final items = MekaarCopy.termsItems;
     final terms = [
-      (
-        icon: SolarIconsOutline.shieldKeyhole,
-        title: 'Komitmen Zero-Knowledge',
-        desc:
-            'Server Mekaar tidak pernah menyimpan kunci privat atau memiliki akses dekripsi terhadap pesan, panggilan, dan media Anda.',
-      ),
-      (
-        icon: SolarIconsOutline.forbiddenCircle,
-        title: 'Bebas Iklan & Pelacak Komersial',
-        desc:
-            'Aplikasi beroperasi secara independen tanpa pelacak pihak ketiga, tanpa profil analitik iklan, dan tanpa monetisasi data pribadi.',
-      ),
-      (
-        icon: SolarIconsOutline.keySquare,
-        title: 'Kedaulatan Kunci Kriptografi',
-        desc:
-            'Setiap pasangan kunci enkripsi disimpan secara eksklusif di penyimpanan aman perangkat lokal Anda.',
-      ),
-      (
-        icon: SolarIconsOutline.clockCircle,
-        title:
-            'Retensi Media Minimal (${MediaAttachmentLimits.serverRetentionDays} Hari)',
-        desc:
-            'Demi privasi, berkas media terenkripsi pada obrolan dihapus otomatis dari server setelah ${MediaAttachmentLimits.serverRetentionDays} hari. Simpan media penting ke Brankas Berkas agar tetap aman secara lokal di perangkat Anda.',
-      ),
-      (
-        icon: SolarIconsOutline.usersGroupTwoRounded,
-        title: 'Etika & Perlindungan Komunitas',
-        desc:
-            'Aplikasi ditujukan untuk keselamatan pribadi. Dilarang keras menyalahgunakan sistem ini untuk aktivitas ilegal atau pelecehan.',
-      ),
+      for (var i = 0; i < items.length; i++)
+        (icon: icons[i], title: items[i].title, desc: items[i].desc),
     ];
 
     MekaarBottomSheet.show(

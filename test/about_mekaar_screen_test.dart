@@ -63,33 +63,31 @@ void main() {
 
       // ── Tab 1: Komunikasi (Data in Motion) ──
       expect(find.text('Pilar 1: Keamanan Komunikasi'), findsOneWidget);
-      expect(find.text('Enkripsi Ujung-ke-Ujung (E2EE)'), findsOneWidget);
-      expect(find.text('Sanitasi Metadata Server & Foto'), findsOneWidget);
-      expect(find.text('Notifikasi Senyap & Mandiri (Silent FCM)'),
-          findsOneWidget);
-      expect(find.text('Anti-IP Leak WebRTC Relay'), findsOneWidget);
+      expect(find.text('Enkripsi Ujung-ke-Ujung'), findsOneWidget);
+      expect(find.text('Minim Metadata'), findsOneWidget);
+      expect(find.text('Notifikasi Privat'), findsOneWidget);
+      expect(find.text('Proteksi IP Panggilan'), findsOneWidget);
 
       // ── Berpindah ke Tab 2: Fisik & SOS (Human Safety) ──
       await tester.tap(find.text('Fisik & SOS'));
       await tester.pumpAndSettle();
 
       expect(find.text('Pilar 2: Keselamatan & Respon Krisis'), findsOneWidget);
-      expect(find.text('Focused SOS tahan 2 detik'), findsOneWidget);
-      expect(find.text('Guardian Network & Live Eskalasi'), findsOneWidget);
-      expect(find.text('Berbagi Lokasi Berbasis Sesi'), findsOneWidget);
-      expect(find.text('Ephemeral Salted Radar'), findsOneWidget);
+      expect(find.text('SOS Tahan 2 Detik'), findsOneWidget);
+      expect(find.text('Jaringan Guardian'), findsOneWidget);
+      expect(find.text('Lokasi Per Sesi'), findsOneWidget);
+      expect(find.text('Teman Sekitar'), findsOneWidget);
 
       // ── Berpindah ke Tab 3: Pertahanan (Data at Rest & Dua PIN) ──
       await tester.tap(find.text('Pertahanan'));
       await tester.pumpAndSettle();
 
       expect(find.text('Pilar 3: Privasi & Brankas Perangkat'), findsOneWidget);
-      expect(find.text('Model Dua PIN Terbuka'), findsOneWidget);
-      expect(find.text('Private Contact Vault'), findsOneWidget);
+      expect(find.text('Model Dua PIN'), findsOneWidget);
+      expect(find.text('Brankas Kontak'), findsOneWidget);
       expect(find.textContaining('Duress'), findsNothing);
-      expect(find.text('Pelindung Layar Bidirectional'), findsOneWidget);
-      expect(
-          find.text('Pemusnahan Jejak & Scheduled Wipe'), findsOneWidget);
+      expect(find.text('Anti-Screenshot'), findsOneWidget);
+      expect(find.text('Pembersihan Otomatis'), findsOneWidget);
     });
 
     testWidgets('tagline_baru_tiga_permukaan', (tester) async {

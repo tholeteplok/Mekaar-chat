@@ -700,16 +700,16 @@ String? _validateSupabaseConfig(String supabaseUrl, String supabaseAnonKey) {
 
   final uri = Uri.tryParse(supabaseUrl);
   if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
-    return 'SUPABASE_URL tidak valid. Gunakan URL Supabase lengkap dari project settings.';
+    return 'Konfigurasi server tidak valid.';
   }
 
   if (uri.host == 'placeholder.supabase.co' ||
       supabaseAnonKey == 'placeholderKey') {
-    return 'Konfigurasi Supabase masih memakai placeholder. Periksa file .env dan lakukan full restart aplikasi.';
+    return 'Konfigurasi server belum aktif.';
   }
 
   if (!uri.host.endsWith('.supabase.co')) {
-    return 'SUPABASE_URL tidak mengarah ke domain Supabase yang valid.';
+    return 'Konfigurasi server tidak valid.';
   }
 
   return null;

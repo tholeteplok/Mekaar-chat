@@ -2,8 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/constants/colors.dart';
-import '../../../core/constants/dimensions.dart';
-import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/utils/error_resolver.dart';
@@ -239,13 +237,6 @@ class _AddContactSheetContentState
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          'Masukkan username atau email teman Anda untuk menambah kontak dan memulai obrolan langsung.',
-          style: MekaarTypography.subtitle.copyWith(
-            color: MekaarColors.textSecondaryOf(context),
-          ),
-        ),
-        const SizedBox(height: MekaarSpacing.md),
         MekaarSearchField(
           controller: _searchController,
           hintText: 'Username atau Email',

@@ -272,7 +272,8 @@ void main() {
         find.text('1 berkas sementara terdekripsi di perangkat ini.'),
         findsOneWidget,
       );
-      expect(find.text('TTL 7 Hari'), findsOneWidget);
+      expect(find.text(MekaarCopy.storageServerRetentionTitle), findsOneWidget);
+      expect(find.text('TTL 7 Hari'), findsNothing);
 
       await tester.tap(find.byKey(const ValueKey('clear_media_cache_btn')));
       await tester.pump();

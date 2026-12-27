@@ -523,7 +523,7 @@ class _ChatRoomPrivacySheetState extends ConsumerState<ChatRoomPrivacySheet> {
                       ),
                 iconColor: primaryColor,
                 title: MekaarCopy.limitScreenshotsTitle,
-                subtitle: 'Blokir screenshot sistem. Lawan bicara tetap dapat memotret dengan kamera lain',
+                subtitle: 'Blokir screenshot. Kamera lain tetap bisa memotret.',
                 value: isScreenProtOn,
                 onChanged: _canManagePrivacy
                     ? (_) => _toggleScreenProtection(isScreenProtOn)
@@ -553,9 +553,6 @@ class _ChatRoomPrivacySheetState extends ConsumerState<ChatRoomPrivacySheet> {
                 widget.isGroup
                     ? 'Penghapusan Otomatis (Grup)'
                     : 'Penghapusan Otomatis (Kedua Pihak)',
-                description: widget.isGroup
-                    ? 'Fitur di bawah ini tersinkronisasi dan menghapus pesan untuk seluruh anggota grup.'
-                    : 'Fitur di bawah ini tersinkronisasi dan menghapus pesan di perangkat Anda maupun rekan.',
               ),
               _buildNavTile(
                 icon: _autoDeleteMinutes > 0 ? SolarIconsBold.hourglass : SolarIconsOutline.hourglass,

@@ -7,7 +7,7 @@ import 'package:solar_icons/solar_icons.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
-import '../../../core/constants/media_attachment_limits.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/mekaar_card_divider.dart';
@@ -159,97 +159,82 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
         items: [
           (
             icon: SolarIconsBold.shieldKeyhole,
-            title: 'Enkripsi Ujung-ke-Ujung (E2EE)',
-            desc:
-                'Enkripsi asimetris X25519 & ChaCha20-Poly1305 dengan verifikasi SAS langsung antar lawan bicara.',
+            title: 'Enkripsi Ujung-ke-Ujung',
+            desc: 'Pesan dikunci di perangkat Anda dan hanya terbaca lawan bicara.',
           ),
           (
             icon: SolarIconsBold.database,
-            title: 'Sanitasi Metadata Server & Foto',
-            desc:
-                'Server hanya menyimpan blob acak (.bin) tanpa nama berkas, roomId, atau userId. Foto dari galeri/kamera di-encode ulang tanpa EXIF/GPS; video dikompresi ulang lewat muxer sistem; berkas yang dikirim lewat Dokumen tetap utuh.',
+            title: 'Minim Metadata',
+            desc: 'Foto/video dibersihkan dari lokasi dan info kamera; dokumen dikirim utuh.',
           ),
           (
             icon: SolarIconsBold.bellOff,
-            title: 'Notifikasi Senyap & Mandiri (Silent FCM)',
-            desc:
-                'FCM hanya mengirim sinyal bangun anonim; pesan didekripsi secara lokal di ponsel. Saat aplikasi terkunci, saklar Notifikasi saat aplikasi terkunci (bawaan Aktif) menampilkan pesan dan panggilan generik tanpa nama atau isi, atau menyenyapkannya saat Nonaktif; peringatan SOS tetap berbunyi generik.',
+            title: 'Notifikasi Privat',
+            desc: 'Saat terkunci, notifikasi menyembunyikan nama dan isi pesan; SOS tetap berbunyi.',
           ),
           (
             icon: SolarIconsBold.routing,
-            title: 'Anti-IP Leak WebRTC Relay',
-            desc:
-                'Panggilan suara dan video dipaksa melalui relay TURN terotentikasi, memblokir kebocoran alamat IP publik ke pihak lawan bicara.',
+            title: 'Proteksi IP Panggilan',
+            desc: 'Panggilan dapat dirutekan lewat server relay agar alamat IP tidak terlihat lawan.',
           ),
         ],
       ),
       (
         tabName: 'Fisik & SOS',
         pilarTitle: 'Pilar 2: Keselamatan & Respon Krisis',
-        subtitle:
-            'Contextual Human Safety — Eskalasi darurat & perlindungan di jalan',
+        subtitle: 'Bantuan darurat saat dibutuhkan',
         tagline:
-            'Menolak pelacakan 24/7. Akses lokasi hanya terbuka cepat saat darurat atau perjalanan terencana.',
+            'Tanpa pelacakan 24/7 — lokasi hanya terbuka saat darurat atau perjalanan aktif.',
         accentColor: MekaarColors.sosRed,
         items: [
           (
             icon: SolarIconsBold.dangerSquare,
-            title: 'Focused SOS tahan 2 detik',
-            desc:
-                'Tombol darurat tahan dua detik dengan transmisi paket koordinat ringan (< 1 KB) bertanda tangan digital yang lolos di sinyal 1-bar.',
+            title: 'SOS Tahan 2 Detik',
+            desc: 'Kirim sinyal dan lokasi darurat ringan yang tetap jalan di jaringan lemah.',
           ),
           (
             icon: SolarIconsBold.shieldUser,
-            title: 'Guardian Network & Live Eskalasi',
-            desc:
-                'Jaringan wali terpercaya untuk memantau eskalasi darurat real-time dengan streaming GPS, audio mikrofon, dan video.',
+            title: 'Jaringan Guardian',
+            desc: 'Wali tepercaya memantau lokasi, suara, dan video hanya saat SOS aktif.',
           ),
           (
             icon: SolarIconsBold.mapPointWave,
-            title: 'Berbagi Lokasi Berbasis Sesi',
-            desc:
-                'Privasi kontekstual mutlak; lokasi hanya aktif saat kondisi darurat atau Trip Monitor, dan dicabut seketika saat sesi selesai.',
+            title: 'Lokasi Per Sesi',
+            desc: 'Berbagi lokasi hanya berlangsung selama darurat atau perjalanan aktif.',
           ),
           (
             icon: SolarIconsBold.radar2,
-            title: 'Ephemeral Salted Radar',
-            desc:
-                'Deteksi kedekatan kawan terdaftar di radius sekitar tanpa pernah mencatat atau menyimpan jejak koordinat historis di server.',
+            title: 'Teman Sekitar',
+            desc: 'Menampilkan jarak kasar sesama pengguna aktif tanpa menyimpan riwayat lokasi.',
           ),
         ],
       ),
       (
         tabName: 'Pertahanan',
         pilarTitle: 'Pilar 3: Privasi & Brankas Perangkat',
-        subtitle:
-            'Data at Rest — Kontrol akses dua ruang & pemusnahan jejak',
-        tagline:
-            'Perlindungan integritas pengguna dengan model dua PIN terbuka serta keamanan ruang penyimpanan lokal.',
+        subtitle: 'Kontrol akses & pembersihan jejak lokal',
+        tagline: 'Dua ruang PIN terbuka dan penghapusan riwayat sesuai kebutuhan Anda.',
         accentColor: MekaarColors.warnAmber,
         items: [
           (
             icon: SolarIconsBold.lockPassword,
-            title: 'Model Dua PIN Terbuka',
-            desc:
-                'Setiap akun menetapkan dua PIN 6-digit sejak registrasi: PIN utama membuka semua kontak, sedangkan PIN kedua membuka tampilan setara tanpa kontak yang disembunyikan. Aplikasi selalu mengunci otomatis paling lama 30 menit (tidak bisa dimatikan), dan tombol SOS terlihat di kedua tampilan maupun layar PIN tanpa PIN darurat tersembunyi.',
+            title: 'Model Dua PIN',
+            desc: 'PIN utama membuka semua kontak; PIN kedua menyembunyikan kontak tertentu. Kunci otomatis maks 30 menit.',
           ),
           (
             icon: SolarIconsBold.safeSquare,
-            title: 'Private Contact Vault',
-            desc:
-                'Penyembunyian kontak dan obrolan pribadi ke dalam brankas terlindungi dengan penguncian otomatis saat sesi ditutup.',
+            title: 'Brankas Kontak',
+            desc: 'Sembunyikan kontak dan obrolan pribadi di ruang terkunci.',
           ),
           (
             icon: SolarIconsBold.shieldCross,
-            title: 'Pelindung Layar Bidirectional',
-            desc:
-                'Perlindungan anti-screenshot dan blokir rekam layar, dilengkapi chip proteksi melayang saat membuka chat di tempat umum.',
+            title: 'Anti-Screenshot',
+            desc: 'Blokir tangkapan layar dan tampilkan status proteksi di ruang obrolan.',
           ),
           (
             icon: SolarIconsBold.fire,
-            title: 'Pemusnahan Jejak & Scheduled Wipe',
-            desc:
-                'Fitur Burn on Exit yang memusnahkan riwayat obrolan seketika saat keluar layar chat, serta pembersihan berkala otomatis harian.',
+            title: 'Pembersihan Otomatis',
+            desc: 'Hapus riwayat saat keluar ruang atau secara terjadwal setiap hari.',
           ),
         ],
       ),
@@ -401,38 +386,17 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
 
   void _showTermsAndPrivacySheet(BuildContext context) {
     HapticService.trigger(MekaarHapticIntent.selection);
+    const icons = [
+      SolarIconsOutline.shieldKeyhole,
+      SolarIconsOutline.forbiddenCircle,
+      SolarIconsOutline.keySquare,
+      SolarIconsOutline.clockCircle,
+      SolarIconsOutline.usersGroupTwoRounded,
+    ];
+    final items = MekaarCopy.termsItems;
     final terms = [
-      (
-        icon: SolarIconsOutline.shieldKeyhole,
-        title: 'Komitmen Zero-Knowledge',
-        desc:
-            'Server Mekaar tidak pernah menyimpan kunci privat atau memiliki akses dekripsi terhadap pesan, panggilan, dan media Anda.',
-      ),
-      (
-        icon: SolarIconsOutline.forbiddenCircle,
-        title: 'Bebas Iklan & Pelacak Komersial',
-        desc:
-            'Aplikasi beroperasi secara independen tanpa pelacak pihak ketiga, tanpa profil analitik iklan, dan tanpa monetisasi data pribadi.',
-      ),
-      (
-        icon: SolarIconsOutline.keySquare,
-        title: 'Kedaulatan Kunci Kriptografi',
-        desc:
-            'Setiap pasangan kunci enkripsi disimpan secara eksklusif di penyimpanan aman perangkat lokal Anda.',
-      ),
-      (
-        icon: SolarIconsOutline.clockCircle,
-        title:
-            'Retensi Media Minimal (${MediaAttachmentLimits.serverRetentionDays} Hari)',
-        desc:
-            'Demi privasi, berkas media terenkripsi pada obrolan dihapus otomatis dari server setelah ${MediaAttachmentLimits.serverRetentionDays} hari. Simpan media penting ke Brankas Berkas agar tetap aman secara lokal di perangkat Anda.',
-      ),
-      (
-        icon: SolarIconsOutline.usersGroupTwoRounded,
-        title: 'Etika & Perlindungan Komunitas',
-        desc:
-            'Aplikasi ditujukan untuk keselamatan pribadi. Dilarang keras menyalahgunakan sistem ini untuk aktivitas ilegal atau pelecehan.',
-      ),
+      for (var i = 0; i < items.length; i++)
+        (icon: icons[i], title: items[i].title, desc: items[i].desc),
     ];
 
     MekaarBottomSheet.show(

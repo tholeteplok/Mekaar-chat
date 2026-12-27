@@ -370,7 +370,7 @@ void main() {
         ),
       );
       expect(
-        find.text('Video Mika dijeda sementara karena sinyal lemah'),
+        find.text('Sinyal lemah — video dijeda, suara tetap aktif.'),
         findsOneWidget,
       );
       expect(find.text('Kamera Budi dimatikan'), findsOneWidget);

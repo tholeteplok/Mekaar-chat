@@ -864,11 +864,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
           }
           final vaultRolledBack = await rollbackVaultToOldPin();
           if (!vaultRolledBack) {
-            return 'Gagal memperbarui PIN dan pemulihan tidak tuntas. Periksa PIN lama dan PIN baru Anda sebelum mencoba lagi.';
+            return _pinUpdateRollbackError;
           }
           return _translateError(originalError);
         } catch (_) {
-          return 'Gagal memperbarui PIN dan pemulihan tidak tuntas. Periksa PIN lama dan PIN baru Anda sebelum mencoba lagi.';
+          return _pinUpdateRollbackError;
         }
       }
 
@@ -1030,6 +1030,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
+  static const String _pinUpdateRollbackError =
+      'Gagal memperbarui PIN. Periksa PIN lama dan baru, lalu coba lagi.';
+  static const String _configurationUnavailableError =
+      'Konfigurasi server belum aktif.';
+  static const String _connectivityError =
+      'Koneksi terputus. Periksa jaringan, lalu coba lagi.';
+
   String? _configurationErrorMessage() {
     if (!SupabaseService.hasConfigurationError) return null;
 
@@ -1038,7 +1045,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       debugPrint('Supabase configuration error: $detail');
     }
 
-    return 'Konfigurasi server belum aktif. Periksa file .env lalu lakukan full restart aplikasi.';
+    return _configurationUnavailableError;
   }
 
   // Centralized Indonesian error message translator
@@ -1052,7 +1059,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
 
     if (_isConfigurationError(lowerError)) {
-      return 'Konfigurasi server belum aktif. Periksa file .env lalu lakukan full restart aplikasi.';
+      return _configurationUnavailableError;
     }
 
     // AuthException from Supabase — check type first before string matching
@@ -1120,12 +1127,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
 
     if (_isConnectivityError(lowerError)) {
-      return 'Koneksi internet gagal atau tidak stabil. Pastikan perangkat Anda terhubung ke internet dan coba lagi.';
+      return _connectivityError;
     }
 
     // Server-level errors — harus dicek SETELAH semua pengecekan spesifik
     if (_isSupabaseServerError(lowerError)) {
-      return 'Login belum bisa diproses. Periksa email/password atau coba beberapa saat lagi.';
+      return 'Login gagal. Periksa email/password atau coba lagi nanti.';
     }
 
     // Final catch-all: jangan tampilkan raw technical error ke user
@@ -1141,9 +1148,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
           lowerError.contains('address') ||
           lowerError.contains('network') ||
           lowerError.contains('connect')) {
-        return 'Koneksi internet gagal atau tidak stabil. Pastikan perangkat Anda terhubung ke internet dan coba lagi.';
+        return _connectivityError;
       }
-      return 'Terjadi kesalahan. Coba lagi beberapa saat.';
+      return 'Terjadi kendala. Coba lagi.';
     }
 
     return errorStr;
