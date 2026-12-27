@@ -105,5 +105,91 @@ void main() {
       expect(ts, contains('msg.is_control_event === true'));
       expect(ts, contains('.eq("is_active", true)'));
     });
+
+    test('Migrasi 196 (F-10): bentuk pesan, tombstone & klasifikasi immutable',
+        () {
+      final sql = read(
+        'supabase/migrations/196_f10_message_shape_and_immutable_classification.sql',
+      );
+      expect(sql, contains('CREATE OR REPLACE FUNCTION public.enforce_room_encryption_v2()'));
+      expect(sql, contains('SECURITY DEFINER'));
+      expect(sql, contains('SET search_path = public, pg_temp'));
+      expect(sql, contains("COALESCE(auth.role(), '') = 'service_role'"));
+      expect(sql, contains("session_user IN ('postgres', 'supabase_admin')"));
+      expect(sql, contains('IF v_room_type IS NULL THEN'));
+      expect(sql, contains("v_is_control AND (v_msg_type <> 'system' OR NOT v_is_encrypted)"));
+      expect(sql, contains("v_msg_type = 'system' AND NOT v_is_encrypted"));
+      expect(sql, contains('v_room_enc_ver < 2 AND v_msg_enc_ver >= 2'));
+      expect(sql, contains('BEFORE INSERT OR UPDATE OF'));
+      expect(
+        sql,
+        contains(
+          'REVOKE ALL ON FUNCTION public.enforce_room_encryption_v2() FROM PUBLIC, anon, authenticated;',
+        ),
+      );
+
+      expect(
+        sql,
+        contains(
+          'CREATE OR REPLACE FUNCTION public.guard_messages_classification_immutable()',
+        ),
+      );
+      expect(sql, contains('SECURITY INVOKER'));
+      expect(sql, contains("IF current_user IN ('authenticated', 'anon') THEN"));
+      for (final col in const [
+        'room_id',
+        'sender_id',
+        'msg_type',
+        'is_encrypted',
+        'encryption_version',
+        'is_control_event',
+        'created_at',
+      ]) {
+        expect(sql, contains('NEW.$col IS DISTINCT FROM OLD.$col'));
+      }
+      expect(
+        sql,
+        contains(
+          'REVOKE ALL ON FUNCTION public.guard_messages_classification_immutable() FROM PUBLIC, anon, authenticated;',
+        ),
+      );
+      // Tidak boleh ada backfill UPDATE public.messages dalam migrasi 196
+      expect(sql, isNot(contains('UPDATE public.messages')));
+    });
+
+    test('Probe 196 & keunikan nomor migrasi', () {
+      final probe = read('supabase/probes/probe_f10_message_shape_196.sql');
+      expect(probe, contains('BEGIN;'));
+      expect(probe, contains('ROLLBACK;'));
+      for (final scenario in const [
+        '01_prasyarat_fungsi_trigger_dan_grant',
+        '02_kontrol_positif_skdm_grup_v1_dan_room_v2',
+        '03_system_plaintext_ditolak_di_normal_grup_v1_dan_v2',
+        '04_is_control_event_pada_text_atau_plaintext_ditolak',
+        '05_plaintext_grup_v1_dan_downgrade_room_v2_ditolak',
+        '06_encryption_version_2_di_room_non_v2_ditolak',
+        '07_tombstone_bercontent_ditolak_dan_kosong_diterima',
+        '08_room_tidak_ditemukan_ditolak_bukan_fail_open',
+        '09_update_authenticated_ubah_klasifikasi_ditolak_7_kolom',
+        '10_update_sah_edit_reaksi_scrub_dan_guardian_soft_delete_diterima',
+        '11_legal_hold_tetap_memblokir_mutasi_bukti',
+      ]) {
+        expect(probe, contains(scenario));
+      }
+
+      final dir = Directory('supabase/migrations');
+      final numbers = <String, String>{};
+      for (final entry in dir.listSync().whereType<File>()) {
+        final name = entry.uri.pathSegments.last;
+        if (!name.endsWith('.sql')) continue;
+        final prefix = name.split('_').first;
+        expect(
+          numbers.containsKey(prefix),
+          isFalse,
+          reason: 'Nomor migrasi ganda $prefix: ${numbers[prefix]} vs $name',
+        );
+        numbers[prefix] = name;
+      }
+    });
   });
 }
