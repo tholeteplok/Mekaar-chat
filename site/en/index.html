@@ -4,10 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Your privacy, your choice — Mekaar Chat</title>
-  <meta name="description" content="Private chat for your family and inner circle. No phone number required, end-to-end encrypted messages, and honest transparency about real-world limits.">
+  <meta name="description" content="Private messaging for family and your inner circle. No phone number required, end-to-end encrypted contents, and honest transparency about protection limits.">
   <meta property="og:title" content="Your privacy, your choice — Mekaar Chat">
-  <meta property="og:description" content="Private chat for your inner circle, without a phone number, ads, or trackers.">
+  <meta property="og:description" content="Private messaging for your inner circle, without a phone number, ads, or trackers.">
   <meta property="og:type" content="website">
+  <meta property="og:image" content="https://tholeteplok.github.io/Mekaar-chat/assets/img/og-cover.svg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="alternate" hreflang="id" href="../">
   <link rel="alternate" hreflang="en" href="./">
   <link rel="icon" href="../assets/logo.webp">
@@ -26,6 +28,7 @@
         <a href="legal/">Legal</a>
       </nav>
       <div class="nav-controls">
+        <a class="nav-cta" href="download/">Download</a>
         <a class="lang-switch" href="../" hreflang="id" lang="id" aria-label="Baca dalam Bahasa Indonesia">ID</a>
         <button class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">🌙</button>
         <button class="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false">☰</button>
@@ -33,131 +36,365 @@
     </div>
   </header>
 
-  <main id="konten">
-    <section class="hero">
-      <div>
-        <p class="tag">Privacy for your inner circle</p>
-        <h1>Your privacy, your choice.</h1>
-        <p class="lead">Mekaar is a private chat app for family and your closest circle. No phone number required, end-to-end encrypted messages, and open-source (MIT) code you can host on your own server.</p>
+  <main id="konten" class="home-main">
+    <!-- 1. Asymmetric Split Hero + Dual Angled Phone Stage -->
+    <section class="hero-band">
+      <div class="container hero-grid">
+        <div>
+          <p class="hero-eyebrow">Privacy for your inner circle</p>
+          <h1 class="hero-title">Your privacy, <span class="accent-blue">your choice.</span></h1>
+          <p class="hero-lead">Mekaar is a private messaging app for family and close friends. No phone number required, end-to-end encrypted contents, and open-source (MIT) so you can run your own server.</p>
 
-        <div class="callout callout-warn">
-          <strong>Development testing status.</strong> Mekaar's repository and releases are public, but the app is still actively tested and developed. Features, data formats, and service availability may change; it may not yet be suitable as your primary everyday messenger. Do not rely on it as your only channel for critical or emergency needs.
+          <div class="status-notice" role="note">
+            <span><strong>Development-testing status:</strong> The app is actively being developed. Features, data formats, and service availability may change — do not rely on it as your sole life-safety channel.</span>
+          </div>
+
+          <div class="btn-row">
+            <a class="btn" href="download/">Download Mekaar</a>
+            <a class="btn btn-alt" href="architecture/">How it works</a>
+          </div>
+
+          <div class="hero-meta" aria-label="Technical summary">
+            <div>
+              <span class="hero-meta-label">Encryption</span>
+              <span class="hero-meta-value">End-to-end</span>
+            </div>
+            <div>
+              <span class="hero-meta-label">Identity</span>
+              <span class="hero-meta-value">No phone no.</span>
+            </div>
+            <div>
+              <span class="hero-meta-label">License</span>
+              <span class="hero-meta-value">MIT Open Source</span>
+            </div>
+          </div>
         </div>
 
-        <div class="btn-row">
-          <a class="btn" href="download/">Download Mekaar</a>
-          <a class="btn btn-alt" href="architecture/">How it works</a>
+        <div class="hero-stage" aria-hidden="true">
+          <div class="hero-halo"></div>
+          <div class="phone-frame phone-back">
+            <div class="phone-notch"></div>
+            <div class="phone-top-row">
+              <span class="phone-name">Dual-PIN Model</span>
+              <span class="phone-e2ee">LOCAL</span>
+            </div>
+            <div class="pin-dots">
+              <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span><span></span>
+            </div>
+            <div class="pin-space-card">
+              <strong>Primary Space</strong>
+              <span>All chats &amp; encrypted vault</span>
+            </div>
+            <div class="pin-space-card">
+              <strong>Decoy Space</strong>
+              <span>No hidden chats shown</span>
+            </div>
+          </div>
+          <div class="phone-frame phone-front">
+            <div class="phone-notch"></div>
+            <div class="phone-top-row">
+              <div class="phone-peer">
+                <div class="phone-avatar">R</div>
+                <div>
+                  <div class="phone-name">Rina (Guardian)</div>
+                  <div class="phone-sub">Device key active</div>
+                </div>
+              </div>
+              <span class="phone-e2ee">E2EE</span>
+            </div>
+            <div class="phone-thread">
+              <div class="p-bubble p-bubble-in">Did you make it home safely?<span class="p-meta">20:14</span></div>
+              <div class="p-bubble p-bubble-out">Just arrived. Photo &amp; location metadata stripped before sending.<span class="p-meta">20:15 ✓✓</span></div>
+              <div class="p-bubble p-bubble-in">Great. Hold SOS for 2s if you ever need help.<span class="p-meta">20:15</span></div>
+            </div>
+          </div>
         </div>
       </div>
+    </section>
 
-      <div class="hero-mockup-wrap" aria-hidden="true">
-        <div class="hero-mockup">
-          <div class="mockup-notch"></div>
-          <div class="mockup-header">
-            <div class="mockup-peer">
-              <div class="mockup-avatar">R</div>
-              <div>
-                <div class="mockup-name">Rina (Guardian)</div>
-                <div class="mockup-sub">Device keys active</div>
+    <!-- 2. Full-Bleed Brand Metrics Band -->
+    <section class="metrics-band" aria-label="Core Mekaar facts">
+      <div class="container metrics-grid" data-reveal>
+        <div>
+          <span class="metric-value">0</span>
+          <span class="metric-label">Phone numbers, ads &amp; trackers</span>
+        </div>
+        <div>
+          <span class="metric-value">E2EE</span>
+          <span class="metric-label">Encrypted messages, media &amp; calls</span>
+        </div>
+        <div>
+          <span class="metric-value">7 Days</span>
+          <span class="metric-label">Automatic server media retention</span>
+        </div>
+        <div>
+          <span class="metric-value">MIT</span>
+          <span class="metric-label">Open-source &amp; self-host ready</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 3-Up Mobile Product Showcase -->
+    <section class="section-band">
+      <div class="container">
+        <div class="section-head-center" data-reveal>
+          <p class="tag">Designed for peace of mind</p>
+          <h2>Three layers of <span class="accent-blue">real protection</span></h2>
+          <p>Every screen stays calm and focused so your family and close circle can stay protected without complexity.</p>
+        </div>
+
+        <div class="phone-trio" data-reveal>
+          <article class="trio-item">
+            <div class="phone-frame" aria-hidden="true">
+              <div class="phone-notch"></div>
+              <div class="phone-top-row">
+                <div class="phone-peer">
+                  <div class="phone-avatar">F</div>
+                  <div>
+                    <div class="phone-name">Family Circle</div>
+                    <div class="phone-sub">4 members • Group</div>
+                  </div>
+                </div>
+                <span class="phone-e2ee">E2EE</span>
+              </div>
+              <div class="phone-thread">
+                <div class="p-bubble p-bubble-in">Dinner at home around 7.<span class="p-meta">17:20</span></div>
+                <div class="p-bubble p-bubble-out">Got it, on my way now.<span class="p-meta">17:21 ✓✓</span></div>
+                <div class="p-bubble p-bubble-in">Call if traffic gets heavy.<span class="p-meta">17:22</span></div>
               </div>
             </div>
-            <span class="mockup-lock">E2EE</span>
+            <div class="trio-caption">
+              <h3>E2EE Chats &amp; Calls</h3>
+              <p>Messages, groups, and voice/video calls encrypted straight from your device.</p>
+            </div>
+          </article>
+
+          <article class="trio-item is-featured">
+            <div class="phone-frame" aria-hidden="true" style="background:#111E34;border-color:#25395B;color:#F4F9FF;">
+              <div class="phone-notch"></div>
+              <div class="phone-top-row" style="border-bottom-color:rgba(255,255,255,0.12);">
+                <span class="phone-name">Dual-PIN Access</span>
+                <span class="phone-e2ee" style="background:rgba(45,212,191,0.18);color:#5EEAD4;">LOCKED</span>
+              </div>
+              <div class="pin-dots">
+                <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span>
+              </div>
+              <div class="pin-space-card">
+                <strong>Primary PIN</strong>
+                <span>Unlocks all conversations</span>
+              </div>
+              <div class="pin-space-card">
+                <strong>Secondary PIN (Decoy)</strong>
+                <span>Hides sensitive spaces with no alerts</span>
+              </div>
+            </div>
+            <div class="trio-caption">
+              <h3>Two PINs, Two Views</h3>
+              <p>Sensitive chats stay hidden and silent when opened with the secondary PIN.</p>
+            </div>
+          </article>
+
+          <article class="trio-item">
+            <div class="phone-frame" aria-hidden="true">
+              <div class="phone-notch"></div>
+              <div class="phone-top-row">
+                <span class="phone-name">Guardian &amp; SOS</span>
+                <span class="phone-e2ee">SESSION</span>
+              </div>
+              <div class="mock-row-card">
+                <strong>Trip Home</strong>
+                <span>Active only during sessions you start</span>
+              </div>
+              <div class="mock-row-card">
+                <strong>No 24/7 tracking</strong>
+                <span>Stops automatically when you end it</span>
+              </div>
+              <div class="sos-mock-btn">Hold SOS • 2 Seconds</div>
+            </div>
+            <div class="trio-caption">
+              <h3>Guardian &amp; 2-Sec SOS</h3>
+              <p>Location is shared only during active sessions or when you hold SOS.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Editorial Split Feature Sections -->
+    <section class="section-band is-alt">
+      <div class="container">
+        <div class="feature-split" data-reveal>
+          <div class="feature-media">
+            <img src="../assets/img/guardian-network.svg" alt="Illustration of Guardian network, safe route paths, and session-based SOS alert" width="800" height="600" loading="lazy">
           </div>
-          <div class="mockup-thread">
-            <div class="bubble bubble-in">Made it home safely?<span class="bubble-meta">20:14</span></div>
-            <div class="bubble bubble-out">Just arrived. Photo &amp; GPS metadata are stripped automatically before sending.<span class="bubble-meta">20:15 ✓✓</span></div>
-            <div class="bubble bubble-in">Got it. If you ever need urgent help, hold SOS for 2 seconds.<span class="bubble-meta">20:15</span></div>
+          <div class="feature-copy">
+            <p class="tag">Session-based safety</p>
+            <h2>Connected when it matters, <span class="accent-blue">quiet otherwise</span></h2>
+            <p>Mekaar never tracks your background location around the clock. Safety features run strictly under your control.</p>
+            <ul class="check-list">
+              <li>Trip &amp; Hangout sessions end automatically once completed.</li>
+              <li>SOS alerts trigger only when you press and hold the button for 2 seconds.</li>
+              <li>Motion sensor (accelerometer) checks stay strictly on-device with zero raw uploads.</li>
+            </ul>
+            <a class="btn btn-alt" href="privacy/#permissions">Review device permissions</a>
           </div>
-          <div class="mockup-pills">
-            <div class="mockup-pill is-pin"><strong>Dual-PIN Mode</strong>Separate locked view</div>
-            <div class="mockup-pill is-sos"><strong>Hold-2s SOS</strong>Active only in crisis</div>
+        </div>
+
+        <div class="feature-split is-reversed" data-reveal>
+          <div class="feature-media">
+            <img src="../assets/img/zero-knowledge-vault.svg" alt="Illustration of zero-knowledge encryption, device-only keys, and separated dual-PIN spaces" width="800" height="600" loading="lazy">
+          </div>
+          <div class="feature-copy">
+            <p class="tag">Zero-Knowledge Architecture</p>
+            <h2>Keys stay <span class="accent-blue">only on your device</span></h2>
+            <p>The operator server relays encrypted payloads and minimal operational metadata — never your readable conversations.</p>
+            <ul class="check-list">
+              <li>Never asks for your contacts, SMS, call logs, or advertising ID.</li>
+              <li>Encrypted server media is automatically purged after 7 days.</li>
+              <li>Diagnostic logs are off by default (strict opt-in) and expire after 30 days.</li>
+            </ul>
+            <a class="btn btn-alt" href="architecture/">Explore full architecture</a>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="cards" aria-label="Core advantages of Mekaar">
-      <div class="card">
-        <h3>No phone number</h3>
-        <p>Sign up with a username and password. Email is used only for account recovery, never as your public chat identity.</p>
-      </div>
-      <div class="card">
-        <h3>Two PINs, two views</h3>
-        <p>Your primary PIN opens all chats. Your secondary PIN opens a view without hidden conversations — they stay invisible and silent.</p>
-      </div>
-      <div class="card">
-        <h3>Host your own server</h3>
-        <p>Mekaar is open-source (MIT) and can run on your own infrastructure. Security, backups, updates, and support for that instance are its operator's responsibility.</p>
-      </div>
-      <div class="card">
-        <h3>Encrypted content</h3>
-        <p>Messages, media, and calls are end-to-end encrypted. The server relays traffic; it does not read your conversations.</p>
+    <!-- 5. Core Pillars & Honest Expectations -->
+    <section class="section-band">
+      <div class="container">
+        <div class="cards" data-reveal>
+          <div class="card">
+            <h3>No phone number</h3>
+            <p>Sign up with a username and password. Your email is used strictly for password recovery, never as your public chat identity.</p>
+          </div>
+          <div class="card">
+            <h3>Two PINs, two views</h3>
+            <p>Your primary PIN opens every conversation. The secondary PIN opens a view with hidden chats absent — neither visible nor sounding.</p>
+          </div>
+          <div class="card">
+            <h3>Self-host your server</h3>
+            <p>Mekaar is open-source (MIT) and ready for self-hosting. Security, backups, and support for self-hosted instances rest with their operator.</p>
+          </div>
+          <div class="card">
+            <h3>Encrypted contents</h3>
+            <p>Messages, media, and calls are end-to-end encrypted. The server holds no decryption keys and cannot read them.</p>
+          </div>
+        </div>
+
+        <div class="split-grid" style="margin-top:1.75rem;" data-reveal>
+          <div class="card split-card is-safe">
+            <h3>What Mekaar protects</h3>
+            <ul>
+              <li>Text messages, reactions, and replies with end-to-end encryption.</li>
+              <li>Photos, videos, and documents encrypted before upload.</li>
+              <li>Voice and video calls protected with DTLS-SRTP.</li>
+              <li>Zero ads, zero tracking cookies, and zero data selling.</li>
+            </ul>
+          </div>
+          <div class="card split-card is-limit">
+            <h3>Honest limits to know</h3>
+            <ul>
+              <li>Servers still observe minimum metadata (who connects with whom and when).</li>
+              <li>Switching phones or uninstalling removes local keys &amp; old chat history.</li>
+              <li>Cannot stop the other person from photographing your screen with another camera.</li>
+              <li>Do not use as your sole channel for life-critical emergencies.</li>
+            </ul>
+          </div>
+        </div>
       </div>
     </section>
 
-    <div class="section-head">
-      <h2>Three pillars of practical protection</h2>
-      <p>Built without exaggerated promises — every feature comes with clearly stated benefits and limits.</p>
-    </div>
-    <div class="cards cards-3">
-      <a class="card card-link" href="architecture/#pillar-comms">
-        <span class="card-badge is-safe">Pillar 1</span>
-        <h3>E2EE Communication</h3>
-        <p>End-to-end encryption, photo/video metadata stripping, private locked notifications, and call IP relay protection.</p>
-        <span class="card-cta">Explore details →</span>
-      </a>
-      <a class="card card-link" href="architecture/#pillar-sos">
-        <span class="card-badge is-sos">Pillar 2</span>
-        <h3>Safety &amp; SOS</h3>
-        <p>Lightweight hold-2s SOS alerts for weak signals, trusted Guardian network, and per-session location sharing with no 24/7 tracking.</p>
-        <span class="card-cta">Explore details →</span>
-      </a>
-      <a class="card card-link" href="architecture/#pillar-defense">
-        <span class="card-badge is-amber">Pillar 3</span>
-        <h3>Device Defense</h3>
-        <p>Dual-PIN model with up to 30-min auto-lock, Contact Vault, anti-screenshot status, and scheduled history wipes.</p>
-        <span class="card-cta">Explore details →</span>
-      </a>
-    </div>
-
-    <div class="section-head">
-      <h2>Honest about protection and limits</h2>
-      <p>Zero-knowledge privacy always involves real trade-offs. Make sure you understand them before you start.</p>
-    </div>
-    <div class="split-grid">
-      <div class="split-card is-protected">
-        <h3>What is protected</h3>
-        <ul>
-          <li>Message contents, calls, and attachments are locked directly on your device.</li>
-          <li>No ads, third-party trackers, or sale of personal data.</li>
-          <li>Diagnostic logging is <strong>off by default</strong> and only sends coarse, identity-free aggregates if you opt in.</li>
-        </ul>
+    <!-- 6. Two-Column Interactive FAQ -->
+    <section class="section-band is-alt">
+      <div class="container faq-split" data-reveal>
+        <div class="faq-intro">
+          <p class="tag">Frequently asked</p>
+          <h2>Short and <span class="accent-blue">honest answers</span></h2>
+          <p>Quick answers to the most common questions before getting started with Mekaar.</p>
+          <div class="btn-row" style="margin-top:1.25rem;">
+            <a class="btn btn-alt" href="support/">Support center</a>
+          </div>
+        </div>
+        <div class="faq-accordion">
+          <details open>
+            <summary>Does Mekaar require a phone number?</summary>
+            <p>No. You only need a username, password, and recovery email (or Google sign-in). Your email is never displayed as your public chat identifier.</p>
+          </details>
+          <details>
+            <summary>What happens if I forget my PIN or change phones?</summary>
+            <p>Because private keys are not backed up on the server, uninstalling the app or switching devices permanently erases past chat history. Forgetting your PIN requires starting a new device identity.</p>
+          </details>
+          <details>
+            <summary>Is my location tracked continuously?</summary>
+            <p>No. Mekaar does not request 24/7 background location. Coordinates are sent only when you hold SOS for 2 seconds, start a Trip/Hangout session, or manually share location inside a chat.</p>
+          </details>
+          <details>
+            <summary>Are there any ads or hidden trackers?</summary>
+            <p>None. Both the app and this website are free of ads, third-party analytics, and data brokers. Diagnostic logs are off by default and run only if you explicitly opt in.</p>
+          </details>
+          <details>
+            <summary>Can I run my own Mekaar server?</summary>
+            <p>Yes. Mekaar is released under the MIT License on GitHub. For self-hosted instances, security, retention, and privacy policies are managed entirely by that instance's operator.</p>
+          </details>
+        </div>
       </div>
-      <div class="split-card is-tradeoff">
-        <h3>Trade-offs &amp; limits</h3>
-        <ul>
-          <li><strong>Changing phones or reinstalling = history is permanently lost.</strong> No private key backups exist on the server.</li>
-          <li>Metadata such as who connects with whom and when messages are sent remains visible to the server operator.</li>
-          <li>No app can stop another person from photographing your screen with a separate device.</li>
-        </ul>
-      </div>
-    </div>
+    </section>
 
-    <div class="callout callout-info">
-      Want to inspect every technical and legal detail? Read <a href="architecture/">Architecture &amp; Threat Model</a>, <a href="privacy/">Privacy Policy</a>, <a href="terms/">Terms of Service</a>, and the <a href="delete-account/">Account Deletion Guide</a>.
-    </div>
+    <!-- 7. Closing CTA Card -->
+    <section class="section-band">
+      <div class="container" data-reveal>
+        <div class="closing-cta">
+          <img src="../assets/logo.webp" alt="Mekaar logo" width="48" height="48" loading="lazy">
+          <h2>Ready for quieter, private messaging?</h2>
+          <p>Grab the latest release straight from GitHub Releases, verify the SHA-256 checksum, and inspect the security architecture anytime.</p>
+          <div class="btn-row">
+            <a class="btn" href="download/">Download Mekaar</a>
+            <a class="btn btn-alt" href="https://github.com/tholeteplok/Mekaar-chat">View on GitHub</a>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
-    <div class="footer-in">
-      <span class="footer-brand"><strong>Mekaar Chat</strong> — Your privacy, your choice. Open-source (MIT) project by thole teplok.</span>
-      <div class="footer-links">
-        <a href="privacy/">Privacy</a>
-        <a href="terms/">Terms</a>
-        <a href="delete-account/">Delete account</a>
-        <a href="legal/">Legal</a>
-        <a href="mailto:mekaar.chat@gmail.com">Email</a>
-        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand-col">
+          <a class="footer-logo" href="./"><img src="../assets/logo.webp" alt="Mekaar logo" width="30" height="30"><span>Mekaar Chat</span></a>
+          <p class="footer-tagline">Your privacy, your choice. Open-source (MIT) private messaging app for family and your inner circle.</p>
+        </div>
+        <div class="footer-col">
+          <h3>Product</h3>
+          <ul>
+            <li><a href="./">Home</a></li>
+            <li><a href="architecture/">Architecture</a></li>
+            <li><a href="download/">Download</a></li>
+            <li><a href="support/">Support</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Privacy &amp; Legal</h3>
+          <ul>
+            <li><a href="legal/">Legal Hub</a></li>
+            <li><a href="privacy/">Privacy Policy</a></li>
+            <li><a href="privacy/#permissions">Device Permissions</a></li>
+            <li><a href="terms/">Terms of Service</a></li>
+            <li><a href="delete-account/">Delete Account</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Open Source</h3>
+          <ul>
+            <li><a href="https://github.com/tholeteplok/Mekaar-chat">GitHub Repository</a></li>
+            <li><a href="https://github.com/tholeteplok/Mekaar-chat/releases">GitHub Releases</a></li>
+            <li><a href="../.well-known/security.txt">Security (security.txt)</a></li>
+            <li><a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>&copy; 2026 Mekaar Chat (thole teplok) &middot; MIT License.</span>
+        <a href="../" hreflang="id" lang="id">Versi Bahasa Indonesia →</a>
       </div>
     </div>
   </footer>
