@@ -1292,6 +1292,17 @@ class ChatRepository {
 
   /// Menyuntikkan pesan baru/terbaru yang sudah didekripsi dari channel global
   /// ke memory pool & stream `ChatScreen` yang aktif secara 0ms.
+  @visibleForTesting
+  void markRoomHistoryMetadataKnownForTest(
+    String roomId, {
+    DateTime? historyClearedAt,
+  }) {
+    _roomMetadataStatus[roomId] = _RoomHistoryMetadataStatus.known;
+    if (historyClearedAt != null) {
+      _roomHistoryClearedAt[roomId] = historyClearedAt;
+    }
+  }
+
   void ingestIncomingMessage(Message message) {
     if (message.isSilentDeleted ||
         SystemControlPayloadGuard.isSystemControlMessage(

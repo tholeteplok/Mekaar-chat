@@ -31,6 +31,7 @@ void main() {
 
       repo.activeRoomControllers[roomId] = controller;
       repo.activeRoomMessagePools[roomId] = pool;
+      repo.markRoomHistoryMetadataKnownForTest(roomId);
 
       final emittedBatches = <List<Message>>[];
       final sub = controller.stream.listen(emittedBatches.add);
@@ -83,6 +84,7 @@ void main() {
 
       repo.activeRoomControllers[roomId] = controller;
       repo.activeRoomMessagePools[roomId] = pool;
+      repo.markRoomHistoryMetadataKnownForTest(roomId);
 
       final emittedBatches = <List<Message>>[];
       final sub = controller.stream.listen(emittedBatches.add);

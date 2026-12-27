@@ -195,7 +195,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('Hentikan Berbagi Lokasi Live?'), findsOneWidget);
-        expect(find.textContaining('Titik lokasi terakhir'), findsOneWidget);
+        expect(find.textContaining('Titik terakhir tetap di riwayat'), findsOneWidget);
         await tester.tap(find.text('Berhenti Saja'));
         await tester.pumpAndSettle();
         expect(firstChoice, StopLiveLocationAction.stopOnly);
