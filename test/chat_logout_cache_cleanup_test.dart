@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show User;
 
 class _FakeAuthRepository extends Fake implements AuthRepository {
@@ -26,7 +28,11 @@ class _TestAuthNotifier extends AuthNotifier {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   test('K1: AuthNotifier.logout() membersihkan seluruh cache plaintext & pool room di ChatRepository', () async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
     const fakeUser = User(
       id: 'user-1',
       appMetadata: {},

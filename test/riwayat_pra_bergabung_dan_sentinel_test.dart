@@ -521,7 +521,11 @@ void main() {
         repo.clearSessionCaches();
       });
 
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (emitted.isEmpty && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 30));
 
       // Tidak ada emisi yang memuat m-pre bahkan pada emisi pertama
       expect(emitted, isNotEmpty);
@@ -642,7 +646,11 @@ void main() {
 
       // Lepaskan metadata -> hanya ingest-post yang lolos; local-pre & ingest-pre tersaring
       metaGate.complete();
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      final deadline = DateTime.now().add(const Duration(seconds: 2));
+      while (emitted.isEmpty && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 15));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 30));
 
       expect(emitted, isNotEmpty);
       for (final batch in emitted) {

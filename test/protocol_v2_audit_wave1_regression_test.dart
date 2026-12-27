@@ -782,6 +782,7 @@ void main() {
         envelopeJson: '{"v":2}',
         persistLocal: (_) async {},
       );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
       expect(bridge.rotateFallbackCalls, 1);
       expect(bridge.markPublishedCalls, beforeMark + 1);
       expect(transport.lastPublishedEpoch, 2);

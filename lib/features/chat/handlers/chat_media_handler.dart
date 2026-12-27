@@ -362,7 +362,7 @@ class ChatMediaHandler {
     }
 
     if (isDeferredVideoCompression) {
-      registerPendingIfNeeded(file.path, statusLabel: 'Mengompresiâ€¦');
+      registerPendingIfNeeded(file.path, statusLabel: 'Mengompresi…');
     }
 
     // EX-01: Sanitasi fail-closed & cek ulang maxSingleFileBytes SEBELUM
@@ -421,11 +421,11 @@ class ChatMediaHandler {
     if (pendingRegistered) {
       ref
           .read(activeMediaUploadsProvider(chatId).notifier)
-          .updateStatus(tempId, 'Mengirimâ€¦');
+          .updateStatus(tempId, 'Mengirim…');
     } else {
       registerPendingIfNeeded(
         fileToUpload.path,
-        statusLabel: type == MessageType.video ? 'Mengirimâ€¦' : null,
+        statusLabel: type == MessageType.video ? 'Mengirim…' : null,
       );
     }
 

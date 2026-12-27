@@ -909,7 +909,7 @@ void main() {
       expect(
         aboutSrc,
         contains(
-          "'Tombol darurat tahan dua detik dengan transmisi paket koordinat ringan (< 1 KB) bertanda tangan digital yang lolos di sinyal 1-bar.'",
+          "'Kirim sinyal dan lokasi darurat ringan yang tetap jalan di jaringan lemah.'",
         ),
       );
 

@@ -459,7 +459,7 @@ void main() {
         ).readAsStringSync();
         expect(repoCode, contains('tryLoadCachedPlaintext:'));
         expect(repoCode, contains('_recentlyIngestedAtByRoom'));
-        expect(repoCode, contains('hasValidExisting || hasValidCached'));
+        expect(repoCode, contains('isDecryptedCacheUsableForMessage'));
         expect(repoCode, contains('.limit(100)'));
         expect(repoCode, contains('Duration(seconds: 12)'));
       },

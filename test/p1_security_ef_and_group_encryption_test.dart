@@ -130,7 +130,8 @@ void main() {
 
         // Pasca migrasi 192, fallback insert langsung ke chat_rooms dipensiunkan.
         expect(block, isNot(contains(".from('chat_rooms').insert(")));
-        expect(block, contains("rpc('create_group_room'"));
+        expect(block, contains('.rpc('));
+        expect(block, contains("'create_group_room'"));
       },
     );
   });

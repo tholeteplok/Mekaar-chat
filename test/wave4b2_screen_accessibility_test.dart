@@ -513,7 +513,7 @@ void main() {
       expect(callSrc, contains('resolveCallControlsVisibility'));
       expect(callSrc, contains('accessibleNavigation'));
       expect(callSrc, contains('excluding: !controlsVisible'));
-      expect(callSrc, contains('_formattedCallDuration'));
+      expect(callSrc, contains('formatCallDurationClock'));
 
       final incomingSrc =
           File('lib/features/chat/screens/incoming_call_screen.dart').readAsStringSync();

@@ -268,6 +268,7 @@ void main() {
         final repo = ChatRepository(_StubSupabaseService());
         final batches = <List<Message>>[];
         final sub = repo.streamMessages(roomId).listen(batches.add);
+        repo.markRoomHistoryMetadataKnownForTest(roomId);
         addTearDown(() async {
           await sub.cancel();
           repo.clearSessionCaches();
@@ -312,6 +313,7 @@ void main() {
 
         final repo = ChatRepository(_StubSupabaseService());
         final sub = repo.streamMessages(roomId).listen((_) {});
+        repo.markRoomHistoryMetadataKnownForTest(roomId);
         addTearDown(() async {
           await sub.cancel();
           repo.clearSessionCaches();
@@ -341,6 +343,7 @@ void main() {
 
         final repo = ChatRepository(_StubSupabaseService());
         final sub = repo.streamMessages(roomId).listen((_) {});
+        repo.markRoomHistoryMetadataKnownForTest(roomId);
         addTearDown(() async {
           await sub.cancel();
           repo.clearSessionCaches();

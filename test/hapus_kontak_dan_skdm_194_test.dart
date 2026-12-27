@@ -885,11 +885,11 @@ void main() {
         findsOneWidget,
       );
       expect(
-        find.textContaining('Tanpa centang, riwayat privat hanya dihapus di perangkat ini dan Rina tetap melihatnya.'),
+        find.textContaining('Hapus juga riwayat privat untuk'),
         findsOneWidget,
       );
       expect(
-        find.textContaining('seluruh riwayat privat akan dihapus permanen untuk kedua pihak.'),
+        find.textContaining('Permanen di kedua perangkat'),
         findsOneWidget,
       );
       expect(

@@ -311,7 +311,7 @@ void main() {
 
       expect(
         find.text(
-          'Berkas dikirim utuh beserta nama dan propertinya (mis. penulis dokumen).',
+          'Berkas dikirim utuh, termasuk nama dan metadata.',
         ),
         findsOneWidget,
       );

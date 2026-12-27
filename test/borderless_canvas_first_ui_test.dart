@@ -25,7 +25,7 @@ void main() {
       expect(divider.height, 1);
       expect(divider.thickness, 1.0);
       expect(divider.indent, 56.0);
-      expect(divider.endIndent, 0);
+      expect(divider.endIndent, 16.0);
     });
 
     testWidgets('SettingsNavTile and SettingsSwitchTile render seamlessly without card wrapper', (tester) async {

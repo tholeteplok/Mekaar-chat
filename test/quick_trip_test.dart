@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:solar_icons/solar_icons.dart';
 
 import 'package:mekaar_chat/core/constants/colors.dart';
 import 'package:mekaar_chat/data/models/guardian_model.dart';
@@ -445,6 +446,11 @@ void main() {
       expect(src.contains('softCoral'), isFalse);
       expect(src.contains('sosCoral'), isFalse);
 
+      tester.view.physicalSize = const Size(800, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
       for (final brightness in [Brightness.light, Brightness.dark]) {
         await tester.pumpWidget(
           ProviderScope(
@@ -453,12 +459,19 @@ void main() {
             ],
             child: MaterialApp(
               theme: ThemeData(brightness: brightness),
-              home: const Scaffold(
-                body: SingleChildScrollView(child: StartHangoutSheet()),
+              home: Scaffold(
+                body: Builder(
+                  builder: (ctx) => TextButton(
+                    onPressed: () => StartHangoutSheet.show(ctx),
+                    child: const Text('Buka Sheet Hangout'),
+                  ),
+                ),
               ),
             ),
           ),
         );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Buka Sheet Hangout'));
         await tester.pumpAndSettle();
 
         // 2. Judul persis 'Sesi Hangout' (bukan 'Mekaar Beacon: Sesi Hangout')
@@ -467,7 +480,7 @@ void main() {
 
         // 3. Ikon header memakai AppColors.blue
         final headerIcon = tester.widget<Icon>(
-          find.byType(Icon).first,
+          find.byIcon(SolarIconsOutline.mapPoint).first,
         );
         expect(headerIcon.color, AppColors.blue);
 
@@ -493,6 +506,10 @@ void main() {
           ),
         );
         expect(warningText.style?.color, MekaarColors.sosRed);
+
+        // Tutup sheet sebelum iterasi tema berikutnya
+        Navigator.of(tester.element(find.text('Sesi Hangout'))).pop();
+        await tester.pumpAndSettle();
       }
     });
   });

@@ -174,7 +174,7 @@ void main() {
 
       expect(find.text('Jadikan Guardian Permanen?'), findsOneWidget);
       expect(
-        find.textContaining('tidak akan memiliki tanggal kedaluwarsa otomatis'),
+        find.textContaining('berlaku sampai Anda mencabutnya.'),
         findsOneWidget,
       );
 

@@ -388,7 +388,7 @@ class _ChatThemeSettingsScreenState
                     Expanded(flex: 3, child: controlsScrollable),
                     Expanded(
                       flex: 2,
-                      child: Padding(
+                      child: SingleChildScrollView(
                         padding: const EdgeInsets.fromLTRB(
                           MekaarSpacing.xs,
                           MekaarSpacing.sm,

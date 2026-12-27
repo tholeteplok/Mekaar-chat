@@ -1298,6 +1298,7 @@ class ChatRepository {
     DateTime? historyClearedAt,
   }) {
     _roomMetadataStatus[roomId] = _RoomHistoryMetadataStatus.known;
+    _lastKnownHistoryClearedAt[roomId] = historyClearedAt;
     if (historyClearedAt != null) {
       _roomHistoryClearedAt[roomId] = historyClearedAt;
     }

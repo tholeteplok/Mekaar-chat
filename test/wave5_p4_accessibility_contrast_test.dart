@@ -1097,8 +1097,8 @@ void main() {
         canvasBg: MekaarColors.background,
       );
       for (final previewLabel in [
-        'Halo! Lokasimu aman terkendali?',
-        'Aman! Rute pelindung aktif 🛡️',
+        'Aman terkendali?',
+        'Aman! Rute aktif',
       ]) {
         final w = tester.widget<Text>(find.text(previewLabel));
         expect(w.style?.color, equals(resolved.ink));
@@ -1141,8 +1141,8 @@ void main() {
       );
       await tester.pumpAndSettle();
       for (final previewLabel in [
-        'Halo! Lokasimu aman terkendali?',
-        'Aman! Rute pelindung aktif 🛡️',
+        'Aman terkendali?',
+        'Aman! Rute aktif',
       ]) {
         expect(
           tester.widget<BubbleContentScrim>(

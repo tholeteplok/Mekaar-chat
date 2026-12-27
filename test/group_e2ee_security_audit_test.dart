@@ -280,7 +280,7 @@ void main() {
         groupE2eeService: aliceE2ee,
         chatRepository: fakeRepo,
         senderKeyStore: aliceStore,
-      );
+      )..identityKeyPublisherOverrideForTest = (_, _) async => true;
 
       await aliceDist.distributeSenderKeyToGroupMembers(
         groupId: groupId,

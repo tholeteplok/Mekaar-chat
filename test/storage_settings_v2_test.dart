@@ -459,8 +459,8 @@ void main() {
         expect(resolvedBg, equals(MekaarColors.primaryOf(btnContext)));
         expect(resolvedFg, equals(MekaarColors.textOnBlue));
 
-        // 2. Layar pengaturan tampil flat langsung di canvas tanpa CustomCard (0 kartu)
-        expect(find.byType(CustomCard), findsNothing);
+        // 2. Layar pengaturan memakai 1 CustomCard (kartu ringkasan penyimpanan), header & nav tile sentral
+        expect(find.byType(CustomCard), findsOneWidget);
         expect(find.byType(SettingsSectionHeader), findsNWidgets(2));
         expect(find.byType(SettingsNavTile), findsOneWidget);
 

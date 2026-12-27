@@ -60,7 +60,7 @@ void main() {
       expect(find.byType(MekaarBanner), findsOneWidget);
       expect(find.text('Transmisi Langsung (Zero-Knowledge)'), findsOneWidget);
       expect(
-        find.textContaining('Audio dan video SOS hanya disiarkan langsung'),
+        find.textContaining('Audio/video SOS hanya disiarkan langsung'),
         findsOneWidget,
       );
 

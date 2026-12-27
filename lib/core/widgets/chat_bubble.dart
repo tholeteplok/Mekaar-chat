@@ -841,25 +841,55 @@ class ChatBubble extends ConsumerWidget {
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTap: handleSenderTap,
-                                child: Padding(
-                                  padding: const EdgeInsets.only(bottom: 2),
-                                  child: BubbleContentScrim(
-                                    scrimColor: (!isComic && chatPref.useCustomBubbleColors)
-                                        ? activeSpec.contentScrimColor
-                                        : null,
-                                    child: Text(
-                                      senderName!,
-                                      style: resolveBubbleTextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.bold,
-                                        color: (!isComic && chatPref.useCustomBubbleColors)
-                                            ? textColor
-                                            : groupSenderAccent,
-                                        fontFamily: fontFamily,
+                                child: handleSenderTap != null
+                                    ? ConstrainedBox(
+                                        constraints: const BoxConstraints(
+                                          minWidth: MekaarSizes.touchTargetMin,
+                                          minHeight: MekaarSizes.touchTargetMin,
+                                        ),
+                                        child: Align(
+                                          alignment: Alignment.centerLeft,
+                                          widthFactor: 1.0,
+                                          child: Padding(
+                                            padding: const EdgeInsets.only(bottom: 2),
+                                            child: BubbleContentScrim(
+                                              scrimColor: (!isComic && chatPref.useCustomBubbleColors)
+                                                  ? activeSpec.contentScrimColor
+                                                  : null,
+                                              child: Text(
+                                                senderName!,
+                                                style: resolveBubbleTextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.bold,
+                                                  color: (!isComic && chatPref.useCustomBubbleColors)
+                                                      ? textColor
+                                                      : groupSenderAccent,
+                                                  fontFamily: fontFamily,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                    : Padding(
+                                        padding: const EdgeInsets.only(bottom: 2),
+                                        child: BubbleContentScrim(
+                                          scrimColor: (!isComic && chatPref.useCustomBubbleColors)
+                                              ? activeSpec.contentScrimColor
+                                              : null,
+                                          child: Text(
+                                            senderName!,
+                                            style: resolveBubbleTextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                              color: (!isComic && chatPref.useCustomBubbleColors)
+                                                  ? textColor
+                                                  : groupSenderAccent,
+                                              fontFamily: fontFamily,
+                                            ),
+                                          ),
+                                        ),
                                       ),
-                                    ),
-                                  ),
-                                ),
                               ),
                             ),
                           );
