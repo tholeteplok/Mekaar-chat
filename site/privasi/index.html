@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Kebijakan Privasi — Mekaar Chat</title>
-  <meta name="description" content="Kebijakan Privasi Mekaar Chat: komitmen zero-knowledge, bebas iklan dan pelacak, metadata minimum server, retensi media 7 hari, log diagnostik opt-in 30 hari, perizinan perangkat, dan batas perlindungan.">
+  <meta name="description" content="Kebijakan Privasi Mekaar Chat: enkripsi ujung ke ujung &amp; prinsip minim data, bebas iklan dan pelacak, metadata minimum server, retensi media 7 hari, log diagnostik opt-in 30 hari, perizinan perangkat, dan batas perlindungan.">
   <meta property="og:title" content="Kebijakan Privasi — Mekaar Chat">
   <meta property="og:description" content="Penjelasan jelas dan jujur tentang bagaimana Mekaar Chat meminimalkan data dan melindungi privasimu.">
   <meta property="og:type" content="article">
@@ -60,7 +60,7 @@
     <div class="toc" aria-label="Daftar isi">
       <p class="toc-title">Daftar isi</p>
       <ol>
-        <li><a href="#zero-knowledge">Prinsip Zero-Knowledge</a></li>
+        <li><a href="#minim-data">Prinsip Minim Data</a></li>
         <li><a href="#tidak-dibaca">Data yang Tidak Pernah Kami Baca</a></li>
         <li><a href="#metadata">Data &amp; Metadata Minimum Server</a></li>
         <li><a href="#retensi">Retensi Media &amp; Pembersihan</a></li>
@@ -74,8 +74,8 @@
       </ol>
     </div>
 
-    <section id="zero-knowledge">
-      <h2>1. Prinsip Zero-Knowledge &amp; Bebas Pelacak</h2>
+    <section id="minim-data">
+      <h2>1. Prinsip Minim Data &amp; Bebas Pelacak</h2>
       <p>Mekaar Chat dirancang agar layanan mengetahui sesedikit mungkin tentang penggunanya. Aplikasi maupun situs web publik ini <strong>tidak menampilkan iklan</strong>, tidak memuat skrip analitik atau cookie pelacak pihak ketiga, dan tidak menjual atau memperdagangkan data pribadi kepada pihak mana pun.</p>
     </section>
 
@@ -218,7 +218,7 @@
               <td><strong>Pemasangan Pembaruan APK</strong></td>
               <td><code>REQUEST_INSTALL_PACKAGES</code> (khusus Android / GitHub Releases)</td>
               <td>Khusus pembaruan manual</td>
-              <td>Menyerahkan berkas APK resmi dari GitHub Releases ke <em>Android Package Installer</em> hanya ketika kamu mengetuk tombol pasang pembaruan (setelah verifikasi integritas checksum SHA-256). Tidak pernah memasang apa pun secara otomatis di latar belakang.</td>
+              <td>Menyerahkan berkas APK resmi dari GitHub Releases ke <em>Android Package Installer</em> hanya ketika kamu mengetuk tombol pasang pembaruan (sumber diverifikasi dari repositori resmi GitHub). Tidak pernah memasang apa pun secara otomatis di latar belakang.</td>
             </tr>
             <tr>
               <td><strong>Jaringan</strong></td>
@@ -243,7 +243,7 @@
 
     <section id="batas">
       <h2>8. Penyimpanan Lokal &amp; Batas Perlindungan</h2>
-      <p>Karena model zero-knowledge tidak menyimpan cadangan kunci privat di server:</p>
+      <p>Karena kunci enkripsi privat hanya tersimpan di perangkat tanpa cadangan di server:</p>
       <ul>
         <li>Mengganti ponsel atau menghapus instalasi aplikasi akan menghapus kunci lokal dan membuat riwayat pesan lama hilang secara permanen.</li>
         <li>Lupa PIN mengharuskan memulai identitas perangkat baru dan melakukan verifikasi ulang kepada kontakmu.</li>
@@ -299,7 +299,7 @@
           <ul>
             <li><a href="https://github.com/tholeteplok/Mekaar-chat">Repositori GitHub</a></li>
             <li><a href="https://github.com/tholeteplok/Mekaar-chat/releases">GitHub Releases</a></li>
-            <li><a href="../.well-known/security.txt">Keamanan (security.txt)</a></li>
+            <li><a href="https://github.com/tholeteplok/Mekaar-chat/blob/main/SECURITY.md">Kebijakan Keamanan</a></li>
             <li><a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a></li>
           </ul>
         </div>
