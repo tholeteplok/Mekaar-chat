@@ -8,6 +8,8 @@
   <meta property="og:title" content="Privasimu, pilihanmu — Mekaar Chat">
   <meta property="og:description" content="Obrolan privat untuk lingkaran terdekat, tanpa nomor telepon, bebas iklan dan pelacak.">
   <meta property="og:type" content="website">
+  <meta property="og:image" content="https://tholeteplok.github.io/Mekaar-chat/assets/img/og-cover.svg">
+  <meta name="twitter:card" content="summary_large_image">
   <link rel="alternate" hreflang="id" href="./">
   <link rel="alternate" hreflang="en" href="en/">
   <link rel="icon" href="assets/logo.webp">
@@ -26,6 +28,7 @@
         <a href="legal/">Legal</a>
       </nav>
       <div class="nav-controls">
+        <a class="nav-cta" href="unduh/">Unduh</a>
         <a class="lang-switch" href="en/" hreflang="en" lang="en" aria-label="Read in English">EN</a>
         <button class="theme-toggle" type="button" aria-label="Ganti ke tema gelap" aria-pressed="false">🌙</button>
         <button class="nav-toggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false">☰</button>
@@ -33,131 +36,365 @@
     </div>
   </header>
 
-  <main id="konten">
-    <section class="hero">
-      <div>
-        <p class="tag">Privasi untuk lingkaran terdekat</p>
-        <h1>Privasimu, pilihanmu.</h1>
-        <p class="lead">Mekaar adalah aplikasi obrolan privat untuk keluarga dan lingkaran terdekat. Tanpa nomor telepon, isi pesan terenkripsi ujung ke ujung, dan kode sumbernya terbuka (MIT) sehingga bisa kamu kelola sendiri.</p>
+  <main id="konten" class="home-main">
+    <!-- 1. Asymmetric Split Hero + Dual Angled Phone Stage -->
+    <section class="hero-band">
+      <div class="container hero-grid">
+        <div>
+          <p class="hero-eyebrow">Privasi untuk lingkaran terdekat</p>
+          <h1 class="hero-title">Privasimu, <span class="accent-blue">pilihanmu.</span></h1>
+          <p class="hero-lead">Mekaar adalah aplikasi obrolan privat untuk keluarga dan lingkaran terdekat. Tanpa nomor telepon, isi pesan terenkripsi ujung ke ujung, dan kode sumbernya terbuka (MIT) sehingga bisa kamu kelola sendiri.</p>
 
-        <div class="callout callout-warn">
-          <strong>Status uji pengembangan.</strong> Repositori dan rilis Mekaar terbuka untuk publik, tetapi aplikasi masih diuji dan dikembangkan. Fitur, format data, dan ketersediaan layanan dapat berubah; belum tentu layak menjadi alat komunikasi utama sehari-hari. Jangan jadikan satu-satunya jalur untuk kebutuhan kritis atau darurat.
+          <div class="status-notice" role="note">
+            <span><strong>Status uji pengembangan:</strong> Aplikasi masih aktif dikembangkan. Fitur, format data, dan ketersediaan layanan dapat berubah — jangan jadikan satu-satunya jalur darurat kritis.</span>
+          </div>
+
+          <div class="btn-row">
+            <a class="btn" href="unduh/">Unduh Mekaar</a>
+            <a class="btn btn-alt" href="arsitektur/">Cara kerjanya</a>
+          </div>
+
+          <div class="hero-meta" aria-label="Ringkasan teknis">
+            <div>
+              <span class="hero-meta-label">Enkripsi</span>
+              <span class="hero-meta-value">Ujung ke ujung</span>
+            </div>
+            <div>
+              <span class="hero-meta-label">Identitas</span>
+              <span class="hero-meta-value">Tanpa no. HP</span>
+            </div>
+            <div>
+              <span class="hero-meta-label">Lisensi</span>
+              <span class="hero-meta-value">MIT Terbuka</span>
+            </div>
+          </div>
         </div>
 
-        <div class="btn-row">
-          <a class="btn" href="unduh/">Unduh Mekaar</a>
-          <a class="btn btn-alt" href="arsitektur/">Cara kerjanya</a>
+        <div class="hero-stage" aria-hidden="true">
+          <div class="hero-halo"></div>
+          <div class="phone-frame phone-back">
+            <div class="phone-notch"></div>
+            <div class="phone-top-row">
+              <span class="phone-name">Model Dua PIN</span>
+              <span class="phone-e2ee">LOKAL</span>
+            </div>
+            <div class="pin-dots">
+              <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span><span></span>
+            </div>
+            <div class="pin-space-card">
+              <strong>Ruang Utama</strong>
+              <span>Semua obrolan &amp; brankas</span>
+            </div>
+            <div class="pin-space-card">
+              <strong>Ruang Tersamar</strong>
+              <span>Tanpa ruang tersembunyi</span>
+            </div>
+          </div>
+          <div class="phone-frame phone-front">
+            <div class="phone-notch"></div>
+            <div class="phone-top-row">
+              <div class="phone-peer">
+                <div class="phone-avatar">R</div>
+                <div>
+                  <div class="phone-name">Rina (Guardian)</div>
+                  <div class="phone-sub">Kunci perangkat aktif</div>
+                </div>
+              </div>
+              <span class="phone-e2ee">E2EE</span>
+            </div>
+            <div class="phone-thread">
+              <div class="p-bubble p-bubble-in">Sudah sampai rumah dengan aman?<span class="p-meta">20:14</span></div>
+              <div class="p-bubble p-bubble-out">Baru tiba. Foto &amp; lokasi bersih sebelum dikirim.<span class="p-meta">20:15 ✓✓</span></div>
+              <div class="p-bubble p-bubble-in">Siap. Kalau darurat, tahan SOS 2 detik ya.<span class="p-meta">20:15</span></div>
+            </div>
+          </div>
         </div>
       </div>
+    </section>
 
-      <div class="hero-mockup-wrap" aria-hidden="true">
-        <div class="hero-mockup">
-          <div class="mockup-notch"></div>
-          <div class="mockup-header">
-            <div class="mockup-peer">
-              <div class="mockup-avatar">R</div>
-              <div>
-                <div class="mockup-name">Rina (Guardian)</div>
-                <div class="mockup-sub">Kunci perangkat aktif</div>
+    <!-- 2. Full-Bleed Brand Metrics Band -->
+    <section class="metrics-band" aria-label="Fakta inti Mekaar">
+      <div class="container metrics-grid" data-reveal>
+        <div>
+          <span class="metric-value">0</span>
+          <span class="metric-label">Nomor telepon, iklan &amp; pelacak</span>
+        </div>
+        <div>
+          <span class="metric-value">E2EE</span>
+          <span class="metric-label">Pesan, media &amp; panggilan terenkripsi</span>
+        </div>
+        <div>
+          <span class="metric-value">7 Hari</span>
+          <span class="metric-label">Retensi media server otomatis</span>
+        </div>
+        <div>
+          <span class="metric-value">MIT</span>
+          <span class="metric-label">Sumber terbuka &amp; siap self-hosted</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 3-Up Mobile Product Showcase -->
+    <section class="section-band">
+      <div class="container">
+        <div class="section-head-center" data-reveal>
+          <p class="tag">Dirancang untuk ketenangan</p>
+          <h2>Tiga lapisan <span class="accent-blue">perlindungan nyata</span></h2>
+          <p>Setiap layar dibuat sesederhana mungkin agar keluarga dan orang terdekat tetap merasa aman tanpa rumit.</p>
+        </div>
+
+        <div class="phone-trio" data-reveal>
+          <article class="trio-item">
+            <div class="phone-frame" aria-hidden="true">
+              <div class="phone-notch"></div>
+              <div class="phone-top-row">
+                <div class="phone-peer">
+                  <div class="phone-avatar">K</div>
+                  <div>
+                    <div class="phone-name">Keluarga Inti</div>
+                    <div class="phone-sub">4 anggota • Grup</div>
+                  </div>
+                </div>
+                <span class="phone-e2ee">E2EE</span>
+              </div>
+              <div class="phone-thread">
+                <div class="p-bubble p-bubble-in">Makan malam di rumah jam 7 ya.<span class="p-meta">17:20</span></div>
+                <div class="p-bubble p-bubble-out">Siap, aku sudah di jalan.<span class="p-meta">17:21 ✓✓</span></div>
+                <div class="p-bubble p-bubble-in">Telepon kalau macet.<span class="p-meta">17:22</span></div>
               </div>
             </div>
-            <span class="mockup-lock">E2EE</span>
+            <div class="trio-caption">
+              <h3>Obrolan &amp; Panggilan E2EE</h3>
+              <p>Pesan, grup, dan panggilan suara/video terenkripsi langsung dari perangkat.</p>
+            </div>
+          </article>
+
+          <article class="trio-item is-featured">
+            <div class="phone-frame" aria-hidden="true" style="background:#111E34;border-color:#25395B;color:#F4F9FF;">
+              <div class="phone-notch"></div>
+              <div class="phone-top-row" style="border-bottom-color:rgba(255,255,255,0.12);">
+                <span class="phone-name">Akses Dua PIN</span>
+                <span class="phone-e2ee" style="background:rgba(45,212,191,0.18);color:#5EEAD4;">TERKUNCI</span>
+              </div>
+              <div class="pin-dots">
+                <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span>
+              </div>
+              <div class="pin-space-card">
+                <strong>PIN Utama</strong>
+                <span>Membuka seluruh ruang obrolan</span>
+              </div>
+              <div class="pin-space-card">
+                <strong>PIN Kedua (Tersamar)</strong>
+                <span>Menyembunyikan ruang sensitif tanpa notifikasi</span>
+              </div>
+            </div>
+            <div class="trio-caption">
+              <h3>Dua PIN, Dua Tampilan</h3>
+              <p>Ruang sensitif tidak muncul dan tidak berbunyi saat PIN kedua dibuka.</p>
+            </div>
+          </article>
+
+          <article class="trio-item">
+            <div class="phone-frame" aria-hidden="true">
+              <div class="phone-notch"></div>
+              <div class="phone-top-row">
+                <span class="phone-name">Guardian &amp; SOS</span>
+                <span class="phone-e2ee">SESI</span>
+              </div>
+              <div class="mock-row-card">
+                <strong>Perjalanan Pulang</strong>
+                <span>Hanya aktif selama sesi kamu berjalan</span>
+              </div>
+              <div class="mock-row-card">
+                <strong>Tanpa pelacakan 24/7</strong>
+                <span>Berhenti otomatis saat sesi diakhiri</span>
+              </div>
+              <div class="sos-mock-btn">Tahan SOS • 2 Detik</div>
+            </div>
+            <div class="trio-caption">
+              <h3>Guardian &amp; SOS Tahan 2s</h3>
+              <p>Lokasi hanya dibagikan saat sesi aktif atau tombol SOS ditekan tahan.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. Editorial Split Feature Sections -->
+    <section class="section-band is-alt">
+      <div class="container">
+        <div class="feature-split" data-reveal>
+          <div class="feature-media">
+            <img src="assets/img/guardian-network.svg" alt="Ilustrasi jaringan Guardian, rute aman, dan sinyal darurat SOS berbasis sesi" width="800" height="600" loading="lazy">
           </div>
-          <div class="mockup-thread">
-            <div class="bubble bubble-in">Sudah sampai rumah dengan aman?<span class="bubble-meta">20:14</span></div>
-            <div class="bubble bubble-out">Baru tiba. Foto &amp; info lokasi dibersihkan otomatis sebelum dikirim.<span class="bubble-meta">20:15 ✓✓</span></div>
-            <div class="bubble bubble-in">Siap. Kalau butuh bantuan darurat, tahan SOS 2 detik ya.<span class="bubble-meta">20:15</span></div>
+          <div class="feature-copy">
+            <p class="tag">Keselamatan berbasis sesi</p>
+            <h2>Terhubung saat penting, <span class="accent-blue">hening saat biasa</span></h2>
+            <p>Mekaar tidak melacak lokasimu di latar belakang sepanjang hari. Fitur keselamatan bekerja atas kendali penuhmu.</p>
+            <ul class="check-list">
+              <li>Sesi Perjalanan &amp; Hangout berakhir otomatis setelah selesai.</li>
+              <li>Peringatan SOS hanya terkirim bila kamu menekan tahan tombol 2 detik.</li>
+              <li>Sensor gerak (akselerometer) diproses lokal di perangkat tanpa mengirim data mentah.</li>
+            </ul>
+            <a class="btn btn-alt" href="privasi/#perizinan">Lihat rincian perizinan</a>
           </div>
-          <div class="mockup-pills">
-            <div class="mockup-pill is-pin"><strong>Model Dua PIN</strong>Ruang terpisah &amp; terkunci</div>
-            <div class="mockup-pill is-sos"><strong>SOS Tahan 2s</strong>Aktif hanya saat darurat</div>
+        </div>
+
+        <div class="feature-split is-reversed" data-reveal>
+          <div class="feature-media">
+            <img src="assets/img/zero-knowledge-vault.svg" alt="Ilustrasi arsitektur enkripsi ujung ke ujung, kunci perangkat, dan pemisahan dua ruang PIN" width="800" height="600" loading="lazy">
+          </div>
+          <div class="feature-copy">
+            <p class="tag">Arsitektur Zero-Knowledge</p>
+            <h2>Kunci hanya ada <span class="accent-blue">di perangkatmu</span></h2>
+            <p>Server operator bertugas meneruskan paket terenkripsi dan metadata minimum — bukan membaca isi percakapanmu.</p>
+            <ul class="check-list">
+              <li>Tidak pernah meminta kontak ponsel, SMS, log panggilan, maupun ID iklan.</li>
+              <li>Lampiran media di server dibersihkan otomatis setelah 7 hari.</li>
+              <li>Log diagnostik mati secara bawaan (opt-in murni) dan terhapus dalam 30 hari.</li>
+            </ul>
+            <a class="btn btn-alt" href="arsitektur/">Pelajari arsitektur lengkap</a>
           </div>
         </div>
       </div>
     </section>
 
-    <section class="cards" aria-label="Keunggulan inti Mekaar">
-      <div class="card">
-        <h3>Tanpa nomor telepon</h3>
-        <p>Daftar dengan nama pengguna dan kata sandi. Email hanya dipakai untuk pemulihan kata sandi, bukan identitas publikmu.</p>
-      </div>
-      <div class="card">
-        <h3>Dua PIN, dua tampilan</h3>
-        <p>PIN utama membuka semua obrolan. PIN kedua membuka tampilan tanpa obrolan tersembunyi — tidak tampil dan tidak berbunyi.</p>
-      </div>
-      <div class="card">
-        <h3>Kelola server sendiri</h3>
-        <p>Mekaar terbuka (MIT) dan bisa dipasang di servermu sendiri. Keamanan, cadangan, pembaruan, dan dukungan instans itu menjadi tanggung jawab pengelolanya.</p>
-      </div>
-      <div class="card">
-        <h3>Isi terenkripsi</h3>
-        <p>Pesan, media, dan panggilan terenkripsi ujung ke ujung. Server hanya meneruskan lalu lintas, bukan membaca isinya.</p>
+    <!-- 5. Core Pillars & Honest Expectations -->
+    <section class="section-band">
+      <div class="container">
+        <div class="cards" data-reveal>
+          <div class="card">
+            <h3>Tanpa nomor telepon</h3>
+            <p>Daftar dengan nama pengguna dan kata sandi. Email hanya dipakai untuk pemulihan kata sandi, bukan identitas publikmu.</p>
+          </div>
+          <div class="card">
+            <h3>Dua PIN, dua tampilan</h3>
+            <p>PIN utama membuka semua obrolan. PIN kedua membuka tampilan tanpa obrolan tersembunyi — tidak tampil dan tidak berbunyi.</p>
+          </div>
+          <div class="card">
+            <h3>Kelola server sendiri</h3>
+            <p>Mekaar terbuka (MIT) dan bisa dipasang di servermu sendiri. Keamanan, cadangan, dan dukungan instans itu menjadi tanggung jawab pengelolanya.</p>
+          </div>
+          <div class="card">
+            <h3>Isi terenkripsi</h3>
+            <p>Pesan, media, dan panggilan dienkripsi ujung ke ujung. Server tidak menyimpan kunci dekripsi sehingga tidak bisa membacanya.</p>
+          </div>
+        </div>
+
+        <div class="split-grid" style="margin-top:1.75rem;" data-reveal>
+          <div class="card split-card is-safe">
+            <h3>Apa yang Mekaar lindungi</h3>
+            <ul>
+              <li>Isi pesan teks, reaksi, dan balasan terenkripsi ujung ke ujung.</li>
+              <li>Lampiran foto, video, dan dokumen sebelum diunggah ke server.</li>
+              <li>Suara dan video panggilan antar-perangkat (DTLS-SRTP).</li>
+              <li>Privasi tanpa iklan, cookie pelacak, maupun penjualan data.</li>
+            </ul>
+          </div>
+          <div class="card split-card is-limit">
+            <h3>Batas yang perlu kamu tahu</h3>
+            <ul>
+              <li>Server tetap melihat metadata minimum (siapa terhubung dengan siapa dan kapan).</li>
+              <li>Mengganti ponsel atau menghapus aplikasi menghapus kunci lokal &amp; riwayat lama.</li>
+              <li>Tidak dapat mencegah lawan bicara memotret layar dengan kamera lain.</li>
+              <li>Jangan dijadikan satu-satunya jalur untuk keadaan darurat yang mengancam jiwa.</li>
+            </ul>
+          </div>
+        </div>
       </div>
     </section>
 
-    <div class="section-head">
-      <h2>Tiga pilar perlindungan nyata</h2>
-      <p>Dirancang tanpa janji berlebihan — setiap fitur memiliki manfaat dan batas yang dijelaskan secara jujur.</p>
-    </div>
-    <div class="cards cards-3">
-      <a class="card card-link" href="arsitektur/#pilar-komunikasi">
-        <span class="card-badge is-safe">Pilar 1</span>
-        <h3>Komunikasi E2EE</h3>
-        <p>Enkripsi ujung ke ujung, sanitasi metadata foto/video, notifikasi privat saat terkunci, dan opsi relay IP panggilan.</p>
-        <span class="card-cta">Lihat detail →</span>
-      </a>
-      <a class="card card-link" href="arsitektur/#pilar-sos">
-        <span class="card-badge is-sos">Pilar 2</span>
-        <h3>Keselamatan &amp; SOS</h3>
-        <p>SOS tahan 2 detik ringan untuk sinyal lemah, jaringan Guardian, dan berbagi lokasi per sesi tanpa pelacakan 24/7.</p>
-        <span class="card-cta">Lihat detail →</span>
-      </a>
-      <a class="card card-link" href="arsitektur/#pilar-pertahanan">
-        <span class="card-badge is-amber">Pilar 3</span>
-        <h3>Pertahanan Perangkat</h3>
-        <p>Model Dua PIN dengan kunci otomatis maks. 30 menit, Brankas Kontak, status anti-screenshot, dan hapus terjadwal.</p>
-        <span class="card-cta">Lihat detail →</span>
-      </a>
-    </div>
-
-    <div class="section-head">
-      <h2>Jujur soal perlindungan dan batas</h2>
-      <p>Komitmen zero-knowledge selalu datang bersama konsekuensi nyata. Pastikan kamu memahaminya sebelum mulai.</p>
-    </div>
-    <div class="split-grid">
-      <div class="split-card is-protected">
-        <h3>Yang dilindungi</h3>
-        <ul>
-          <li>Isi pesan, panggilan, dan lampiran terkunci langsung di perangkatmu.</li>
-          <li>Bebas iklan, pelacak pihak ketiga, dan penjualan data pribadi.</li>
-          <li>Log diagnostik <strong>mati bawaan</strong> dan hanya mengirim agregat kasar tanpa identitas bila kamu mengaktifkannya.</li>
-        </ul>
+    <!-- 6. Two-Column Interactive FAQ -->
+    <section class="section-band is-alt">
+      <div class="container faq-split" data-reveal>
+        <div class="faq-intro">
+          <p class="tag">Pertanyaan umum</p>
+          <h2>Jawaban singkat dan <span class="accent-blue">jujur</span></h2>
+          <p>Kami merangkum hal-hal paling penting yang sering ditanyakan sebelum mulai menggunakan Mekaar.</p>
+          <div class="btn-row" style="margin-top:1.25rem;">
+            <a class="btn btn-alt" href="dukungan/">Pusat dukungan</a>
+          </div>
+        </div>
+        <div class="faq-accordion">
+          <details open>
+            <summary>Apakah Mekaar memerlukan nomor telepon?</summary>
+            <p>Tidak. Kamu cukup membuat nama pengguna, kata sandi, dan email pemulihan (atau masuk dengan Google). Email tidak ditampilkan sebagai identitas obrolan publikmu.</p>
+          </details>
+          <details>
+            <summary>Bagaimana jika saya lupa PIN atau mengganti ponsel?</summary>
+            <p>Karena kunci privat tidak dicadangkan di server, menghapus aplikasi atau mengganti perangkat akan menghapus riwayat obrolan lama secara permanen. Jika lupa PIN, kamu perlu memulai identitas perangkat baru.</p>
+          </details>
+          <details>
+            <summary>Apakah lokasi saya dilacak terus-menerus?</summary>
+            <p>Tidak. Mekaar tidak meminta izin lokasi latar belakang 24/7. Lokasi hanya dikirim saat kamu menahan tombol SOS 2 detik, memulai sesi Perjalanan/Hangout, atau memilih berbagi lokasi di dalam obrolan.</p>
+          </details>
+          <details>
+            <summary>Apakah ada iklan atau pelacak tersembunyi?</summary>
+            <p>Tidak ada. Baik aplikasi maupun situs ini bebas iklan, bebas analitik pihak ketiga, dan bebas penjualan data. Log diagnostik pun mati secara bawaan dan hanya aktif jika kamu menyetujuinya.</p>
+          </details>
+          <details>
+            <summary>Bisakah saya menjalankan server Mekaar sendiri?</summary>
+            <p>Bisa. Kode sumber Mekaar dirilis dengan lisensi MIT di GitHub. Untuk instans mandiri (<em>self-hosted</em>), keamanan, retensi, dan kebijakan privasinya sepenuhnya dikelola oleh operator instans tersebut.</p>
+          </details>
+        </div>
       </div>
-      <div class="split-card is-tradeoff">
-        <h3>Yang dikorbankan &amp; batas</h3>
-        <ul>
-          <li><strong>Ganti HP atau instal ulang = riwayat hilang permanen.</strong> Server tidak menyimpan salinan kunci privat.</li>
-          <li>Metadata seperti siapa terhubung dengan siapa dan kapan pesan terkirim tetap terlihat di server operator.</li>
-          <li>Kami tidak bisa mencegah pihak lain memotret layar dengan perangkat berbeda.</li>
-        </ul>
-      </div>
-    </div>
+    </section>
 
-    <div class="callout callout-info">
-      Ingin memeriksa seluruh detail teknis dan hukum? Baca <a href="arsitektur/">Arsitektur &amp; Model Ancaman</a>, <a href="privasi/">Kebijakan Privasi</a>, <a href="syarat/">Syarat Layanan</a>, dan panduan <a href="hapus-akun/">Penghapusan Akun</a>.
-    </div>
+    <!-- 7. Closing CTA Card -->
+    <section class="section-band">
+      <div class="container" data-reveal>
+        <div class="closing-cta">
+          <img src="assets/logo.webp" alt="Logo Mekaar" width="48" height="48" loading="lazy">
+          <h2>Siap mencoba obrolan yang lebih tenang?</h2>
+          <p>Unduh rilis terbaru langsung dari GitHub Releases, periksa checksum SHA-256, dan pelajari arsitektur keamanannya kapan saja.</p>
+          <div class="btn-row">
+            <a class="btn" href="unduh/">Unduh Mekaar</a>
+            <a class="btn btn-alt" href="https://github.com/tholeteplok/Mekaar-chat">Lihat di GitHub</a>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <footer class="site-footer">
-    <div class="footer-in">
-      <span class="footer-brand"><strong>Mekaar Chat</strong> — Privasimu, pilihanmu. Proyek sumber terbuka (MIT) oleh thole teplok.</span>
-      <div class="footer-links">
-        <a href="privasi/">Privasi</a>
-        <a href="syarat/">Syarat</a>
-        <a href="hapus-akun/">Hapus akun</a>
-        <a href="legal/">Legal</a>
-        <a href="mailto:mekaar.chat@gmail.com">Email</a>
-        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand-col">
+          <a class="footer-logo" href="./"><img src="assets/logo.webp" alt="Logo Mekaar" width="30" height="30"><span>Mekaar Chat</span></a>
+          <p class="footer-tagline">Privasimu, pilihanmu. Aplikasi obrolan privat sumber terbuka (MIT) untuk keluarga dan lingkaran terdekat.</p>
+        </div>
+        <div class="footer-col">
+          <h3>Produk</h3>
+          <ul>
+            <li><a href="./">Beranda</a></li>
+            <li><a href="arsitektur/">Arsitektur</a></li>
+            <li><a href="unduh/">Unduh</a></li>
+            <li><a href="dukungan/">Dukungan</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Privasi &amp; Legal</h3>
+          <ul>
+            <li><a href="legal/">Pusat Legal</a></li>
+            <li><a href="privasi/">Kebijakan Privasi</a></li>
+            <li><a href="privasi/#perizinan">Perizinan Perangkat</a></li>
+            <li><a href="syarat/">Syarat Layanan</a></li>
+            <li><a href="hapus-akun/">Hapus Akun</a></li>
+          </ul>
+        </div>
+        <div class="footer-col">
+          <h3>Sumber Terbuka</h3>
+          <ul>
+            <li><a href="https://github.com/tholeteplok/Mekaar-chat">Repositori GitHub</a></li>
+            <li><a href="https://github.com/tholeteplok/Mekaar-chat/releases">GitHub Releases</a></li>
+            <li><a href=".well-known/security.txt">Keamanan (security.txt)</a></li>
+            <li><a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-bottom">
+        <span>&copy; 2026 Mekaar Chat (thole teplok) &middot; Lisensi MIT.</span>
+        <a href="en/" hreflang="en" lang="en">English version →</a>
       </div>
     </div>
   </footer>
