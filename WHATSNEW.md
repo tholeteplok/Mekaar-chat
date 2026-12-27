@@ -1,4 +1,2 @@
-- Fitur baru: Ketuk gambar di "Apa yang Baru" untuk layar penuh — Gambar pada kartu pembaruan kini dapat diketuk di seluruh area gambar untuk diperbesar di penampil layar penuh lengkap dengan keterangan dan dukungan pembaca layar.
-- Perbaikan: Identitas enkripsi khusus perangkat — Kunci enkripsi kini sepenuhnya tersimpan hanya di perangkat tanpa cadangan kunci berbasis PIN di server, mengurangi permukaan risiko terhadap percobaan tebak PIN luring.
-- Perbaikan: Isolasi sesi tamu dan penghapusan berkas lebih ketat — Pesan ruang brankas kini disaring sebelum dekripsi saat sesi tamu aktif, dan penghapusan berkas lokal disatukan melalui penimpaan aman.
-- Perbaikan: Pemindai QR lebih tangguh dan pembaruan keamanan inti — Pemindai kode QR kini lebih stabil saat kamera dilanjutkan kembali, disertai pembaruan keamanan pada penyimpanan aman, pemilih berkas, dan komponen inti aplikasi.
+- Fitur baru: Pilihan kunci otomatis 30 menit — Kini tersedia pilihan cepat 30 menit serta batas durasi kustom hingga 30 menit di pengaturan Kunci Otomatis.
+- Perbaikan: Pembersihan terjadwal lebih tepat waktu — Pembersihan riwayat terjadwal kini langsung disinkronkan saat jatuh tempo, menjaga jadwal harian tetap aktif, serta diperkuat pengecekan rutin server tiap menit.
