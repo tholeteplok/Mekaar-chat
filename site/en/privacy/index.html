@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Privacy Policy — Mekaar Chat</title>
-  <meta name="description" content="Mekaar Chat Privacy Policy: zero-knowledge commitment, no ads or trackers, minimal server metadata, 7-day media retention, 30-day opt-in diagnostics, and limits.">
+  <meta name="description" content="Mekaar Chat Privacy Policy: zero-knowledge commitment, no ads or trackers, minimal server metadata, 7-day media retention, 30-day opt-in diagnostics, device permissions, and limits.">
   <meta property="og:title" content="Privacy Policy — Mekaar Chat">
   <meta property="og:description" content="Clear, honest explanation of how Mekaar Chat minimizes data and protects your privacy.">
   <meta property="og:type" content="article">
@@ -50,6 +50,7 @@
         <li><strong>No phone number required.</strong> Accounts use a username, password, and recovery email (or Google sign-in).</li>
         <li><strong>Server media is automatically deleted after 7 days.</strong> Location is shared only during SOS or active Trip/Hangout sessions you start.</li>
         <li><strong>Diagnostic logs are off by default</strong> (strictly opt-in), contain no personal IDs or message content, and auto-expire within 30 days.</li>
+        <li><strong>Minimal, just-in-time permissions.</strong> Camera, microphone, location, and media access are optional and requested only when needed; Mekaar never requests contacts, SMS, call logs, or 24/7 background location.</li>
       </ul>
     </div>
 
@@ -62,6 +63,7 @@
         <li><a href="#retention">Media Retention &amp; Wipes</a></li>
         <li><a href="#location-sos">Location, Guardian &amp; SOS</a></li>
         <li><a href="#diagnostics">Opt-In Diagnostic Logs</a></li>
+        <li><a href="#permissions">Device Permissions</a></li>
         <li><a href="#limits">Local Storage &amp; Limits</a></li>
         <li><a href="#legal-hold">Legal Hold</a></li>
         <li><a href="#self-hosted">Self-Hosted Instances</a></li>
@@ -153,8 +155,91 @@
       </ul>
     </section>
 
+    <section id="permissions">
+      <h2>7. Device Permissions</h2>
+      <p>Mekaar follows the principle of least privilege. Most permissions are <strong>optional</strong>, requested only when you use the corresponding feature (<em>just-in-time</em>), and can be revoked anytime in <em>System Settings → Apps → Mekaar</em>.</p>
+      <div class="table-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>Permission</th>
+              <th>System Permission (Android / iOS)</th>
+              <th>Requirement</th>
+              <th>Purpose</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Camera</strong></td>
+              <td><code>CAMERA</code> / <code>NSCameraUsageDescription</code></td>
+              <td>Optional (in use)</td>
+              <td>Video calls, scanning contact/group QR codes, capturing photos or videos in chat, and SOS emergency reporting. If denied, text messaging and voice calls still work.</td>
+            </tr>
+            <tr>
+              <td><strong>Microphone</strong></td>
+              <td><code>RECORD_AUDIO</code> / <code>NSMicrophoneUsageDescription</code></td>
+              <td>Optional (in use)</td>
+              <td>Voice and video calls, recording voice notes, and SOS emergency audio evidence. If denied, text chat and attachments remain available.</td>
+            </tr>
+            <tr>
+              <td><strong>Location</strong></td>
+              <td><code>ACCESS_FINE_LOCATION</code>, <code>ACCESS_COARSE_LOCATION</code> / <code>NSLocationWhenInUseUsageDescription</code></td>
+              <td>Optional (in use / active session only)</td>
+              <td>Sharing coordinates when holding SOS for 2 seconds, Guardian Trip/Hangout sessions you start, manual location shares in chat, and coarse distance for Nearby Friends.</td>
+            </tr>
+            <tr>
+              <td><strong>Photos &amp; Media</strong></td>
+              <td><code>READ_MEDIA_IMAGES</code>, <code>READ_EXTERNAL_STORAGE</code> (Android &le; 12) / <code>NSPhotoLibraryUsageDescription</code></td>
+              <td>Optional (when picking files)</td>
+              <td>Selecting a profile picture and sending images, videos, or documents you manually choose. The app does not scan your gallery in the background.</td>
+            </tr>
+            <tr>
+              <td><strong>Notifications &amp; Full-Screen Call Alerts</strong></td>
+              <td><code>POST_NOTIFICATIONS</code>, <code>USE_FULL_SCREEN_INTENT</code>, <code>VIBRATE</code>, <code>WAKE_LOCK</code></td>
+              <td>Optional (Android 13+)</td>
+              <td>Delivering incoming message alerts (masked on the lock screen), full-screen ringing for incoming calls while locked, and vibrating SOS emergency alerts.</td>
+            </tr>
+            <tr>
+              <td><strong>Ongoing Call Foreground Service</strong></td>
+              <td><code>FOREGROUND_SERVICE</code>, <code>FOREGROUND_SERVICE_PHONE_CALL</code>, <code>FOREGROUND_SERVICE_MICROPHONE</code></td>
+              <td>Android system (active calls only)</td>
+              <td>Keeps voice and video calls connected when switching apps or turning off the screen, always with a visible ongoing notification in the status bar. Never runs silently without an active call.</td>
+            </tr>
+            <tr>
+              <td><strong>Audio &amp; Bluetooth</strong></td>
+              <td><code>MODIFY_AUDIO_SETTINGS</code>, <code>BLUETOOTH</code> (Android &le; 11), <code>BLUETOOTH_CONNECT</code> (Android 12+)</td>
+              <td>Optional (during calls)</td>
+              <td>Routing call audio between earpiece, loudspeaker, and Bluetooth headsets/earbuds. Not used to scan nearby devices or Bluetooth beacons.</td>
+            </tr>
+            <tr>
+              <td><strong>APK Update Installation</strong></td>
+              <td><code>REQUEST_INSTALL_PACKAGES</code> (Android / GitHub Releases only)</td>
+              <td>Manual updates only</td>
+              <td>Hands off official APK updates from GitHub Releases to the <em>Android Package Installer</em> only when you tap Install Update (after SHA-256 checksum verification). Never installs anything silently in the background.</td>
+            </tr>
+            <tr>
+              <td><strong>Network</strong></td>
+              <td><code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code></td>
+              <td>Required for operation</td>
+              <td>Sending and receiving encrypted messages, public-key sync, WebRTC voice/video calls, and detecting network connectivity changes.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The device motion sensor (accelerometer) is read solely on-device while SOS emergency detection is active, with no special runtime permission and without sending raw sensor streams to the server.</p>
+      <div class="callout callout-info">
+        <strong>Sensitive permissions Mekaar never requests:</strong>
+        <ul>
+          <li><strong>Contacts / Address Book (<code>READ_CONTACTS</code>)</strong> — we never read or upload your phone's contact list.</li>
+          <li><strong>SMS &amp; Call Logs (<code>READ_SMS</code>, <code>READ_CALL_LOG</code>, <code>READ_PHONE_STATE</code>)</strong> — no SMS verification and no cellular call-history reading.</li>
+          <li><strong>24/7 Background Location (<code>ACCESS_BACKGROUND_LOCATION</code>)</strong> — never tracks location continuously outside sessions you start.</li>
+          <li><strong>Advertising ID / Cross-App Tracking (<code>AD_ID</code> / App Tracking)</strong> — zero ads and zero third-party trackers.</li>
+        </ul>
+      </div>
+    </section>
+
     <section id="limits">
-      <h2>7. Local Storage &amp; Protection Limits</h2>
+      <h2>8. Local Storage &amp; Protection Limits</h2>
       <p>Because zero-knowledge design keeps no private-key backups on the server:</p>
       <ul>
         <li>Replacing your phone or uninstalling the app destroys local keys and permanently erases past chat history.</li>
@@ -164,17 +249,17 @@
     </section>
 
     <section id="legal-hold">
-      <h2>8. Legal Hold &amp; Lawful Requests</h2>
+      <h2>9. Legal Hold &amp; Lawful Requests</h2>
       <p>When required by a valid legal order or serious abuse investigation, the operator may apply a temporary <em>legal hold</em> that suspends automatic or requested deletion for the scoped records until lifted. Even then, for end-to-end encrypted data, the server holds only ciphertext and metadata — never plaintext message content.</p>
     </section>
 
     <section id="self-hosted">
-      <h2>9. Self-Hosted Instances (MIT)</h2>
+      <h2>10. Self-Hosted Instances (MIT)</h2>
       <p>This Privacy Policy applies <strong>solely to the official development-testing instance</strong> run by Mekaar Chat. If you connect Mekaar to a self-hosted or third-party server under the MIT License, data handling, server location, retention, and security are governed entirely by that instance's operator.</p>
     </section>
 
     <section id="rights-contact">
-      <h2>10. Your Rights, Updates &amp; Contact</h2>
+      <h2>11. Your Rights, Updates &amp; Contact</h2>
       <p>You can access, update, or delete your account and data directly inside the app. See our <a href="../delete-account/">Account &amp; Data Deletion Guide</a> for step-by-step instructions.</p>
       <p>When this policy changes, the version number and effective date at the top of this page will be updated. For privacy questions or data requests, email <a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a>.</p>
     </section>
