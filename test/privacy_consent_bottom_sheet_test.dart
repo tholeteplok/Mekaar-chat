@@ -176,4 +176,49 @@ void main() {
       },
     );
   });
+
+  group('Guardrail struktural: jargon, consent PIN & izin SOS just-in-time', () {
+    test('tidak ada sisa jargon zero-knowledge di permukaan aplikasi utama', () {
+      for (final path in const [
+        'lib/features/settings/screens/about_mekaar_screen.dart',
+        'lib/core/constants/strings.dart',
+        'lib/features/guardian/screens/guardian_detail_screen.dart',
+      ]) {
+        final src = File(path).readAsStringSync().toLowerCase();
+        expect(src.contains('zero-knowledge'), isFalse, reason: path);
+        expect(src.contains('zero knowledge'), isFalse, reason: path);
+      }
+    });
+
+    test('pin_screen meminta konfirmasi eksplisit sebelum recordConsent()', () {
+      final src =
+          File('lib/features/auth/screens/pin_screen.dart').readAsStringSync();
+      expect(src, contains('PrivacyConsentService.instance.hasConsented()'));
+      expect(src, contains('MekaarDialog.showConfirmation<bool>'));
+      expect(src, contains('await PrivacyConsentService.instance.recordConsent()'));
+      expect(
+        src.contains('unawaited(PrivacyConsentService.instance.recordConsent())'),
+        isFalse,
+      );
+    });
+
+    test('izin SOS aktif di Guardian & Pengaturan, bukan auto-popup di ChatList', () {
+      final guardianSrc = File(
+        'lib/features/guardian/screens/guardian_list_screen.dart',
+      ).readAsStringSync();
+      final settingsSrc = File(
+        'lib/features/settings/screens/settings_screen.dart',
+      ).readAsStringSync();
+      final chatListSrc = File(
+        'lib/features/chat/screens/chat_list_screen.dart',
+      ).readAsStringSync();
+
+      expect(guardianSrc, contains('PermissionsHelper.hasAllSOSPermissions()'));
+      expect(guardianSrc, contains('PermissionsHelper.requestSOSPermissions()'));
+      expect(settingsSrc, contains('PermissionsHelper.hasAllSOSPermissions()'));
+      expect(settingsSrc, contains('PermissionsHelper.requestSOSPermissions()'));
+      expect(chatListSrc.contains('requestSOSPermissions'), isFalse);
+      expect(chatListSrc.contains('hasAllSOSPermissions'), isFalse);
+    });
+  });
 }

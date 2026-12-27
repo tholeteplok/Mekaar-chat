@@ -424,7 +424,7 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                           icon: SolarIconsOutline.shieldCheck,
                           iconColor: MekaarColors.primaryOf(context),
                           title: 'Kebijakan Privasi',
-                          subtitle: 'Zero-knowledge, retensi data & hak pengguna',
+                          subtitle: 'Enkripsi ujung ke ujung, retensi data & hak pengguna',
                           url: MekaarPublicUrls.privacy(),
                         ),
                         const SettingsDivider(indent: 68),

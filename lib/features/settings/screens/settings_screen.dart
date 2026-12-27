@@ -9,6 +9,7 @@ import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/utils/permissions.dart';
 import '../../../core/widgets/mekaar_elastic_pull_scope.dart';
 import '../../../core/widgets/mekaar_tab_header.dart';
 import '../../../core/widgets/mekaar_header_search_button.dart';
@@ -1690,12 +1691,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
       final hasGuardians =
           activeGuardiansOf(ref.read(guardianProvider)).isNotEmpty;
+      var hasAllPerms = false;
+      try {
+        hasAllPerms = await PermissionsHelper.hasAllSOSPermissions();
+      } catch (_) {}
 
-      if (hasGuardians) {
+      if (hasGuardians && hasAllPerms) {
         if (context.mounted) {
           MekaarSnackbar.success(
             context,
-            'Fitur Darurat SOS aktif. Guardian siap menerima peringatan darurat.',
+            'Fitur Darurat SOS aktif. Guardian & izin sensor siap digunakan.',
           );
         }
         return;
@@ -1706,6 +1711,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           context,
           ref,
           hasGuardians: hasGuardians,
+          hasAllPermissions: hasAllPerms,
         );
       }
     }
@@ -1715,7 +1721,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     BuildContext context,
     WidgetRef ref, {
     required bool hasGuardians,
+    required bool hasAllPermissions,
   }) {
+    var permsGranted = hasAllPermissions;
     MekaarBottomSheet.show(
       context: context,
       title: MekaarCopy.safetyWizardTitle,
@@ -1723,96 +1731,168 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       icon: SolarIconsBold.shieldWarning,
       iconColor: MekaarColors.sosCoral,
       builder: (sheetContext) {
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.xs),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Item 1: Guardian
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(
-                      SolarIconsBold.shieldUser,
-                      color: hasGuardians
-                          ? MekaarColors.guardianTeal
-                          : MekaarColors.warnAmber,
-                      size: 28,
-                    ),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Kontak Guardian',
-                            style: MekaarTypography.bodyMD.copyWith(
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            hasGuardians
-                                ? 'Guardian aktif terhubung'
-                                : 'Belum ada Guardian yang menerima sinyal SOS',
-                            style: MekaarTypography.subtitle.copyWith(
-                              color: MekaarColors.textMutedOf(sheetContext),
-                            ),
-                          ),
-                        ],
+        return StatefulBuilder(
+          builder: (ctx, setModalState) => Padding(
+            padding: const EdgeInsets.symmetric(horizontal: MekaarSpacing.xs),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Item 1: Guardian
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        SolarIconsBold.shieldUser,
+                        color: hasGuardians
+                            ? MekaarColors.guardianTeal
+                            : MekaarColors.warnAmber,
+                        size: 28,
                       ),
-                    ),
-                    if (hasGuardians)
-                      const Icon(
-                        SolarIconsBold.checkCircle,
-                        color: MekaarColors.lime,
-                        size: 24,
-                      )
-                    else
-                      ElevatedButton(
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: MekaarColors.guardianTeal,
-                          foregroundColor: MekaarColors.textOnTeal,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 8,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(MekaarRadius.md),
-                          ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Kontak Guardian',
+                              style: MekaarTypography.bodyMD.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              hasGuardians
+                                  ? 'Guardian aktif terhubung'
+                                  : 'Belum ada Guardian yang menerima sinyal SOS',
+                              style: MekaarTypography.subtitle.copyWith(
+                                color: MekaarColors.textMutedOf(ctx),
+                              ),
+                            ),
+                          ],
                         ),
-                        onPressed: () {
-                          Navigator.pop(sheetContext);
-                          Navigator.pushNamed(context, AppRoutes.guardianAdd);
-                        },
-                        child: const Text('Tambah'),
                       ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Button Selesai
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.blue,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(MekaarRadius.md),
-                    ),
+                      if (hasGuardians)
+                        const Icon(
+                          SolarIconsBold.checkCircle,
+                          color: MekaarColors.lime,
+                          size: 24,
+                        )
+                      else
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: MekaarColors.guardianTeal,
+                            foregroundColor: MekaarColors.textOnTeal,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(MekaarRadius.md),
+                            ),
+                          ),
+                          onPressed: () {
+                            Navigator.pop(sheetContext);
+                            Navigator.pushNamed(context, AppRoutes.guardianAdd);
+                          },
+                          child: const Text('Tambah'),
+                        ),
+                    ],
                   ),
-                  onPressed: () => Navigator.pop(sheetContext),
-                  child: const Text('Selesai'),
                 ),
-              ),
-              const SizedBox(height: 8),
-            ],
+                // Item 2: Izin Sensor SOS
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        SolarIconsBold.shieldCheck,
+                        color: permsGranted
+                            ? MekaarColors.guardianTeal
+                            : MekaarColors.warnAmber,
+                        size: 28,
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Izin Sensor SOS',
+                              style: MekaarTypography.bodyMD.copyWith(
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              permsGranted
+                                  ? 'Lokasi, mikrofon & kamera siap'
+                                  : 'Diperlukan untuk lokasi, audio & video darurat',
+                              style: MekaarTypography.subtitle.copyWith(
+                                color: MekaarColors.textMutedOf(ctx),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (permsGranted)
+                        const Icon(
+                          SolarIconsBold.checkCircle,
+                          color: MekaarColors.lime,
+                          size: 24,
+                        )
+                      else
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: MekaarColors.guardianTeal,
+                            foregroundColor: MekaarColors.textOnTeal,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            shape: RoundedRectangleBorder(
+                              borderRadius:
+                                  BorderRadius.circular(MekaarRadius.md),
+                            ),
+                          ),
+                          onPressed: () async {
+                            try {
+                              await PermissionsHelper.requestSOSPermissions();
+                              final granted = await PermissionsHelper
+                                  .hasAllSOSPermissions();
+                              if (ctx.mounted) {
+                                setModalState(() => permsGranted = granted);
+                              }
+                            } catch (_) {}
+                          },
+                          child: const Text('Izinkan'),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 16),
+
+                // Button Selesai
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: AppColors.blue,
+                      foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(MekaarRadius.md),
+                      ),
+                    ),
+                    onPressed: () => Navigator.pop(sheetContext),
+                    child: const Text('Selesai'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+            ),
           ),
         );
       },

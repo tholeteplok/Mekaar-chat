@@ -10,6 +10,7 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/pin_verifier_service.dart';
 import '../../../core/utils/public_url_launcher.dart';
+import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_pin_dots_indicator.dart';
 import '../../../core/widgets/mekaar_pin_keypad.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -257,7 +258,45 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             return;
           }
 
-          unawaited(PrivacyConsentService.instance.recordConsent());
+          final hasConsented =
+              await PrivacyConsentService.instance.hasConsented();
+          if (!hasConsented && mounted) {
+            final confirmed = await MekaarDialog.showConfirmation<bool>(
+              context: context,
+              title: 'Sebelum Menyimpan PIN',
+              message:
+                  'Kunci enkripsi dan PIN hanya tersimpan di perangkat ini. Mengganti perangkat, menghapus aplikasi, atau lupa PIN akan menghapus riwayat percakapan lama secara permanen.',
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Batal'),
+                ),
+                TextButton(
+                  onPressed: () => MekaarPublicUrlLauncher.open(
+                    context,
+                    MekaarPublicUrls.privacyLimits(),
+                  ),
+                  child: const Text('Kebijakan Privasi'),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Saya Paham'),
+                ),
+              ],
+            );
+            if (confirmed != true || !mounted) {
+              setState(() {
+                _isValidating = false;
+                _pin = '';
+                _guestPin = '';
+                _setupStage = _SetupStage.guestCreate;
+                _statusMessage =
+                    'Konfirmasi privasi diperlukan sebelum menyimpan PIN.';
+              });
+              return;
+            }
+            await PrivacyConsentService.instance.recordConsent();
+          }
 
           setState(() {
             _isValidating = true;

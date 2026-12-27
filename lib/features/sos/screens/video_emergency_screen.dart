@@ -9,6 +9,7 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/constants/webrtc_config.dart';
+import '../../../core/utils/permissions.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -63,6 +64,12 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
 
   Future<void> _initVideo() async {
     try {
+      if (!await PermissionsHelper.hasCameraPermission()) {
+        await PermissionsHelper.requestCamera();
+      }
+      if (!await PermissionsHelper.hasMicPermission()) {
+        await PermissionsHelper.requestMic();
+      }
       await _localRenderer.initialize();
       final dynamicTurn =
           TurnCredentialsService.cachedEntry ??

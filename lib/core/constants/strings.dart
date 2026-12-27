@@ -381,7 +381,7 @@ abstract final class MekaarCopy {
   /// Daftar 5 syarat layanan & privasi terpusat (tanpa link mati & bebas jargon monetisasi).
   static List<({String title, String desc})> get termsItems => [
     (
-      title: 'Komitmen Zero-Knowledge',
+      title: 'Enkripsi Ujung ke Ujung (E2EE)',
       desc:
           'Server Mekaar tidak menyimpan kunci privat dan tidak bisa membaca pesan, panggilan, atau media Anda.',
     ),

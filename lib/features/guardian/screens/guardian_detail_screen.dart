@@ -891,7 +891,7 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
-                      'Transmisi Langsung (Zero-Knowledge)',
+                      'Transmisi Langsung Terenkripsi',
                       style: MekaarTypography.labelLG.copyWith(
                         color: MekaarColors.textPrimaryOf(context),
                         fontWeight: FontWeight.bold,

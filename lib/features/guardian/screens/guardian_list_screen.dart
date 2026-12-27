@@ -13,6 +13,7 @@ import '../../../core/widgets/mekaar_badge.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_sliding_segment_bar.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../core/utils/permissions.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/sos_button.dart';
 import '../../sos/providers/sos_provider.dart';
@@ -234,11 +235,28 @@ class _GuardianListScreenState extends ConsumerState<GuardianListScreen>
                       await ref
                           .read(sosFeatureEnabledProvider.notifier)
                           .setEnabled(true);
+                      var grantedAll = false;
+                      try {
+                        grantedAll =
+                            await PermissionsHelper.hasAllSOSPermissions();
+                        if (!grantedAll) {
+                          await PermissionsHelper.requestSOSPermissions();
+                          grantedAll =
+                              await PermissionsHelper.hasAllSOSPermissions();
+                        }
+                      } catch (_) {}
                       if (mounted) {
-                        MekaarSnackbar.success(
-                          context,
-                          'Fitur Darurat SOS & Guardian berhasil diaktifkan',
-                        );
+                        if (grantedAll) {
+                          MekaarSnackbar.success(
+                            context,
+                            'Fitur Darurat SOS & Guardian berhasil diaktifkan',
+                          );
+                        } else {
+                          MekaarSnackbar.warning(
+                            context,
+                            'Fitur Guardian aktif, tetapi izin lokasi/mikrofon/kamera belum lengkap untuk SOS penuh.',
+                          );
+                        }
                       }
                     },
                     icon: const Icon(SolarIconsBold.shieldCheck, size: 20),
