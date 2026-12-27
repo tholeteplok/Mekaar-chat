@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Kebijakan Privasi — Mekaar Chat</title>
-  <meta name="description" content="Kebijakan Privasi Mekaar Chat: komitmen zero-knowledge, bebas iklan dan pelacak, metadata minimum server, retensi media 7 hari, log diagnostik opt-in 30 hari, dan batas perlindungan.">
+  <meta name="description" content="Kebijakan Privasi Mekaar Chat: komitmen zero-knowledge, bebas iklan dan pelacak, metadata minimum server, retensi media 7 hari, log diagnostik opt-in 30 hari, perizinan perangkat, dan batas perlindungan.">
   <meta property="og:title" content="Kebijakan Privasi — Mekaar Chat">
   <meta property="og:description" content="Penjelasan jelas dan jujur tentang bagaimana Mekaar Chat meminimalkan data dan melindungi privasimu.">
   <meta property="og:type" content="article">
@@ -50,6 +50,7 @@
         <li><strong>Tanpa nomor telepon.</strong> Akun dibuat dengan nama pengguna, kata sandi, dan email pemulihan (atau masuk dengan Google).</li>
         <li><strong>Media server dihapus otomatis setelah 7 hari.</strong> Lokasi hanya aktif saat SOS atau sesi Perjalanan/Hangout yang kamu mulai.</li>
         <li><strong>Log diagnostik mati bawaan</strong> (opt-in murni), tanpa identitas/isi pesan, dan otomatis terhapus dalam 30 hari.</li>
+        <li><strong>Perizinan minimal &amp; sesuai kebutuhan.</strong> Izin kamera, mikrofon, lokasi, dan media bersifat opsional (diminta saat dipakai); Mekaar tidak pernah mengakses buku alamat kontak, SMS, maupun lokasi latar belakang 24/7.</li>
       </ul>
     </div>
 
@@ -62,6 +63,7 @@
         <li><a href="#retensi">Retensi Media &amp; Pembersihan</a></li>
         <li><a href="#lokasi-sos">Lokasi, Guardian &amp; SOS</a></li>
         <li><a href="#diagnostik">Log Diagnostik Opt-In</a></li>
+        <li><a href="#perizinan">Perizinan Perangkat</a></li>
         <li><a href="#batas">Batas Perlindungan &amp; Penyimpanan Lokal</a></li>
         <li><a href="#legal-hold">Penahanan Hukum (Legal Hold)</a></li>
         <li><a href="#self-hosted">Instans Mandiri (Self-Hosted)</a></li>
@@ -153,8 +155,91 @@
       </ul>
     </section>
 
+    <section id="perizinan">
+      <h2>7. Perizinan Perangkat</h2>
+      <p>Mekaar menerapkan prinsip izin minimal (<em>least privilege</em>). Sebagian besar izin bersifat <strong>opsional</strong> dan hanya diminta saat kamu menggunakan fitur terkait (<em>just-in-time</em>), serta dapat dicabut kapan saja melalui <em>Pengaturan Sistem → Aplikasi → Mekaar</em>.</p>
+      <div class="table-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>Perizinan</th>
+              <th>Izin Sistem (Android / iOS)</th>
+              <th>Sifat</th>
+              <th>Tujuan Penggunaan</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Kamera</strong></td>
+              <td><code>CAMERA</code> / <code>NSCameraUsageDescription</code></td>
+              <td>Opsional (saat dipakai)</td>
+              <td>Panggilan video, memindai kode QR kontak/grup, mengambil foto atau video di obrolan, serta pelaporan darurat SOS. Jika ditolak, obrolan teks dan panggilan suara tetap berjalan.</td>
+            </tr>
+            <tr>
+              <td><strong>Mikrofon</strong></td>
+              <td><code>RECORD_AUDIO</code> / <code>NSMicrophoneUsageDescription</code></td>
+              <td>Opsional (saat dipakai)</td>
+              <td>Panggilan suara dan video, merekam pesan suara, serta bukti audio darurat SOS. Jika ditolak, obrolan teks dan lampiran tetap berfungsi.</td>
+            </tr>
+            <tr>
+              <td><strong>Lokasi</strong></td>
+              <td><code>ACCESS_FINE_LOCATION</code>, <code>ACCESS_COARSE_LOCATION</code> / <code>NSLocationWhenInUseUsageDescription</code></td>
+              <td>Opsional (hanya saat dipakai/sesi aktif)</td>
+              <td>Mengirim koordinat saat menahan tombol SOS 2 detik, sesi Perjalanan/Hangout Guardian yang kamu mulai, berbagi lokasi manual di obrolan, dan jarak kasar Teman Sekitar.</td>
+            </tr>
+            <tr>
+              <td><strong>Foto &amp; Media</strong></td>
+              <td><code>READ_MEDIA_IMAGES</code>, <code>READ_EXTERNAL_STORAGE</code> (Android &le; 12) / <code>NSPhotoLibraryUsageDescription</code></td>
+              <td>Opsional (saat memilih berkas)</td>
+              <td>Memilih foto profil serta mengirim gambar, video, atau dokumen yang kamu pilih secara manual. Aplikasi tidak memindai galeri di latar belakang.</td>
+            </tr>
+            <tr>
+              <td><strong>Notifikasi &amp; Panggilan Layar Penuh</strong></td>
+              <td><code>POST_NOTIFICATIONS</code>, <code>USE_FULL_SCREEN_INTENT</code>, <code>VIBRATE</code>, <code>WAKE_LOCK</code></td>
+              <td>Opsional (Android 13+)</td>
+              <td>Menampilkan notifikasi pesan masuk (tersamar saat layar terkunci), layar dering panggilan masuk saat ponsel terkunci, serta peringatan darurat SOS dengan getaran.</td>
+            </tr>
+            <tr>
+              <td><strong>Layanan Latar Depan Panggilan</strong></td>
+              <td><code>FOREGROUND_SERVICE</code>, <code>FOREGROUND_SERVICE_PHONE_CALL</code>, <code>FOREGROUND_SERVICE_MICROPHONE</code></td>
+              <td>Sistem Android (hanya saat panggilan aktif)</td>
+              <td>Menjaga panggilan suara/video tetap tersambung saat berpindah aplikasi atau layar mati, selalu disertai notifikasi aktif yang terlihat di bilah status. Tidak pernah berjalan diam-diam tanpa panggilan berlangsung.</td>
+            </tr>
+            <tr>
+              <td><strong>Audio &amp; Bluetooth</strong></td>
+              <td><code>MODIFY_AUDIO_SETTINGS</code>, <code>BLUETOOTH</code> (Android &le; 11), <code>BLUETOOTH_CONNECT</code> (Android 12+)</td>
+              <td>Opsional (saat panggilan)</td>
+              <td>Mengatur rute audio panggilan (earpiece, loudspeaker, atau headset/earbuds Bluetooth). Tidak digunakan untuk memindai perangkat sekitar atau beacon Bluetooth.</td>
+            </tr>
+            <tr>
+              <td><strong>Pemasangan Pembaruan APK</strong></td>
+              <td><code>REQUEST_INSTALL_PACKAGES</code> (khusus Android / GitHub Releases)</td>
+              <td>Khusus pembaruan manual</td>
+              <td>Menyerahkan berkas APK resmi dari GitHub Releases ke <em>Android Package Installer</em> hanya ketika kamu mengetuk tombol pasang pembaruan (setelah verifikasi integritas checksum SHA-256). Tidak pernah memasang apa pun secara otomatis di latar belakang.</td>
+            </tr>
+            <tr>
+              <td><strong>Jaringan</strong></td>
+              <td><code>INTERNET</code>, <code>ACCESS_NETWORK_STATE</code></td>
+              <td>Wajib operasional</td>
+              <td>Mengirim dan menerima pesan terenkripsi, sinkronisasi kunci publik, panggilan suara/video WebRTC, dan mendeteksi perubahan status jaringan.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Sensor gerak perangkat (akselerometer) hanya dibaca secara lokal di perangkat saat fitur deteksi darurat SOS aktif, tanpa izin runtime khusus dan tanpa mengirim data sensor mentah ke server.</p>
+      <div class="callout callout-info">
+        <strong>Izin sensitif yang tidak pernah diminta Mekaar:</strong>
+        <ul>
+          <li><strong>Kontak / Buku Alamat (<code>READ_CONTACTS</code>)</strong> — kami tidak pernah membaca atau mengunggah daftar kontak ponselmu.</li>
+          <li><strong>SMS &amp; Log Panggilan (<code>READ_SMS</code>, <code>READ_CALL_LOG</code>, <code>READ_PHONE_STATE</code>)</strong> — tidak ada verifikasi SMS maupun pembacaan riwayat telepon seluler.</li>
+          <li><strong>Lokasi Latar Belakang 24/7 (<code>ACCESS_BACKGROUND_LOCATION</code>)</strong> — tidak melacak lokasi secara terus-menerus di luar sesi yang kamu mulai.</li>
+          <li><strong>ID Iklan / Pelacakan Lintas Aplikasi (<code>AD_ID</code> / App Tracking)</strong> — nol iklan dan nol pelacak pihak ketiga.</li>
+        </ul>
+      </div>
+    </section>
+
     <section id="batas">
-      <h2>7. Penyimpanan Lokal &amp; Batas Perlindungan</h2>
+      <h2>8. Penyimpanan Lokal &amp; Batas Perlindungan</h2>
       <p>Karena model zero-knowledge tidak menyimpan cadangan kunci privat di server:</p>
       <ul>
         <li>Mengganti ponsel atau menghapus instalasi aplikasi akan menghapus kunci lokal dan membuat riwayat pesan lama hilang secara permanen.</li>
@@ -164,17 +249,17 @@
     </section>
 
     <section id="legal-hold">
-      <h2>8. Penahanan Hukum (Legal Hold) &amp; Permintaan Sah</h2>
+      <h2>9. Penahanan Hukum (Legal Hold) &amp; Permintaan Sah</h2>
       <p>Apabila diwajibkan oleh perintah hukum yang sah atau proses investigasi penyalahgunaan berat, instans operator mungkin menerapkan penahanan data sementara (<em>legal hold</em>) sehingga penghapusan otomatis atau permintaan hapus tertentu ditangguhkan sementara pada data yang terkait. Meski demikian, untuk konten yang terenkripsi ujung ke ujung, server tetap hanya memiliki bentuk terenkripsi (<em>ciphertext</em>) dan metadata — bukan isi teks terbukanya.</p>
     </section>
 
     <section id="self-hosted">
-      <h2>9. Instans Mandiri (Self-Hosted — MIT)</h2>
+      <h2>10. Instans Mandiri (Self-Hosted — MIT)</h2>
       <p>Kebijakan Privasi ini berlaku <strong>hanya untuk instans uji pengembangan resmi</strong> yang dijalankan oleh Mekaar Chat. Apabila kamu menggunakan aplikasi Mekaar yang terhubung ke server mandiri atau server pihak ketiga (berdasarkan lisensi MIT), pengumpulan data, lokasi server, retensi, dan keamanan sepenuhnya mengikuti kebijakan operator instans tersebut.</p>
     </section>
 
     <section id="hak-kontak">
-      <h2>10. Hak Pengguna, Perubahan &amp; Kontak</h2>
+      <h2>11. Hak Pengguna, Perubahan &amp; Kontak</h2>
       <p>Kamu dapat mengakses, memperbarui, atau menghapus akun dan datamu langsung dari dalam aplikasi. Panduan lengkap penghapusan tersedia di halaman <a href="../hapus-akun/">Penghapusan Akun &amp; Data</a>.</p>
       <p>Jika kebijakan ini diperbarui, nomor versi dan tanggal berlaku di bagian atas halaman akan diubah. Untuk pertanyaan privasi atau permintaan terkait data, hubungi <a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a>.</p>
     </section>
