@@ -157,7 +157,7 @@ void main() {
     test('HA-01/03/09: ErrorResolver memetakan kode penolakan hapus akun ke pesan Indonesia yang jelas', () {
       expect(
         ErrorResolver.resolve(Exception('LEGAL_HOLD_BLOCKED: blocked')),
-        contains('Legal Hold'),
+        contains('penahanan hukum'),
       );
       expect(
         ErrorResolver.resolve(Exception('INVALID_PASSWORD: wrong')),
@@ -165,11 +165,11 @@ void main() {
       );
       expect(
         ErrorResolver.resolve(Exception('ACCOUNT_SUSPENDED: suspended')),
-        contains('penangguhan'),
+        contains('ditangguhkan'),
       );
       expect(
         ErrorResolver.resolve(Exception('ACTIVE_SOS_BLOCKED: sos active')),
-        contains('SOS darurat aktif'),
+        contains('SOS aktif'),
       );
     });
 

@@ -334,7 +334,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(find.text('PIN Master Diperlukan'), findsOneWidget);
-        expect(find.textContaining('perangkat yang memiliki PIN Master terdaftar'), findsOneWidget);
+        expect(find.textContaining('perangkat ber-PIN Master terdaftar'), findsOneWidget);
         expect(find.text(MekaarCopy.deleteAccountPasswordTitle), findsNothing);
       },
     );
@@ -424,7 +424,7 @@ void main() {
         await tester.pump(const Duration(milliseconds: 300));
 
         expect(
-          find.textContaining('Gagal memverifikasi status PIN Master secara aman'),
+          find.textContaining('Gagal memverifikasi PIN Master'),
           findsOneWidget,
         );
         expect(find.text(MekaarCopy.deleteAccountPasswordTitle), findsNothing);

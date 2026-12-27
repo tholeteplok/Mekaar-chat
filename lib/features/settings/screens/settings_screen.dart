@@ -477,7 +477,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           SettingsNavTile(
             icon: SolarIconsOutline.graphNew,
-            title: 'Kirim Log Diagnostik',
+            title: MekaarCopy.diagnosticsToggleTitle,
             subtitle:
                 ref.watch(diagnosticsOptInProvider) ? 'Aktif' : 'Nonaktif',
             onTap: () =>
@@ -852,8 +852,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         onTap: () => Navigator.pushNamed(context, AppRoutes.about),
       ),
       (
-        title: 'Kirim Log Diagnostik',
-        subtitle: 'Metadata agregat panggilan & chat (opt-in)',
+        title: MekaarCopy.diagnosticsToggleTitle,
+        subtitle: MekaarCopy.diagnosticsToggleSubtitle,
         keywords: 'diagnostik log panggilan chat metadata telemetri',
         icon: SolarIconsOutline.graphNew,
         iconColor: null,
@@ -904,8 +904,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   ) async {
     final selectedOption = await MekaarBottomSheet.show<AutoLockTimeout>(
       context: context,
-      title: 'Kunci Otomatis',
-      subtitle: 'Tentukan kapan aplikasi meminta PIN kembali setelah ditinggalkan.',
+      title: MekaarCopy.autoLockSheetTitle,
+      subtitle: MekaarCopy.autoLockSheetSubtitle,
       headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {
@@ -1298,7 +1298,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _showNearbyFriendsPrivacySheet(BuildContext context, WidgetRef ref) {
     MekaarBottomSheet.show(
       context: context,
-      title: 'Teman Sekitar & Proksimitas',
+      title: MekaarCopy.nearbySheetTitle,
       subtitle:
           'Bagikan radius jarak kasar dengan kontak untuk mengetahui siapa yang sedang berada di dekat Anda.',
       headerAlignment: MekaarSheetHeaderAlignment.center,
@@ -1546,7 +1546,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _showLastSeenSheet(BuildContext context, WidgetRef ref) {
     MekaarBottomSheet.show(
       context: context,
-      title: 'Terakhir Dilihat & Online',
+      title: MekaarCopy.lastSeenSheetTitle,
       headerAlignment: MekaarSheetHeaderAlignment.center,
       showDragHandle: true,
       builder: (ctx) {

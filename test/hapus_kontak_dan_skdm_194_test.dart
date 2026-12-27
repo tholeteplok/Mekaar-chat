@@ -641,8 +641,8 @@ void main() {
           'LEGAL_HOLD_BLOCKED: Penghapusan kontak diblokir sementara karena penahanan bukti hukum aktif.',
         ),
       );
-      expect(msg, contains('Legal Hold'));
-      expect(msg, contains('Penghapusan kontak'));
+      expect(msg, contains('penahanan hukum'));
+      expect(msg, contains('Kontak tidak bisa dihapus'));
       expect(msg.toLowerCase(), isNot(contains('penghapusan akun')));
       expect(msg.toLowerCase(), isNot(contains('akun anda')));
     });
@@ -702,7 +702,7 @@ void main() {
 
       expect(contactsNotifier.calls, hasLength(2));
       expect(find.textContaining('1 kontak terhapus, 1 gagal (Budi)'), findsOneWidget);
-      expect(find.textContaining('Legal Hold'), findsOneWidget);
+      expect(find.textContaining('penahanan hukum'), findsOneWidget);
       expect(find.text('2 kontak dan riwayat privat berhasil dihapus.'), findsNothing);
     });
 
@@ -881,7 +881,7 @@ void main() {
       expect(bothTile.onChanged, isNotNull);
       expect(find.text('Hapus juga riwayat privat untuk Rina'), findsOneWidget);
       expect(
-        find.textContaining('Kontak dan undangan akan dihapus dari kedua daftar.'),
+        find.textContaining('Kontak dan undangan dihapus dari kedua daftar.'),
         findsOneWidget,
       );
       expect(

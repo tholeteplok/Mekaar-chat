@@ -347,6 +347,19 @@ abstract final class MekaarCopy {
   // Tema Obrolan
   static const String chatThemeUseGradientTitle = 'Gunakan Gradasi 2 Warna';
 
+  // Pengaturan Diagnostik & Judul Sheet Terpusat
+  static const String diagnosticsScreenTitle = 'Log Diagnostik';
+  static const String diagnosticsSectionTitle = 'Pengumpulan Data';
+  static const String diagnosticsToggleTitle = 'Kirim Log Diagnostik';
+  static const String diagnosticsToggleSubtitle =
+      'Metadata agregat panggilan & chat (opt-in)';
+  static const String diagnosticsSampleTitle = 'Lihat contoh data';
+  static const String autoLockSheetTitle = 'Kunci Otomatis';
+  static const String autoLockSheetSubtitle =
+      'Tentukan kapan aplikasi meminta PIN kembali setelah ditinggalkan.';
+  static const String nearbySheetTitle = 'Teman Sekitar & Proksimitas';
+  static const String lastSeenSheetTitle = 'Terakhir Dilihat & Online';
+
   // Copy terpusat bersama (menghilangkan duplikasi antar dialog/sheet/consent)
   static const String deleteChatConfirmMessage =
       'Hanya dihapus dari daftar Anda. Rekan tetap melihat percakapan ini.';

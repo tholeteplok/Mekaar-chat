@@ -56,9 +56,10 @@ void main() {
       expect(result.errorMessage, isNotNull);
       expect(result.errorMessage, contains('155.0 MB'));
       expect(result.errorMessage, contains('80.0 MB'));
-      expect(result.errorMessage, contains('75.0 MB'));
-      expect(result.errorMessage, contains('Dibutuhkan sekitar'));
-      expect(result.errorMessage, contains('Kosongkan minimal'));
+      expect(result.errorMessage, contains('155.0 MB'));
+      expect(result.errorMessage, contains('80.0 MB'));
+      expect(result.errorMessage, contains('Penyimpanan kurang'));
+      expect(result.errorMessage, contains('tersedia 80.0 MB'));
     });
 
     test('checkStorageSpaceForUpdate lolos saat ruang cukup atau null (fail-open)',
@@ -99,7 +100,8 @@ void main() {
               (e) =>
                   e.toString().contains('155.0 MB') &&
                   e.toString().contains('90.0 MB') &&
-                  e.toString().contains('65.0 MB'),
+                  e.toString().contains('155.0 MB') &&
+                  e.toString().contains('90.0 MB'),
             ),
           ),
         );

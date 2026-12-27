@@ -130,7 +130,7 @@ void main() {
         // Verifikasi dialog muncul dengan konten yang tepat
         expect(find.text('Izin Lokasi Diperlukan'), findsOneWidget);
         expect(
-          find.textContaining('Fitur Teman Sekitar membutuhkan akses lokasi'),
+          find.textContaining('Posisi persis tidak dibagikan'),
           findsOneWidget,
         );
         expect(find.text('Nanti Saja'), findsOneWidget);

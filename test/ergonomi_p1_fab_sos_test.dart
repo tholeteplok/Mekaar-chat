@@ -885,7 +885,7 @@ void main() {
     test('Grep copy & pemanggil aktivasi SOS di lib/ memenuhi kriteria T-P1-1..T-P1-4', () {
       expect(
         MekaarCopy.autoLockDisableDialogMessage,
-        endsWith(' Tombol SOS tetap tersedia di layar Guardian.'),
+        endsWith(' SOS tetap tersedia.'),
       );
       expect(
         MekaarOnboardingTokens.defaultSlides.first.desc,
@@ -898,14 +898,14 @@ void main() {
       expect(
         settingsSrc,
         contains(
-          'Tombol darurat SOS di layar Guardian dan layar PIN akan disembunyikan. ',
+          'Tombol SOS disembunyikan dan akses darurat dinonaktifkan.',
         ),
       );
 
       final aboutSrc = File(
         'lib/features/settings/screens/about_mekaar_screen.dart',
       ).readAsStringSync();
-      expect(aboutSrc, contains("'Focused SOS tahan 2 detik'"));
+      expect(aboutSrc, contains("'SOS Tahan 2 Detik'"));
       expect(
         aboutSrc,
         contains(

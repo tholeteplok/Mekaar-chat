@@ -132,7 +132,7 @@ void main() {
         isGuardianRoom: true,
       );
       expect(reason, contains('Guardian'));
-      expect(reason, contains('integritas bukti hukum'));
+      expect(reason, contains('tidak bisa diedit'));
     });
 
     test('B3. Pesan terhapus -> pesan terhapus', () {

@@ -563,7 +563,7 @@ void main() {
         aboutSrc,
         isNot(contains('Foto & video dari galeri/kamera di-encode ulang tanpa EXIF/GPS')),
       );
-      expect(aboutSrc, contains('video dikompresi ulang lewat muxer sistem'));
+      expect(aboutSrc, contains('Foto/video dibersihkan'));
 
       final docSrc = File('docs/MEDIA_METADATA_VERIFICATION.md').readAsStringSync();
       expect(docSrc.toLowerCase(), contains('inferensi'));

@@ -172,7 +172,7 @@ void main() {
       final resolved = ErrorResolver.resolve(gateErr);
       expect(
         resolved,
-        'Penerima perlu menyetujui undangan chat terlebih dahulu sebelum obrolan dapat dimulai.',
+        'Penerima harus menyetujui undangan dulu.',
       );
 
       for (final path in const [
@@ -194,7 +194,7 @@ void main() {
       );
       final resolved = ErrorResolver.resolve(rateLimitErr);
       expect(resolved, isNot(contains('menyetujui undangan chat')));
-      expect(resolved, contains('[ERR_SERVER_DATA]'));
+      expect(resolved, contains('Server bermasalah'));
     });
 
     test('kriteria_mesin_struktural_lib_dan_migrasi_192', () {

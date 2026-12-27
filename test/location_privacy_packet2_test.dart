@@ -235,7 +235,7 @@ void main() {
 
         expect(find.textContaining('anonim'), findsNothing);
         expect(
-          find.textContaining('posisi persis Anda tidak dibagikan'),
+          find.textContaining('Posisi persis tidak dibagikan'),
           findsOneWidget,
         );
       },

@@ -332,7 +332,7 @@ void main() {
       final aboutSrc =
           File('lib/features/settings/screens/about_mekaar_screen.dart')
               .readAsStringSync();
-      expect(aboutSrc, contains('tetap utuh'));
+      expect(aboutSrc, contains('dokumen dikirim utuh'));
       expect(
         aboutSrc,
         isNot(

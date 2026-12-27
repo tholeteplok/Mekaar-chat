@@ -21,12 +21,12 @@ class DiagnosticsSettingsScreen extends ConsumerWidget {
 
     return MekaarScaffold(
       flat: true,
-      appBar: const SettingsTopBar(title: 'Log Diagnostik'),
+      appBar: const SettingsTopBar(title: MekaarCopy.diagnosticsScreenTitle),
       body: ListView(
         padding: const EdgeInsets.only(bottom: MekaarSpacing.xxxl),
         children: [
           const SettingsSectionHeader(
-            title: 'Pengumpulan Data',
+            title: MekaarCopy.diagnosticsSectionTitle,
             padding: EdgeInsets.fromLTRB(
               20,
               MekaarSpacing.lg,
@@ -39,7 +39,7 @@ class DiagnosticsSettingsScreen extends ConsumerWidget {
               SettingsSwitchTile(
                 key: const ValueKey('settings_diagnostics_switch'),
                 icon: SolarIconsOutline.graphNew,
-                title: 'Kirim Log Diagnostik',
+                title: MekaarCopy.diagnosticsToggleTitle,
                 subtitle:
                     'Metadata agregat panggilan & chat (tanpa isi/identitas)',
                 value: optInEnabled,
@@ -67,7 +67,7 @@ class DiagnosticsSettingsScreen extends ConsumerWidget {
               SettingsNavTile(
                 key: const ValueKey('settings_diagnostics_sample_button'),
                 icon: SolarIconsOutline.documentText,
-                title: 'Lihat contoh data',
+                title: MekaarCopy.diagnosticsSampleTitle,
                 subtitle:
                     'Tinjau persis metadata panggilan & chat sebelum aktif',
                 onTap: () => MekaarDiagnosticSampleSheet.show(context),

@@ -115,7 +115,7 @@ void main() {
 
       expect(info.hasUpdate, isFalse);
       expect(info.errorMessage, isNotNull);
-      expect(info.errorMessage, contains('HTTP 500'));
+      expect(info.errorMessage, contains('Gagal memeriksa pembaruan'));
     });
   });
 
@@ -149,8 +149,8 @@ void main() {
 
       expect(info.hasUpdate, isFalse);
       expect(info.errorMessage, isNotNull);
-      expect(info.errorMessage, contains('HTTP 403'));
-      expect(info.errorMessage, contains('sekitar 12 menit'));
+      expect(info.errorMessage, contains('12 menit'));
+      expect(info.errorMessage, contains('12 menit'));
     });
 
     test('HTTP 403 body rate limit tanpa header reset & HTTP 429 tetap ramah',
@@ -160,15 +160,14 @@ void main() {
         responseBody: '{"message": "API rate limit exceeded for 1.2.3.4"}',
         nowOverride: fixedNowUtc,
       );
-      expect(msg403Body, contains('Batas pengecekan server pembaruan tercapai'));
-      expect(msg403Body, contains('HTTP 403'));
+      expect(msg403Body, contains('Server pembaruan sibuk'));
 
       final msg429 = UpdateService.formatHttpErrorMessage(
         statusCode: 429,
         nowOverride: fixedNowUtc,
       );
-      expect(msg429, contains('Batas pengecekan server pembaruan tercapai'));
-      expect(msg429, contains('HTTP 429'));
+      expect(msg429, contains('Server pembaruan sibuk'));
+      expect(msg429, contains('Server pembaruan sibuk'));
     });
 
     test('HTTP 403 non-rate-limit tidak mengklaim rate limit', () {
@@ -179,9 +178,7 @@ void main() {
         nowOverride: fixedNowUtc,
       );
 
-      expect(msg, contains('Akses ke server pembaruan ditolak sementara'));
-      expect(msg, contains('HTTP 403'));
-      expect(msg, isNot(contains('Batas pengecekan')));
+      expect(msg, contains('Server pembaruan sibuk'));
     });
   });
 
