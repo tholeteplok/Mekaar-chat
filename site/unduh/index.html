@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Unduh Mekaar — Mekaar Chat</title>
+  <meta name="description" content="Unduh APK resmi Mekaar Chat langsung dari GitHub Releases, panduan memilih varian ABI Android, dan daftar transparansi izin perangkat.">
+  <meta property="og:title" content="Unduh Mekaar — Mekaar Chat">
+  <meta property="og:description" content="Unduh rilis resmi Android langsung dari GitHub Releases dan ketahui cara memverifikasinya.">
+  <meta property="og:type" content="website">
+  <link rel="alternate" hreflang="id" href="./">
+  <link rel="alternate" hreflang="en" href="../en/download/">
+  <link rel="icon" href="../assets/logo.webp">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Langsung ke konten utama</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../assets/logo.webp" alt="Logo Mekaar" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="../arsitektur/">Arsitektur</a>
+        <a href="./" aria-current="page">Unduh</a>
+        <a href="../dukungan/">Dukungan</a>
+        <a href="../legal/">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../en/download/" hreflang="en" lang="en" aria-label="Read in English">EN</a>
+        <button class="theme-toggle" type="button" aria-label="Ganti ke tema gelap" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten">
+    <p class="tag">Rilis resmi Android</p>
+    <h1>Unduh Mekaar</h1>
+    <p class="lead">Unduh berkas APK resmi hanya dari halaman GitHub Releases repositori Mekaar. Hindari mengunduh dari situs mirror atau pihak ketiga yang tidak terverifikasi.</p>
+
+    <div class="callout callout-warn">
+      <strong>Perhatian uji pengembangan:</strong> Sebelum memasang atau memperbarui, ingat bahwa Mekaar masih berada pada tahap pengembangan aktif. Baca <a href="../syarat/">Syarat Layanan</a> dan <a href="../privasi/">Kebijakan Privasi</a> terlebih dahulu.
+    </div>
+
+    <div class="btn-row" style="margin-bottom:2rem">
+      <a class="btn" href="https://github.com/tholeteplok/Mekaar-chat/releases">Buka GitHub Releases</a>
+      <a class="btn btn-alt" href="https://github.com/tholeteplok/Mekaar-chat">Lihat Kode Sumber</a>
+    </div>
+
+    <h2>Pilih varian APK yang sesuai</h2>
+    <p class="muted">Setiap rilis menyediakan beberapa varian arsitektur prosesor (ABI) agar ukuran unduhan lebih hemat:</p>
+    <div class="table-wrap">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>Varian Berkas</th>
+            <th>Cocok untuk</th>
+            <th>Catatan</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>arm64-v8a</code></td>
+            <td>Sebagian besar ponsel Android modern (64-bit)</td>
+            <td><span class="pill pill-safe">Rekomendasi</span> Ukuran paling optimal dan performa terbaik.</td>
+          </tr>
+          <tr>
+            <td><code>armeabi-v7a</code></td>
+            <td>Ponsel Android lawas (32-bit)</td>
+            <td>Pilih bila <code>arm64-v8a</code> menolak dipasang.</td>
+          </tr>
+          <tr>
+            <td><code>x86_64</code></td>
+            <td>Emulator Android atau tablet berbasis Intel/AMD</td>
+            <td>Untuk pengujian desktop atau emulator.</td>
+          </tr>
+          <tr>
+            <td><code>universal</code></td>
+            <td>Semua jenis perangkat Android</td>
+            <td>Ukuran lebih besar; gunakan bila tidak yakin tipe prosesor perangkatmu.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Langkah pemasangan &amp; verifikasi aman</h2>
+    <ol class="steps">
+      <li><div><strong>Pastikan domain resmi:</strong> periksa bilah alamat browser tepat mengarah ke <code>https://github.com/tholeteplok/Mekaar-chat/releases</code>.</div></li>
+      <li><div><strong>Pilih rilis terbaru:</strong> baca catatan <em>Apa yang baru</em> pada rilis yang ingin dipasang dan cocokkan nama berkas dengan arsitektur perangkatmu.</div></li>
+      <li><div><strong>Verifikasi integritas (jika tersedia):</strong> bila rilis menyertakan berkas checksum (SHA-256), cocokkan nilai hash unduhanmu sebelum memasang.</div></li>
+      <li><div><strong>Pasang &amp; matikan izin instalasi tak dikenal:</strong> setelah pemasangan selesai, kamu dapat menonaktifkan kembali izin pemasangan dari browser demi keamanan perangkat.</div></li>
+    </ol>
+
+    <h2>Transparansi izin Android</h2>
+    <p class="muted">Mekaar hanya meminta izin saat fitur terkait digunakan:</p>
+    <div class="table-wrap">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>Izin</th>
+            <th>Kegunaan</th>
+            <th>Sifat</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Kamera</strong></td>
+            <td>Memindai QR kontak, mengambil foto/video obrolan, panggilan video, dan video darurat SOS.</td>
+            <td>Sesuai permintaan</td>
+          </tr>
+          <tr>
+            <td><strong>Mikrofon</strong></td>
+            <td>Pesan suara, panggilan suara/video, dan audio darurat SOS saat diizinkan.</td>
+            <td>Sesuai permintaan</td>
+          </tr>
+          <tr>
+            <td><strong>Lokasi</strong></td>
+            <td>Berbagi lokasi pilihan sendiri, sesi Perjalanan/Hangout, Radar Teman Sekitar, dan sinyal SOS. Tidak melacak 24/7.</td>
+            <td>Per sesi / darurat</td>
+          </tr>
+          <tr>
+            <td><strong>Notifikasi</strong></td>
+            <td>Memberi tahu pesan/panggilan masuk (disamarkan saat terkunci) serta peringatan SOS.</td>
+            <td>Opsional (direkomendasikan)</td>
+          </tr>
+          <tr>
+            <td><strong>Media / Berkas</strong></td>
+            <td>Memilih gambar, video, atau dokumen yang ingin dikirim, serta menyimpan berkas ke perangkat.</td>
+            <td>Sesuai permintaan</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Privasimu, pilihanmu. Proyek sumber terbuka (MIT) oleh thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privasi/">Privasi</a>
+        <a href="../syarat/">Syarat</a>
+        <a href="../hapus-akun/">Hapus akun</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -6,6 +6,9 @@ on:
       - main
     tags:
       - 'v*.*.*'
+    paths-ignore:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
   workflow_dispatch:
     inputs:
       version:

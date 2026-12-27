@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Support &amp; FAQ — Mekaar Chat</title>
+  <meta name="description" content="Frequently asked questions about accounts, Dual-PIN, group chats, calls, Guardian &amp; SOS, opt-in diagnostics, and how to report security issues.">
+  <meta property="og:title" content="Support &amp; FAQ — Mekaar Chat">
+  <meta property="og:description" content="Quick answers to common questions and official contact channels for Mekaar Chat.">
+  <meta property="og:type" content="website">
+  <link rel="alternate" hreflang="id" href="../../dukungan/">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="icon" href="../../assets/logo.webp">
+  <link rel="stylesheet" href="../../assets/style.css">
+  <script src="../../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Skip to main content</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../../assets/logo.webp" alt="Mekaar logo" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="../architecture/">Architecture</a>
+        <a href="../download/">Download</a>
+        <a href="./" aria-current="page">Support</a>
+        <a href="../legal/">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../../dukungan/" hreflang="id" lang="id" aria-label="Baca dalam Bahasa Indonesia">ID</a>
+        <button class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten">
+    <p class="tag">Help &amp; contact</p>
+    <h1>Support &amp; FAQ</h1>
+    <p class="lead">Short answers to the questions people ask most often about Mekaar Chat, plus official channels for account help and security vulnerability reports.</p>
+
+    <h2>Accounts, PIN &amp; devices</h2>
+    <div class="faq-list">
+      <details>
+        <summary>Why is my chat history gone after changing phones or reinstalling?</summary>
+        <p>Private encryption keys are stored solely in your device's secure storage, never on the server. When a device is replaced or the app is uninstalled, those keys are destroyed and old message contents cannot be recovered. Signing back in restores only your account and contact list.</p>
+      </details>
+      <details>
+        <summary>What if I forget my PIN?</summary>
+        <p>Mekaar does not keep copies of your PIN or private keys on the server. If you forget your PIN, you must reset as a new device identity and re-verify safety keys with your contacts.</p>
+      </details>
+      <details>
+        <summary>What is the difference between the primary and secondary PIN?</summary>
+        <p>The primary PIN unlocks all contacts, groups, and vault entries. The secondary PIN opens a separate view hiding selected sensitive chats — they do not appear in the list and produce no notifications or sounds in that view.</p>
+      </details>
+    </div>
+
+    <h2>Chats, groups &amp; media</h2>
+    <div class="faq-list">
+      <details>
+        <summary>How long are photos, videos, and files kept on the server?</summary>
+        <p>Encrypted media copies are automatically deleted from the server after <strong>7 days</strong>. Save important files locally to the encrypted File Vault if you need long-term access.</p>
+      </details>
+      <details>
+        <summary>Why do Document attachments keep their original name or metadata?</summary>
+        <p>Photos and videos sent via the media picker are automatically stripped of GPS and camera metadata. <strong>Document</strong> attachments (including images/videos intentionally sent as raw files) are delivered intact to preserve original format and quality. The app shows a clear warning before you send.</p>
+      </details>
+      <details>
+        <summary>Can newly added group members read older messages?</summary>
+        <p>No. Pre-join history is hidden from new members to protect conversations sent before they became active participants.</p>
+      </details>
+    </div>
+
+    <h2>Calls, Guardian &amp; SOS</h2>
+    <div class="faq-list">
+      <details>
+        <summary>How can I hide my IP address during calls?</summary>
+        <p>Enable call relay (TURN) mode so voice and video traffic routes through a relay server instead of exposing your device's IP address directly to the peer.</p>
+      </details>
+      <details>
+        <summary>Does Mekaar continuously track my location?</summary>
+        <p>No. There is no 24/7 tracking. Location is shared only when you hold SOS for 2 seconds, start a Trip/Hangout session, or deliberately share location inside a chat.</p>
+      </details>
+      <details>
+        <summary>Does the SOS button replace official emergency numbers?</summary>
+        <p>No. SOS helps alert your trusted Guardians quickly, but it does not replace official emergency services (112, 911, police, ambulance, or fire department).</p>
+      </details>
+    </div>
+
+    <h2>Privacy &amp; opt-in diagnostics</h2>
+    <div class="faq-list">
+      <details>
+        <summary>What are opt-in diagnostic logs? Are they turned on automatically?</summary>
+        <p>No — they are <strong>off by default</strong>. If you turn them on (during sign-up or in Settings), the app only sends coarse aggregate call/chat reliability metrics to improve stability — no message content, no user/room IDs, no location/IP, and reports auto-expire within 30 days. You can inspect the exact sample payload inside the app before opting in.</p>
+      </details>
+    </div>
+
+    <h2>Contact &amp; issue reporting</h2>
+    <div class="cards cards-3">
+      <div class="card">
+        <h3>Support &amp; privacy</h3>
+        <p>General inquiries, suspended account help, or data deletion requests.</p>
+        <p style="margin-top:0.75rem"><a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a></p>
+      </div>
+      <div class="card">
+        <h3>Bug reports (public)</h3>
+        <p>Open a public bug report or feature request. Never post passwords or sensitive personal data.</p>
+        <p style="margin-top:0.75rem"><a href="https://github.com/tholeteplok/Mekaar-chat/issues">GitHub Issues →</a></p>
+      </div>
+      <div class="card">
+        <h3>Security vulnerabilities</h3>
+        <p>Found a vulnerability? Please report it privately via email so we can fix it before public disclosure.</p>
+        <p style="margin-top:0.75rem"><a href="../../.well-known/security.txt">View security.txt →</a></p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Your privacy, your choice. Open-source (MIT) project by thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="../delete-account/">Delete account</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

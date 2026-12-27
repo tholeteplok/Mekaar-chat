@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Kebijakan Privasi — Mekaar Chat</title>
+  <meta name="description" content="Kebijakan Privasi Mekaar Chat: komitmen zero-knowledge, bebas iklan dan pelacak, metadata minimum server, retensi media 7 hari, log diagnostik opt-in 30 hari, dan batas perlindungan.">
+  <meta property="og:title" content="Kebijakan Privasi — Mekaar Chat">
+  <meta property="og:description" content="Penjelasan jelas dan jujur tentang bagaimana Mekaar Chat meminimalkan data dan melindungi privasimu.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="id" href="./">
+  <link rel="alternate" hreflang="en" href="../en/privacy/">
+  <link rel="icon" href="../assets/logo.webp">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Langsung ke konten utama</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../assets/logo.webp" alt="Logo Mekaar" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="../arsitektur/">Arsitektur</a>
+        <a href="../unduh/">Unduh</a>
+        <a href="../dukungan/">Dukungan</a>
+        <a href="../legal/" aria-current="page">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../en/privacy/" hreflang="en" lang="en" aria-label="Read in English">EN</a>
+        <button class="theme-toggle" type="button" aria-label="Ganti ke tema gelap" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten" class="legal-article">
+    <p class="tag">Kebijakan Privasi</p>
+    <h1>Kebijakan Privasi</h1>
+    <div class="doc-meta">
+      <span><strong>Versi:</strong> 1.0</span>
+      <span><strong>Berlaku sejak:</strong> 27 Desember 2026</span>
+      <span><strong>Pengelola:</strong> Mekaar Chat (thole teplok)</span>
+    </div>
+
+    <div class="tldr-box">
+      <h2>Ringkasan 1 menit</h2>
+      <ul>
+        <li><strong>Kami tidak menjual datamu, tidak memasang iklan, dan tidak memakai pelacak pihak ketiga.</strong></li>
+        <li><strong>Isi pesan, panggilan, dan media terenkripsi ujung ke ujung</strong> — server tidak menyimpan kunci privat dan tidak bisa membacanya.</li>
+        <li><strong>Tanpa nomor telepon.</strong> Akun dibuat dengan nama pengguna, kata sandi, dan email pemulihan (atau masuk dengan Google).</li>
+        <li><strong>Media server dihapus otomatis setelah 7 hari.</strong> Lokasi hanya aktif saat SOS atau sesi Perjalanan/Hangout yang kamu mulai.</li>
+        <li><strong>Log diagnostik mati bawaan</strong> (opt-in murni), tanpa identitas/isi pesan, dan otomatis terhapus dalam 30 hari.</li>
+      </ul>
+    </div>
+
+    <div class="toc" aria-label="Daftar isi">
+      <p class="toc-title">Daftar isi</p>
+      <ol>
+        <li><a href="#zero-knowledge">Prinsip Zero-Knowledge</a></li>
+        <li><a href="#tidak-dibaca">Data yang Tidak Pernah Kami Baca</a></li>
+        <li><a href="#metadata">Data &amp; Metadata Minimum Server</a></li>
+        <li><a href="#retensi">Retensi Media &amp; Pembersihan</a></li>
+        <li><a href="#lokasi-sos">Lokasi, Guardian &amp; SOS</a></li>
+        <li><a href="#diagnostik">Log Diagnostik Opt-In</a></li>
+        <li><a href="#batas">Batas Perlindungan &amp; Penyimpanan Lokal</a></li>
+        <li><a href="#legal-hold">Penahanan Hukum (Legal Hold)</a></li>
+        <li><a href="#self-hosted">Instans Mandiri (Self-Hosted)</a></li>
+        <li><a href="#hak-kontak">Hak Pengguna, Perubahan &amp; Kontak</a></li>
+      </ol>
+    </div>
+
+    <section id="zero-knowledge">
+      <h2>1. Prinsip Zero-Knowledge &amp; Bebas Pelacak</h2>
+      <p>Mekaar Chat dirancang agar layanan mengetahui sesedikit mungkin tentang penggunanya. Aplikasi maupun situs web publik ini <strong>tidak menampilkan iklan</strong>, tidak memuat skrip analitik atau cookie pelacak pihak ketiga, dan tidak menjual atau memperdagangkan data pribadi kepada pihak mana pun.</p>
+    </section>
+
+    <section id="tidak-dibaca">
+      <h2>2. Data yang Tidak Pernah Kami Baca</h2>
+      <ul>
+        <li><strong>Isi pesan teks, reaksi, dan balasan</strong> yang dikirim secara terenkripsi ujung ke ujung.</li>
+        <li><strong>Isi panggilan suara dan video</strong> (diamankan dengan DTLS-SRTP antar-perangkat atau melalui relay terenkripsi).</li>
+        <li><strong>Isi lampiran foto, video, pesan suara, dan dokumen</strong> sebelum diunggah (kunci dekripsi tidak disimpan di server).</li>
+        <li><strong>Kunci enkripsi privat &amp; PIN lokal</strong> — tersimpan di penyimpanan aman perangkatmu, bukan di server.</li>
+      </ul>
+    </section>
+
+    <section id="metadata">
+      <h2>3. Data &amp; Metadata Minimum yang Diproses Server</h2>
+      <p>Agar aplikasi dapat mengantarkan pesan dan mengelola akun, server operator tetap memproses metadata operasional minimum:</p>
+      <div class="table-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>Jenis Data</th>
+              <th>Tujuan</th>
+              <th>Keterangan</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Nama pengguna &amp; profil</strong></td>
+              <td>Identitas dalam aplikasi dan pencarian kontak sesuai pengaturan undanganmu.</td>
+              <td>Tanpa nomor telepon. Foto profil bersifat opsional.</td>
+            </tr>
+            <tr>
+              <td><strong>Email pemulihan / akun Google</strong></td>
+              <td>Autentikasi, verifikasi akun, dan pemulihan kata sandi.</td>
+              <td>Tidak ditampilkan sebagai identitas obrolan publikmu.</td>
+            </tr>
+            <tr>
+              <td><strong>Kunci publik &amp; token perangkat</strong></td>
+              <td>Memungkinkan enkripsi ujung ke ujung dan pengiriman notifikasi push.</td>
+              <td>Hanya bagian publik; kunci privat tetap di perangkat.</td>
+            </tr>
+            <tr>
+              <td><strong>Graf relasi &amp; waktu</strong></td>
+              <td>Daftar kontak, keanggotaan grup/Guardian, undangan, serta penanda waktu pengiriman.</td>
+              <td>Tidak berisi isi percakapan, namun menunjukkan siapa terhubung dengan siapa dan kapan.</td>
+            </tr>
+            <tr>
+              <td><strong>Status teknis &amp; keamanan</strong></td>
+              <td>Pembatasan laju (<em>rate limit</em>), pencegahan penyalahgunaan, dan penghapusan terjadwal.</td>
+              <td>Diproses secukupnya untuk stabilitas dan keamanan layanan.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="retensi">
+      <h2>4. Retensi Media &amp; Pembersihan Otomatis</h2>
+      <p>Lampiran media terenkripsi yang melewati server dihapus otomatis setelah <strong>7 hari</strong>. Untuk menyimpan media penting jangka panjang, kamu dapat menyimpannya secara lokal ke Brankas Berkas terenkripsi di perangkatmu.</p>
+      <p>Jika kamu mengaktifkan penghapusan riwayat terjadwal atau hapus otomatis saat keluar ruang, server menjalankan pembersihan rutin sesuai jadwal yang kamu pilih (kecuali jika tunduk pada penahanan hukum yang sah).</p>
+    </section>
+
+    <section id="lokasi-sos">
+      <h2>5. Data Lokasi, Guardian &amp; SOS</h2>
+      <ul>
+        <li><strong>Tanpa pelacakan 24/7:</strong> Mekaar tidak memantau lokasi latar belakangmu sepanjang waktu.</li>
+        <li><strong>Berbasis sesi &amp; darurat:</strong> Koordinat lokasi hanya dikirim saat kamu menekan tahan tombol SOS selama 2 detik, memulai sesi Perjalanan/Hangout, atau memilih berbagi lokasi di dalam ruang obrolan.</li>
+        <li><strong>Teman Sekitar:</strong> Hanya menampilkan jarak kasar antar-pengguna aktif tanpa menyimpan riwayat pergerakan jangka panjang.</li>
+      </ul>
+    </section>
+
+    <section id="diagnostik">
+      <h2>6. Log Diagnostik Opt-In (Mati Bawaan)</h2>
+      <p>Mekaar menyediakan opsi pelaporan diagnostik untuk membantu memperbaiki kualitas panggilan dan keandalan pengiriman pesan. Fitur ini <strong>mati secara bawaan</strong> dan hanya aktif apabila kamu menyetujuinya secara eksplisit (saat mendaftar atau melalui menu Pengaturan).</p>
+      <ul>
+        <li><strong>Yang dikirim bila aktif:</strong> metrik agregat kasar kualitas panggilan (mis. jenis jaringan WiFi/seluler, tipe kandidat koneksi, tingkat kualitas, durasi kasar) dan latensi pengiriman/dekripsi pesan, disertai bucket kelas perangkat kasar (versi aplikasi, platform, rentang versi OS, dan rentang RAM/inti CPU).</li>
+        <li><strong>Yang TIDAK pernah dikirim:</strong> isi pesan, ID akun/ruang/perangkat, merek/model/SoC mentah perangkat, alamat IP, koordinat lokasi, maupun cap waktu presisi (hanya tingkat tanggal/hari).</li>
+        <li><strong>Pengecualian ruang sensitif:</strong> sesi Tamu (<em>Guest</em>), ruang tersamar (<em>decoy</em>), dan ruang di dalam brankas dikecualikan dari pelaporan diagnostik.</li>
+        <li><strong>Retensi:</strong> laporan diagnostik dihapus otomatis dari server setelah <strong>30 hari</strong>. Kamu dapat melihat contoh persis datanya dan mematikannya kapan saja dari Pengaturan.</li>
+      </ul>
+    </section>
+
+    <section id="batas">
+      <h2>7. Penyimpanan Lokal &amp; Batas Perlindungan</h2>
+      <p>Karena model zero-knowledge tidak menyimpan cadangan kunci privat di server:</p>
+      <ul>
+        <li>Mengganti ponsel atau menghapus instalasi aplikasi akan menghapus kunci lokal dan membuat riwayat pesan lama hilang secara permanen.</li>
+        <li>Lupa PIN mengharuskan memulai identitas perangkat baru dan melakukan verifikasi ulang kepada kontakmu.</li>
+        <li>Perlindungan ini hanya efektif selama perangkatmu terkunci dan PIN tidak diketahui pihak lain, serta tidak dapat mencegah lawan bicara memotret layar dengan perangkat lain.</li>
+      </ul>
+    </section>
+
+    <section id="legal-hold">
+      <h2>8. Penahanan Hukum (Legal Hold) &amp; Permintaan Sah</h2>
+      <p>Apabila diwajibkan oleh perintah hukum yang sah atau proses investigasi penyalahgunaan berat, instans operator mungkin menerapkan penahanan data sementara (<em>legal hold</em>) sehingga penghapusan otomatis atau permintaan hapus tertentu ditangguhkan sementara pada data yang terkait. Meski demikian, untuk konten yang terenkripsi ujung ke ujung, server tetap hanya memiliki bentuk terenkripsi (<em>ciphertext</em>) dan metadata — bukan isi teks terbukanya.</p>
+    </section>
+
+    <section id="self-hosted">
+      <h2>9. Instans Mandiri (Self-Hosted — MIT)</h2>
+      <p>Kebijakan Privasi ini berlaku <strong>hanya untuk instans uji pengembangan resmi</strong> yang dijalankan oleh Mekaar Chat. Apabila kamu menggunakan aplikasi Mekaar yang terhubung ke server mandiri atau server pihak ketiga (berdasarkan lisensi MIT), pengumpulan data, lokasi server, retensi, dan keamanan sepenuhnya mengikuti kebijakan operator instans tersebut.</p>
+    </section>
+
+    <section id="hak-kontak">
+      <h2>10. Hak Pengguna, Perubahan &amp; Kontak</h2>
+      <p>Kamu dapat mengakses, memperbarui, atau menghapus akun dan datamu langsung dari dalam aplikasi. Panduan lengkap penghapusan tersedia di halaman <a href="../hapus-akun/">Penghapusan Akun &amp; Data</a>.</p>
+      <p>Jika kebijakan ini diperbarui, nomor versi dan tanggal berlaku di bagian atas halaman akan diubah. Untuk pertanyaan privasi atau permintaan terkait data, hubungi <a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a>.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Privasimu, pilihanmu. Proyek sumber terbuka (MIT) oleh thole teplok.</span>
+      <div class="footer-links">
+        <a href="./">Privasi</a>
+        <a href="../syarat/">Syarat</a>
+        <a href="../hapus-akun/">Hapus akun</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

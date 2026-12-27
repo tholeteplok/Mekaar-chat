@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Privacy Policy — Mekaar Chat</title>
+  <meta name="description" content="Mekaar Chat Privacy Policy: zero-knowledge commitment, no ads or trackers, minimal server metadata, 7-day media retention, 30-day opt-in diagnostics, and limits.">
+  <meta property="og:title" content="Privacy Policy — Mekaar Chat">
+  <meta property="og:description" content="Clear, honest explanation of how Mekaar Chat minimizes data and protects your privacy.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="id" href="../../privasi/">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="icon" href="../../assets/logo.webp">
+  <link rel="stylesheet" href="../../assets/style.css">
+  <script src="../../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Skip to main content</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../../assets/logo.webp" alt="Mekaar logo" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="../architecture/">Architecture</a>
+        <a href="../download/">Download</a>
+        <a href="../support/">Support</a>
+        <a href="../legal/" aria-current="page">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../../privasi/" hreflang="id" lang="id" aria-label="Baca dalam Bahasa Indonesia">ID</a>
+        <button class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten" class="legal-article">
+    <p class="tag">Privacy Policy</p>
+    <h1>Privacy Policy</h1>
+    <div class="doc-meta">
+      <span><strong>Version:</strong> 1.0</span>
+      <span><strong>Effective date:</strong> December 27, 2026</span>
+      <span><strong>Operator:</strong> Mekaar Chat (thole teplok)</span>
+    </div>
+
+    <div class="tldr-box">
+      <h2>1-minute summary</h2>
+      <ul>
+        <li><strong>We do not sell your data, show ads, or embed third-party trackers.</strong></li>
+        <li><strong>Message contents, calls, and media are end-to-end encrypted</strong> — the server holds no private keys and cannot read them.</li>
+        <li><strong>No phone number required.</strong> Accounts use a username, password, and recovery email (or Google sign-in).</li>
+        <li><strong>Server media is automatically deleted after 7 days.</strong> Location is shared only during SOS or active Trip/Hangout sessions you start.</li>
+        <li><strong>Diagnostic logs are off by default</strong> (strictly opt-in), contain no personal IDs or message content, and auto-expire within 30 days.</li>
+      </ul>
+    </div>
+
+    <div class="toc" aria-label="Table of contents">
+      <p class="toc-title">Contents</p>
+      <ol>
+        <li><a href="#zero-knowledge">Zero-Knowledge Principle</a></li>
+        <li><a href="#never-read">What We Never Read</a></li>
+        <li><a href="#metadata">Minimum Server Data &amp; Metadata</a></li>
+        <li><a href="#retention">Media Retention &amp; Wipes</a></li>
+        <li><a href="#location-sos">Location, Guardian &amp; SOS</a></li>
+        <li><a href="#diagnostics">Opt-In Diagnostic Logs</a></li>
+        <li><a href="#limits">Local Storage &amp; Limits</a></li>
+        <li><a href="#legal-hold">Legal Hold</a></li>
+        <li><a href="#self-hosted">Self-Hosted Instances</a></li>
+        <li><a href="#rights-contact">Your Rights, Updates &amp; Contact</a></li>
+      </ol>
+    </div>
+
+    <section id="zero-knowledge">
+      <h2>1. Zero-Knowledge &amp; No-Tracker Principle</h2>
+      <p>Mekaar Chat is built so the service knows as little about you as possible. Neither the app nor this public website <strong>displays ads</strong>, loads third-party analytics or tracking cookies, or sells personal data to anyone.</p>
+    </section>
+
+    <section id="never-read">
+      <h2>2. What We Never Read</h2>
+      <ul>
+        <li><strong>Text messages, reactions, and replies</strong> sent with end-to-end encryption.</li>
+        <li><strong>Voice and video call media</strong> (secured with DTLS-SRTP peer-to-peer or through an encrypted relay).</li>
+        <li><strong>Photos, videos, voice notes, and documents</strong> encrypted on-device before upload (decryption keys are never stored on the server).</li>
+        <li><strong>Private encryption keys &amp; local PINs</strong> — kept strictly inside your device's secure storage.</li>
+      </ul>
+    </section>
+
+    <section id="metadata">
+      <h2>3. Minimum Data &amp; Metadata Processed by the Server</h2>
+      <p>To deliver messages and keep accounts functioning, the server operator processes a minimal set of operational metadata:</p>
+      <div class="table-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>Data Type</th>
+              <th>Purpose</th>
+              <th>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Username &amp; profile</strong></td>
+              <td>In-app identity and contact lookup under your invitation settings.</td>
+              <td>No phone number. Profile photo is optional.</td>
+            </tr>
+            <tr>
+              <td><strong>Recovery email / Google account</strong></td>
+              <td>Authentication, verification, and password recovery.</td>
+              <td>Never displayed as your public chat identifier.</td>
+            </tr>
+            <tr>
+              <td><strong>Public keys &amp; device tokens</strong></td>
+              <td>Enables end-to-end encryption and push notification delivery.</td>
+              <td>Public portions only; private keys remain on your device.</td>
+            </tr>
+            <tr>
+              <td><strong>Relationship graph &amp; timestamps</strong></td>
+              <td>Contacts, group/Guardian membership, invitations, and delivery timestamps.</td>
+              <td>Contains no message content, but reflects who connects with whom and when.</td>
+            </tr>
+            <tr>
+              <td><strong>Technical security state</strong></td>
+              <td>Rate limiting, abuse prevention, and scheduled wipes.</td>
+              <td>Processed strictly as needed for reliability and security.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="retention">
+      <h2>4. Media Retention &amp; Automated Wipes</h2>
+      <p>Encrypted media attachments passing through the server are automatically removed after <strong>7 days</strong>. To keep important files longer, save them locally into the encrypted File Vault on your device.</p>
+      <p>If you turn on scheduled wipes or clear-on-exit rules, the server executes routine cleanups on your chosen schedule (unless subject to a valid legal hold).</p>
+    </section>
+
+    <section id="location-sos">
+      <h2>5. Location, Guardian &amp; SOS Data</h2>
+      <ul>
+        <li><strong>No 24/7 tracking:</strong> Mekaar does not continuously collect background location.</li>
+        <li><strong>Session &amp; emergency only:</strong> Coordinates are sent only when you hold SOS for 2 seconds, start a Trip/Hangout session, or choose to share location in a chat.</li>
+        <li><strong>Nearby Friends:</strong> Shows only coarse distance to active nearby users without keeping long-term movement history.</li>
+      </ul>
+    </section>
+
+    <section id="diagnostics">
+      <h2>6. Opt-In Diagnostic Logs (Off by Default)</h2>
+      <p>Mekaar offers optional diagnostic reporting to help improve call stability and message delivery reliability. It is <strong>off by default</strong> and runs only after explicit opt-in (during sign-up or in Settings).</p>
+      <ul>
+        <li><strong>What is sent when enabled:</strong> coarse call quality aggregates (network class, candidate type, quality ladder level, coarse duration bucket) and send/decrypt timing buckets, plus coarse device tiers (app version, platform, OS bucket, RAM/CPU core bucket).</li>
+        <li><strong>What is NEVER sent:</strong> message content, user/room/device IDs, raw device brand/model/SoC, IP addresses, location coordinates, or precise timestamps (day-level only).</li>
+        <li><strong>Sensitive space exclusion:</strong> Guest sessions, decoy spaces, and vaulted rooms are excluded from diagnostic reporting.</li>
+        <li><strong>Retention:</strong> diagnostic reports are automatically purged from the server after <strong>30 days</strong>. You can preview the exact sample payload and turn reporting off anytime in Settings.</li>
+      </ul>
+    </section>
+
+    <section id="limits">
+      <h2>7. Local Storage &amp; Protection Limits</h2>
+      <p>Because zero-knowledge design keeps no private-key backups on the server:</p>
+      <ul>
+        <li>Replacing your phone or uninstalling the app destroys local keys and permanently erases past chat history.</li>
+        <li>Forgetting your PIN requires starting a new device identity and re-verifying contacts.</li>
+        <li>Protection depends on keeping your device locked and your PIN secret, and cannot prevent another person from photographing your screen with a separate camera.</li>
+      </ul>
+    </section>
+
+    <section id="legal-hold">
+      <h2>8. Legal Hold &amp; Lawful Requests</h2>
+      <p>When required by a valid legal order or serious abuse investigation, the operator may apply a temporary <em>legal hold</em> that suspends automatic or requested deletion for the scoped records until lifted. Even then, for end-to-end encrypted data, the server holds only ciphertext and metadata — never plaintext message content.</p>
+    </section>
+
+    <section id="self-hosted">
+      <h2>9. Self-Hosted Instances (MIT)</h2>
+      <p>This Privacy Policy applies <strong>solely to the official development-testing instance</strong> run by Mekaar Chat. If you connect Mekaar to a self-hosted or third-party server under the MIT License, data handling, server location, retention, and security are governed entirely by that instance's operator.</p>
+    </section>
+
+    <section id="rights-contact">
+      <h2>10. Your Rights, Updates &amp; Contact</h2>
+      <p>You can access, update, or delete your account and data directly inside the app. See our <a href="../delete-account/">Account &amp; Data Deletion Guide</a> for step-by-step instructions.</p>
+      <p>When this policy changes, the version number and effective date at the top of this page will be updated. For privacy questions or data requests, email <a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a>.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Your privacy, your choice. Open-source (MIT) project by thole teplok.</span>
+      <div class="footer-links">
+        <a href="./">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="../delete-account/">Delete account</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

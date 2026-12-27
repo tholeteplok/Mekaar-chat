@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Penghapusan Akun &amp; Data — Mekaar Chat</title>
+  <meta name="description" content="Panduan resmi menghapus akun dan data Mekaar Chat langsung dari aplikasi, rincian data yang dihapus permanen, pengecualian penahanan hukum, dan jalur bantuan email.">
+  <meta property="og:title" content="Penghapusan Akun &amp; Data — Mekaar Chat">
+  <meta property="og:description" content="Cara menghapus akun Mekaar Chat beserta penjelasan transparan data mana yang langsung musnah dan pengecualiannya.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="id" href="./">
+  <link rel="alternate" hreflang="en" href="../en/delete-account/">
+  <link rel="icon" href="../assets/logo.webp">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Langsung ke konten utama</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../assets/logo.webp" alt="Logo Mekaar" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="../arsitektur/">Arsitektur</a>
+        <a href="../unduh/">Unduh</a>
+        <a href="../dukungan/">Dukungan</a>
+        <a href="../legal/" aria-current="page">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../en/delete-account/" hreflang="en" lang="en" aria-label="Read in English">EN</a>
+        <button class="theme-toggle" type="button" aria-label="Ganti ke tema gelap" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten" class="legal-article">
+    <p class="tag">Kontrol data pengguna</p>
+    <h1>Penghapusan Akun &amp; Data</h1>
+    <div class="doc-meta">
+      <span><strong>Versi:</strong> 1.0</span>
+      <span><strong>Berlaku sejak:</strong> 27 Desember 2026</span>
+      <span><strong>Pengelola:</strong> Mekaar Chat (thole teplok)</span>
+    </div>
+
+    <div class="callout callout-sos">
+      <strong>Tindakan permanen.</strong> Setelah akun dihapus, seluruh kunci lokal, akses profil, kontak, dan riwayat privat di perangkatmu tidak dapat dipulihkan kembali.
+    </div>
+
+    <h2>Cara menghapus akun langsung dari aplikasi</h2>
+    <ol class="steps">
+      <li><div><strong>Buka Pengaturan Akun:</strong> masuk ke aplikasi Mekaar Chat, buka tab <strong>Pengaturan</strong>, lalu pilih menu <strong>Akun → Hapus Akun</strong>.</div></li>
+      <li><div><strong>Verifikasi PIN Master (bila aktif):</strong> jika akunmu memiliki PIN Keamanan, kamu wajib memverifikasi PIN Master terlebih dahulu dari perangkat yang memiliki PIN terdaftar. Ini mencegah penghapusan akun oleh pihak lain yang tidak sah.</div></li>
+      <li><div><strong>Konfirmasi ulang identitas:</strong> masukkan kata sandi akun (atau lakukan verifikasi ulang akun Google untuk akun berbasis Google).</div></li>
+      <li><div><strong>Penghapusan dieksekusi:</strong> server menghapus akun dan relasi terkait, lalu perangkat membersihkan cache lokal, kunci enkripsi, dan mengakhiri sesi.</div></li>
+    </ol>
+
+    <h2>Rincian data yang dihapus vs pengecualian</h2>
+    <div class="table-wrap">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>Kategori Data</th>
+            <th>Status setelah hapus</th>
+            <th>Penjelasan</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Profil, nama pengguna &amp; email</strong></td>
+            <td><span class="pill pill-sos">Dihapus permanen</span></td>
+            <td>Catatan akun dan token push/sesi dihapus dari basis data layanan aktif.</td>
+          </tr>
+          <tr>
+            <td><strong>Daftar kontak, undangan &amp; Guardian</strong></td>
+            <td><span class="pill pill-sos">Dihapus permanen</span></td>
+            <td>Relasi kontak, permintaan masuk/grup tertunda, serta izin Guardian dicabut dan dihapus.</td>
+          </tr>
+          <tr>
+            <td><strong>Kunci lokal &amp; cache di perangkatmu</strong></td>
+            <td><span class="pill pill-sos">Dihapus permanen</span></td>
+            <td>Basis data pesan lokal terenkripsi, cache media, dan kunci perangkat dibersihkan saat keluar.</td>
+          </tr>
+          <tr>
+            <td><strong>Salinan terenkripsi di perangkat lawan/grup</strong></td>
+            <td><span class="pill pill-warn">Di luar perangkatmu</span></td>
+            <td>Pesan yang sudah terkirim sebelumnya dan tersimpan di perangkat anggota grup lain tidak selalu dapat ditarik mundur secara retroaktif.</td>
+          </tr>
+          <tr>
+            <td><strong>Data dalam penahanan hukum (<em>legal hold</em>)</strong></td>
+            <td><span class="pill pill-warn">Pengecualian terbatas</span></td>
+            <td>Jika suatu akun atau percakapan sedang berada di bawah penahanan hukum yang sah, data terenkripsi terkait dipertahankan sementara hingga penahanan dicabut.</td>
+          </tr>
+          <tr>
+            <td><strong>Agregat diagnostik opt-in</strong></td>
+            <td><span class="pill pill-blue">Kedaluwarsa ≤ 30 hari</span></td>
+            <td>Laporan kualitas panggilan/chat (hanya bila kamu pernah menyalakan opt-in) tidak memuat ID akun sehingga tidak bisa ditautkan kembali kepadamu dan otomatis terhapus dalam 30 hari.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Akun tersuspensi atau kehilangan akses perangkat?</h2>
+    <p>Jika akunmu sedang ditangguhkan, kamu tetap dapat mengakses opsi <strong>Hapus Akun</strong> di layar status suspensi selama memenuhi verifikasi PIN Master dan kata sandi (atau autentikasi ulang Google).</p>
+    <p>Apabila kamu tidak dapat mengakses aplikasi atau perangkat yang memiliki PIN Master terdaftar, kirim permintaan penghapusan manual ke <a href="mailto:mekaar.chat@gmail.com?subject=Permintaan%20Hapus%20Akun%20Mekaar">mekaar.chat@gmail.com</a> menggunakan email pemulihan yang terdaftar beserta nama pengguna akunmu agar kami dapat memverifikasi kepemilikan secara wajar.</p>
+
+    <div class="callout callout-info">
+      <strong>Pengguna server mandiri (<em>self-hosted</em>):</strong> Panduan ini berlaku untuk instans resmi uji pengembangan Mekaar Chat. Bila kamu memakai server milik pengelola lain, ajukan penghapusan data langsung kepada operator server tersebut.
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Privasimu, pilihanmu. Proyek sumber terbuka (MIT) oleh thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privasi/">Privasi</a>
+        <a href="../syarat/">Syarat</a>
+        <a href="./">Hapus akun</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

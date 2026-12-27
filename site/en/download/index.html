@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Download Mekaar — Mekaar Chat</title>
+  <meta name="description" content="Download official Mekaar Chat Android APKs directly from GitHub Releases, learn which ABI variant to pick, and review Android permissions.">
+  <meta property="og:title" content="Download Mekaar — Mekaar Chat">
+  <meta property="og:description" content="Download official Android releases directly from GitHub Releases and verify their source.">
+  <meta property="og:type" content="website">
+  <link rel="alternate" hreflang="id" href="../../unduh/">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="icon" href="../../assets/logo.webp">
+  <link rel="stylesheet" href="../../assets/style.css">
+  <script src="../../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Skip to main content</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../../assets/logo.webp" alt="Mekaar logo" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="../architecture/">Architecture</a>
+        <a href="./" aria-current="page">Download</a>
+        <a href="../support/">Support</a>
+        <a href="../legal/">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../../unduh/" hreflang="id" lang="id" aria-label="Baca dalam Bahasa Indonesia">ID</a>
+        <button class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten">
+    <p class="tag">Official Android releases</p>
+    <h1>Download Mekaar</h1>
+    <p class="lead">Download official APK files only from the Mekaar GitHub Releases page. Avoid unverified mirrors or third-party download sites.</p>
+
+    <div class="callout callout-warn">
+      <strong>Development testing notice:</strong> Before installing or updating, keep in mind that Mekaar is still in active development. Please review our <a href="../terms/">Terms of Service</a> and <a href="../privacy/">Privacy Policy</a> first.
+    </div>
+
+    <div class="btn-row" style="margin-bottom:2rem">
+      <a class="btn" href="https://github.com/tholeteplok/Mekaar-chat/releases">Open GitHub Releases</a>
+      <a class="btn btn-alt" href="https://github.com/tholeteplok/Mekaar-chat">View Source Code</a>
+    </div>
+
+    <h2>Pick the right APK variant</h2>
+    <p class="muted">Each release provides processor-specific (ABI) variants to keep downloads compact:</p>
+    <div class="table-wrap">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>File Variant</th>
+            <th>Best for</th>
+            <th>Notes</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>arm64-v8a</code></td>
+            <td>Most modern Android phones (64-bit)</td>
+            <td><span class="pill pill-safe">Recommended</span> Best balance of size and performance.</td>
+          </tr>
+          <tr>
+            <td><code>armeabi-v7a</code></td>
+            <td>Older Android phones (32-bit)</td>
+            <td>Use if <code>arm64-v8a</code> refuses to install.</td>
+          </tr>
+          <tr>
+            <td><code>x86_64</code></td>
+            <td>Android emulators or Intel/AMD tablets</td>
+            <td>Intended for desktop testing or emulators.</td>
+          </tr>
+          <tr>
+            <td><code>universal</code></td>
+            <td>All Android devices</td>
+            <td>Larger file; pick if unsure about your device's CPU architecture.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Safe installation &amp; verification steps</h2>
+    <ol class="steps">
+      <li><div><strong>Verify the official URL:</strong> check that your browser points to <code>https://github.com/tholeteplok/Mekaar-chat/releases</code>.</div></li>
+      <li><div><strong>Select the latest release:</strong> read the <em>What's new</em> notes and match the filename to your device's ABI.</div></li>
+      <li><div><strong>Check integrity (when provided):</strong> if a release includes a SHA-256 checksum file, compare it against your downloaded APK before installing.</div></li>
+      <li><div><strong>Install &amp; re-lock unknown sources:</strong> once installed, you can turn off browser install permissions again for tighter device security.</div></li>
+    </ol>
+
+    <h2>Android permissions transparency</h2>
+    <p class="muted">Mekaar only requests permissions when you actually use the corresponding feature:</p>
+    <div class="table-wrap">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>Permission</th>
+            <th>Purpose</th>
+            <th>Behavior</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Camera</strong></td>
+            <td>QR contact verification, chat photos/videos, video calls, and emergency SOS video.</td>
+            <td>On demand</td>
+          </tr>
+          <tr>
+            <td><strong>Microphone</strong></td>
+            <td>Voice messages, voice/video calls, and emergency SOS audio when permitted.</td>
+            <td>On demand</td>
+          </tr>
+          <tr>
+            <td><strong>Location</strong></td>
+            <td>User-initiated location messages, Trip/Hangout sessions, Nearby radar, and SOS alerts. No 24/7 tracking.</td>
+            <td>Per session / emergency</td>
+          </tr>
+          <tr>
+            <td><strong>Notifications</strong></td>
+            <td>Incoming message/call alerts (masked when locked) and urgent SOS alerts.</td>
+            <td>Optional (recommended)</td>
+          </tr>
+          <tr>
+            <td><strong>Media / Files</strong></td>
+            <td>Choosing photos, videos, or documents to send, and saving files locally.</td>
+            <td>On demand</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Your privacy, your choice. Open-source (MIT) project by thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="../delete-account/">Delete account</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
