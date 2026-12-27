@@ -13,7 +13,6 @@ import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
-import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/data/services/local_message_database.dart';
 import 'package:mekaar_chat/data/services/local_storage_usage_service.dart';
 import 'package:mekaar_chat/data/services/local_vault_database.dart';

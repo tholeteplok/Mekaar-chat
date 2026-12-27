@@ -91,6 +91,9 @@ class _FakeCallRepository extends Fake implements CallRepository {}
 class _FakeSupabaseService extends Fake implements SupabaseService {}
 
 class _FakeBurnChatRepository extends Fake implements ChatRepository {
+  @override
+  Future<int> getRoomEncryptionVersion(String roomId) async => 0;
+
   final List<String> burnCalls = <String>[];
   final bool burnEnabled;
 
@@ -188,6 +191,7 @@ class _FakeE2eeRoomStatusNotifier extends E2eeRoomStatusNotifier {
   Future<void> initializeRoomSecurity({
     bool isGroup = false,
     int encryptionVersion = 0,
+    String? peerUserId,
   }) async {
     state = E2eeRoomStatus.ready;
   }

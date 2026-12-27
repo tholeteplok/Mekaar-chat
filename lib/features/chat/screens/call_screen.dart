@@ -2008,15 +2008,41 @@ class _CallScreenState extends ConsumerState<CallScreen>
     return super.didPopRoute();
   }
 
+  bool _cachedIsCallVaulted = true;
+  bool _hasCachedCallVaulted = false;
+
+  void _refreshCallVaultedCache() {
+    if (!mounted || _isDisposed) return;
+    final otherUserId = widget.isCaller ? widget.receiverId : widget.callerId;
+    try {
+      _cachedIsCallVaulted = VaultIsolationHelper.isRoomOrContactVaulted(
+        ref,
+        roomId: widget.roomId,
+        otherUserId: otherUserId,
+      );
+      _hasCachedCallVaulted = true;
+    } catch (_) {
+      // Fail-closed: bila status vault tidak dapat dibaca, anggap dikecualikan.
+      _cachedIsCallVaulted = true;
+      _hasCachedCallVaulted = true;
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _refreshCallVaultedCache();
+  }
+
   void _submitCallDiagnosticIfEligible() {
     if (_hasSubmittedCallDiagnostic) return;
     _hasSubmittedCallDiagnostic = true;
     final otherUserId = widget.isCaller ? widget.receiverId : widget.callerId;
-    if (VaultIsolationHelper.isRoomOrContactVaulted(
-          ref,
-          roomId: widget.roomId,
-          otherUserId: otherUserId,
-        ) ||
+    if (mounted && !_isDisposed) {
+      _refreshCallVaultedCache();
+    }
+    final isVaulted = _hasCachedCallVaulted ? _cachedIsCallVaulted : true;
+    if (isVaulted ||
         OptInDiagnosticsService.instance.isRoomExcluded(
           widget.roomId,
           peerUserId: otherUserId,

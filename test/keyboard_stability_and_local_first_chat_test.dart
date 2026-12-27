@@ -14,7 +14,9 @@ class _FakeChatRepository extends ChatRepository {
   Future<List<Map<String, dynamic>>> getCachedRooms() async => [];
 
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async {
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async {
     return [
       {
         'id': 'room_1',

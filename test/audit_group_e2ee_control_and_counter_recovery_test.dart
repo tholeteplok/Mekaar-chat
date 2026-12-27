@@ -27,6 +27,7 @@ class _FakeQueryBuilder implements SupabaseQueryBuilder {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+// ignore: must_be_immutable
 class _FakeFilterBuilder
     implements PostgrestFilterBuilder<List<Map<String, dynamic>>> {
   _FakeFilterBuilder(this._rows);

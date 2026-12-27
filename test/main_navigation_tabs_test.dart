@@ -15,7 +15,9 @@ import 'package:solar_icons/solar_icons.dart';
 
 class FakeChatRepository extends Fake implements ChatRepository {
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async => [];
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async => [];
 }
 
 class FakeGuardiansNotifier extends StateNotifier<List<Guardian>>

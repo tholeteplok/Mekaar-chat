@@ -20,7 +20,9 @@ class _StubChatRepository extends ChatRepository {
   Future<List<Map<String, dynamic>>> getCachedRooms() async => _rooms;
 
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async => _rooms;
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async => _rooms;
 }
 
 void main() {

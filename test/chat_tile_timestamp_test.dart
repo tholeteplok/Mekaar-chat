@@ -14,7 +14,9 @@ class _FakeChatRepository implements ChatRepository {
   String? get currentUserId => 'test-user-id';
 
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async => _rooms;
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async => _rooms;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -88,7 +88,12 @@ class FakeCallRepository extends Fake implements CallRepository {
 
 class FakeChatRepository extends Fake implements ChatRepository {
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async => [];
+  Future<int> getRoomEncryptionVersion(String roomId) async => 0;
+
+  @override
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async => [];
 
   @override
   Future<List<Map<String, dynamic>>> getCachedRooms() async => [];
@@ -193,6 +198,7 @@ class FakeE2eeRoomStatusNotifier extends E2eeRoomStatusNotifier {
   Future<void> initializeRoomSecurity({
     bool isGroup = false,
     int encryptionVersion = 0,
+    String? peerUserId,
   }) async {
     if (isGroup) {
       state = encryptionVersion >= 1

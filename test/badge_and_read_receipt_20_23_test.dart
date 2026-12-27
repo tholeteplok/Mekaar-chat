@@ -19,7 +19,9 @@ class _FakeChatRepository extends Fake implements ChatRepository {
       cachedRooms.map((r) => Map<String, dynamic>.from(r)).toList();
 
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async {
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async {
     getRoomsCallCount++;
     if (shouldThrowOnGetRooms) {
       throw Exception('network unavailable');

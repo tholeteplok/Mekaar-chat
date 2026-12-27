@@ -39,6 +39,7 @@ class _FakeE2eeRoomStatusNotifier extends E2eeRoomStatusNotifier {
   Future<void> initializeRoomSecurity({
     bool isGroup = false,
     int encryptionVersion = 0,
+    String? peerUserId,
   }) async {
     state = E2eeRoomStatus.ready;
   }

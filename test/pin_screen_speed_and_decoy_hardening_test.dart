@@ -23,7 +23,9 @@ class MockChatRepository extends Fake implements ChatRepository {
   }
 
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async {
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async {
     getRoomsCallCount++;
     return remoteRooms;
   }

@@ -36,7 +36,9 @@ class _ResilienceStubChatRepository extends ChatRepository {
   Future<List<Map<String, dynamic>>> getCachedRooms() async => cachedRooms;
 
   @override
-  Future<List<Map<String, dynamic>>> getRooms() async {
+  Future<List<Map<String, dynamic>>> getRooms({
+    void Function(List<Map<String, dynamic>>)? onInitialInboxReady,
+  }) async {
     getRoomsCallCount++;
     if (remoteDelay > Duration.zero) {
       await Future<void>.delayed(remoteDelay);
