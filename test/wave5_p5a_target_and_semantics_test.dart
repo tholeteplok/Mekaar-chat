@@ -202,6 +202,7 @@ void main() {
         updatedAt: ts,
       );
 
+      var senderTaps = 0;
       await tester.pumpWidget(
         ProviderScope(
           child: MaterialApp(
@@ -224,7 +225,7 @@ void main() {
                     message: msg,
                     isMe: false,
                     senderName: 'Budi',
-                    onSenderTap: () {},
+                    onSenderTap: () => senderTaps++,
                   ),
                 ],
               ),
@@ -246,11 +247,21 @@ void main() {
       expect(tester.getSize(appBarAvatarGesture).width, greaterThanOrEqualTo(48.0));
       expect(tester.getSize(appBarAvatarGesture).height, greaterThanOrEqualTo(48.0));
 
-      final senderGesture = find
-          .ancestor(of: find.text('Budi'), matching: find.byType(GestureDetector))
-          .first;
-      expect(tester.getSize(senderGesture).width, greaterThanOrEqualTo(48.0));
-      expect(tester.getSize(senderGesture).height, greaterThanOrEqualTo(48.0));
+      final senderTargetFinder = find.ancestor(
+        of: find.text('Budi'),
+        matching: find.byWidgetPredicate(
+          (w) => w.runtimeType.toString() == 'MekaarExpandedHitTarget',
+        ),
+      );
+      expect(senderTargetFinder, findsOneWidget);
+      final senderRenderBox =
+          tester.renderObject(senderTargetFinder) as dynamic;
+      expect(senderRenderBox.effectiveHitSize.width, greaterThanOrEqualTo(48.0));
+      expect(senderRenderBox.effectiveHitSize.height, greaterThanOrEqualTo(48.0));
+      final senderTopLeft = tester.getTopLeft(senderTargetFinder);
+      await tester.tapAt(senderTopLeft + const Offset(40, 40));
+      await tester.pump();
+      expect(senderTaps, equals(1));
     });
 
     testWidgets('ChatAppBar mode pencarian dalam chat tombol prev/next/filter/clear >= 48x48dp tanpa overflow', (

@@ -7,6 +7,7 @@ import '../constants/motion.dart';
 import '../constants/typography.dart';
 import 'animations.dart';
 import 'avatar.dart';
+import 'mekaar_expanded_hit_target.dart';
 
 /// Factory dekorasi panel komik dengan garis tepi tegas dan hard offset shadow (blur 0).
 class ComicPanelDecoration {
@@ -642,25 +643,20 @@ class ComicNameplate extends StatelessWidget {
     );
 
     if (onTap == null) return nameplate;
-    return Semantics(
-      button: true,
-      excludeSemantics: true,
-      label: 'Lihat profil $senderName',
-      onTap: onTap,
-      child: MekaarFocusable(
-        borderRadius: BorderRadius.circular(8),
-        onActivate: onTap,
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              widthFactor: 1.0,
-              heightFactor: 1.0,
-              child: nameplate,
-            ),
+    return MekaarExpandedHitTarget(
+      enabled: true,
+      child: Semantics(
+        button: true,
+        excludeSemantics: true,
+        label: 'Lihat profil $senderName',
+        onTap: onTap,
+        child: MekaarFocusable(
+          borderRadius: BorderRadius.circular(8),
+          onActivate: onTap,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onTap,
+            child: nameplate,
           ),
         ),
       ),

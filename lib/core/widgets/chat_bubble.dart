@@ -39,6 +39,7 @@ import 'bubbles/view_once_store.dart';
 import 'bubbles/voice_bubble_player.dart';
 import 'bubbles/themed_bubble_container.dart';
 import 'mekaar_bottom_sheet.dart';
+import 'mekaar_expanded_hit_target.dart';
 import 'mekaar_link_text.dart';
 
 // Re-exports untuk 100% backward compatibility
@@ -558,7 +559,8 @@ class ChatBubble extends ConsumerWidget {
                         senderName!.isNotEmpty &&
                         !isDeleted) ...[
                       () {
-                        final handleSenderTap = onSenderTap != null
+                        final handleSenderTap =
+                            (!isSelectionMode && onSenderTap != null)
                             ? () {
                                 HapticService.trigger(
                                   MekaarHapticIntent.selection,
@@ -566,33 +568,40 @@ class ChatBubble extends ConsumerWidget {
                                 onSenderTap!();
                               }
                             : null;
-                        return Semantics(
-                          button: handleSenderTap != null,
-                          excludeSemantics: true,
-                          label: 'Lihat profil ${senderName!}',
-                          onTap: handleSenderTap,
-                          child: MekaarFocusable(
-                            enabled: handleSenderTap != null,
-                            borderRadius: BorderRadius.circular(8),
-                            onActivate: handleSenderTap,
-                            child: GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: handleSenderTap,
-                              child: Padding(
-                                padding: const EdgeInsets.only(bottom: 4),
-                                child: BubbleContentScrim(
-                                  scrimColor: (!isComic && chatPref.useCustomBubbleColors)
-                                      ? activeSpec.contentScrimColor
-                                      : null,
-                                  child: Text(
-                                    senderName!,
-                                    style: resolveBubbleTextStyle(
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.bold,
-                                      color: (!isComic && chatPref.useCustomBubbleColors)
-                                          ? textColor
-                                          : groupSenderAccent,
-                                      fontFamily: fontFamily,
+                        return MekaarExpandedHitTarget(
+                          enabled: handleSenderTap != null,
+                          child: Semantics(
+                            button: handleSenderTap != null,
+                            excludeSemantics: true,
+                            label: 'Lihat profil ${senderName!}',
+                            onTap: handleSenderTap,
+                            child: MekaarFocusable(
+                              enabled: handleSenderTap != null,
+                              borderRadius: BorderRadius.circular(8),
+                              onActivate: handleSenderTap,
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: handleSenderTap,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: BubbleContentScrim(
+                                    scrimColor:
+                                        (!isComic &&
+                                            chatPref.useCustomBubbleColors)
+                                        ? activeSpec.contentScrimColor
+                                        : null,
+                                    child: Text(
+                                      senderName!,
+                                      style: resolveBubbleTextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.bold,
+                                        color:
+                                            (!isComic &&
+                                                chatPref.useCustomBubbleColors)
+                                            ? textColor
+                                            : groupSenderAccent,
+                                        fontFamily: fontFamily,
+                                      ),
                                     ),
                                   ),
                                 ),
@@ -809,7 +818,7 @@ class ChatBubble extends ConsumerWidget {
                           child: ComicNameplate(
                             senderName: senderName!,
                             senderKey: message.senderId,
-                            onTap: onSenderTap != null
+                            onTap: (!isSelectionMode && onSenderTap != null)
                                 ? () {
                                     HapticService.trigger(
                                       MekaarHapticIntent.selection,
@@ -821,7 +830,8 @@ class ChatBubble extends ConsumerWidget {
                         )
                       else
                         () {
-                          final handleSenderTap = onSenderTap != null
+                          final handleSenderTap =
+                              (!isSelectionMode && onSenderTap != null)
                               ? () {
                                   HapticService.trigger(
                                     MekaarHapticIntent.selection,
@@ -829,67 +839,44 @@ class ChatBubble extends ConsumerWidget {
                                   onSenderTap!();
                                 }
                               : null;
-                          return Semantics(
-                            button: handleSenderTap != null,
-                            excludeSemantics: true,
-                            label: 'Lihat profil ${senderName!}',
-                            onTap: handleSenderTap,
-                            child: MekaarFocusable(
-                              enabled: handleSenderTap != null,
-                              borderRadius: BorderRadius.circular(8),
-                              onActivate: handleSenderTap,
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: handleSenderTap,
-                                child: handleSenderTap != null
-                                    ? ConstrainedBox(
-                                        constraints: const BoxConstraints(
-                                          minWidth: MekaarSizes.touchTargetMin,
-                                          minHeight: MekaarSizes.touchTargetMin,
-                                        ),
-                                        child: Align(
-                                          alignment: Alignment.centerLeft,
-                                          widthFactor: 1.0,
-                                          child: Padding(
-                                            padding: const EdgeInsets.only(bottom: 2),
-                                            child: BubbleContentScrim(
-                                              scrimColor: (!isComic && chatPref.useCustomBubbleColors)
-                                                  ? activeSpec.contentScrimColor
-                                                  : null,
-                                              child: Text(
-                                                senderName!,
-                                                style: resolveBubbleTextStyle(
-                                                  fontSize: 11,
-                                                  fontWeight: FontWeight.bold,
-                                                  color: (!isComic && chatPref.useCustomBubbleColors)
-                                                      ? textColor
-                                                      : groupSenderAccent,
-                                                  fontFamily: fontFamily,
-                                                ),
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      )
-                                    : Padding(
-                                        padding: const EdgeInsets.only(bottom: 2),
-                                        child: BubbleContentScrim(
-                                          scrimColor: (!isComic && chatPref.useCustomBubbleColors)
-                                              ? activeSpec.contentScrimColor
-                                              : null,
-                                          child: Text(
-                                            senderName!,
-                                            style: resolveBubbleTextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.bold,
-                                              color: (!isComic && chatPref.useCustomBubbleColors)
-                                                  ? textColor
-                                                  : groupSenderAccent,
-                                              fontFamily: fontFamily,
-                                            ),
-                                          ),
+                          return MekaarExpandedHitTarget(
+                            enabled: handleSenderTap != null,
+                            child: Semantics(
+                              button: handleSenderTap != null,
+                              excludeSemantics: true,
+                              label: 'Lihat profil ${senderName!}',
+                              onTap: handleSenderTap,
+                              child: MekaarFocusable(
+                                enabled: handleSenderTap != null,
+                                borderRadius: BorderRadius.circular(8),
+                                onActivate: handleSenderTap,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: handleSenderTap,
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(bottom: 2),
+                                    child: BubbleContentScrim(
+                                      scrimColor:
+                                          (!isComic &&
+                                              chatPref.useCustomBubbleColors)
+                                          ? activeSpec.contentScrimColor
+                                          : null,
+                                      child: Text(
+                                        senderName!,
+                                        style: resolveBubbleTextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color:
+                                              (!isComic &&
+                                                  chatPref.useCustomBubbleColors)
+                                              ? textColor
+                                              : groupSenderAccent,
+                                          fontFamily: fontFamily,
                                         ),
                                       ),
+                                    ),
+                                  ),
+                                ),
                               ),
                             ),
                           );
@@ -1029,11 +1016,12 @@ class ChatBubble extends ConsumerWidget {
                   onReact!(message, '❤️');
                 }
               : null,
-          child: Column(
-          crossAxisAlignment: isMe
-              ? CrossAxisAlignment.end
-              : CrossAxisAlignment.start,
-          children: [
+          child: MekaarExpandedHitTargetScope(
+            child: Column(
+              crossAxisAlignment: isMe
+                  ? CrossAxisAlignment.end
+                  : CrossAxisAlignment.start,
+              children: [
             Padding(
               padding: EdgeInsets.only(
                 top: isGroupedWithPrevious ? 1 : 2,
@@ -1149,6 +1137,7 @@ class ChatBubble extends ConsumerWidget {
                 fontFamily: fontFamily,
               ),
           ],
+        ),
         ),
       ),
       ),

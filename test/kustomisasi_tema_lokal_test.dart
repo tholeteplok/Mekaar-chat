@@ -344,7 +344,7 @@ void main() {
 
   group('kustomisasi_tidak_menimpa_preset', () {
     testWidgets(
-      'menggeser_ukuran_font_tidak_merubah_komponen_ruang',
+      'menggeser_font_di_mecha_tidak_menghilangkan_identitas',
       (tester) async {
         SharedPreferences.setMockInitialValues({});
         final notifier = ChatThemeNotifier();
@@ -357,9 +357,10 @@ void main() {
 
         await notifier.setTextScale(1.35);
         final afterPref = notifier.state.value!;
-        expect(afterPref.preset, ChatThemePreset.custom);
+        expect(afterPref.preset, ChatThemePreset.mecha);
         expect(afterPref.textScale, 1.35);
 
+        late ChatRoomThemeSpec beforeRoom;
         late ChatRoomThemeSpec afterRoom;
 
         for (final brightness in [Brightness.light, Brightness.dark]) {
@@ -368,6 +369,10 @@ void main() {
               theme: ThemeData(brightness: brightness),
               home: Builder(
                 builder: (context) {
+                  beforeRoom = ChatPresetResolver.getRoomThemeSpec(
+                    beforePref,
+                    context,
+                  );
                   afterRoom = ChatPresetResolver.getRoomThemeSpec(
                     afterPref,
                     context,
@@ -378,8 +383,21 @@ void main() {
             ),
           );
 
-          expect(afterRoom.preset, ChatThemePreset.custom);
-          expect(afterRoom.isMecha, isFalse);
+          expect(afterRoom.preset, beforeRoom.preset);
+          expect(afterRoom.isMecha, isTrue);
+          expect(afterRoom.primaryAccentColor, beforeRoom.primaryAccentColor);
+          expect(
+            afterRoom.secondaryAccentColor,
+            beforeRoom.secondaryAccentColor,
+          );
+          expect(afterRoom.iconColor, beforeRoom.iconColor);
+          expect(afterRoom.textColor, beforeRoom.textColor);
+          expect(afterRoom.subtitleColor, beforeRoom.subtitleColor);
+          expect(afterRoom.glassBorder, beforeRoom.glassBorder);
+          expect(
+            afterRoom.glassBackgroundColor,
+            beforeRoom.glassBackgroundColor,
+          );
           expect(afterPref.bubbleStyle, beforePref.bubbleStyle);
           expect(afterPref.wallpaperType, beforePref.wallpaperType);
         }
@@ -405,17 +423,17 @@ void main() {
           // Geser slider beruntun
           await notifier.setTextScale(1.1);
           await notifier.setTextScale(1.3);
-          expect(notifier.state.value!.preset, ChatThemePreset.custom);
+          expect(notifier.state.value!.preset, preset);
           expect(notifier.state.value!.textScale, 1.3);
 
           // Font kustom
           await notifier.setCustomFontFamily('Space Grotesk');
-          expect(notifier.state.value!.preset, ChatThemePreset.custom);
+          expect(notifier.state.value!.preset, preset);
           expect(notifier.state.value!.customFontFamily, 'Space Grotesk');
 
           // Bentuk bubble
           await notifier.setBubbleStyle(ChatBubbleStyle.playfulOutlined);
-          expect(notifier.state.value!.preset, ChatThemePreset.custom);
+          expect(notifier.state.value!.preset, preset);
           expect(
             notifier.state.value!.bubbleStyle,
             ChatBubbleStyle.playfulOutlined,
@@ -426,21 +444,31 @@ void main() {
             WallpaperType.solidColor,
             value: '#112233',
           );
-          expect(notifier.state.value!.preset, ChatThemePreset.custom);
+          expect(notifier.state.value!.preset, preset);
           expect(notifier.state.value!.wallpaperValue, '#112233');
 
           // Warna masuk & keluar
           await notifier.setCustomIncomingColors(color1: '#123456');
-          expect(notifier.state.value!.preset, ChatThemePreset.custom);
+          expect(notifier.state.value!.preset, preset);
           await notifier.setCustomOutgoingColors(color1: '#654321');
-          expect(notifier.state.value!.preset, ChatThemePreset.custom);
+          expect(notifier.state.value!.preset, preset);
         }
 
-        // Ganti preset eksplisit tetap mengganti, lalu kustomisasi beralih ke custom
+        // Ganti preset eksplisit di tengah kustomisasi menghapus kustomisasi sebelumnya,
+        // lalu kustomisasi tetap di preset baru.
         await notifier.applyPreset(ChatThemePreset.comic);
+        expect(notifier.state.value!.preset, ChatThemePreset.comic);
+        expect(notifier.state.value!.textScale, 1.0);
+        expect(notifier.state.value!.customFontFamily, isNull);
+        expect(notifier.state.value!.useCustomBubbleColors, isFalse);
+
         await notifier.setTextScale(1.25);
-        expect(notifier.state.value!.preset, ChatThemePreset.custom);
+        expect(notifier.state.value!.preset, ChatThemePreset.comic);
         expect(notifier.state.value!.textScale, 1.25);
+
+        // Pilihan eksplisit preset custom tetap berfungsi
+        await notifier.applyPreset(ChatThemePreset.custom);
+        expect(notifier.state.value!.preset, ChatThemePreset.custom);
 
         // Reset sesudah kustomisasi kembali ke default
         await notifier.resetToDefault();

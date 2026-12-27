@@ -627,7 +627,7 @@ class UpdateService {
     }
 
     if (statusCode == 403) {
-      return 'Server pembaruan sibuk. Coba lagi nanti.';
+      return 'Akses ke server pembaruan ditolak. Coba lagi nanti.';
     }
 
     return 'Gagal memeriksa pembaruan.';

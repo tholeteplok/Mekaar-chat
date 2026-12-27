@@ -178,7 +178,132 @@ void main() {
         nowOverride: fixedNowUtc,
       );
 
-      expect(msg, contains('Server pembaruan sibuk'));
+      expect(msg.toLowerCase(), contains('ditolak'));
+      expect(msg.toLowerCase(), isNot(contains('sibuk')));
+    });
+
+    test('403_non_rate_limit_tidak_mengklaim_sibuk dan matriks rate-limit vs reset',
+        () {
+      final resetEpochSeconds =
+          (fixedNowUtc.add(const Duration(minutes: 7)).millisecondsSinceEpoch ~/
+                  1000)
+              .toString();
+
+      final cases = <({
+        String label,
+        int statusCode,
+        Map<String, String> headers,
+        String? body,
+        bool expectBusy,
+        bool expectMinutes,
+      })>[
+        (
+          label: '403 header remaining=0 tanpa reset',
+          statusCode: 403,
+          headers: const {'x-ratelimit-remaining': '0'},
+          body: null,
+          expectBusy: true,
+          expectMinutes: false,
+        ),
+        (
+          label: '403 header remaining=0 dengan reset',
+          statusCode: 403,
+          headers: {
+            'x-ratelimit-remaining': '0',
+            'X-RateLimit-Reset': resetEpochSeconds,
+          },
+          body: null,
+          expectBusy: true,
+          expectMinutes: true,
+        ),
+        (
+          label: '403 body rate limit tanpa reset',
+          statusCode: 403,
+          headers: const {},
+          body: '{"message":"API rate limit exceeded"}',
+          expectBusy: true,
+          expectMinutes: false,
+        ),
+        (
+          label: '403 body rate limit dengan reset',
+          statusCode: 403,
+          headers: {'X-RateLimit-Reset': resetEpochSeconds},
+          body: '{"message":"API rate limit exceeded"}',
+          expectBusy: true,
+          expectMinutes: true,
+        ),
+        (
+          label: '403 abuse detection tanpa reset',
+          statusCode: 403,
+          headers: const {},
+          body: '{"message":"You have triggered an abuse detection mechanism"}',
+          expectBusy: true,
+          expectMinutes: false,
+        ),
+        (
+          label: '403 abuse detection dengan reset',
+          statusCode: 403,
+          headers: {'X-RateLimit-Reset': resetEpochSeconds},
+          body: '{"message":"You have triggered an abuse detection mechanism"}',
+          expectBusy: true,
+          expectMinutes: true,
+        ),
+        (
+          label: '403 non-rate-limit tanpa reset',
+          statusCode: 403,
+          headers: const {'x-ratelimit-remaining': '42'},
+          body: '{"message":"Forbidden"}',
+          expectBusy: false,
+          expectMinutes: false,
+        ),
+        (
+          label: '403 non-rate-limit dengan reset',
+          statusCode: 403,
+          headers: {
+            'x-ratelimit-remaining': '42',
+            'X-RateLimit-Reset': resetEpochSeconds,
+          },
+          body: '{"message":"Forbidden"}',
+          expectBusy: false,
+          expectMinutes: false,
+        ),
+        (
+          label: '429 tanpa reset',
+          statusCode: 429,
+          headers: const {},
+          body: null,
+          expectBusy: true,
+          expectMinutes: false,
+        ),
+        (
+          label: '429 dengan reset',
+          statusCode: 429,
+          headers: {'X-RateLimit-Reset': resetEpochSeconds},
+          body: null,
+          expectBusy: true,
+          expectMinutes: true,
+        ),
+      ];
+
+      for (final c in cases) {
+        final msg = UpdateService.formatHttpErrorMessage(
+          statusCode: c.statusCode,
+          headers: c.headers,
+          responseBody: c.body,
+          nowOverride: fixedNowUtc,
+        );
+        if (c.expectBusy) {
+          expect(msg.toLowerCase(), contains('sibuk'), reason: c.label);
+          if (c.expectMinutes) {
+            expect(msg, contains('7 menit'), reason: c.label);
+          } else {
+            expect(msg, isNot(contains('menit')), reason: c.label);
+          }
+        } else {
+          expect(msg.toLowerCase(), contains('ditolak'), reason: c.label);
+          expect(msg.toLowerCase(), isNot(contains('sibuk')), reason: c.label);
+        }
+      }
     });
   });
 
