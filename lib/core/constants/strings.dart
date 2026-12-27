@@ -406,4 +406,30 @@ abstract final class MekaarCopy {
           'Gunakan Mekaar untuk keselamatan pribadi, bukan aktivitas ilegal atau pelecehan.',
     ),
   ];
+
+  // ── Pintu Laporkan Bug (Sama di Sesi Master & Guest) ──
+  static const String bugReportActionLabel = 'Laporkan Bug';
+  static const String bugReportSheetTitle = 'Laporkan Bug';
+  static const String bugReportSheetSubtitle = 'Pilih saluran laporan Anda';
+  static const String bugReportScopeNotice =
+      'Bug aplikasi dilaporkan di sini. Masalah akun, server, atau ketersediaan instans ditujukan ke pengelola instans masing-masing.';
+  static const String bugReportGithubTitle = 'GitHub Issue';
+  static const String bugReportGithubSubtitle =
+      'Publik dan terikat akun GitHub Anda.';
+  static const String bugReportEmailTitle = 'Email Dukungan';
+  static const String bugReportEmailSubtitle =
+      'Mengungkap alamat email pengirim Anda.';
+  static const String bugReportCopyTitle = 'Salin Teks Laporan';
+  static const String bugReportCopySubtitle =
+      'Paling privat — tempel ke saluran pilihan Anda.';
+  static const String bugReportPrivacyWarning =
+      'Jangan sertakan data pribadi atau isi obrolan. Sensor tangkapan layar bila melampirkan sendiri. Celah keamanan jangan dilaporkan di issue publik — gunakan jalur keamanan.';
+  static const String bugReportLaunchFailedNotice =
+      'Gagal membuka saluran eksternal di perangkat ini. Anda dapat menyalin teks laporan di bawah.';
+  static const String bugReportCopiedSuccess =
+      'Teks laporan disalin ke clipboard.';
+  static const String diagnosticsReportBugTitle =
+      'Masih bermasalah? Laporkan bug';
+  static const String diagnosticsReportBugSubtitle =
+      'Pilih saluran laporan tanpa kirim data otomatis';
 }

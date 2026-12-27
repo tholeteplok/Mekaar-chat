@@ -9,7 +9,21 @@ class MekaarPublicUrls {
   static const String siteBase = 'https://tholeteplok.github.io/Mekaar-chat';
   static const String githubRepo = 'https://github.com/tholeteplok/Mekaar-chat';
   static const String githubReleases = '$githubRepo/releases';
+  static const String bugReportIssueTemplate = 'laporan_bug.md';
+  static const String githubNewIssueBase = '$githubRepo/issues/new';
   static const String supportEmail = 'mekaar.chat@gmail.com';
+
+  static Uri bugReportGithubIssue({
+    required String title,
+    required String body,
+  }) =>
+      Uri.parse(githubNewIssueBase).replace(
+        queryParameters: {
+          'template': bugReportIssueTemplate,
+          'title': title,
+          'body': body,
+        },
+      );
 
   static Uri home({bool english = false}) =>
       Uri.parse(english ? '$siteBase/en/' : '$siteBase/');

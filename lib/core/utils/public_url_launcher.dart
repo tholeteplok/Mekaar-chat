@@ -16,6 +16,7 @@ class MekaarPublicUrlLauncher {
     BuildContext context,
     Uri uri, {
     Future<bool> Function(Uri uri, LaunchMode mode)? launcherOverride,
+    bool showErrorSnackbar = true,
   }) async {
     HapticService.trigger(MekaarHapticIntent.selection);
 
@@ -46,7 +47,7 @@ class MekaarPublicUrlLauncher {
       } catch (_) {}
     }
 
-    if (context.mounted) {
+    if (showErrorSnackbar && context.mounted) {
       MekaarSnackbar.error(
         context,
         isMail

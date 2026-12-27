@@ -37,7 +37,6 @@ Jelaskan apa yang benar-benar terjadi.
 - **Versi aplikasi / commit:** (mis. `v2.14.2` atau hash commit)
 - **Perangkat & OS:** (mis. Android 14 / Pixel 7, iOS 18, atau Web)
 - **Tema & Skala Teks Sistem:** (mis. Mode Terang / Gelap, skala teks 1.0x / 1.5x)
-- **Mode Sesi:** (Master / Guest — *jangan tulis PIN Anda*)
 
 ## Tangkapan Layar atau Log
 Lampirkan tangkapan layar atau potongan log error jika ada. **Pastikan Anda menyensor data pribadi, nama kontak sensitif, token, atau kunci sebelum mengunggah.**

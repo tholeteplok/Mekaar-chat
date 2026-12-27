@@ -4,10 +4,12 @@ import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/public_urls.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/utils/public_url_launcher.dart';
+import '../../../core/widgets/mekaar_bug_report_sheet.dart';
 import '../../../core/widgets/mekaar_diagnostic_sample_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../providers/privacy_provider.dart';
@@ -84,6 +86,13 @@ class DiagnosticsSettingsScreen extends ConsumerWidget {
                   context,
                   MekaarPublicUrls.diagnosticsPolicy(),
                 ),
+              ),
+              SettingsNavTile(
+                key: const ValueKey('settings_diagnostics_report_bug_tile'),
+                icon: MekaarIcons.warningCircle,
+                title: MekaarCopy.diagnosticsReportBugTitle,
+                subtitle: MekaarCopy.diagnosticsReportBugSubtitle,
+                onTap: () => MekaarBugReportSheet.show(context),
               ),
             ],
           ),

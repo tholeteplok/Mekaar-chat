@@ -5,10 +5,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
+import '../../../core/constants/icons.dart';
 import '../../../core/constants/public_urls.dart';
+import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/utils/public_url_launcher.dart';
+import '../../../core/widgets/mekaar_bug_report_sheet.dart';
 import '../../../core/widgets/mekaar_glass_blur_container.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -148,12 +151,14 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
   }
 
   Widget _buildActionHubItem({
+    Key? key,
     required IconData icon,
     required String label,
     required VoidCallback onTap,
     Color? iconColor,
   }) {
     return InkWell(
+      key: key,
       borderRadius: BorderRadius.circular(MekaarRadius.md),
       onTap: onTap,
       child: Column(
@@ -370,9 +375,9 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                   ),
                   const SizedBox(height: 24),
 
-                  // ── 2. Quick Channels Action Hub (3 Frosted Glass Buttons) ──
+                  // ── 2. Quick Channels Action Hub (4 Frosted Glass Buttons) ──
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 40),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                       children: [
@@ -391,6 +396,12 @@ class _AboutMekaarScreenState extends ConsumerState<AboutMekaarScreen> {
                             context,
                             Uri.parse(MekaarPublicUrls.githubRepo),
                           ),
+                        ),
+                        _buildActionHubItem(
+                          key: const ValueKey('about_report_bug_action'),
+                          icon: MekaarIcons.warningCircle,
+                          label: MekaarCopy.bugReportActionLabel,
+                          onTap: () => MekaarBugReportSheet.show(context),
                         ),
                         _buildActionHubItem(
                           icon: SolarIconsBold.wallet2,
