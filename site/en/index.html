@@ -72,26 +72,39 @@
 
         <div class="hero-stage" aria-hidden="true">
           <div class="hero-halo"></div>
-          <div class="phone-frame phone-back">
-            <div class="phone-notch"></div>
-            <div class="phone-top-row">
+          <div class="phone-frame phone-back is-dark-phone">
+            <div class="phone-statusbar">
+              <span>20:15</span>
+              <span class="phone-camera-pill"></span>
+              <span>92%</span>
+            </div>
+            <div class="phone-top-row" style="border-bottom-color:rgba(255,255,255,0.12);">
               <span class="phone-name">Dual-PIN Model</span>
               <span class="phone-e2ee">LOCAL</span>
             </div>
-            <div class="pin-dots">
-              <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span><span></span>
+            <div class="phone-body">
+              <div class="pin-dots">
+                <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span><span></span>
+              </div>
+              <div class="pin-keypad">
+                <span class="pin-key">1</span><span class="pin-key">2</span><span class="pin-key">3</span>
+                <span class="pin-key">4</span><span class="pin-key">5</span><span class="pin-key">6</span>
+                <span class="pin-key">7</span><span class="pin-key">8</span><span class="pin-key">9</span>
+                <span class="pin-key">&bull;</span><span class="pin-key">0</span><span class="pin-key">&#9003;</span>
+              </div>
+              <div class="pin-space-card" style="margin-top:auto;">
+                <strong>Primary &middot; Decoy</strong>
+                <span>Two separate spaces on-device</span>
+              </div>
             </div>
-            <div class="pin-space-card">
-              <strong>Primary Space</strong>
-              <span>All chats &amp; encrypted vault</span>
-            </div>
-            <div class="pin-space-card">
-              <strong>Decoy Space</strong>
-              <span>No hidden chats shown</span>
-            </div>
+            <div class="phone-homebar"></div>
           </div>
           <div class="phone-frame phone-front">
-            <div class="phone-notch"></div>
+            <div class="phone-statusbar">
+              <span>20:15</span>
+              <span class="phone-camera-pill"></span>
+              <span>5G</span>
+            </div>
             <div class="phone-top-row">
               <div class="phone-peer">
                 <div class="phone-avatar">R</div>
@@ -102,11 +115,19 @@
               </div>
               <span class="phone-e2ee">E2EE</span>
             </div>
-            <div class="phone-thread">
-              <div class="p-bubble p-bubble-in">Did you make it home safely?<span class="p-meta">20:14</span></div>
-              <div class="p-bubble p-bubble-out">Just arrived. Photo &amp; location metadata stripped before sending.<span class="p-meta">20:15 ✓✓</span></div>
-              <div class="p-bubble p-bubble-in">Great. Hold SOS for 2s if you ever need help.<span class="p-meta">20:15</span></div>
+            <div class="phone-body">
+              <span class="phone-day-pill">Today</span>
+              <div class="phone-thread">
+                <div class="p-bubble p-bubble-in">Did you make it home safely?<span class="p-meta">20:14</span></div>
+                <div class="p-bubble p-bubble-out">Just arrived. Photo &amp; location metadata stripped first.<span class="p-meta">20:15 ✓✓</span></div>
+                <div class="p-bubble p-bubble-in"><span class="p-quote">Just arrived. Photo &amp; location...</span>Great. Hold SOS for 2s if you ever need help.<span class="p-meta">20:15</span></div>
+              </div>
+              <div class="phone-composer">
+                <span>Type a message...</span>
+                <span class="phone-send-btn">&rarr;</span>
+              </div>
             </div>
+            <div class="phone-homebar"></div>
           </div>
         </div>
       </div>
@@ -146,22 +167,34 @@
         <div class="phone-trio" data-reveal>
           <article class="trio-item">
             <div class="phone-frame" aria-hidden="true">
-              <div class="phone-notch"></div>
+              <div class="phone-statusbar">
+                <span>17:22</span>
+                <span class="phone-camera-pill"></span>
+                <span>5G</span>
+              </div>
               <div class="phone-top-row">
                 <div class="phone-peer">
                   <div class="phone-avatar">F</div>
                   <div>
                     <div class="phone-name">Family Circle</div>
-                    <div class="phone-sub">4 members • Group</div>
+                    <div class="phone-sub">4 members &bull; Group</div>
                   </div>
                 </div>
                 <span class="phone-e2ee">E2EE</span>
               </div>
-              <div class="phone-thread">
-                <div class="p-bubble p-bubble-in">Dinner at home around 7.<span class="p-meta">17:20</span></div>
-                <div class="p-bubble p-bubble-out">Got it, on my way now.<span class="p-meta">17:21 ✓✓</span></div>
-                <div class="p-bubble p-bubble-in">Call if traffic gets heavy.<span class="p-meta">17:22</span></div>
+              <div class="phone-body">
+                <span class="phone-day-pill">Today</span>
+                <div class="phone-thread">
+                  <div class="p-bubble p-bubble-in"><strong>Mom</strong><br>Dinner at home around 7.<span class="p-meta">17:20</span></div>
+                  <div class="p-bubble p-bubble-out">Got it, on my way now.<span class="p-meta">17:21 ✓✓</span></div>
+                  <div class="p-bubble p-bubble-in"><span class="p-quote">Got it, on my way now.</span>Call if traffic gets heavy.<span class="p-meta">17:22</span></div>
+                </div>
+                <div class="phone-composer">
+                  <span>Type a message...</span>
+                  <span class="phone-send-btn">&rarr;</span>
+                </div>
               </div>
+              <div class="phone-homebar"></div>
             </div>
             <div class="trio-caption">
               <h3>E2EE Chats &amp; Calls</h3>
@@ -170,23 +203,36 @@
           </article>
 
           <article class="trio-item is-featured">
-            <div class="phone-frame" aria-hidden="true" style="background:#111E34;border-color:#25395B;color:#F4F9FF;">
-              <div class="phone-notch"></div>
+            <div class="phone-frame is-dark-phone" aria-hidden="true">
+              <div class="phone-statusbar">
+                <span>20:15</span>
+                <span class="phone-camera-pill"></span>
+                <span>92%</span>
+              </div>
               <div class="phone-top-row" style="border-bottom-color:rgba(255,255,255,0.12);">
                 <span class="phone-name">Dual-PIN Access</span>
                 <span class="phone-e2ee" style="background:rgba(45,212,191,0.18);color:#5EEAD4;">LOCKED</span>
               </div>
-              <div class="pin-dots">
-                <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span>
+              <div class="phone-body">
+                <div class="pin-dots">
+                  <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span>
+                </div>
+                <div class="pin-keypad">
+                  <span class="pin-key">1</span><span class="pin-key">2</span><span class="pin-key">3</span>
+                  <span class="pin-key">4</span><span class="pin-key">5</span><span class="pin-key">6</span>
+                  <span class="pin-key">7</span><span class="pin-key">8</span><span class="pin-key">9</span>
+                  <span class="pin-key">&bull;</span><span class="pin-key">0</span><span class="pin-key">&#9003;</span>
+                </div>
+                <div class="pin-space-card" style="margin-top:auto;">
+                  <strong>Primary PIN</strong>
+                  <span>Unlocks all conversations</span>
+                </div>
+                <div class="pin-space-card">
+                  <strong>Secondary PIN (Decoy)</strong>
+                  <span>No sensitive spaces or alerts</span>
+                </div>
               </div>
-              <div class="pin-space-card">
-                <strong>Primary PIN</strong>
-                <span>Unlocks all conversations</span>
-              </div>
-              <div class="pin-space-card">
-                <strong>Secondary PIN (Decoy)</strong>
-                <span>Hides sensitive spaces with no alerts</span>
-              </div>
+              <div class="phone-homebar"></div>
             </div>
             <div class="trio-caption">
               <h3>Two PINs, Two Views</h3>
@@ -196,20 +242,37 @@
 
           <article class="trio-item">
             <div class="phone-frame" aria-hidden="true">
-              <div class="phone-notch"></div>
+              <div class="phone-statusbar">
+                <span>21:04</span>
+                <span class="phone-camera-pill"></span>
+                <span>5G</span>
+              </div>
               <div class="phone-top-row">
                 <span class="phone-name">Guardian &amp; SOS</span>
                 <span class="phone-e2ee">SESSION</span>
               </div>
-              <div class="mock-row-card">
-                <strong>Trip Home</strong>
-                <span>Active only during sessions you start</span>
+              <div class="phone-body">
+                <div class="mini-map-card">
+                  <svg viewBox="0 0 200 64" fill="none">
+                    <path d="M16 48 C56 44, 72 18, 118 22 C152 25, 168 14, 184 16" stroke="#136CFC" stroke-width="3" stroke-linecap="round"/>
+                    <circle cx="16" cy="48" r="5" fill="#136CFC"/>
+                    <circle cx="118" cy="22" r="7" fill="#0C6B60"/>
+                    <circle cx="118" cy="22" r="3" fill="#2DD4BF"/>
+                    <circle cx="184" cy="16" r="5" fill="#D92632"/>
+                  </svg>
+                  <div style="font-size:0.66rem;font-weight:700;color:var(--ink);">Trip Home &bull; Active</div>
+                </div>
+                <div class="mock-row-card">
+                  <strong>Session-only</strong>
+                  <span>Stops automatically when ended</span>
+                </div>
+                <div class="mock-row-card">
+                  <strong>No 24/7 tracking</strong>
+                  <span>Accelerometer stays strictly local</span>
+                </div>
+                <div class="sos-mock-btn" style="margin-top:auto;">Hold SOS &bull; 2 Seconds</div>
               </div>
-              <div class="mock-row-card">
-                <strong>No 24/7 tracking</strong>
-                <span>Stops automatically when you end it</span>
-              </div>
-              <div class="sos-mock-btn">Hold SOS • 2 Seconds</div>
+              <div class="phone-homebar"></div>
             </div>
             <div class="trio-caption">
               <h3>Guardian &amp; 2-Sec SOS</h3>
