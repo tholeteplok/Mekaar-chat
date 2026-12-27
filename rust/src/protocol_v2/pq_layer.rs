@@ -25,6 +25,12 @@ pub(crate) const SAFETY_NUMBER_DOMAIN: &[u8] = b"mekaar-v2-safety-number-v1";
 pub(crate) const MLKEM768_PK_LEN: usize = 1184;
 pub(crate) const MLKEM768_CT_LEN: usize = 1088;
 
+/// Batas jumlah pesan epoch kini yang masih menyimpan `previous_epoch` / `previous_key`
+/// agar pesan *in-flight* dari epoch lama tetap dapat didekripsi (F-6).
+pub(crate) const PQ_PREVIOUS_EPOCH_MAX_CURRENT_MESSAGES: u32 = 32;
+/// Batas waktu maksimum penyimpanan `previous_epoch` / `previous_key` (7 hari, F-6).
+pub(crate) const PQ_PREVIOUS_EPOCH_TTL_MS: i64 = 7 * 24 * 60 * 60 * 1000;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IdentityPubKeyPair {
     pub x25519: [u8; 32],
@@ -555,9 +561,12 @@ impl Drop for PendingPqRekey {
 }
 
 /// State *acknowledged PQ epoch* tanpa ratchet simetris kedua.
-/// Menyimpan jendela terima pendek `(current_epoch, previous_epoch)` agar
-/// paket *in-flight* saat rotasi tetap terbaca, lalu menghapus `previous_epoch`
-/// segera setelah epoch baru terkonfirmasi.
+/// Menyimpan jendela terima terbatas `(current_epoch, previous_epoch)` agar
+/// paket *in-flight* saat rotasi tetap terbaca hingga batas maksimum
+/// `PQ_PREVIOUS_EPOCH_MAX_CURRENT_MESSAGES` (32 pesan epoch kini) atau
+/// `PQ_PREVIOUS_EPOCH_TTL_MS` (7 hari), mana lebih dulu (F-6).
+/// Ack lawan untuk epoch kini hanya menghentikan pengiriman ulang `outbound_pq_ct`
+/// dan tidak lagi menghapus `previous_epoch` lebih awal (F-6/F-7).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct PqEpochState {
     pub current_epoch: u64,
@@ -567,6 +576,12 @@ pub(crate) struct PqEpochState {
     pub outbound_pq_ct: Option<Vec<u8>>,
     pub pending_next_epoch: Option<PendingPqRekey>,
     pub last_acked_epoch: u64,
+    #[serde(default)]
+    pub ack_epoch_to_send: Option<u64>,
+    #[serde(default)]
+    pub previous_epoch_expires_at_ms: i64,
+    #[serde(default)]
+    pub previous_epoch_current_messages_remaining: u32,
 }
 
 impl Drop for PqEpochState {
@@ -580,6 +595,11 @@ impl Drop for PqEpochState {
 
 impl PqEpochState {
     pub fn new(epoch: u64, key: [u8; 32], outbound_pq_ct: Option<Vec<u8>>) -> Self {
+        let last_acked_epoch = if outbound_pq_ct.is_some() {
+            epoch.saturating_sub(1)
+        } else {
+            epoch
+        };
         Self {
             current_epoch: epoch,
             current_key: key,
@@ -587,8 +607,20 @@ impl PqEpochState {
             previous_key: None,
             outbound_pq_ct,
             pending_next_epoch: None,
-            last_acked_epoch: epoch,
+            last_acked_epoch,
+            ack_epoch_to_send: None,
+            previous_epoch_expires_at_ms: 0,
+            previous_epoch_current_messages_remaining: 0,
         }
+    }
+
+    /// Konstruktor eksplisit untuk sesi yang lahir dari dekripsi PreKey lawan
+    /// (termasuk hasil konvergensi glare pihak yang kalah tie-breaker),
+    /// menandai `ack_epoch_to_send = Some(epoch)` (F-7).
+    pub fn new_inbound(epoch: u64, key: [u8; 32]) -> Self {
+        let mut state = Self::new(epoch, key, None);
+        state.ack_epoch_to_send = Some(epoch);
+        state
     }
 
     pub fn key_for_epoch(&self, epoch: u64) -> Option<[u8; 32]> {
@@ -601,11 +633,48 @@ impl PqEpochState {
         None
     }
 
+    /// Mengosongkan `outbound_pq_ct` saja saat lawan mengakui epoch kini.
+    /// Tidak menyentuh `previous_epoch` / `previous_key` (F-6/F-7).
+    pub fn ack_outbound_ciphertext(&mut self, confirmed_epoch: u64) {
+        if confirmed_epoch == self.current_epoch {
+            self.outbound_pq_ct = None;
+            self.last_acked_epoch = self.last_acked_epoch.max(self.current_epoch);
+        }
+    }
+
+    /// Menjadwalkan pengiriman `pq_ack_epoch` untuk epoch kini pada pesan keluar berikutnya.
+    pub fn arm_ack_for_epoch(&mut self, epoch: u64) {
+        if epoch == self.current_epoch {
+            self.ack_epoch_to_send = Some(epoch);
+        }
+    }
+
+    /// Mengosongkan `ack_epoch_to_send` sesudah `seal_outer` sukses.
+    pub fn clear_pending_ack(&mut self) {
+        self.ack_epoch_to_send = None;
+    }
+
+    /// Menghapus dan men-zeroize `previous_epoch` beserta jendela waktunya.
+    pub fn clear_previous_epoch(&mut self) {
+        if let Some(prev) = &mut self.previous_key {
+            prev.zeroize();
+        }
+        self.previous_epoch = None;
+        self.previous_key = None;
+        self.previous_epoch_expires_at_ms = 0;
+        self.previous_epoch_current_messages_remaining = 0;
+    }
+
+    /// Memajukan epoch dan membuka jendela `previous_epoch` baru selama
+    /// maks 32 pesan epoch kini atau 7 hari (mana lebih dulu).
+    /// Sesuai Opsi 1A: pengirim `outbound_pq_ct` (`Some`) mengosongkan `ack_epoch_to_send`,
+    /// sedangkan penerima `pq_ct` (`None`) menandai `ack_epoch_to_send = Some(new_epoch)`.
     pub fn advance_epoch(
         &mut self,
         new_epoch: u64,
         new_key: [u8; 32],
         outbound_pq_ct: Option<Vec<u8>>,
+        now_ms: i64,
     ) {
         if new_epoch <= self.current_epoch {
             return;
@@ -615,21 +684,50 @@ impl PqEpochState {
         }
         self.previous_epoch = Some(self.current_epoch);
         self.previous_key = Some(self.current_key);
+        self.previous_epoch_expires_at_ms = now_ms.saturating_add(PQ_PREVIOUS_EPOCH_TTL_MS);
+        self.previous_epoch_current_messages_remaining = PQ_PREVIOUS_EPOCH_MAX_CURRENT_MESSAGES;
         self.current_epoch = new_epoch;
         self.current_key = new_key;
         self.outbound_pq_ct = outbound_pq_ct;
         self.pending_next_epoch = None;
+        self.ack_epoch_to_send = if self.outbound_pq_ct.is_some() {
+            None
+        } else {
+            Some(new_epoch)
+        };
     }
 
-    pub fn acknowledge_epoch(&mut self, confirmed_epoch: u64) {
-        if confirmed_epoch >= self.current_epoch {
-            self.last_acked_epoch = self.current_epoch;
-            if let Some(prev) = &mut self.previous_key {
-                prev.zeroize();
+    /// Menormalkan state JSON lama (memberi jendela penuh pada pengamatan pertama)
+    /// dan mengedaluwarsakan `previous_epoch` bila melewati deadline atau sisa pesan habis.
+    pub fn normalize_and_expire_previous(&mut self, now_ms: i64) {
+        if self.previous_epoch.is_none() || self.previous_key.is_none() {
+            self.clear_previous_epoch();
+            return;
+        }
+        if self.previous_epoch_expires_at_ms == 0
+            && self.previous_epoch_current_messages_remaining == 0
+        {
+            self.previous_epoch_expires_at_ms = now_ms.saturating_add(PQ_PREVIOUS_EPOCH_TTL_MS);
+            self.previous_epoch_current_messages_remaining = PQ_PREVIOUS_EPOCH_MAX_CURRENT_MESSAGES;
+            return;
+        }
+        if now_ms >= self.previous_epoch_expires_at_ms
+            || self.previous_epoch_current_messages_remaining == 0
+        {
+            self.clear_previous_epoch();
+        }
+    }
+
+    /// Mencatat satu dekripsi sukses pada `current_epoch` terhadap jendela 32 pesan.
+    pub fn record_current_epoch_decrypt(&mut self, now_ms: i64) {
+        self.normalize_and_expire_previous(now_ms);
+        if self.previous_epoch.is_some() {
+            self.previous_epoch_current_messages_remaining = self
+                .previous_epoch_current_messages_remaining
+                .saturating_sub(1);
+            if self.previous_epoch_current_messages_remaining == 0 {
+                self.clear_previous_epoch();
             }
-            self.previous_epoch = None;
-            self.previous_key = None;
-            self.outbound_pq_ct = None;
         }
     }
 }

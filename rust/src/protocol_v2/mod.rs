@@ -349,7 +349,7 @@ mod tests {
             b"inflight epoch 1"
         );
 
-        // Bob membalas pada epoch 2 -> Alice naik ke epoch 2 & menghapus previous_epoch.
+        // Bob membalas pada epoch 2 -> Alice naik ke epoch 2, menjaga previous_epoch dalam jendela (F-6).
         let bob_reply_ep2 = bob
             .encrypt_message("alice-g3", "room-normal", b"balasan epoch 2")
             .unwrap();
@@ -362,12 +362,14 @@ mod tests {
         );
         let a_pq = alice.load_peer_session("bob-g3").unwrap().unwrap().pq_state;
         assert_eq!(a_pq.current_epoch, 2);
-        assert_eq!(a_pq.previous_epoch, None);
+        assert_eq!(a_pq.previous_epoch, Some(1));
+        assert_eq!(a_pq.outbound_pq_ct, None);
 
-        // Alice mengirim konfirmasi epoch 2 -> Bob juga menghapus previous_epoch (FS PQ).
+        // Alice mengirim konfirmasi epoch 2 -> Bob menghentikan outbound_pq_ct & tetap menjaga previous_epoch (F-6/F-7).
         let a_ack_ep2 = alice
             .encrypt_message("bob-g3", "room-guardian", b"ack epoch 2")
             .unwrap();
+        assert_eq!(a_ack_ep2.header.pq_ack_epoch, Some(2));
         assert_eq!(
             bob.decrypt_envelope("m-a-ack2", "alice-g3", &a_id, &a_ack_ep2)
                 .unwrap(),
@@ -375,7 +377,8 @@ mod tests {
         );
         let b_pq = bob.load_peer_session("alice-g3").unwrap().unwrap().pq_state;
         assert_eq!(b_pq.current_epoch, 2);
-        assert_eq!(b_pq.previous_epoch, None);
+        assert_eq!(b_pq.previous_epoch, Some(1));
+        assert_eq!(b_pq.outbound_pq_ct, None);
 
         drop(alice);
         drop(bob);
@@ -1793,5 +1796,291 @@ mod tests {
         cleanup_db(&a_path);
         cleanup_db(&b1_path);
         cleanup_db(&b2_path);
+    }
+
+    #[test]
+    fn test_f7_epoch1_ack_stops_repeated_pq_ct_across_50_messages() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("f7-alice", 0x61);
+        let (b_path, b_store, bob) = new_peer("f7-bob", 0x62);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let m0 = alice.encrypt_message_at("f7-bob", "r1", b"hello-ep1", t0).unwrap();
+        assert_eq!(m0.header.pq_epoch, 1);
+        assert!(m0.header.pq_ct.is_some());
+        assert_eq!(m0.header.pq_ack_epoch, None);
+        assert_eq!(bob.decrypt_envelope_at("f7-m0", "f7-alice", &a_id, &m0, t0).unwrap(), b"hello-ep1");
+
+        // Balasan pertama penerima epoch 1 wajib membawa pq_ack_epoch = Some(1).
+        let b_reply = bob.encrypt_message_at("f7-alice", "r1", b"reply-ep1", t0).unwrap();
+        assert_eq!(b_reply.header.pq_epoch, 1);
+        assert_eq!(b_reply.header.pq_ack_epoch, Some(1));
+        assert_eq!(alice.decrypt_envelope_at("f7-b0", "f7-bob", &b_id, &b_reply, t0).unwrap(), b"reply-ep1");
+
+        // 50 pesan penginisiasi berikutnya harus tanpa pq_ct berulang.
+        for i in 0..50 {
+            let env = alice
+                .encrypt_message_at("f7-bob", "r1", format!("msg-{i}").as_bytes(), t0 + i)
+                .unwrap();
+            assert_eq!(env.header.pq_epoch, 1);
+            assert!(env.header.pq_ct.is_none(), "pq_ct masih terkirim pada pesan #{i}");
+            assert_eq!(
+                bob.decrypt_envelope_at(&format!("f7-a-{i}"), "f7-alice", &a_id, &env, t0 + i).unwrap(),
+                format!("msg-{i}").as_bytes()
+            );
+        }
+
+        // Ack tidak dikirim berulang tanpa sebab oleh Bob.
+        let b_reply_2 = bob.encrypt_message_at("f7-alice", "r1", b"reply-2", t0 + 100).unwrap();
+        assert_eq!(b_reply_2.header.pq_ack_epoch, None);
+
+        // Bila lawan kembali mengirim pq_ct epoch kini, ack di-arm ulang tepat untuk 1 pesan keluar.
+        let mut a_sess = alice.load_peer_session("f7-bob").unwrap().unwrap();
+        a_sess.pq_state.outbound_pq_ct = m0.header.pq_ct.clone();
+        a_store.save_session("f7-bob", &a_sess).unwrap();
+        let valid_with_ct = alice.encrypt_message_at("f7-bob", "r1", b"resend-ct", t0 + 103).unwrap();
+        assert!(valid_with_ct.header.pq_ct.is_some());
+        assert_eq!(
+            bob.decrypt_envelope_at("f7-valid-ct", "f7-alice", &a_id, &valid_with_ct, t0 + 103).unwrap(),
+            b"resend-ct"
+        );
+        let bob_rearm = bob.load_peer_session("f7-alice").unwrap().unwrap();
+        assert_eq!(bob_rearm.pq_state.ack_epoch_to_send, Some(1));
+        let b_reack = bob.encrypt_message_at("f7-alice", "r1", b"reack", t0 + 104).unwrap();
+        assert_eq!(b_reack.header.pq_ack_epoch, Some(1));
+        let b_after_reack = bob.encrypt_message_at("f7-alice", "r1", b"no-reack", t0 + 105).unwrap();
+        assert_eq!(b_after_reack.header.pq_ack_epoch, None);
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_f6_previous_epoch_expires_after_32_current_messages() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("f6-32-a", 0x63);
+        let (b_path, b_store, bob) = new_peer("f6-32-b", 0x64);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let init = alice.encrypt_message_at("f6-32-b", "r1", b"init", t0).unwrap();
+        assert_eq!(bob.decrypt_envelope_at("32-init", "f6-32-a", &a_id, &init, t0).unwrap(), b"init");
+
+        // Bob menyimpan 2 pesan epoch 1 tertunda untuk Alice.
+        let bob_old_ok = bob.encrypt_message_at("f6-32-a", "r1", b"old-ok", t0 + 1).unwrap();
+        let bob_old_late = bob.encrypt_message_at("f6-32-a", "r1", b"old-late", t0 + 2).unwrap();
+        assert_eq!(bob_old_ok.header.pq_epoch, 1);
+
+        // Alice tawarkan rekey epoch 2 -> Bob mempromosikan & membalas epoch 2.
+        alice.initiate_pq_rekey("f6-32-b").unwrap();
+        let offer = alice.encrypt_message_at("f6-32-b", "r1", b"offer-ep2", t0 + 3).unwrap();
+        bob.decrypt_envelope_at("32-offer", "f6-32-a", &a_id, &offer, t0 + 3).unwrap();
+
+        // Pesan promosi di Alice = pesan epoch kini ke-1 (sisa 31).
+        let promo = bob.encrypt_message_at("f6-32-a", "r1", b"promo-1", t0 + 4).unwrap();
+        assert_eq!(promo.header.pq_epoch, 2);
+        alice.decrypt_envelope_at("32-promo-1", "f6-32-b", &b_id, &promo, t0 + 4).unwrap();
+        assert_eq!(
+            alice.load_peer_session("f6-32-b").unwrap().unwrap().pq_state.previous_epoch_current_messages_remaining,
+            31
+        );
+
+        // Pesan ke-2..ke-31 (30 pesan lagi) -> total 31 pesan epoch kini.
+        for i in 2..=31 {
+            let env = bob.encrypt_message_at("f6-32-a", "r1", format!("ep2-{i}").as_bytes(), t0 + 4 + i).unwrap();
+            alice.decrypt_envelope_at(&format!("32-ep2-{i}"), "f6-32-b", &b_id, &env, t0 + 4 + i).unwrap();
+        }
+        assert_eq!(
+            alice.load_peer_session("f6-32-b").unwrap().unwrap().pq_state.previous_epoch_current_messages_remaining,
+            1
+        );
+
+        // Pesan epoch lama yang tiba sesudah 31 pesan epoch kini masih terbaca & tidak mengurangi sisa.
+        assert_eq!(
+            alice.decrypt_envelope_at("32-old-ok", "f6-32-b", &b_id, &bob_old_ok, t0 + 50).unwrap(),
+            b"old-ok"
+        );
+        assert_eq!(
+            alice.load_peer_session("f6-32-b").unwrap().unwrap().pq_state.previous_epoch_current_messages_remaining,
+            1
+        );
+
+        // Pesan epoch kini ke-32 menutup jendela previous_epoch.
+        let ep2_32 = bob.encrypt_message_at("f6-32-a", "r1", b"ep2-32", t0 + 51).unwrap();
+        alice.decrypt_envelope_at("32-ep2-32", "f6-32-b", &b_id, &ep2_32, t0 + 51).unwrap();
+        let a_pq = alice.load_peer_session("f6-32-b").unwrap().unwrap().pq_state;
+        assert_eq!(a_pq.previous_epoch, None);
+        assert_eq!(a_pq.previous_key, None);
+        assert_eq!(a_pq.previous_epoch_current_messages_remaining, 0);
+
+        // Pesan epoch lama sesudah jendela habis gagal jujur.
+        assert!(alice.decrypt_envelope_at("32-old-late", "f6-32-b", &b_id, &bob_old_late, t0 + 52).is_err());
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_f6_previous_epoch_expires_at_7_day_deadline_with_injected_clock() {
+        let t0 = 1_700_000_000_000i64;
+        let ttl = crate::protocol_v2::pq_layer::PQ_PREVIOUS_EPOCH_TTL_MS;
+        let (a_path, a_store, alice) = new_peer("f6-ttl-a", 0x65);
+        let (b_path, b_store, bob) = new_peer("f6-ttl-b", 0x66);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let init = alice.encrypt_message_at("f6-ttl-b", "r1", b"init", t0).unwrap();
+        bob.decrypt_envelope_at("ttl-init", "f6-ttl-a", &a_id, &init, t0).unwrap();
+        let b_old_1 = bob.encrypt_message_at("f6-ttl-a", "r1", b"before-deadline", t0 + 1).unwrap();
+        let b_old_2 = bob.encrypt_message_at("f6-ttl-a", "r1", b"at-deadline", t0 + 2).unwrap();
+
+        alice.initiate_pq_rekey("f6-ttl-b").unwrap();
+        let offer = alice.encrypt_message_at("f6-ttl-b", "r1", b"offer", t0 + 3).unwrap();
+        bob.decrypt_envelope_at("ttl-offer", "f6-ttl-a", &a_id, &offer, t0 + 3).unwrap();
+        let promo = bob.encrypt_message_at("f6-ttl-a", "r1", b"promo", t0 + 4).unwrap();
+        let promote_at = t0 + 100;
+        alice.decrypt_envelope_at("ttl-promo", "f6-ttl-b", &b_id, &promo, promote_at).unwrap();
+
+        // 1 ms sebelum deadline masih berhasil didekripsi.
+        assert_eq!(
+            alice
+                .decrypt_envelope_at("ttl-ok", "f6-ttl-b", &b_id, &b_old_1, promote_at + ttl - 1)
+                .unwrap(),
+            b"before-deadline"
+        );
+        // Tepat di deadline gagal jujur & previous_epoch dibersihkan.
+        assert!(alice
+            .decrypt_envelope_at("ttl-exp", "f6-ttl-b", &b_id, &b_old_2, promote_at + ttl)
+            .is_err());
+        assert_eq!(
+            alice.load_peer_session("f6-ttl-b").unwrap().unwrap().pq_state.previous_epoch,
+            None
+        );
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_f6_legacy_pq_epoch_state_json_without_new_fields_gets_full_window() {
+        let now_ms = 1_700_000_000_000i64;
+        let legacy_json = r#"{
+            "current_epoch": 2,
+            "current_key": [2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2,2],
+            "previous_epoch": 1,
+            "previous_key": [1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1],
+            "outbound_pq_ct": null,
+            "pending_next_epoch": null,
+            "last_acked_epoch": 2
+        }"#;
+        let mut state: crate::protocol_v2::pq_layer::PqEpochState =
+            serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(state.ack_epoch_to_send, None);
+        assert_eq!(state.previous_epoch_expires_at_ms, 0);
+        assert_eq!(state.previous_epoch_current_messages_remaining, 0);
+
+        state.normalize_and_expire_previous(now_ms);
+        assert_eq!(state.previous_epoch, Some(1));
+        assert_eq!(
+            state.previous_epoch_expires_at_ms,
+            now_ms + crate::protocol_v2::pq_layer::PQ_PREVIOUS_EPOCH_TTL_MS
+        );
+        assert_eq!(
+            state.previous_epoch_current_messages_remaining,
+            crate::protocol_v2::pq_layer::PQ_PREVIOUS_EPOCH_MAX_CURRENT_MESSAGES
+        );
+    }
+
+    #[test]
+    fn test_f6_ack_and_rekey_offer_in_same_envelope_preserves_new_outbound_ct() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("f6-combo-a", 0x67);
+        let (b_path, b_store, bob) = new_peer("f6-combo-b", 0x68);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev-1", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let init = alice.encrypt_message_at("f6-combo-b", "r1", b"init", t0).unwrap();
+        bob.decrypt_envelope_at("combo-init", "f6-combo-a", &a_id, &init, t0).unwrap();
+
+        // Bob sekaligus mengirim ack epoch 1 DAN tawaran rekey ke epoch 2 dalam 1 envelope.
+        bob.initiate_pq_rekey("f6-combo-a").unwrap();
+        let combo = bob.encrypt_message_at("f6-combo-a", "r1", b"ack1+offer2", t0 + 1).unwrap();
+        assert_eq!(combo.header.pq_ack_epoch, Some(1));
+        assert!(combo.header.pq_ephemeral_pk.is_some());
+
+        alice.decrypt_envelope_at("combo-rx", "f6-combo-b", &b_id, &combo, t0 + 1).unwrap();
+        let a_pq = alice.load_peer_session("f6-combo-b").unwrap().unwrap().pq_state;
+        assert_eq!(a_pq.current_epoch, 2);
+        assert_eq!(a_pq.previous_epoch, Some(1));
+        // Ack epoch 1 tidak boleh menghapus outbound_pq_ct epoch 2.
+        assert!(a_pq.outbound_pq_ct.is_some());
+        assert_eq!(a_pq.ack_epoch_to_send, None);
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_f6_glare_convergence_arms_ack_and_retired_does_not_corrupt_winner() {
+        let t0 = 1_700_000_000_000i64;
+        let (p1_path, p1_store, p1) = new_peer("f6-glare-1", 0x69);
+        let (p2_path, p2_store, p2) = new_peer("f6-glare-2", 0x6A);
+        let id1 = p1.local_identity().unwrap();
+        let id2 = p2.local_identity().unwrap();
+        let b1 = p1.export_signed_bundle("d1", 1).unwrap();
+        let b2 = p2.export_signed_bundle("d2", 1).unwrap();
+        p1.init_outbound_session(&b2, false).unwrap();
+        p2.init_outbound_session(&b1, false).unwrap();
+
+        let m1 = p1.encrypt_message_at("f6-glare-2", "r1", b"from-1", t0).unwrap();
+        let m2 = p2.encrypt_message_at("f6-glare-1", "r1", b"from-2", t0).unwrap();
+        p1.decrypt_envelope_at("gl-m2", "f6-glare-2", &id2, &m2, t0).unwrap();
+        p2.decrypt_envelope_at("gl-m1", "f6-glare-1", &id1, &m1, t0).unwrap();
+
+        let (winner_ack, loser_ack) = if id1.x25519 < id2.x25519 {
+            (
+                p1.load_peer_session("f6-glare-2").unwrap().unwrap().pq_state.ack_epoch_to_send,
+                p2.load_peer_session("f6-glare-1").unwrap().unwrap().pq_state.ack_epoch_to_send,
+            )
+        } else {
+            (
+                p2.load_peer_session("f6-glare-1").unwrap().unwrap().pq_state.ack_epoch_to_send,
+                p1.load_peer_session("f6-glare-2").unwrap().unwrap().pq_state.ack_epoch_to_send,
+            )
+        };
+        assert_eq!(winner_ack, None);
+        assert_eq!(loser_ack, Some(1));
+
+        drop(p1);
+        drop(p2);
+        drop(p1_store);
+        drop(p2_store);
+        cleanup_db(&p1_path);
+        cleanup_db(&p2_path);
     }
 }

@@ -369,10 +369,27 @@ impl VodozemacPqEngine {
         Ok((result.session, result.plaintext))
     }
 
+    fn apply_active_session_pq_bookkeeping(
+        pq_state: &mut PqEpochState,
+        env: &V2WireEnvelope,
+        now_ms: i64,
+    ) {
+        if env.header.pq_ack_epoch == Some(pq_state.current_epoch) {
+            pq_state.ack_outbound_ciphertext(pq_state.current_epoch);
+        }
+        if env.header.pq_epoch == pq_state.current_epoch {
+            if env.header.pq_ct.is_some() {
+                pq_state.arm_ack_for_epoch(pq_state.current_epoch);
+            }
+            pq_state.record_current_epoch_decrypt(now_ms);
+        }
+    }
+
     fn handle_incoming_pq_rekey_if_any(
         sess_state: &mut StoredPeerSession,
         env: &V2WireEnvelope,
         local_id: &IdentityPubKeyPair,
+        now_ms: i64,
     ) -> Result<(), String> {
         let (Some(ephem_pk), Some(ephem_sig)) = (
             env.header.pq_ephemeral_pk.as_deref(),
@@ -388,8 +405,346 @@ impl VodozemacPqEngine {
         let (ct, ss) = Self::encapsulate_with_bytes(ephem_pk)?;
         let transcript = compute_transcript_hash(local_id, &sess_state.peer_identity, next_epoch);
         let new_key = derive_pq_outer_key(&ss, &transcript);
-        sess_state.pq_state.advance_epoch(next_epoch, *new_key, Some(ct));
+        sess_state
+            .pq_state
+            .advance_epoch(next_epoch, *new_key, Some(ct), now_ms);
         Ok(())
+    }
+
+    pub(crate) fn encrypt_message_at(
+        &self,
+        peer_user_id: &str,
+        room_id: &str,
+        plaintext: &[u8],
+        now_ms: i64,
+    ) -> Result<V2WireEnvelope, String> {
+        let mut sess_state = self
+            .store
+            .load_session(peer_user_id)?
+            .ok_or_else(|| format!("Sesi v2 untuk peer {peer_user_id} belum ada"))?;
+        sess_state.pq_state.normalize_and_expire_previous(now_ms);
+        let mut session = Session::from_pickle(sess_state.session_pickle);
+        let olm_msg = session
+            .encrypt(plaintext)
+            .map_err(|e| format!("Enkripsi Olm gagal: {e}"))?;
+        let olm_is_prekey = matches!(olm_msg, OlmMessage::PreKey(_));
+        let olm_bytes = Self::serialize_olm_message(&olm_msg)?;
+
+        let (pq_ephemeral_pk, pq_ephemeral_sig) = match &sess_state.pq_state.pending_next_epoch {
+            Some(p) => (Some(p.ephemeral_pk.clone()), Some(p.ephemeral_sig.clone())),
+            None => (None, None),
+        };
+        let pq_ack_epoch = sess_state.pq_state.ack_epoch_to_send;
+
+        let header = V2EnvelopeHeader {
+            v: 2,
+            sender_id: self.user_id.clone(),
+            room_id: room_id.to_string(),
+            pq_epoch: sess_state.pq_state.current_epoch,
+            pq_ct: sess_state.pq_state.outbound_pq_ct.clone(),
+            pq_ephemeral_pk,
+            pq_ephemeral_sig,
+            pq_ack_epoch,
+            olm_is_prekey,
+        };
+        let env = seal_outer(&sess_state.pq_state.current_key, header, &olm_bytes)?;
+
+        sess_state.pq_state.clear_pending_ack();
+        sess_state.session_pickle = session.pickle();
+        self.store.save_session(peer_user_id, &sess_state)?;
+        Ok(env)
+    }
+
+    pub(crate) fn decrypt_envelope_at(
+        &self,
+        message_id: &str,
+        peer_user_id: &str,
+        peer_identity: &IdentityPubKeyPair,
+        env: &V2WireEnvelope,
+        now_ms: i64,
+    ) -> Result<Vec<u8>, String> {
+        // Gerbang 4: Idempotensi Two-Phase Staging (kembalikan langsung tanpa sentuh ratchet).
+        if let Some(staged) = self.store.get_staged_plaintext(message_id)? {
+            return Ok(staged);
+        }
+
+        let mut acc_state = self.load_account_state()?;
+        let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
+        let mut account = Account::from_pickle(acc_state.account_pickle);
+        let local_id = IdentityPubKeyPair {
+            x25519: account.curve25519_key().to_bytes(),
+            ed25519: ed_sk.verifying_key().to_bytes(),
+        };
+
+        let existing_session = self.store.load_session(peer_user_id)?;
+
+        // Kasus A: Belum ada sesi lokal -> pesan harus berupa PreKey inisiasi pertama.
+        if existing_session.is_none() {
+            let pq_ct = env
+                .header
+                .pq_ct
+                .as_deref()
+                .ok_or_else(|| "Pesan PreKey v2 wajib menyertakan ciphertext ML-KEM".to_string())?;
+            let ss_mlkem = Self::decapsulate_with_bytes(&acc_state.secrets.pq_sk, pq_ct)?;
+            let transcript = compute_transcript_hash(peer_identity, &local_id, env.header.pq_epoch);
+            let pq_key = derive_pq_outer_key(&ss_mlkem, &transcript);
+            let olm_bytes = open_outer(&pq_key, env)?;
+            let olm_msg = Self::deserialize_olm_message(&olm_bytes)?;
+            let OlmMessage::PreKey(prekey_msg) = olm_msg else {
+                return Err("Pesan pertama sesi v2 harus bertipe PreKey".to_string());
+            };
+            let (session, plaintext) =
+                Self::decrypt_prekey_message(&mut account, peer_identity.x25519, &prekey_msg)?;
+            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
+                == Some(prekey_msg.one_time_key().to_bytes())
+            {
+                acc_state.fallback_used = true;
+            }
+            let mut new_sess = StoredPeerSession {
+                session_pickle: session.pickle(),
+                peer_identity: peer_identity.clone(),
+                initiator: peer_identity.clone(),
+                responder: local_id.clone(),
+                pq_state: PqEpochState::new_inbound(env.header.pq_epoch, *pq_key),
+                last_bundle_epoch: 1,
+                last_bundle_serial: 0,
+                retired_glare_session: None,
+            };
+            Self::handle_incoming_pq_rekey_if_any(&mut new_sess, env, &local_id, now_ms)?;
+            acc_state.account_pickle = account.pickle();
+            self.store.commit_decrypt_and_stage(
+                &self.user_id,
+                Some(&acc_state),
+                peer_user_id,
+                Some(&new_sess),
+                message_id,
+                &plaintext,
+            )?;
+            return Ok(plaintext);
+        }
+
+        let mut sess_state = existing_session.unwrap();
+        if &sess_state.peer_identity != peer_identity {
+            return Err(
+                "PEER_IDENTITY_CHANGED: Identitas lawan tidak cocok dengan sesi aktif".to_string(),
+            );
+        }
+
+        // Normalisasi & kedaluwarsakan previous_epoch sebelum pemeriksaan kunci.
+        let prev_before = (
+            sess_state.pq_state.previous_epoch,
+            sess_state.pq_state.previous_epoch_expires_at_ms,
+            sess_state.pq_state.previous_epoch_current_messages_remaining,
+        );
+        sess_state.pq_state.normalize_and_expire_previous(now_ms);
+        let prev_after = (
+            sess_state.pq_state.previous_epoch,
+            sess_state.pq_state.previous_epoch_expires_at_ms,
+            sess_state.pq_state.previous_epoch_current_messages_remaining,
+        );
+        if prev_after != prev_before {
+            self.store.save_session(peer_user_id, &sess_state)?;
+        }
+
+        // Kasus B: Pesan PreKey masuk saat sesi lokal sudah ada.
+        if env.header.olm_is_prekey {
+            if let Some(outer_key) = sess_state.pq_state.key_for_epoch(env.header.pq_epoch) {
+                if let Ok(olm_bytes) = open_outer(&outer_key, env) {
+                    if let Ok(olm_msg) = Self::deserialize_olm_message(&olm_bytes) {
+                        let mut active_session = Session::from_pickle(sess_state.session_pickle);
+                        if let Ok(plaintext) = active_session.decrypt(&olm_msg) {
+                            sess_state.session_pickle = active_session.pickle();
+                            Self::apply_active_session_pq_bookkeeping(
+                                &mut sess_state.pq_state,
+                                env,
+                                now_ms,
+                            );
+                            Self::handle_incoming_pq_rekey_if_any(
+                                &mut sess_state,
+                                env,
+                                &local_id,
+                                now_ms,
+                            )?;
+                            self.store.commit_decrypt_and_stage(
+                                &self.user_id,
+                                None,
+                                peer_user_id,
+                                Some(&sess_state),
+                                message_id,
+                                &plaintext,
+                            )?;
+                            return Ok(plaintext);
+                        }
+                        // Kembalikan pickle bila decrypt gagal agar fallback glare bersih.
+                        sess_state.session_pickle = active_session.pickle();
+                    }
+                }
+            }
+
+            // Langkah 1b: coba cabang *retired glare session* — JANGAN terapkan ack/jendela ke sesi pemenang.
+            if let Some(mut retired) = sess_state.retired_glare_session.take() {
+                let mut r_sess = Session::from_pickle(retired.session_pickle);
+                let mut decrypted_retired = None;
+                if let Ok(olm_bytes) = open_outer(&retired.pq_outer_key, env) {
+                    if let Ok(olm_msg) = Self::deserialize_olm_message(&olm_bytes) {
+                        if let Ok(pt) = r_sess.decrypt(&olm_msg) {
+                            decrypted_retired = Some(pt);
+                        }
+                    }
+                }
+                retired.session_pickle = r_sess.pickle();
+                sess_state.retired_glare_session = Some(retired);
+                if let Some(plaintext) = decrypted_retired {
+                    self.store.commit_decrypt_and_stage(
+                        &self.user_id,
+                        None,
+                        peer_user_id,
+                        Some(&sess_state),
+                        message_id,
+                        &plaintext,
+                    )?;
+                    return Ok(plaintext);
+                }
+            }
+
+            if let Some(pq_ct) = env.header.pq_ct.as_deref() {
+                if let Ok(ss_glare) = Self::decapsulate_with_bytes(&acc_state.secrets.pq_sk, pq_ct) {
+                    let tx_glare =
+                        compute_transcript_hash(peer_identity, &local_id, env.header.pq_epoch);
+                    let key_glare = derive_pq_outer_key(&ss_glare, &tx_glare);
+                    if let Ok(olm_bytes) = open_outer(&key_glare, env) {
+                        let olm_msg = Self::deserialize_olm_message(&olm_bytes)?;
+                        if let OlmMessage::PreKey(prekey_msg) = olm_msg {
+                            // Wajib dekripsi pesan in-flight lawan terlebih dulu (0 pesan hilang).
+                            let (inbound_sess, plaintext) = Self::decrypt_prekey_message(
+                                &mut account,
+                                peer_identity.x25519,
+                                &prekey_msg,
+                            )?;
+                            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
+                                == Some(prekey_msg.one_time_key().to_bytes())
+                            {
+                                acc_state.fallback_used = true;
+                            }
+                            acc_state.account_pickle = account.pickle();
+
+                            // Tie-breaker deterministik: byte IK_X25519 lebih kecil menang.
+                            let local_wins = local_id.x25519 < peer_identity.x25519;
+                            if local_wins {
+                                if let Some(mut old_retired) =
+                                    sess_state.retired_glare_session.take()
+                                {
+                                    old_retired.pq_outer_key.zeroize();
+                                }
+                                sess_state.retired_glare_session = Some(RetiredGlareSession {
+                                    session_pickle: inbound_sess.pickle(),
+                                    pq_outer_key: *key_glare,
+                                });
+                                self.store.commit_decrypt_and_stage(
+                                    &self.user_id,
+                                    Some(&acc_state),
+                                    peer_user_id,
+                                    Some(&sess_state),
+                                    message_id,
+                                    &plaintext,
+                                )?;
+                            } else {
+                                let mut converged = StoredPeerSession {
+                                    session_pickle: inbound_sess.pickle(),
+                                    peer_identity: peer_identity.clone(),
+                                    initiator: peer_identity.clone(),
+                                    responder: local_id.clone(),
+                                    pq_state: PqEpochState::new_inbound(
+                                        env.header.pq_epoch,
+                                        *key_glare,
+                                    ),
+                                    last_bundle_epoch: sess_state.last_bundle_epoch,
+                                    last_bundle_serial: sess_state.last_bundle_serial,
+                                    retired_glare_session: None,
+                                };
+                                Self::handle_incoming_pq_rekey_if_any(
+                                    &mut converged,
+                                    env,
+                                    &local_id,
+                                    now_ms,
+                                )?;
+                                self.store.commit_decrypt_and_stage(
+                                    &self.user_id,
+                                    Some(&acc_state),
+                                    peer_user_id,
+                                    Some(&converged),
+                                    message_id,
+                                    &plaintext,
+                                )?;
+                            }
+                            return Ok(plaintext);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Kasus C: Pesan normal atau pesan pada epoch baru hasil rekey.
+        let mut outer_key = sess_state.pq_state.key_for_epoch(env.header.pq_epoch);
+        let mut promoted_epoch: Option<(u64, [u8; 32])> = None;
+
+        if outer_key.is_none() {
+            if let (Some(pending), Some(pq_ct)) = (
+                sess_state.pq_state.pending_next_epoch.as_ref(),
+                env.header.pq_ct.as_deref(),
+            ) {
+                if env.header.pq_epoch == pending.next_epoch {
+                    let ss = Self::decapsulate_with_bytes(&pending.ephemeral_sk, pq_ct)?;
+                    let transcript =
+                        compute_transcript_hash(peer_identity, &local_id, pending.next_epoch);
+                    let new_key = derive_pq_outer_key(&ss, &transcript);
+                    outer_key = Some(*new_key);
+                    promoted_epoch = Some((pending.next_epoch, *new_key));
+                }
+            }
+        }
+
+        let key = outer_key.ok_or_else(|| {
+            format!(
+                "Kunci PQ epoch {} tidak tersedia di jendela terima ({}, {:?})",
+                env.header.pq_epoch,
+                sess_state.pq_state.current_epoch,
+                sess_state.pq_state.previous_epoch
+            )
+        })?;
+        let olm_bytes = open_outer(&key, env)?;
+        let olm_msg = Self::deserialize_olm_message(&olm_bytes)?;
+        let mut session = Session::from_pickle(sess_state.session_pickle);
+        let plaintext = session
+            .decrypt(&olm_msg)
+            .map_err(|e| format!("Dekripsi Olm gagal: {e}"))?;
+        sess_state.session_pickle = session.pickle();
+        // Lawan telah mengirim pesan normal pada sesi pemenang -> bersihkan retired glare session.
+        if !env.header.olm_is_prekey {
+            if let Some(mut r) = sess_state.retired_glare_session.take() {
+                r.pq_outer_key.zeroize();
+            }
+        }
+
+        if let Some((new_ep, new_key)) = promoted_epoch {
+            sess_state
+                .pq_state
+                .advance_epoch(new_ep, new_key, None, now_ms);
+        }
+        Self::apply_active_session_pq_bookkeeping(&mut sess_state.pq_state, env, now_ms);
+
+        // Proses tawaran rekey berikutnya SETELAH bookkeeping epoch lama/kini selesai,
+        // agar ack epoch lama tidak pernah menghapus outbound_pq_ct epoch baru.
+        Self::handle_incoming_pq_rekey_if_any(&mut sess_state, env, &local_id, now_ms)?;
+        self.store.commit_decrypt_and_stage(
+            &self.user_id,
+            None,
+            peer_user_id,
+            Some(&sess_state),
+            message_id,
+            &plaintext,
+        )?;
+        Ok(plaintext)
     }
 }
 
@@ -497,45 +852,7 @@ impl ProtocolEngine for VodozemacPqEngine {
         room_id: &str,
         plaintext: &[u8],
     ) -> Result<V2WireEnvelope, String> {
-        let mut sess_state = self
-            .store
-            .load_session(peer_user_id)?
-            .ok_or_else(|| format!("Sesi v2 untuk peer {peer_user_id} belum ada"))?;
-        let mut session = Session::from_pickle(sess_state.session_pickle);
-        let olm_msg = session
-            .encrypt(plaintext)
-            .map_err(|e| format!("Enkripsi Olm gagal: {e}"))?;
-        let olm_is_prekey = matches!(olm_msg, OlmMessage::PreKey(_));
-        let olm_bytes = Self::serialize_olm_message(&olm_msg)?;
-
-        let (pq_ephemeral_pk, pq_ephemeral_sig) = match &sess_state.pq_state.pending_next_epoch {
-            Some(p) => (Some(p.ephemeral_pk.clone()), Some(p.ephemeral_sig.clone())),
-            None => (None, None),
-        };
-        let pq_ack_epoch = if sess_state.pq_state.outbound_pq_ct.is_some()
-            && sess_state.pq_state.current_epoch > 1
-        {
-            Some(sess_state.pq_state.current_epoch)
-        } else {
-            None
-        };
-
-        let header = V2EnvelopeHeader {
-            v: 2,
-            sender_id: self.user_id.clone(),
-            room_id: room_id.to_string(),
-            pq_epoch: sess_state.pq_state.current_epoch,
-            pq_ct: sess_state.pq_state.outbound_pq_ct.clone(),
-            pq_ephemeral_pk,
-            pq_ephemeral_sig,
-            pq_ack_epoch,
-            olm_is_prekey,
-        };
-        let env = seal_outer(&sess_state.pq_state.current_key, header, &olm_bytes)?;
-
-        sess_state.session_pickle = session.pickle();
-        self.store.save_session(peer_user_id, &sess_state)?;
-        Ok(env)
+        self.encrypt_message_at(peer_user_id, room_id, plaintext, Self::now_unix_ms())
     }
 
     fn decrypt_envelope(
@@ -545,275 +862,13 @@ impl ProtocolEngine for VodozemacPqEngine {
         peer_identity: &IdentityPubKeyPair,
         env: &V2WireEnvelope,
     ) -> Result<Vec<u8>, String> {
-        // Gerbang 4: Idempotensi Two-Phase Staging (kembalikan langsung tanpa sentuh ratchet).
-        if let Some(staged) = self.store.get_staged_plaintext(message_id)? {
-            return Ok(staged);
-        }
-
-        let mut acc_state = self.load_account_state()?;
-        let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
-        let mut account = Account::from_pickle(acc_state.account_pickle);
-        let local_id = IdentityPubKeyPair {
-            x25519: account.curve25519_key().to_bytes(),
-            ed25519: ed_sk.verifying_key().to_bytes(),
-        };
-
-        let existing_session = self.store.load_session(peer_user_id)?;
-
-        // Kasus A: Belum ada sesi lokal -> pesan harus berupa PreKey inisiasi pertama.
-        if existing_session.is_none() {
-            let pq_ct = env
-                .header
-                .pq_ct
-                .as_deref()
-                .ok_or_else(|| "Pesan PreKey v2 wajib menyertakan ciphertext ML-KEM".to_string())?;
-            let ss_mlkem = Self::decapsulate_with_bytes(&acc_state.secrets.pq_sk, pq_ct)?;
-            let transcript = compute_transcript_hash(peer_identity, &local_id, env.header.pq_epoch);
-            let pq_key = derive_pq_outer_key(&ss_mlkem, &transcript);
-            let olm_bytes = open_outer(&pq_key, env)?;
-            let olm_msg = Self::deserialize_olm_message(&olm_bytes)?;
-            let OlmMessage::PreKey(prekey_msg) = olm_msg else {
-                return Err("Pesan pertama sesi v2 harus bertipe PreKey".to_string());
-            };
-            let (session, plaintext) =
-                Self::decrypt_prekey_message(&mut account, peer_identity.x25519, &prekey_msg)?;
-            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
-                == Some(prekey_msg.one_time_key().to_bytes())
-            {
-                acc_state.fallback_used = true;
-            }
-            let mut new_sess = StoredPeerSession {
-                session_pickle: session.pickle(),
-                peer_identity: peer_identity.clone(),
-                initiator: peer_identity.clone(),
-                responder: local_id.clone(),
-                pq_state: PqEpochState::new(env.header.pq_epoch, *pq_key, None),
-                last_bundle_epoch: 1,
-                last_bundle_serial: 0,
-                retired_glare_session: None,
-            };
-            Self::handle_incoming_pq_rekey_if_any(&mut new_sess, env, &local_id)?;
-            acc_state.account_pickle = account.pickle();
-            self.store.commit_decrypt_and_stage(
-                &self.user_id,
-                Some(&acc_state),
-                peer_user_id,
-                Some(&new_sess),
-                message_id,
-                &plaintext,
-            )?;
-            return Ok(plaintext);
-        }
-
-        let mut sess_state = existing_session.unwrap();
-        if &sess_state.peer_identity != peer_identity {
-            return Err(
-                "PEER_IDENTITY_CHANGED: Identitas lawan tidak cocok dengan sesi aktif".to_string(),
-            );
-        }
-
-        // Kasus B: Pesan PreKey masuk saat sesi lokal sudah ada.
-        // Dalam Olm, pengirim terus mengirim `OlmMessage::PreKey` sampai menerima
-        // balasan pertama. Jadi:
-        // 1) Coba dekripsi dengan sesi aktif terlebih dulu (pesan ke-2, ke-3, ...).
-        // 2) Bila gagal, berarti ini benar-benar *glare* (sesi baru lawan):
-        //    dekripsi pesan in-flight lewat `create_inbound_session` lalu konvergensikan
-        //    sesi memakai tie-breaker deterministik `local_x25519 < peer_x25519`.
-        if env.header.olm_is_prekey {
-            if let Some(outer_key) = sess_state.pq_state.key_for_epoch(env.header.pq_epoch) {
-                if let Ok(olm_bytes) = open_outer(&outer_key, env) {
-                    if let Ok(olm_msg) = Self::deserialize_olm_message(&olm_bytes) {
-                        let mut active_session = Session::from_pickle(sess_state.session_pickle);
-                        if let Ok(plaintext) = active_session.decrypt(&olm_msg) {
-                            sess_state.session_pickle = active_session.pickle();
-                            Self::handle_incoming_pq_rekey_if_any(
-                                &mut sess_state,
-                                env,
-                                &local_id,
-                            )?;
-                            self.store.commit_decrypt_and_stage(
-                                &self.user_id,
-                                None,
-                                peer_user_id,
-                                Some(&sess_state),
-                                message_id,
-                                &plaintext,
-                            )?;
-                            return Ok(plaintext);
-                        }
-                        // Kembalikan pickle bila decrypt gagal agar fallback glare bersih.
-                        sess_state.session_pickle = active_session.pickle();
-                    }
-                }
-            }
-
-            // Langkah 1b: coba cabang *retired glare session* (untuk pesan PreKey out-of-order
-            // dari burst glare pihak yang kalah tie-breaker setelah OTK terpakai).
-            if let Some(mut retired) = sess_state.retired_glare_session.take() {
-                let mut r_sess = Session::from_pickle(retired.session_pickle);
-                let mut decrypted_retired = None;
-                if let Ok(olm_bytes) = open_outer(&retired.pq_outer_key, env) {
-                    if let Ok(olm_msg) = Self::deserialize_olm_message(&olm_bytes) {
-                        if let Ok(pt) = r_sess.decrypt(&olm_msg) {
-                            decrypted_retired = Some(pt);
-                        }
-                    }
-                }
-                retired.session_pickle = r_sess.pickle();
-                sess_state.retired_glare_session = Some(retired);
-                if let Some(plaintext) = decrypted_retired {
-                    self.store.commit_decrypt_and_stage(
-                        &self.user_id,
-                        None,
-                        peer_user_id,
-                        Some(&sess_state),
-                        message_id,
-                        &plaintext,
-                    )?;
-                    return Ok(plaintext);
-                }
-            }
-
-            if let Some(pq_ct) = env.header.pq_ct.as_deref() {
-                if let Ok(ss_glare) = Self::decapsulate_with_bytes(&acc_state.secrets.pq_sk, pq_ct) {
-                    let tx_glare =
-                        compute_transcript_hash(peer_identity, &local_id, env.header.pq_epoch);
-                    let key_glare = derive_pq_outer_key(&ss_glare, &tx_glare);
-                    if let Ok(olm_bytes) = open_outer(&key_glare, env) {
-                        let olm_msg = Self::deserialize_olm_message(&olm_bytes)?;
-                        if let OlmMessage::PreKey(prekey_msg) = olm_msg {
-                            // Wajib dekripsi pesan in-flight lawan terlebih dulu (0 pesan hilang).
-                            let (inbound_sess, plaintext) = Self::decrypt_prekey_message(
-                                &mut account,
-                                peer_identity.x25519,
-                                &prekey_msg,
-                            )?;
-                            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
-                                == Some(prekey_msg.one_time_key().to_bytes())
-                            {
-                                acc_state.fallback_used = true;
-                            }
-                            acc_state.account_pickle = account.pickle();
-
-                            // Tie-breaker deterministik: byte IK_X25519 lebih kecil menang.
-                            let local_wins = local_id.x25519 < peer_identity.x25519;
-                            if local_wins {
-                                // Pertahankan sesi aktif lokal; simpan sementara inbound_sess agar
-                                // pesan PreKey out-of-order dari burst glare sama tetap terdekripsi.
-                                if let Some(mut old_retired) =
-                                    sess_state.retired_glare_session.take()
-                                {
-                                    old_retired.pq_outer_key.zeroize();
-                                }
-                                sess_state.retired_glare_session = Some(RetiredGlareSession {
-                                    session_pickle: inbound_sess.pickle(),
-                                    pq_outer_key: *key_glare,
-                                });
-                                self.store.commit_decrypt_and_stage(
-                                    &self.user_id,
-                                    Some(&acc_state),
-                                    peer_user_id,
-                                    Some(&sess_state),
-                                    message_id,
-                                    &plaintext,
-                                )?;
-                            } else {
-                                // Lokal kalah -> konvergensikan sesi ke inbound dari pihak pemenang.
-                                let mut converged = StoredPeerSession {
-                                    session_pickle: inbound_sess.pickle(),
-                                    peer_identity: peer_identity.clone(),
-                                    initiator: peer_identity.clone(),
-                                    responder: local_id.clone(),
-                                    pq_state: PqEpochState::new(env.header.pq_epoch, *key_glare, None),
-                                    last_bundle_epoch: sess_state.last_bundle_epoch,
-                                    last_bundle_serial: sess_state.last_bundle_serial,
-                                    retired_glare_session: None,
-                                };
-                                Self::handle_incoming_pq_rekey_if_any(
-                                    &mut converged,
-                                    env,
-                                    &local_id,
-                                )?;
-                                self.store.commit_decrypt_and_stage(
-                                    &self.user_id,
-                                    Some(&acc_state),
-                                    peer_user_id,
-                                    Some(&converged),
-                                    message_id,
-                                    &plaintext,
-                                )?;
-                            }
-                            return Ok(plaintext);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Kasus C: Pesan normal atau pesan pada epoch baru hasil rekey.
-        let mut outer_key = sess_state.pq_state.key_for_epoch(env.header.pq_epoch);
-        let mut promoted_epoch: Option<(u64, [u8; 32])> = None;
-
-        if outer_key.is_none() {
-            if let (Some(pending), Some(pq_ct)) = (
-                sess_state.pq_state.pending_next_epoch.as_ref(),
-                env.header.pq_ct.as_deref(),
-            ) {
-                if env.header.pq_epoch == pending.next_epoch {
-                    let ss = Self::decapsulate_with_bytes(&pending.ephemeral_sk, pq_ct)?;
-                    let transcript =
-                        compute_transcript_hash(peer_identity, &local_id, pending.next_epoch);
-                    let new_key = derive_pq_outer_key(&ss, &transcript);
-                    outer_key = Some(*new_key);
-                    promoted_epoch = Some((pending.next_epoch, *new_key));
-                }
-            }
-        }
-
-        let key = outer_key.ok_or_else(|| {
-            format!(
-                "Kunci PQ epoch {} tidak tersedia di jendela terima ({}, {:?})",
-                env.header.pq_epoch,
-                sess_state.pq_state.current_epoch,
-                sess_state.pq_state.previous_epoch
-            )
-        })?;
-        let olm_bytes = open_outer(&key, env)?;
-        let olm_msg = Self::deserialize_olm_message(&olm_bytes)?;
-        let mut session = Session::from_pickle(sess_state.session_pickle);
-        let plaintext = session
-            .decrypt(&olm_msg)
-            .map_err(|e| format!("Dekripsi Olm gagal: {e}"))?;
-        sess_state.session_pickle = session.pickle();
-        // Lawan telah mengirim pesan normal pada sesi pemenang -> bersihkan retired glare session.
-        if !env.header.olm_is_prekey {
-            if let Some(mut r) = sess_state.retired_glare_session.take() {
-                r.pq_outer_key.zeroize();
-            }
-        }
-
-        if let Some((new_ep, new_key)) = promoted_epoch {
-            sess_state.pq_state.advance_epoch(new_ep, new_key, None);
-            // Pengirim telah membuktikan kepemilikan epoch baru -> hapus previous_epoch.
-            sess_state.pq_state.acknowledge_epoch(new_ep);
-        } else if env.header.pq_ack_epoch == Some(sess_state.pq_state.current_epoch)
-            || env.header.pq_epoch == sess_state.pq_state.current_epoch
-                && sess_state.pq_state.previous_epoch.is_some()
-                && env.header.pq_ct.is_none()
-        {
-            sess_state.pq_state.acknowledge_epoch(env.header.pq_epoch);
-        }
-
-        Self::handle_incoming_pq_rekey_if_any(&mut sess_state, env, &local_id)?;
-        self.store.commit_decrypt_and_stage(
-            &self.user_id,
-            None,
-            peer_user_id,
-            Some(&sess_state),
+        self.decrypt_envelope_at(
             message_id,
-            &plaintext,
-        )?;
-        Ok(plaintext)
+            peer_user_id,
+            peer_identity,
+            env,
+            Self::now_unix_ms(),
+        )
     }
 
     fn ack_message_persisted(&self, message_id: &str) -> Result<bool, String> {
