@@ -430,8 +430,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 ),
                               ),
                             ),
-                            Switch(
-                              key: const ValueKey('auth_diagnostics_switch'),
+                            MekaarSwitchControl(
+                              controlKey: const ValueKey('auth_diagnostics_switch'),
+                              semanticLabel: 'Kirim log diagnostik (opsional)',
                               value: ref.watch(diagnosticsOptInProvider),
                               onChanged: (v) => ref
                                   .read(diagnosticsOptInProvider.notifier)

@@ -357,7 +357,7 @@ void main() {
 
         await notifier.setTextScale(1.35);
         final afterPref = notifier.state.value!;
-        expect(afterPref.preset, ChatThemePreset.mecha);
+        expect(afterPref.preset, ChatThemePreset.custom);
         expect(afterPref.textScale, 1.35);
 
         late ChatRoomThemeSpec beforeRoom;

@@ -10,6 +10,7 @@ import '../../../core/services/haptic_service.dart';
 import '../../../core/utils/call_e2ee_helper.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../../core/widgets/mekaar_toggle_controls.dart';
 
 /// Lencana interaktif E2EE (End-to-End Encryption) bergaya 4 emoji ala Telegram
 /// untuk memverifikasi keamanan dan integritas panggilan WebRTC.
@@ -228,13 +229,11 @@ class CallE2eeBadge extends StatelessWidget {
                                   ],
                                 ),
                               ),
-                              Switch.adaptive(
-                                key: const Key('call_sheet_data_saver_switch'),
+                              MekaarSwitchControl(
+                                controlKey: const Key('call_sheet_data_saver_switch'),
+                                semanticLabel: 'Hemat data panggilan ini',
                                 value: currentEnabled,
                                 onChanged: (value) {
-                                  HapticService.trigger(
-                                    MekaarHapticIntent.selection,
-                                  );
                                   setLocalState(() => currentEnabled = value);
                                   onToggleCallDataSaver!(value);
                                 },

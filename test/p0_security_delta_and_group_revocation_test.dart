@@ -194,7 +194,10 @@ void main() {
         }
 
         expect(latestFile, isNotNull);
-        expect(latestFile!.uri.pathSegments.last, startsWith('142_'));
+        final latestNum = int.parse(
+          latestFile!.uri.pathSegments.last.split('_').first,
+        );
+        expect(latestNum, greaterThanOrEqualTo(142));
         expect(
           latestFnBody,
           contains("COALESCE(v_role, '') = 'service_role' OR auth.uid() IS NULL"),

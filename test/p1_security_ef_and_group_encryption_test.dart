@@ -122,12 +122,15 @@ void main() {
 
         final createIdx = dart.indexOf('Future<String> createGroupRoom(');
         expect(createIdx, greaterThan(0));
-        final endIdx = dart.indexOf('_roomEncryptionVersions[roomId] = 1;', createIdx);
-        expect(endIdx, greaterThan(createIdx));
-        final block = dart.substring(createIdx, endIdx);
+        final nextIdx = dart.indexOf('\n  Future<', createIdx + 30);
+        final block = dart.substring(
+          createIdx,
+          nextIdx > createIdx ? nextIdx : dart.length,
+        );
 
-        expect(block, contains("'room_type': 'group'"));
-        expect(block, contains("'encryption_version': 1"));
+        // Pasca migrasi 192, fallback insert langsung ke chat_rooms dipensiunkan.
+        expect(block, isNot(contains(".from('chat_rooms').insert(")));
+        expect(block, contains("rpc('create_group_room'"));
       },
     );
   });

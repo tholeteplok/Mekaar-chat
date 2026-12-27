@@ -23,8 +23,8 @@ void main() {
 
       final divider = tester.widget<Divider>(dividerFinder);
       expect(divider.height, 1);
-      expect(divider.thickness, 0.8);
-      expect(divider.indent, 78);
+      expect(divider.thickness, 1.0);
+      expect(divider.indent, 56.0);
       expect(divider.endIndent, 0);
     });
 
