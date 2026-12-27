@@ -72,26 +72,39 @@
 
         <div class="hero-stage" aria-hidden="true">
           <div class="hero-halo"></div>
-          <div class="phone-frame phone-back">
-            <div class="phone-notch"></div>
-            <div class="phone-top-row">
+          <div class="phone-frame phone-back is-dark-phone">
+            <div class="phone-statusbar">
+              <span>20:15</span>
+              <span class="phone-camera-pill"></span>
+              <span>92%</span>
+            </div>
+            <div class="phone-top-row" style="border-bottom-color:rgba(255,255,255,0.12);">
               <span class="phone-name">Model Dua PIN</span>
               <span class="phone-e2ee">LOKAL</span>
             </div>
-            <div class="pin-dots">
-              <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span><span></span>
+            <div class="phone-body">
+              <div class="pin-dots">
+                <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span><span></span>
+              </div>
+              <div class="pin-keypad">
+                <span class="pin-key">1</span><span class="pin-key">2</span><span class="pin-key">3</span>
+                <span class="pin-key">4</span><span class="pin-key">5</span><span class="pin-key">6</span>
+                <span class="pin-key">7</span><span class="pin-key">8</span><span class="pin-key">9</span>
+                <span class="pin-key">&bull;</span><span class="pin-key">0</span><span class="pin-key">&#9003;</span>
+              </div>
+              <div class="pin-space-card" style="margin-top:auto;">
+                <strong>Utama &middot; Tersamar</strong>
+                <span>Dua ruang terpisah di perangkat</span>
+              </div>
             </div>
-            <div class="pin-space-card">
-              <strong>Ruang Utama</strong>
-              <span>Semua obrolan &amp; brankas</span>
-            </div>
-            <div class="pin-space-card">
-              <strong>Ruang Tersamar</strong>
-              <span>Tanpa ruang tersembunyi</span>
-            </div>
+            <div class="phone-homebar"></div>
           </div>
           <div class="phone-frame phone-front">
-            <div class="phone-notch"></div>
+            <div class="phone-statusbar">
+              <span>20:15</span>
+              <span class="phone-camera-pill"></span>
+              <span>5G</span>
+            </div>
             <div class="phone-top-row">
               <div class="phone-peer">
                 <div class="phone-avatar">R</div>
@@ -102,11 +115,19 @@
               </div>
               <span class="phone-e2ee">E2EE</span>
             </div>
-            <div class="phone-thread">
-              <div class="p-bubble p-bubble-in">Sudah sampai rumah dengan aman?<span class="p-meta">20:14</span></div>
-              <div class="p-bubble p-bubble-out">Baru tiba. Foto &amp; lokasi bersih sebelum dikirim.<span class="p-meta">20:15 ✓✓</span></div>
-              <div class="p-bubble p-bubble-in">Siap. Kalau darurat, tahan SOS 2 detik ya.<span class="p-meta">20:15</span></div>
+            <div class="phone-body">
+              <span class="phone-day-pill">Hari ini</span>
+              <div class="phone-thread">
+                <div class="p-bubble p-bubble-in">Sudah sampai rumah dengan aman?<span class="p-meta">20:14</span></div>
+                <div class="p-bubble p-bubble-out">Baru tiba. Foto &amp; lokasi bersih sebelum dikirim.<span class="p-meta">20:15 ✓✓</span></div>
+                <div class="p-bubble p-bubble-in"><span class="p-quote">Baru tiba. Foto &amp; lokasi...</span>Siap. Kalau darurat, tahan SOS 2 detik ya.<span class="p-meta">20:15</span></div>
+              </div>
+              <div class="phone-composer">
+                <span>Ketik pesan...</span>
+                <span class="phone-send-btn">&rarr;</span>
+              </div>
             </div>
+            <div class="phone-homebar"></div>
           </div>
         </div>
       </div>
@@ -146,22 +167,34 @@
         <div class="phone-trio" data-reveal>
           <article class="trio-item">
             <div class="phone-frame" aria-hidden="true">
-              <div class="phone-notch"></div>
+              <div class="phone-statusbar">
+                <span>17:22</span>
+                <span class="phone-camera-pill"></span>
+                <span>5G</span>
+              </div>
               <div class="phone-top-row">
                 <div class="phone-peer">
                   <div class="phone-avatar">K</div>
                   <div>
                     <div class="phone-name">Keluarga Inti</div>
-                    <div class="phone-sub">4 anggota • Grup</div>
+                    <div class="phone-sub">4 anggota &bull; Grup</div>
                   </div>
                 </div>
                 <span class="phone-e2ee">E2EE</span>
               </div>
-              <div class="phone-thread">
-                <div class="p-bubble p-bubble-in">Makan malam di rumah jam 7 ya.<span class="p-meta">17:20</span></div>
-                <div class="p-bubble p-bubble-out">Siap, aku sudah di jalan.<span class="p-meta">17:21 ✓✓</span></div>
-                <div class="p-bubble p-bubble-in">Telepon kalau macet.<span class="p-meta">17:22</span></div>
+              <div class="phone-body">
+                <span class="phone-day-pill">Hari ini</span>
+                <div class="phone-thread">
+                  <div class="p-bubble p-bubble-in"><strong>Ibu</strong><br>Makan malam jam 7 ya.<span class="p-meta">17:20</span></div>
+                  <div class="p-bubble p-bubble-out">Siap, aku sudah di jalan.<span class="p-meta">17:21 ✓✓</span></div>
+                  <div class="p-bubble p-bubble-in"><span class="p-quote">Siap, aku sudah di jalan.</span>Telepon kalau macet.<span class="p-meta">17:22</span></div>
+                </div>
+                <div class="phone-composer">
+                  <span>Ketik pesan...</span>
+                  <span class="phone-send-btn">&rarr;</span>
+                </div>
               </div>
+              <div class="phone-homebar"></div>
             </div>
             <div class="trio-caption">
               <h3>Obrolan &amp; Panggilan E2EE</h3>
@@ -170,23 +203,36 @@
           </article>
 
           <article class="trio-item is-featured">
-            <div class="phone-frame" aria-hidden="true" style="background:#111E34;border-color:#25395B;color:#F4F9FF;">
-              <div class="phone-notch"></div>
+            <div class="phone-frame is-dark-phone" aria-hidden="true">
+              <div class="phone-statusbar">
+                <span>20:15</span>
+                <span class="phone-camera-pill"></span>
+                <span>92%</span>
+              </div>
               <div class="phone-top-row" style="border-bottom-color:rgba(255,255,255,0.12);">
                 <span class="phone-name">Akses Dua PIN</span>
                 <span class="phone-e2ee" style="background:rgba(45,212,191,0.18);color:#5EEAD4;">TERKUNCI</span>
               </div>
-              <div class="pin-dots">
-                <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span>
+              <div class="phone-body">
+                <div class="pin-dots">
+                  <span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span class="filled"></span><span></span>
+                </div>
+                <div class="pin-keypad">
+                  <span class="pin-key">1</span><span class="pin-key">2</span><span class="pin-key">3</span>
+                  <span class="pin-key">4</span><span class="pin-key">5</span><span class="pin-key">6</span>
+                  <span class="pin-key">7</span><span class="pin-key">8</span><span class="pin-key">9</span>
+                  <span class="pin-key">&bull;</span><span class="pin-key">0</span><span class="pin-key">&#9003;</span>
+                </div>
+                <div class="pin-space-card" style="margin-top:auto;">
+                  <strong>PIN Utama</strong>
+                  <span>Membuka seluruh ruang obrolan</span>
+                </div>
+                <div class="pin-space-card">
+                  <strong>PIN Kedua (Tersamar)</strong>
+                  <span>Tanpa ruang sensitif &amp; notifikasi</span>
+                </div>
               </div>
-              <div class="pin-space-card">
-                <strong>PIN Utama</strong>
-                <span>Membuka seluruh ruang obrolan</span>
-              </div>
-              <div class="pin-space-card">
-                <strong>PIN Kedua (Tersamar)</strong>
-                <span>Menyembunyikan ruang sensitif tanpa notifikasi</span>
-              </div>
+              <div class="phone-homebar"></div>
             </div>
             <div class="trio-caption">
               <h3>Dua PIN, Dua Tampilan</h3>
@@ -196,20 +242,37 @@
 
           <article class="trio-item">
             <div class="phone-frame" aria-hidden="true">
-              <div class="phone-notch"></div>
+              <div class="phone-statusbar">
+                <span>21:04</span>
+                <span class="phone-camera-pill"></span>
+                <span>5G</span>
+              </div>
               <div class="phone-top-row">
                 <span class="phone-name">Guardian &amp; SOS</span>
                 <span class="phone-e2ee">SESI</span>
               </div>
-              <div class="mock-row-card">
-                <strong>Perjalanan Pulang</strong>
-                <span>Hanya aktif selama sesi kamu berjalan</span>
+              <div class="phone-body">
+                <div class="mini-map-card">
+                  <svg viewBox="0 0 200 64" fill="none">
+                    <path d="M16 48 C56 44, 72 18, 118 22 C152 25, 168 14, 184 16" stroke="#136CFC" stroke-width="3" stroke-linecap="round"/>
+                    <circle cx="16" cy="48" r="5" fill="#136CFC"/>
+                    <circle cx="118" cy="22" r="7" fill="#0C6B60"/>
+                    <circle cx="118" cy="22" r="3" fill="#2DD4BF"/>
+                    <circle cx="184" cy="16" r="5" fill="#D92632"/>
+                  </svg>
+                  <div style="font-size:0.66rem;font-weight:700;color:var(--ink);">Perjalanan Pulang &bull; Aktif</div>
+                </div>
+                <div class="mock-row-card">
+                  <strong>Berbasis sesi</strong>
+                  <span>Berhenti otomatis saat kamu akhiri</span>
+                </div>
+                <div class="mock-row-card">
+                  <strong>Tanpa pelacakan 24/7</strong>
+                  <span>Akselerometer hanya diproses lokal</span>
+                </div>
+                <div class="sos-mock-btn" style="margin-top:auto;">Tahan SOS &bull; 2 Detik</div>
               </div>
-              <div class="mock-row-card">
-                <strong>Tanpa pelacakan 24/7</strong>
-                <span>Berhenti otomatis saat sesi diakhiri</span>
-              </div>
-              <div class="sos-mock-btn">Tahan SOS • 2 Detik</div>
+              <div class="phone-homebar"></div>
             </div>
             <div class="trio-caption">
               <h3>Guardian &amp; SOS Tahan 2s</h3>
