@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Architecture &amp; Threat Model — Mekaar Chat</title>
+  <meta name="description" content="Honest overview of Mekaar Chat's 3 security pillars, threat model (protected vs server metadata vs trade-offs), MIT self-hosting, and cryptography roadmap.">
+  <meta property="og:title" content="Architecture &amp; Threat Model — Mekaar Chat">
+  <meta property="og:description" content="What cryptography protects, what metadata stays visible to server operators, and real-world limits to know.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="id" href="../../arsitektur/">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="icon" href="../../assets/logo.webp">
+  <link rel="stylesheet" href="../../assets/style.css">
+  <script src="../../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Skip to main content</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../../assets/logo.webp" alt="Mekaar logo" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="./" aria-current="page">Architecture</a>
+        <a href="../download/">Download</a>
+        <a href="../support/">Support</a>
+        <a href="../legal/">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../../arsitektur/" hreflang="id" lang="id" aria-label="Baca dalam Bahasa Indonesia">ID</a>
+        <button class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten" class="legal-article">
+    <p class="tag">Technical transparency</p>
+    <h1>Architecture &amp; Threat Model</h1>
+    <p class="lead">Honest security never hides its limits. This page maps Mekaar's three protection pillars, the metadata visible to the server operator, and self-hosting responsibilities.</p>
+
+    <div class="toc" aria-label="Table of contents">
+      <p class="toc-title">Contents</p>
+      <ol>
+        <li><a href="#pillar-comms">Pillar 1: Communication Security</a></li>
+        <li><a href="#pillar-sos">Pillar 2: Safety &amp; Crisis Response</a></li>
+        <li><a href="#pillar-defense">Pillar 3: Privacy &amp; Device Vault</a></li>
+        <li><a href="#threat-model">Threat Model Table</a></li>
+        <li><a href="#self-hosting">Open Source &amp; Self-Hosting (MIT)</a></li>
+        <li><a href="#roadmap">Cryptography Roadmap</a></li>
+      </ol>
+    </div>
+
+    <section id="pillar-comms">
+      <h2>1. Communication Security (Data in Motion)</h2>
+      <div class="cards">
+        <div class="card">
+          <h3>End-to-end encryption</h3>
+          <p>Messages are locked on the sender's device and decrypted only by the recipient's device. Groups use <em>Sender Keys</em> with identity verification so the server cannot read or forge message contents.</p>
+        </div>
+        <div class="card">
+          <h3>Media metadata stripping</h3>
+          <p>Photos and videos have GPS coordinates, camera info, and original filenames stripped before upload. <strong>Document files are sent intact</strong> with their original names and properties, accompanied by a clear warning before sending.</p>
+        </div>
+        <div class="card">
+          <h3>Private notifications</h3>
+          <p>When the app or device is locked, notifications hide the sender name and message body. Urgent SOS alerts remain prioritized so they are not missed.</p>
+        </div>
+        <div class="card">
+          <h3>Call IP protection</h3>
+          <p>Voice and video calls use DTLS-SRTP encryption. Calls can be routed through a relay (TURN) server so your device's IP address is hidden from the other participant.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="pillar-sos">
+      <h2>2. Safety &amp; Crisis Response</h2>
+      <div class="cards">
+        <div class="card">
+          <h3>Hold-2s SOS</h3>
+          <p>Holding the emergency button for 2 seconds prevents accidental taps and transmits a lightweight signed alert and coordinates designed to pass through weak signals.</p>
+        </div>
+        <div class="card">
+          <h3>Guardian network</h3>
+          <p>Trusted contacts (<em>Guardians</em>) you explicitly approve can view location, audio, or video only while an SOS session is active — <strong>no 24/7 tracking</strong>.</p>
+        </div>
+        <div class="card">
+          <h3>Per-session location</h3>
+          <p><em>Trip</em>, <em>Hangout</em>, and <em>Live Location</em> sharing only run for the duration of a session you start and stop automatically when ended or expired.</p>
+        </div>
+        <div class="card">
+          <h3>Nearby Friends</h3>
+          <p>The proximity radar only displays coarse distance to active nearby users without storing long-term location history.</p>
+        </div>
+      </div>
+      <div class="callout callout-sos">
+        <strong>Important:</strong> SOS and Guardian are supplementary safety tools for your trusted circle — <strong>not a replacement for official emergency services</strong> (112, 911, police, ambulance, or fire department). Delivery depends on connectivity, GPS, permissions, battery, and Guardian availability.
+      </div>
+    </section>
+
+    <section id="pillar-defense">
+      <h2>3. Privacy &amp; Device Vault</h2>
+      <div class="cards">
+        <div class="card">
+          <h3>Dual-PIN Model</h3>
+          <p>Your primary PIN opens all contacts and chats. Your secondary PIN opens a separate view hiding selected chats so they neither appear nor make sound. Auto-lock can be configured up to 30 minutes.</p>
+        </div>
+        <div class="card">
+          <h3>Contact &amp; File Vault</h3>
+          <p>Sensitive contacts can be tucked behind a locked view. Because encrypted media is removed from the server after 7 days, important files can be saved locally in the encrypted File Vault.</p>
+        </div>
+        <div class="card">
+          <h3>Anti-screenshot status</h3>
+          <p>Chat rooms support system screenshot blocking (where supported by the OS) and show protection status clearly — though no app can stop someone from photographing a screen with another device.</p>
+        </div>
+        <div class="card">
+          <h3>Automated wipes</h3>
+          <p>Chat history can be set to disappear automatically, wipe on exit, or run on a daily scheduled wipe enforced routinely by the server.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="threat-model">
+      <h2>4. Threat Model Table</h2>
+      <p>A factual breakdown of what cryptography protects, what metadata remains visible to the server operator, and limits outside software control.</p>
+      <div class="table-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>Aspect</th>
+              <th>Status</th>
+              <th>Honest explanation</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Messages, attachments &amp; calls</strong></td>
+              <td><span class="pill pill-safe">Protected by E2EE</span></td>
+              <td>Encrypted on the sender's device; server operators hold no private keys and cannot read message content.</td>
+            </tr>
+            <tr>
+              <td><strong>Phone number identity</strong></td>
+              <td><span class="pill pill-safe">Not collected</span></td>
+              <td>Sign-up uses a username and password. Email is only used for account recovery or Google sign-in.</td>
+            </tr>
+            <tr>
+              <td><strong>Photo &amp; video metadata</strong></td>
+              <td><span class="pill pill-safe">Stripped</span></td>
+              <td>EXIF/GPS/camera info and original filenames are removed before upload; does not apply to files sent as <em>Documents</em>.</td>
+            </tr>
+            <tr>
+              <td><strong>Relationship graph &amp; timing</strong></td>
+              <td><span class="pill pill-warn">Server metadata</span></td>
+              <td>The server operator still knows who connects with whom, group membership, message timestamps, and push tokens.</td>
+            </tr>
+            <tr>
+              <td><strong>IP addresses</strong></td>
+              <td><span class="pill pill-warn">Mode dependent</span></td>
+              <td>The server operator sees connection IPs for delivery. On calls, TURN relay mode hides your IP from the peer.</td>
+            </tr>
+            <tr>
+              <td><strong>New phone / reinstall / lost PIN</strong></td>
+              <td><span class="pill pill-sos">Trade-off</span></td>
+              <td>Local keys are destroyed, so <strong>message history is permanently lost</strong>. Forgetting your PIN requires starting as a new identity and re-verifying contacts.</td>
+            </tr>
+            <tr>
+              <td><strong>Unlocked device / external camera</strong></td>
+              <td><span class="pill pill-sos">Out of scope</span></td>
+              <td>No software can stop someone reading an unlocked phone or taking a photo of your screen with another camera.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="self-hosting">
+      <h2>5. Open Source &amp; Self-Hosting (MIT)</h2>
+      <p>Mekaar's source code is published under the <a href="https://github.com/tholeteplok/Mekaar-chat/blob/main/LICENSE">MIT License</a>. You can inspect, modify, and operate your own backend (Supabase, TURN relay, and related services).</p>
+      <p>When someone runs a self-hosted instance, all responsibility for server security, SSL/database configuration, backups, migration updates, local legal compliance, that instance's privacy policy, and user support rests solely with that instance's operator.</p>
+    </section>
+
+    <section id="roadmap">
+      <h2>6. Cryptography Roadmap</h2>
+      <p>Current public <code>v2.x</code> releases use 1:1 end-to-end encryption and group <em>Sender Keys</em> (with DTLS-SRTP for calls). A hybrid post-quantum upgrade (<strong>Protocol v2</strong>, including ML-KEM-768 and single-device epoch management) is being developed and tested separately toward the major <strong><code>v3.0.0</code></strong> release.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Your privacy, your choice. Open-source (MIT) project by thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="../delete-account/">Delete account</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

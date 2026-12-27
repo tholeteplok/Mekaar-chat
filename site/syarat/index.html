@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Syarat Layanan — Mekaar Chat</title>
+  <meta name="description" content="Syarat Layanan Mekaar Chat: 5 prinsip inti zero-knowledge, status uji pengembangan, etika penggunaan, penafian darurat SOS, dan tanggung jawab self-hosting MIT.">
+  <meta property="og:title" content="Syarat Layanan — Mekaar Chat">
+  <meta property="og:description" content="Ketentuan penggunaan aplikasi obrolan privat Mekaar Chat beserta batas layanan dan lisensi MIT.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="id" href="./">
+  <link rel="alternate" hreflang="en" href="../en/terms/">
+  <link rel="icon" href="../assets/logo.webp">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Langsung ke konten utama</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../assets/logo.webp" alt="Logo Mekaar" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="../arsitektur/">Arsitektur</a>
+        <a href="../unduh/">Unduh</a>
+        <a href="../dukungan/">Dukungan</a>
+        <a href="../legal/" aria-current="page">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../en/terms/" hreflang="en" lang="en" aria-label="Read in English">EN</a>
+        <button class="theme-toggle" type="button" aria-label="Ganti ke tema gelap" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten" class="legal-article">
+    <p class="tag">Syarat Layanan</p>
+    <h1>Syarat Layanan</h1>
+    <div class="doc-meta">
+      <span><strong>Versi:</strong> 1.0</span>
+      <span><strong>Berlaku sejak:</strong> 27 Desember 2026</span>
+      <span><strong>Pengelola:</strong> Mekaar Chat (thole teplok)</span>
+    </div>
+
+    <div class="tldr-box">
+      <h2>Lima prinsip inti Mekaar</h2>
+      <ul>
+        <li><strong>Komitmen Zero-Knowledge:</strong> Server Mekaar tidak menyimpan kunci privat dan tidak bisa membaca pesan, panggilan, atau media Anda.</li>
+        <li><strong>Bebas Iklan &amp; Pelacak:</strong> Tidak ada iklan, pelacak pihak ketiga, atau penjualan data pribadi Anda.</li>
+        <li><strong>Kunci di Perangkat Anda:</strong> Kunci enkripsi disimpan lokal di penyimpanan aman perangkat Anda.</li>
+        <li><strong>Retensi Media 7 Hari:</strong> Media dihapus dari server setelah 7 hari. Simpan yang penting ke Brankas Berkas.</li>
+        <li><strong>Etika Penggunaan:</strong> Gunakan Mekaar untuk keselamatan pribadi, bukan aktivitas ilegal atau pelecehan.</li>
+      </ul>
+    </div>
+
+    <div class="toc" aria-label="Daftar isi">
+      <p class="toc-title">Daftar isi</p>
+      <ol>
+        <li><a href="#uji-pengembangan">Status Uji Pengembangan</a></li>
+        <li><a href="#akun-keamanan">Akun &amp; Keamanan Perangkat</a></li>
+        <li><a href="#etika">Etika Penggunaan &amp; Larangan</a></li>
+        <li><a href="#penafian-sos">Penafian Layanan Darurat (SOS)</a></li>
+        <li><a href="#retensi-risiko">Retensi Media &amp; Risiko Kunci Lokal</a></li>
+        <li><a href="#mit-self-host">Lisensi MIT &amp; Self-Hosting</a></li>
+        <li><a href="#suspensi">Suspensi &amp; Penghapusan Akun</a></li>
+        <li><a href="#perubahan">Perubahan Ketentuan &amp; Kontak</a></li>
+      </ol>
+    </div>
+
+    <section id="uji-pengembangan">
+      <h2>1. Status Uji Pengembangan</h2>
+      <p>Dengan menggunakan instans resmi Mekaar Chat, kamu memahami bahwa aplikasi saat ini masih berada dalam tahap <strong>uji pengembangan aktif</strong>. Fitur, tampilan, format data, dan ketersediaan layanan dapat berubah atau mengalami gangguan sewaktu-waktu tanpa jaminan ketersediaan tanpa henti (<em>uptime SLA</em>).</p>
+    </section>
+
+    <section id="akun-keamanan">
+      <h2>2. Akun &amp; Tanggung Jawab Keamanan Perangkat</h2>
+      <p>Kamu bertanggung jawab menjaga kerahasiaan kata sandi, kode PIN (PIN Utama maupun PIN Kedua), serta kunci layar perangkatmu. Karena Mekaar tidak dapat melihat atau mereset PIN enkripsi lokal tanpa menghapus kunci lama, kehilangan akses ke perangkat berarti kehilangan akses ke riwayat pesan di dalamnya.</p>
+      <p>Pastikan informasi pemulihan (email atau akun Google) yang kamu daftarkan tetap berada dalam kendalimu.</p>
+    </section>
+
+    <section id="etika">
+      <h2>3. Etika Penggunaan &amp; Larangan</h2>
+      <p>Mekaar ditujukan untuk komunikasi privat dan keselamatan pribadi. Kamu dilarang menggunakan layanan untuk:</p>
+      <ul>
+        <li>Aktivitas ilegal, penipuan, pemerasan, atau distribusi konten berbahaya.</li>
+        <li>Pelecehan, penguntitan (<em>stalking</em>), ancaman, atau penyalahgunaan fitur SOS/lokasi terhadap orang lain tanpa persetujuan.</li>
+        <li>Pengiriman spam massal atau upaya mengganggu, memindai tanpa izin, maupun menyerang infrastruktur server layanan.</li>
+      </ul>
+    </section>
+
+    <section id="penafian-sos">
+      <h2>4. Penafian Layanan Darurat (SOS &amp; Guardian)</h2>
+      <div class="callout callout-sos">
+        <strong>Mekaar bukan pengganti layanan darurat resmi.</strong> Fitur SOS dan jaringan Guardian dirancang semata-mata sebagai alat bantu pemberitahuan tambahan kepada lingkaran tepercayamu. Dalam kondisi darurat nyata, selalu hubungi layanan darurat resmi setempat (seperti <strong>112</strong>, polisi, ambulans, atau pemadam kebakaran).
+      </div>
+      <p>Keberhasilan pengiriman sinyal SOS, lokasi, audio, dan video bergantung sepenuhnya pada faktor eksternal di luar kendali pengembang, termasuk sinyal seluler/WiFi, akurasi GPS, daya baterai, izin sistem Android, serta kesiagaan penerima Guardian.</p>
+    </section>
+
+    <section id="retensi-risiko">
+      <h2>5. Retensi Media &amp; Risiko Kehilangan Riwayat</h2>
+      <p>Lampiran media terenkripsi pada server otomatis dihapus setelah <strong>7 hari</strong>. Pengembang tidak menyediakan layanan pemulihan atas riwayat obrolan yang hilang akibat penggantian perangkat, penghapusan aplikasi, kegagalan perangkat keras, penghapusan terjadwal, atau lupa PIN.</p>
+    </section>
+
+    <section id="mit-self-host">
+      <h2>6. Lisensi Sumber Terbuka (MIT) &amp; Self-Hosting</h2>
+      <p>Kode sumber Mekaar Chat dirilis di bawah <a href="https://github.com/tholeteplok/Mekaar-chat/blob/main/LICENSE">Lisensi MIT</a>, disediakan &ldquo;sebagaimana adanya&rdquo; (<em>AS IS</em>) tanpa jaminan tersurat maupun tersirat. Apabila kamu atau pihak ketiga memasang server Mekaar secara mandiri (<em>self-hosted</em>), pengelola instans tersebut bertanggung jawab penuh atas operasional, keamanan, pembaruan, cadangan, dan kepatuhan hukum instansnya.</p>
+    </section>
+
+    <section id="suspensi">
+      <h2>7. Pembatasan, Suspensi &amp; Penghapusan Akun</h2>
+      <p>Operator instans resmi dapat membatasi atau menangguhkan akun apabila terdeteksi pelanggaran berat terhadap etika penggunaan atau ancaman terhadap keamanan layanan. Pengguna tetap dapat mengajukan penghapusan akun sesuai panduan pada halaman <a href="../hapus-akun/">Penghapusan Akun &amp; Data</a> (dengan memperhatikan penahanan hukum bila berlaku).</p>
+    </section>
+
+    <section id="perubahan">
+      <h2>8. Pembaruan Syarat &amp; Kontak</h2>
+      <p>Syarat Layanan ini dapat diperbarui seiring perkembangan aplikasi. Versi terbaru dan tanggal berlakunya selalu ditampilkan di bagian atas halaman ini. Pertanyaan mengenai syarat ini dapat dikirim ke <a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a>.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Privasimu, pilihanmu. Proyek sumber terbuka (MIT) oleh thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privasi/">Privasi</a>
+        <a href="./">Syarat</a>
+        <a href="../hapus-akun/">Hapus akun</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

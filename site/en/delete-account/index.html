@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Account &amp; Data Deletion — Mekaar Chat</title>
+  <meta name="description" content="Official instructions to delete your Mekaar Chat account and data directly in-app, permanently removed data details, legal-hold exceptions, and email assistance.">
+  <meta property="og:title" content="Account &amp; Data Deletion — Mekaar Chat">
+  <meta property="og:description" content="How to delete your Mekaar Chat account, what is erased permanently, and limited exceptions.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="id" href="../../hapus-akun/">
+  <link rel="alternate" hreflang="en" href="./">
+  <link rel="icon" href="../../assets/logo.webp">
+  <link rel="stylesheet" href="../../assets/style.css">
+  <script src="../../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Skip to main content</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../../assets/logo.webp" alt="Mekaar logo" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Main navigation">
+        <a href="../architecture/">Architecture</a>
+        <a href="../download/">Download</a>
+        <a href="../support/">Support</a>
+        <a href="../legal/" aria-current="page">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../../hapus-akun/" hreflang="id" lang="id" aria-label="Baca dalam Bahasa Indonesia">ID</a>
+        <button class="theme-toggle" type="button" aria-label="Switch to dark theme" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten" class="legal-article">
+    <p class="tag">User data controls</p>
+    <h1>Account &amp; Data Deletion</h1>
+    <div class="doc-meta">
+      <span><strong>Version:</strong> 1.0</span>
+      <span><strong>Effective date:</strong> December 27, 2026</span>
+      <span><strong>Operator:</strong> Mekaar Chat (thole teplok)</span>
+    </div>
+
+    <div class="callout callout-sos">
+      <strong>Permanent action.</strong> Once deleted, your local encryption keys, profile access, contacts, and private history on your device cannot be restored.
+    </div>
+
+    <h2>Delete your account directly inside the app</h2>
+    <ol class="steps">
+      <li><div><strong>Open Account Settings:</strong> sign in to Mekaar Chat, go to <strong>Settings</strong>, then select <strong>Account → Delete Account</strong>.</div></li>
+      <li><div><strong>Verify Master PIN (if enabled):</strong> if your account has a Security PIN, you must verify the Master PIN from a device holding that registered PIN to prevent unauthorized deletion.</div></li>
+      <li><div><strong>Re-confirm identity:</strong> enter your account password (or re-authenticate with Google for Google-linked accounts).</div></li>
+      <li><div><strong>Deletion completes:</strong> the server removes your account and related links, and the device wipes local caches, encryption keys, and active session data.</div></li>
+    </ol>
+
+    <h2>What is deleted vs limited exceptions</h2>
+    <div class="table-wrap">
+      <table class="matrix-table">
+        <thead>
+          <tr>
+            <th>Data Category</th>
+            <th>Status after deletion</th>
+            <th>Details</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>Profile, username &amp; email</strong></td>
+            <td><span class="pill pill-sos">Permanently deleted</span></td>
+            <td>Account records, session state, and push tokens are removed from active databases.</td>
+          </tr>
+          <tr>
+            <td><strong>Contacts, invitations &amp; Guardian links</strong></td>
+            <td><span class="pill pill-sos">Permanently deleted</span></td>
+            <td>Contact relations, pending requests/group invites, and Guardian permissions are revoked and deleted.</td>
+          </tr>
+          <tr>
+            <td><strong>Local keys &amp; device caches</strong></td>
+            <td><span class="pill pill-sos">Permanently deleted</span></td>
+            <td>Encrypted local message database, cached media, and device keys are wiped on sign-out.</td>
+          </tr>
+          <tr>
+            <td><strong>Encrypted copies on peers' devices</strong></td>
+            <td><span class="pill pill-warn">Outside your device</span></td>
+            <td>Messages already delivered and stored on other group members' devices cannot always be retroactively erased.</td>
+          </tr>
+          <tr>
+            <td><strong>Data under legal hold</strong></td>
+            <td><span class="pill pill-warn">Limited exception</span></td>
+            <td>If an account or conversation is under a valid legal hold, scoped encrypted records are preserved temporarily until the hold is lifted.</td>
+          </tr>
+          <tr>
+            <td><strong>Opt-in diagnostic aggregates</strong></td>
+            <td><span class="pill pill-blue">Expires ≤ 30 days</span></td>
+            <td>Call/chat quality metrics (only if you opted in) carry no account ID, cannot be linked back to you, and expire automatically within 30 days.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2>Suspended account or lost device access?</h2>
+    <p>If your account is suspended, you can still access the <strong>Delete Account</strong> option on the suspension screen provided you pass Master PIN and password (or Google) verification.</p>
+    <p>If you can no longer access the app or a device with your registered Master PIN, send a manual deletion request to <a href="mailto:mekaar.chat@gmail.com?subject=Mekaar%20Account%20Deletion%20Request">mekaar.chat@gmail.com</a> from your registered recovery email along with your username so ownership can be reasonably verified.</p>
+
+    <div class="callout callout-info">
+      <strong>Self-hosted server users:</strong> This guide covers the official Mekaar Chat development-testing instance. If you use a server operated by someone else, please request data deletion directly from that server's operator.
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Your privacy, your choice. Open-source (MIT) project by thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privacy/">Privacy</a>
+        <a href="../terms/">Terms</a>
+        <a href="./">Delete account</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

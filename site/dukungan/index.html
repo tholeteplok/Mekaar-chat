@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Dukungan &amp; FAQ — Mekaar Chat</title>
+  <meta name="description" content="Pertanyaan yang sering diajukan seputar akun, dua PIN, obrolan grup, panggilan, Guardian &amp; SOS, log diagnostik opt-in, serta saluran pelaporan masalah keamanan.">
+  <meta property="og:title" content="Dukungan &amp; FAQ — Mekaar Chat">
+  <meta property="og:description" content="Jawaban ringkas untuk pertanyaan umum dan cara menghubungi tim Mekaar Chat.">
+  <meta property="og:type" content="website">
+  <link rel="alternate" hreflang="id" href="./">
+  <link rel="alternate" hreflang="en" href="../en/support/">
+  <link rel="icon" href="../assets/logo.webp">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Langsung ke konten utama</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../assets/logo.webp" alt="Logo Mekaar" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="../arsitektur/">Arsitektur</a>
+        <a href="../unduh/">Unduh</a>
+        <a href="./" aria-current="page">Dukungan</a>
+        <a href="../legal/">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../en/support/" hreflang="en" lang="en" aria-label="Read in English">EN</a>
+        <button class="theme-toggle" type="button" aria-label="Ganti ke tema gelap" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten">
+    <p class="tag">Bantuan &amp; kontak</p>
+    <h1>Dukungan &amp; FAQ</h1>
+    <p class="lead">Jawaban singkat untuk hal-hal yang paling sering ditanyakan seputar Mekaar Chat, serta jalur resmi untuk bantuan akun dan laporan kerentanan keamanan.</p>
+
+    <h2>Akun, PIN &amp; perangkat</h2>
+    <div class="faq-list">
+      <details>
+        <summary>Kenapa riwayat obrolan hilang saat saya ganti HP atau instal ulang?</summary>
+        <p>Karena kunci enkripsi privat hanya disimpan di penyimpanan aman perangkatmu, bukan di server. Saat perangkat diganti atau aplikasi dihapus, kunci tersebut ikut musnah sehingga isi percakapan lama tidak bisa dipulihkan. Masuk kembali hanya memulihkan akun dan daftar kontakmu.</p>
+      </details>
+      <details>
+        <summary>Bagaimana jika saya lupa PIN?</summary>
+        <p>Mekaar tidak menyimpan salinan PIN atau kunci privat di server. Jika lupa PIN, kamu perlu mengatur ulang sebagai identitas perangkat baru dan melakukan verifikasi ulang kode keamanan dengan kontak-kontakmu.</p>
+      </details>
+      <details>
+        <summary>Apa beda PIN Utama dan PIN Kedua?</summary>
+        <p>PIN Utama membuka seluruh kontak, grup, dan brankasmu. PIN Kedua membuka tampilan terpisah yang menyembunyikan kontak/obrolan sensitif — mereka tidak muncul di daftar obrolan dan tidak memunculkan notifikasi maupun bunyi di tampilan itu.</p>
+      </details>
+    </div>
+
+    <h2>Obrolan, grup &amp; media</h2>
+    <div class="faq-list">
+      <details>
+        <summary>Berapa lama foto, video, dan berkas disimpan di server?</summary>
+        <p>Salinan media terenkripsi dihapus dari server setelah <strong>7 hari</strong>. Bila ada berkas penting yang ingin kamu simpan jangka panjang, pindahkan ke Brankas Berkas lokal di perangkatmu.</p>
+      </details>
+      <details>
+        <summary>Mengapa berkas Dokumen masih menyimpan nama asli atau propertinya?</summary>
+        <p>Foto dan video yang dikirim lewat pilihan media dibersihkan otomatis dari GPS dan info kamera. Sebaliknya, berkas <strong>Dokumen</strong> (termasuk gambar/video yang sengaja dikirim sebagai berkas utuh) dikirim apa adanya agar kualitas dan formatnya tidak berubah. Aplikasi menampilkan peringatan jelas sebelum kamu mengirim.</p>
+      </details>
+      <details>
+        <summary>Apakah anggota baru grup bisa membaca pesan lama?</summary>
+        <p>Tidak. Riwayat pra-bergabung disembunyikan dari anggota baru untuk menjaga privasi percakapan sebelum mereka menjadi anggota aktif.</p>
+      </details>
+    </div>
+
+    <h2>Panggilan, Guardian &amp; SOS</h2>
+    <div class="faq-list">
+      <details>
+        <summary>Bagaimana cara menyembunyikan alamat IP saat menelepon?</summary>
+        <p>Aktifkan opsi relay panggilan (TURN) agar lalu lintas media suara/video dirutekan melalui server relay dan tidak menampilkan alamat IP perangkatmu secara langsung ke lawan bicara.</p>
+      </details>
+      <details>
+        <summary>Apakah Mekaar melacak lokasi saya terus-menerus?</summary>
+        <p>Tidak. Tidak ada pelacakan 24/7. Lokasi hanya dibagikan saat kamu menahan tombol SOS selama 2 detik, memulai sesi Perjalanan/Hangout, atau memilih berbagi lokasi di dalam obrolan.</p>
+      </details>
+      <details>
+        <summary>Apakah tombol SOS menggantikan nomor darurat resmi?</summary>
+        <p>Tidak. SOS membantu memberi tahu Guardian tepercayamu dengan cepat, namun bukan pengganti layanan darurat resmi (112, polisi, ambulans, atau pemadam kebakaran).</p>
+      </details>
+    </div>
+
+    <h2>Privasi &amp; log diagnostik opt-in</h2>
+    <div class="faq-list">
+      <details>
+        <summary>Apa itu Log Diagnostik Opt-In? Apakah aktif otomatis?</summary>
+        <p>Tidak. Fitur ini <strong>mati bawaan</strong>. Jika kamu menyalakannya (saat mendaftar atau di Pengaturan), aplikasi hanya mengirim statistik agregat kasar kualitas panggilan dan pengiriman chat untuk perbaikan stabilitas — tanpa isi pesan, tanpa identitas/ID akun, tanpa lokasi/IP, dan otomatis dihapus dari server dalam 30 hari. Kamu dapat meninjau contoh persis datanya langsung di dalam aplikasi sebelum mengaktifkan.</p>
+      </details>
+    </div>
+
+    <h2>Hubungi kami &amp; laporkan masalah</h2>
+    <div class="cards cards-3">
+      <div class="card">
+        <h3>Bantuan &amp; privasi</h3>
+        <p>Pertanyaan umum, bantuan akun tersuspensi, atau permintaan penghapusan data.</p>
+        <p style="margin-top:0.75rem"><a href="mailto:mekaar.chat@gmail.com">mekaar.chat@gmail.com</a></p>
+      </div>
+      <div class="card">
+        <h3>Laporan bug (publik)</h3>
+        <p>Laporkan bug aplikasi atau usulan fitur secara terbuka. Jangan cantumkan data sensitif atau kata sandi.</p>
+        <p style="margin-top:0.75rem"><a href="https://github.com/tholeteplok/Mekaar-chat/issues">GitHub Issues →</a></p>
+      </div>
+      <div class="card">
+        <h3>Kerentanan keamanan</h3>
+        <p>Temukan celah keamanan? Mohon laporkan secara privat via email agar dapat segera diperbaiki sebelum dipublikasikan.</p>
+        <p style="margin-top:0.75rem"><a href="../.well-known/security.txt">Lihat security.txt →</a></p>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Privasimu, pilihanmu. Proyek sumber terbuka (MIT) oleh thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privasi/">Privasi</a>
+        <a href="../syarat/">Syarat</a>
+        <a href="../hapus-akun/">Hapus akun</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

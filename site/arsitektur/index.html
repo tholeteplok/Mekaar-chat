@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Arsitektur &amp; Model Ancaman — Mekaar Chat</title>
+  <meta name="description" content="Penjelasan jujur 3 pilar keamanan Mekaar Chat, model ancaman (yang dilindungi vs metadata server vs batas), self-hosting MIT, dan peta jalan kriptografi.">
+  <meta property="og:title" content="Arsitektur &amp; Model Ancaman — Mekaar Chat">
+  <meta property="og:description" content="Apa yang dilindungi kriptografi, metadata apa yang tetap ada di server operator, dan batas nyata yang perlu diketahui.">
+  <meta property="og:type" content="article">
+  <link rel="alternate" hreflang="id" href="./">
+  <link rel="alternate" hreflang="en" href="../en/architecture/">
+  <link rel="icon" href="../assets/logo.webp">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="../assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#konten">Langsung ke konten utama</a>
+  <header class="site-header">
+    <div class="nav-wrap">
+      <a class="brand" href="../"><img src="../assets/logo.webp" alt="Logo Mekaar" width="32" height="32"><span>Mekaar</span></a>
+      <nav class="nav-links" aria-label="Navigasi utama">
+        <a href="./" aria-current="page">Arsitektur</a>
+        <a href="../unduh/">Unduh</a>
+        <a href="../dukungan/">Dukungan</a>
+        <a href="../legal/">Legal</a>
+      </nav>
+      <div class="nav-controls">
+        <a class="lang-switch" href="../en/architecture/" hreflang="en" lang="en" aria-label="Read in English">EN</a>
+        <button class="theme-toggle" type="button" aria-label="Ganti ke tema gelap" aria-pressed="false">🌙</button>
+        <button class="nav-toggle" type="button" aria-label="Buka menu navigasi" aria-expanded="false">☰</button>
+      </div>
+    </div>
+  </header>
+
+  <main id="konten" class="legal-article">
+    <p class="tag">Transparansi teknis</p>
+    <h1>Arsitektur &amp; Model Ancaman</h1>
+    <p class="lead">Keamanan yang jujur tidak menyembunyikan batas. Halaman ini memetakan tiga pilar perlindungan Mekaar, metadata yang tetap terlihat oleh server operator, serta tanggung jawab pengelolaan mandiri (<em>self-hosting</em>).</p>
+
+    <div class="toc" aria-label="Daftar isi">
+      <p class="toc-title">Daftar isi</p>
+      <ol>
+        <li><a href="#pilar-komunikasi">Pilar 1: Keamanan Komunikasi</a></li>
+        <li><a href="#pilar-sos">Pilar 2: Keselamatan &amp; Respon Krisis</a></li>
+        <li><a href="#pilar-pertahanan">Pilar 3: Privasi &amp; Brankas Perangkat</a></li>
+        <li><a href="#model-ancaman">Tabel Model Ancaman</a></li>
+        <li><a href="#self-hosting">Sumber Terbuka &amp; Self-Hosting (MIT)</a></li>
+        <li><a href="#peta-jalan">Peta Jalan Kriptografi</a></li>
+      </ol>
+    </div>
+
+    <section id="pilar-komunikasi">
+      <h2>1. Pilar Komunikasi (Data dalam Perjalanan)</h2>
+      <div class="cards">
+        <div class="card">
+          <h3>Enkripsi ujung ke ujung</h3>
+          <p>Pesan dikunci langsung di perangkat pengirim dan hanya dapat dibuka oleh perangkat penerima. Grup memakai kunci pengirim (<em>Sender Keys</em>) dan verifikasi identitas agar server tidak bisa menyisipkan atau membaca isi pesan.</p>
+        </div>
+        <div class="card">
+          <h3>Minim metadata media</h3>
+          <p>Foto dan video dibersihkan dari koordinat GPS, informasi kamera, dan nama berkas asli sebelum diunggah. <strong>Berkas dokumen dikirim utuh</strong> beserta nama dan propertinya, disertai peringatan jelas di layar pratinjau kirim.</p>
+        </div>
+        <div class="card">
+          <h3>Notifikasi privat</h3>
+          <p>Saat aplikasi atau perangkat terkunci, notifikasi menyembunyikan nama pengirim dan isi pesan. Sinyal darurat SOS tetap diprioritaskan agar tidak terlewat.</p>
+        </div>
+        <div class="card">
+          <h3>Proteksi IP panggilan</h3>
+          <p>Panggilan suara dan video diamankan dengan DTLS-SRTP. Pengguna dapat mengarahkan panggilan lewat server relay (TURN) agar alamat IP perangkat tidak terlihat langsung oleh lawan bicara.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="pilar-sos">
+      <h2>2. Pilar Keselamatan &amp; Respon Krisis</h2>
+      <div class="cards">
+        <div class="card">
+          <h3>SOS tahan 2 detik</h3>
+          <p>Menahan tombol darurat selama 2 detik mencegah kepencet tidak sengaja dan mengirim paket sinyal serta koordinat ringan yang tetap dapat lolos di kondisi jaringan lemah.</p>
+        </div>
+        <div class="card">
+          <h3>Jaringan Guardian</h3>
+          <p>Wali tepercaya (<em>Guardian</em>) yang kamu setujui hanya dapat memantau lokasi, suara, atau video ketika sesi darurat SOS aktif — <strong>tanpa pelacakan 24/7</strong>.</p>
+        </div>
+        <div class="card">
+          <h3>Lokasi per sesi</h3>
+          <p>Berbagi lokasi <em>Perjalanan</em>, <em>Hangout</em>, atau <em>Lokasi Live</em> hanya berjalan selama sesi yang kamu mulai sendiri dan berhenti saat sesi ditutup atau kedaluwarsa.</p>
+        </div>
+        <div class="card">
+          <h3>Teman Sekitar</h3>
+          <p>Fitur radar jarak dekat hanya menampilkan jarak kasar sesama pengguna aktif di sekitarmu tanpa menyimpan riwayat lokasi jangka panjang.</p>
+        </div>
+      </div>
+      <div class="callout callout-sos">
+        <strong>Penting:</strong> SOS dan Guardian adalah alat bantu keselamatan tambahan untuk lingkaran tepercaya, <strong>bukan pengganti layanan darurat resmi</strong> (112, polisi, ambulans, atau pemadam kebakaran). Keberhasilannya bergantung pada koneksi jaringan, GPS, izin perangkat, baterai, dan ketersediaan Guardian.
+      </div>
+    </section>
+
+    <section id="pilar-pertahanan">
+      <h2>3. Pilar Privasi &amp; Brankas Perangkat</h2>
+      <div class="cards">
+        <div class="card">
+          <h3>Model Dua PIN</h3>
+          <p>PIN Utama membuka seluruh kontak dan obrolan. PIN Kedua membuka ruang terpisah yang menyembunyikan kontak/obrolan tertentu sehingga tidak tampil dan tidak berbunyi. Kunci otomatis dapat diatur hingga maksimal 30 menit.</p>
+        </div>
+        <div class="card">
+          <h3>Brankas Kontak &amp; Berkas</h3>
+          <p>Kontak sensitif dapat disembunyikan di balik ruang terkunci. Karena media server dihapus setelah 7 hari, berkas penting dapat disimpan lokal ke Brankas Berkas terenkripsi.</p>
+        </div>
+        <div class="card">
+          <h3>Status anti-screenshot</h3>
+          <p>Ruang obrolan mendukung pemblokiran tangkapan layar sistem (pada platform yang mendukung) dan menampilkan status proteksi secara transparan — namun tidak dapat mencegah pemotretan layar dengan perangkat lain.</p>
+        </div>
+        <div class="card">
+          <h3>Pembersihan otomatis</h3>
+          <p>Riwayat ruang dapat diatur menghilang otomatis, dibersihkan saat keluar ruang, atau dijadwalkan setiap hari dengan penegakan rutin di sisi server.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="model-ancaman">
+      <h2>4. Tabel Model Ancaman</h2>
+      <p>Ringkasan faktual mengenai hal yang dilindungi kriptografi, metadata yang tetap ada di server operator, dan batas di luar kemampuan perangkat lunak.</p>
+      <div class="table-wrap">
+        <table class="matrix-table">
+          <thead>
+            <tr>
+              <th>Aspek</th>
+              <th>Status</th>
+              <th>Penjelasan jujur</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>Isi pesan, lampiran &amp; panggilan</strong></td>
+              <td><span class="pill pill-safe">Dilindungi E2EE</span></td>
+              <td>Terenkripsi di perangkat pengirim; server operator tidak memiliki kunci privat dan tidak dapat membaca isinya.</td>
+            </tr>
+            <tr>
+              <td><strong>Identitas nomor telepon</strong></td>
+              <td><span class="pill pill-safe">Tidak dikumpulkan</span></td>
+              <td>Pendaftaran memakai nama pengguna dan kata sandi. Email hanya dipakai untuk pemulihan akun atau login Google.</td>
+            </tr>
+            <tr>
+              <td><strong>Metadata foto &amp; video</strong></td>
+              <td><span class="pill pill-safe">Dibersihkan</span></td>
+              <td>Data EXIF/GPS/kamera dan nama asli dibersihkan sebelum unggah; tidak berlaku untuk berkas yang dikirim sebagai <em>Dokumen</em>.</td>
+            </tr>
+            <tr>
+              <td><strong>Graf relasi &amp; waktu</strong></td>
+              <td><span class="pill pill-warn">Metadata server</span></td>
+              <td>Server operator tetap mengetahui siapa terhubung dengan siapa, keanggotaan grup, waktu pesan dikirim, dan token notifikasi.</td>
+            </tr>
+            <tr>
+              <td><strong>Alamat IP</strong></td>
+              <td><span class="pill pill-warn">Tergantung mode</span></td>
+              <td>Server operator menerima IP koneksi untuk pengiriman data. Di panggilan, mode relay (TURN) menyembunyikan IP perangkatmu dari lawan bicara.</td>
+            </tr>
+            <tr>
+              <td><strong>Ganti HP / instal ulang / lupa PIN</strong></td>
+              <td><span class="pill pill-sos">Pengorbanan</span></td>
+              <td>Kunci lokal ikut terhapus sehingga <strong>riwayat percakapan hilang permanen</strong>. Lupa PIN mengharuskan memulai identitas baru dan verifikasi ulang kontak.</td>
+            </tr>
+            <tr>
+              <td><strong>Perangkat tidak terkunci / kamera luar</strong></td>
+              <td><span class="pill pill-sos">Di luar cakupan</span></td>
+              <td>Tidak ada aplikasi yang dapat mencegah seseorang membaca layar perangkat yang sudah terbuka atau memotret layar dengan ponsel lain.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="self-hosting">
+      <h2>5. Sumber Terbuka &amp; Self-Hosting (MIT)</h2>
+      <p>Kode sumber Mekaar tersedia di bawah <a href="https://github.com/tholeteplok/Mekaar-chat/blob/main/LICENSE">lisensi MIT</a>. Kamu dapat memeriksa kode, memodifikasi, dan menjalankan server (Supabase, relay TURN, dan layanan terkait) milikmu sendiri.</p>
+      <p>Jika seseorang mengoperasikan instans mandiri (<em>self-hosted</em>), seluruh tanggung jawab atas keamanan server, konfigurasi SSL/database, pencadangan, pembaruan migrasi, kepatuhan hukum lokal, kebijakan privasi instans tersebut, dan dukungan penggunanya berada sepenuhnya pada operator instans tersebut.</p>
+    </section>
+
+    <section id="peta-jalan">
+      <h2>6. Peta Jalan Kriptografi</h2>
+      <p>Rilis publik jalur <code>v2.x</code> saat ini menggunakan enkripsi ujung ke ujung 1:1 dan <em>Sender Keys</em> grup (dengan perlindungan DTLS-SRTP untuk panggilan). Peningkatan kriptografi hibrida pasca-kuantum (<strong>Protokol v2</strong>, termasuk pengamanan tambahan ML-KEM-768 dan pembaruan manajemen sesi perangkat tunggal) sedang dikembangkan dan diuji secara terpisah menuju rilis mayor <strong><code>v3.0.0</code></strong>.</p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-in">
+      <span class="footer-brand"><strong>Mekaar Chat</strong> — Privasimu, pilihanmu. Proyek sumber terbuka (MIT) oleh thole teplok.</span>
+      <div class="footer-links">
+        <a href="../privasi/">Privasi</a>
+        <a href="../syarat/">Syarat</a>
+        <a href="../hapus-akun/">Hapus akun</a>
+        <a href="../legal/">Legal</a>
+        <a href="mailto:mekaar.chat@gmail.com">Email</a>
+        <a href="https://github.com/tholeteplok/Mekaar-chat">GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
