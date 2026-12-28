@@ -1,3 +1,4 @@
+import '../../core/utils/validators.dart';
 import '../models/guardian_model.dart';
 import 'chat_repository.dart';
 import '../services/supabase_service.dart';
@@ -11,7 +12,7 @@ class GuardianRepository {
 
   // Search profile by username through a limited public RPC.
   Future<Map<String, dynamic>?> searchProfile(String query) async {
-    final cleanQuery = query.trim();
+    final cleanQuery = MekaarValidators.normalizeUsernameQuery(query);
     if (cleanQuery.length < 2) return null;
 
     try {

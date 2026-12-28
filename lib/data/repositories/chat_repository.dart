@@ -12,6 +12,7 @@ import '../../core/utils/call_history_presenter.dart';
 import '../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../core/utils/error_resolver.dart';
 import '../../core/utils/message_preview_resolver.dart';
+import '../../core/utils/validators.dart';
 import '../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../services/supabase_service.dart';
 import '../models/call_model.dart';
@@ -4397,7 +4398,7 @@ class ChatRepository {
 
   // Search user profile by username through a limited public RPC.
   Future<Map<String, dynamic>?> searchProfile(String query) async {
-    final cleanQuery = query.trim();
+    final cleanQuery = MekaarValidators.normalizeUsernameQuery(query);
     if (cleanQuery.length < 2) return null;
 
     try {

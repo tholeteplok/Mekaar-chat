@@ -8,6 +8,7 @@ import '../../../core/constants/public_urls.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/public_url_launcher.dart';
+import '../../../core/utils/validators.dart';
 import '../../../core/widgets/mekaar_diagnostic_sample_sheet.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -228,12 +229,18 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           controller: _usernameController,
                           autofillHints: const [AutofillHints.newUsername],
                           textInputAction: TextInputAction.next,
+                          autocorrect: false,
+                          enableSuggestions: false,
+                          textCapitalization: TextCapitalization.none,
                           style: TextStyle(color: textPrimary),
                           decoration: InputDecoration(
                             filled: true,
                             fillColor: surface2Color,
                             hintText: 'Username unik',
                             hintStyle: TextStyle(color: textMuted),
+                            helperText:
+                                'Huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-)',
+                            helperMaxLines: 2,
                             prefixIcon: Icon(
                               SolarIconsOutline.mentionSquare,
                               size: 20,
@@ -255,9 +262,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               ),
                             ),
                           ),
-                          validator: (v) => v == null || v.isEmpty
-                              ? 'Username tidak boleh kosong'
-                              : null,
+                          validator: MekaarValidators.username,
                         ),
                         const SizedBox(height: 16),
                       ],
@@ -271,6 +276,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             : TextInputType.emailAddress,
                         textInputAction: TextInputAction.next,
                         autocorrect: false,
+                        enableSuggestions: false,
+                        textCapitalization: TextCapitalization.none,
                         style: TextStyle(color: textPrimary),
                         decoration: InputDecoration(
                           filled: true,
@@ -299,22 +306,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           ),
                         ),
                         validator: (v) {
-                          if (v == null || v.trim().isEmpty) {
-                            return 'Input tidak boleh kosong';
-                          }
-                          final input = v.trim();
-                          final validEmail = RegExp(
-                            r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
-                          ).hasMatch(input);
                           if (!_isLogin) {
-                            return validEmail ? null : 'Email tidak valid';
+                            return MekaarValidators.email(v);
                           }
-                          if (input.contains('@')) {
-                            return validEmail ? null : 'Email tidak valid';
-                          }
-                          return input.length >= 3
-                              ? null
-                              : 'Username minimal 3 karakter';
+                          return MekaarValidators.emailOrUsername(v);
                         },
                       ),
                       const SizedBox(height: 16),

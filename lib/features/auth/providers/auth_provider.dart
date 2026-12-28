@@ -484,7 +484,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
       if (errorStr.contains('karakter') || errorStr.contains('huruf kecil')) {
         throw Exception(
-          'Username hanya boleh 3-30 karakter (huruf kecil, angka, underscore).',
+          'Username hanya boleh 3-30 karakter (huruf kecil a-z, angka 0-9, titik ., dan tanda hubung -).',
         );
       }
       throw Exception('Gagal memperbarui username: $e');

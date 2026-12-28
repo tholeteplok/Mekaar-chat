@@ -5,6 +5,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/session_visibility_gate.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../core/utils/validators.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -70,9 +71,18 @@ class _AddContactSheetContentState
   }
 
   Future<void> _submitSearch() async {
-    final query = _searchController.text.trim();
+    final rawQuery = _searchController.text.trim();
+    if (rawQuery.isEmpty) {
+      setState(() => _errorMessage = 'Input tidak boleh kosong');
+      return;
+    }
+    final query = MekaarValidators.normalizeUsernameQuery(rawQuery);
     if (query.isEmpty) {
       setState(() => _errorMessage = 'Input tidak boleh kosong');
+      return;
+    }
+    if (RegExp(r'\s').hasMatch(query)) {
+      setState(() => _errorMessage = 'Username tidak boleh mengandung spasi');
       return;
     }
 

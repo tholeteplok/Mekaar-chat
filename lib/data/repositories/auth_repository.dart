@@ -9,6 +9,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/storage/mekaar_secure_storage.dart';
+import '../../core/utils/validators.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../models/user_model.dart';
@@ -236,12 +237,15 @@ class AuthRepository {
   }
 
   Future<bool> isUsernameAvailable(String username) async {
+    if (MekaarValidators.username(username) != null) {
+      return false;
+    }
     try {
       // 1. Coba RPC aman is_username_available (Remediasi H2)
       try {
         final rpcRes = await _supabaseService.client.rpc(
           'is_username_available',
-          params: {'p_username': username.trim()},
+          params: {'p_username': username},
         );
         if (rpcRes is bool) return rpcRes;
       } catch (_) {}
@@ -430,6 +434,11 @@ class AuthRepository {
     String password,
     String username,
   ) async {
+    final usernameError = MekaarValidators.username(username);
+    if (usernameError != null) {
+      throw Exception(usernameError);
+    }
+
     final response = await _supabaseService.client.auth.signUp(
       email: email,
       password: password,
@@ -461,9 +470,16 @@ class AuthRepository {
     final clean = input.trim();
     if (clean.isEmpty) throw Exception('Username atau email wajib diisi');
 
-    // 1. Jika pengguna memasukkan email secara langsung
-    if (clean.contains('@')) {
+    // 1. Jika pengguna memasukkan email secara langsung (bukan prefiks @username)
+    final isEmail = clean.contains('@') &&
+        !(clean.startsWith('@') && !clean.substring(1).contains('@'));
+    if (isEmail) {
       return signInWithEmail(clean, password);
+    }
+
+    final normalizedUsername = MekaarValidators.normalizeUsernameQuery(clean);
+    if (normalizedUsername.isEmpty) {
+      throw Exception('Username atau email wajib diisi');
     }
 
     // 2. Jika memasukkan username: Autentikasi via Edge Function login-with-username (Remediasi H3)
@@ -471,7 +487,7 @@ class AuthRepository {
     try {
       final response = await _supabaseService.client.functions.invoke(
         'login-with-username',
-        body: {'username': clean, 'password': password},
+        body: {'username': normalizedUsername, 'password': password},
       );
 
       if (response.status == 200 && response.data != null) {
@@ -520,13 +536,16 @@ class AuthRepository {
     final userId = _supabaseService.currentUserId;
     if (userId == null) throw Exception('Not authenticated');
 
-    final clean = username.trim().toLowerCase();
+    final usernameError = MekaarValidators.username(username);
+    if (usernameError != null) {
+      throw Exception(usernameError);
+    }
 
     // 1. Coba panggil RPC change_username yang memvalidasi format, keunikan, dan cooldown 60 hari
     try {
       await _supabaseService.client.rpc(
         'change_username',
-        params: {'p_new_username': clean},
+        params: {'p_new_username': username},
       );
       final refreshed = await getProfile();
       if (refreshed != null) return refreshed;
@@ -535,14 +554,15 @@ class AuthRepository {
       if (msg.contains('tunggu') ||
           msg.contains('digunakan') ||
           msg.contains('karakter') ||
-          msg.contains('huruf kecil')) {
+          msg.contains('huruf kecil') ||
+          msg.contains('spasi')) {
         rethrow;
       }
       // Fallback update langsung jika RPC belum tersedia di server
       final response = await _supabaseService.client
           .from('profiles')
           .update({
-            'username': clean,
+            'username': username,
             'username_last_changed_at': DateTime.now()
                 .toUtc()
                 .toIso8601String(),

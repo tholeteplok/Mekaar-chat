@@ -6,6 +6,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
+import '../../../core/utils/validators.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mika_illustration.dart';
@@ -42,7 +43,7 @@ class _SetUsernameScreenState extends ConsumerState<SetUsernameScreen> {
   }
 
   void _onUsernameChanged() {
-    final text = _usernameController.text.trim().toLowerCase();
+    final text = _usernameController.text;
     _debounceTimer?.cancel();
     setState(() {
       _isAvailable = null;
@@ -51,18 +52,9 @@ class _SetUsernameScreenState extends ConsumerState<SetUsernameScreen> {
 
     if (text.isEmpty) return;
 
-    if (text.length < 3) {
-      setState(() => _validationError = 'Minimal 3 karakter');
-      return;
-    }
-
-    if (text.length > 20) {
-      setState(() => _validationError = 'Maksimal 20 karakter');
-      return;
-    }
-
-    if (!RegExp(r'^[a-zA-Z0-9_]+$').hasMatch(text)) {
-      setState(() => _validationError = 'Hanya huruf, angka, dan garis bawah (_)');
+    final formatError = MekaarValidators.username(text);
+    if (formatError != null) {
+      setState(() => _validationError = formatError);
       return;
     }
 
@@ -93,8 +85,13 @@ class _SetUsernameScreenState extends ConsumerState<SetUsernameScreen> {
   }
 
   Future<void> _handleSubmit() async {
-    final username = _usernameController.text.trim().toLowerCase();
-    if (username.isEmpty || _validationError != null || _isAvailable != true) {
+    final username = _usernameController.text;
+    final formatError = MekaarValidators.username(username);
+    if (formatError != null) {
+      setState(() => _validationError = formatError);
+      return;
+    }
+    if (_validationError != null || _isAvailable != true) {
       return;
     }
 
@@ -157,9 +154,15 @@ class _SetUsernameScreenState extends ConsumerState<SetUsernameScreen> {
                 TextField(
                   controller: _usernameController,
                   autofocus: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  textCapitalization: TextCapitalization.none,
                   decoration: InputDecoration(
                     labelText: 'Username unik',
-                    hintText: 'contoh: alex_id',
+                    hintText: 'contoh: alex.id',
+                    helperText:
+                        'Huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-)',
+                    helperMaxLines: 2,
                     prefixText: '@',
                     suffixIcon: _isChecking
                         ? const Padding(

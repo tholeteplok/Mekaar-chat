@@ -33,19 +33,81 @@ class MekaarValidators {
   // ─────────────────────────────────────────
   // Username
   // ─────────────────────────────────────────
+  static const int usernameMinLength = 3;
+  static const int usernameMaxLength = 30;
+
+  /// Karakter yang diizinkan untuk pembuatan username:
+  /// huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-).
+  static final RegExp usernameRegex = RegExp(r'^[a-z0-9.-]+$');
+
+  /// Karakter yang diizinkan saat mencari/login akun yang mungkin dibuat
+  /// sebelum aturan baru (masih menerima garis bawah legacy `_`).
+  static final RegExp _usernameLookupRegex = RegExp(r'^[a-z0-9._-]+$');
+
+  static final RegExp _whitespaceRegex = RegExp(r'\s');
+  static final RegExp _uppercaseRegex = RegExp(r'[A-Z]');
+
+  static const String usernameFormatError =
+      'Username hanya boleh huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-)';
+
+  /// Normalisasi input pencarian/login username: hapus spasi pinggir,
+  /// kupas prefiks `@` di awal (jika bukan email), dan ubah ke huruf kecil.
+  static String normalizeUsernameQuery(String value) {
+    var clean = value.trim();
+    if (clean.startsWith('@') && !clean.substring(1).contains('@')) {
+      clean = clean.substring(1).trim();
+    }
+    return clean.toLowerCase();
+  }
+
+  /// Validasi ketat saat mendaftar / mengatur username baru.
+  /// Hanya menerima huruf kecil (`a-z`), angka (`0-9`), titik (`.`),
+  /// dan tanda hubung (`-`), panjang 3–30 karakter, tanpa spasi.
   static String? username(String? value) {
     if (value == null || value.trim().isEmpty) {
       return 'Username tidak boleh kosong';
     }
-    if (value.trim().length < 3) {
-      return 'Username minimal 3 karakter';
+    if (_whitespaceRegex.hasMatch(value)) {
+      return 'Username tidak boleh mengandung spasi';
     }
-    if (value.trim().length > 30) {
-      return 'Username maksimal 30 karakter';
+    if (value.length < usernameMinLength) {
+      return 'Username minimal $usernameMinLength karakter';
     }
-    final usernameRegex = RegExp(r'^[a-zA-Z0-9_]+$');
-    if (!usernameRegex.hasMatch(value.trim())) {
-      return 'Username hanya boleh huruf, angka, dan underscore';
+    if (value.length > usernameMaxLength) {
+      return 'Username maksimal $usernameMaxLength karakter';
+    }
+    if (_uppercaseRegex.hasMatch(value)) {
+      return 'Username harus menggunakan huruf kecil (a-z)';
+    }
+    if (!usernameRegex.hasMatch(value)) {
+      return usernameFormatError;
+    }
+    return null;
+  }
+
+  /// Validasi input pencarian username (Tambah Guardian / Kontak).
+  /// Menormalisasi prefiks `@` dan huruf besar/kecil agar ramah pencarian,
+  /// menolak spasi & tanda baca liar, serta tetap kompatibel dengan akun lama
+  /// yang mungkin masih memiliki `_`.
+  static String? usernameLookup(String? value) {
+    if (value == null || value.trim().isEmpty) {
+      return 'Username tidak boleh kosong';
+    }
+    final normalized = normalizeUsernameQuery(value);
+    if (normalized.isEmpty) {
+      return 'Username tidak boleh kosong';
+    }
+    if (_whitespaceRegex.hasMatch(normalized)) {
+      return 'Username tidak boleh mengandung spasi';
+    }
+    if (normalized.length < usernameMinLength) {
+      return 'Username minimal $usernameMinLength karakter';
+    }
+    if (normalized.length > usernameMaxLength) {
+      return 'Username maksimal $usernameMaxLength karakter';
+    }
+    if (!_usernameLookupRegex.hasMatch(normalized)) {
+      return usernameFormatError;
     }
     return null;
   }
@@ -57,12 +119,14 @@ class MekaarValidators {
     if (value == null || value.trim().isEmpty) {
       return 'Input tidak boleh kosong';
     }
-    // Jika mengandung @, validasi sebagai email
-    if (value.contains('@')) {
-      return email(value);
+    final clean = value.trim();
+    // Jika mengandung @ bukan hanya di awal, validasi sebagai email
+    if (clean.contains('@') &&
+        !(clean.startsWith('@') && !clean.substring(1).contains('@'))) {
+      return email(clean);
     }
-    // Jika tidak ada @, validasi sebagai username
-    return username(value);
+    // Jika tidak ada @ (atau hanya prefiks @handle), validasi sebagai username
+    return usernameLookup(clean);
   }
 
   // ─────────────────────────────────────────

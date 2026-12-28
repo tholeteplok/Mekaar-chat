@@ -44,12 +44,13 @@ class _AddGuardianScreenState extends ConsumerState<AddGuardianScreen> {
   }
 
   void _submitInvitation() async {
-    final query = _searchController.text.trim();
-    final validationError = MekaarValidators.username(query);
+    final rawQuery = _searchController.text;
+    final validationError = MekaarValidators.usernameLookup(rawQuery);
     if (validationError != null) {
       MekaarSnackbar.error(context, validationError);
       return;
     }
+    final query = MekaarValidators.normalizeUsernameQuery(rawQuery);
 
     // Tampilkan peringatan etis sebelum kirim undangan (spec 8.4)
     final confirmed = await MekaarDialog.showConfirmation<bool>(
@@ -163,6 +164,9 @@ class _AddGuardianScreenState extends ConsumerState<AddGuardianScreen> {
             const SizedBox(height: 16),
             TextField(
               controller: _searchController,
+              autocorrect: false,
+              enableSuggestions: false,
+              textCapitalization: TextCapitalization.none,
               decoration: const InputDecoration(
                 hintText: 'Username',
                 prefixIcon: Icon(SolarIconsOutline.magnifier),

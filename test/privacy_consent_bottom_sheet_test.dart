@@ -532,7 +532,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final fields = find.byType(TextFormField);
-        await tester.enterText(fields.at(0), 'uji_consent');
+        await tester.enterText(fields.at(0), 'uji-consent');
         await tester.enterText(fields.at(1), 'uji_consent@example.test');
         await tester.enterText(fields.at(2), 'rahasia123');
 
@@ -587,7 +587,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final fields = find.byType(TextFormField);
-        await tester.enterText(fields.at(0), 'uji_false');
+        await tester.enterText(fields.at(0), 'uji-false');
         await tester.enterText(fields.at(1), 'uji_false@example.test');
         await tester.enterText(fields.at(2), 'rahasia123');
 
@@ -652,7 +652,7 @@ void main() {
         await tester.pumpAndSettle();
 
         final fields = find.byType(TextFormField);
-        await tester.enterText(fields.at(0), 'uji_doubletap');
+        await tester.enterText(fields.at(0), 'uji-doubletap');
         await tester.enterText(fields.at(1), 'uji_doubletap@example.test');
         await tester.enterText(fields.at(2), 'rahasia123');
 
