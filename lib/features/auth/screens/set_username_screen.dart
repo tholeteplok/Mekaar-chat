@@ -160,8 +160,7 @@ class _SetUsernameScreenState extends ConsumerState<SetUsernameScreen> {
                   decoration: InputDecoration(
                     labelText: 'Username unik',
                     hintText: 'contoh: alex.id',
-                    helperText:
-                        'Huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-)',
+                    helperText: MekaarValidators.usernameFormatError,
                     helperMaxLines: 2,
                     prefixText: '@',
                     suffixIcon: _isChecking

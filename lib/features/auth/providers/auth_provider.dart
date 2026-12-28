@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../core/services/pin_verifier_service.dart';
+import '../../../core/utils/validators.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/local_vault_database.dart';
@@ -483,9 +484,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         throw Exception('Username sudah digunakan oleh orang lain.');
       }
       if (errorStr.contains('karakter') || errorStr.contains('huruf kecil')) {
-        throw Exception(
-          'Username hanya boleh 3-30 karakter (huruf kecil a-z, angka 0-9, titik ., dan tanda hubung -).',
-        );
+        throw Exception(MekaarValidators.usernameFormatError);
       }
       throw Exception('Gagal memperbarui username: $e');
     }

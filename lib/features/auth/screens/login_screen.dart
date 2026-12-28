@@ -238,8 +238,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             fillColor: surface2Color,
                             hintText: 'Username unik',
                             hintStyle: TextStyle(color: textMuted),
-                            helperText:
-                                'Huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-)',
+                            helperText: MekaarValidators.usernameFormatError,
                             helperMaxLines: 2,
                             prefixIcon: Icon(
                               SolarIconsOutline.mentionSquare,

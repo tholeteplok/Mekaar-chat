@@ -33,22 +33,26 @@ class MekaarValidators {
   // ─────────────────────────────────────────
   // Username
   // ─────────────────────────────────────────
-  static const int usernameMinLength = 3;
+  static const int usernameMinLength = 6;
   static const int usernameMaxLength = 30;
+  static const int _usernameLookupMinLength = 3;
 
-  /// Karakter yang diizinkan untuk pembuatan username:
-  /// huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-).
-  static final RegExp usernameRegex = RegExp(r'^[a-z0-9.-]+$');
+  /// Karakter & struktur yang diizinkan untuk pembuatan username baru:
+  /// 6–30 karakter huruf kecil (`a-z`) dan angka (`0-9`), wajib diawali dan
+  /// diakhiri huruf/angka, dengan maksimal satu titik (`.`) atau tanda hubung
+  /// (`-`) di tengah.
+  static final RegExp usernameRegex = RegExp(r'^[a-z0-9]+([.-][a-z0-9]+)?$');
 
   /// Karakter yang diizinkan saat mencari/login akun yang mungkin dibuat
-  /// sebelum aturan baru (masih menerima garis bawah legacy `_`).
+  /// sebelum aturan baru (masih menerima garis bawah legacy `_`, huruf besar,
+  /// pemisah berulang, dan panjang mulai 3 karakter).
   static final RegExp _usernameLookupRegex = RegExp(r'^[a-z0-9._-]+$');
 
   static final RegExp _whitespaceRegex = RegExp(r'\s');
   static final RegExp _uppercaseRegex = RegExp(r'[A-Z]');
 
   static const String usernameFormatError =
-      'Username hanya boleh huruf kecil (a-z), angka (0-9), titik (.), dan tanda hubung (-)';
+      'Username 6–30 karakter huruf kecil dan angka, maksimal satu titik atau tanda hubung di tengah.';
 
   /// Normalisasi input pencarian/login username: hapus spasi pinggir,
   /// kupas prefiks `@` di awal (jika bukan email), dan ubah ke huruf kecil.
@@ -61,8 +65,9 @@ class MekaarValidators {
   }
 
   /// Validasi ketat saat mendaftar / mengatur username baru.
-  /// Hanya menerima huruf kecil (`a-z`), angka (`0-9`), titik (`.`),
-  /// dan tanda hubung (`-`), panjang 3–30 karakter, tanpa spasi.
+  /// Hanya menerima 6–30 karakter huruf kecil (`a-z`) dan angka (`0-9`),
+  /// diawali & diakhiri huruf/angka, dengan maksimal satu titik (`.`) atau
+  /// tanda hubung (`-`) di tengah, tanpa spasi.
   static String? username(String? value) {
     if (value == null || value.trim().isEmpty) {
       return 'Username tidak boleh kosong';
@@ -85,10 +90,10 @@ class MekaarValidators {
     return null;
   }
 
-  /// Validasi input pencarian username (Tambah Guardian / Kontak).
+  /// Validasi input pencarian username (Tambah Guardian / Kontak / Login).
   /// Menormalisasi prefiks `@` dan huruf besar/kecil agar ramah pencarian,
   /// menolak spasi & tanda baca liar, serta tetap kompatibel dengan akun lama
-  /// yang mungkin masih memiliki `_`.
+  /// yang mungkin masih memiliki `_`, huruf besar, pemisah ganda, atau < 6 karakter.
   static String? usernameLookup(String? value) {
     if (value == null || value.trim().isEmpty) {
       return 'Username tidak boleh kosong';
@@ -100,8 +105,8 @@ class MekaarValidators {
     if (_whitespaceRegex.hasMatch(normalized)) {
       return 'Username tidak boleh mengandung spasi';
     }
-    if (normalized.length < usernameMinLength) {
-      return 'Username minimal $usernameMinLength karakter';
+    if (normalized.length < _usernameLookupMinLength) {
+      return 'Username minimal $_usernameLookupMinLength karakter';
     }
     if (normalized.length > usernameMaxLength) {
       return 'Username maksimal $usernameMaxLength karakter';
