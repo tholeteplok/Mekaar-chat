@@ -13,6 +13,7 @@ import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../providers/password_change_alert_listener.dart';
 import '../services/master_session_bootstrap.dart';
+import 'new_device_onboarding_screen.dart';
 
 class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
@@ -213,6 +214,12 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             context,
             AppRoutes.pin,
             arguments: false,
+          );
+        } else if (await shouldShowNewDeviceOnboarding(authState: authState)) {
+          if (!mounted) return;
+          Navigator.pushReplacementNamed(
+            context,
+            AppRoutes.newDeviceOnboarding,
           );
         } else {
           // Bypass PIN lock screen if disabled in settings

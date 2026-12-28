@@ -17,6 +17,7 @@ import 'device_identity_service.dart';
 import 'e2ee_key_trust_service.dart';
 import 'e2ee_service.dart';
 import 'supabase_service.dart';
+import '../../features/auth/services/new_device_clean_slate_service.dart';
 
 /// Feature flag compile-time untuk Protokol v2 (default `false` sampai Fase 5).
 const bool kEnableProtocolV2 = bool.fromEnvironment(
@@ -1208,6 +1209,10 @@ class ProtocolV2Service {
     bool force = false,
   }) async {
     if (!isEnabled) return;
+    if (await NewDeviceCleanSlateService.instance
+        .shouldSkipBackgroundIdentityInit(userId)) {
+      return;
+    }
     if (_inFlightClose != null) {
       await _inFlightClose;
     }

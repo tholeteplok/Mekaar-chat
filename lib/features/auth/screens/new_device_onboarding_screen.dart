@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
@@ -8,22 +10,34 @@ import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
+import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../main.dart';
+import '../../chat/providers/chat_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
+import '../services/new_device_clean_slate_service.dart';
 
 /// Mengevaluasi apakah akun yang masuk memerlukan alur perangkat baru:
-/// pemicu terdefinisi saat akun masuk sudah pernah terdaftar (`hasUsername`
-/// atau `newDeviceLogin`), tetapi identitas E2EE lokal belum ada di perangkat ini.
+/// benar bila sesi Master memiliki pending clean slate (resume) ATAU akun lama
+/// (`hasUsername` / `newDeviceLogin`) belum memiliki identitas E2EE lokal.
 Future<bool> shouldShowNewDeviceOnboarding({
   required AuthState authState,
   E2eeService? e2ee,
+  NewDeviceCleanSlateService? cleanSlateService,
 }) async {
   final uid = authState.user?.id;
   if (uid == null || uid.isEmpty) return false;
   if (authState.isGuestActive) return false;
+
+  final slate = cleanSlateService ?? NewDeviceCleanSlateService.instance;
+  final hasPending = await slate.hasPendingCleanSlate(uid);
+  if (hasPending) {
+    slate.markOnboardingArmed(uid);
+    return true;
+  }
 
   final isExistingAccount =
       (authState.profile?.hasUsername ?? false) || authState.newDeviceLogin;
@@ -31,12 +45,22 @@ Future<bool> shouldShowNewDeviceOnboarding({
 
   final service = e2ee ?? E2eeService.instance;
   final hasLocal = await service.hasLocalIdentity(userId: uid);
-  return !hasLocal;
+  if (!hasLocal) {
+    slate.markOnboardingArmed(uid);
+    return true;
+  }
+  return false;
 }
 
-/// Layar informasi & panduan alur perangkat baru (device-only E2EE & lokal vault).
+/// Layar informasi & panduan alur perangkat baru (clean slate privat & grup).
 class NewDeviceOnboardingScreen extends ConsumerStatefulWidget {
-  const NewDeviceOnboardingScreen({super.key});
+  final Future<CleanSlateResult> Function(WidgetRef ref)?
+      executeCleanSlateOverride;
+
+  const NewDeviceOnboardingScreen({
+    super.key,
+    this.executeCleanSlateOverride,
+  });
 
   @override
   ConsumerState<NewDeviceOnboardingScreen> createState() =>
@@ -46,22 +70,67 @@ class NewDeviceOnboardingScreen extends ConsumerStatefulWidget {
 class _NewDeviceOnboardingScreenState
     extends ConsumerState<NewDeviceOnboardingScreen> {
   bool _isPreparing = false;
+  String? _errorMessage;
+
+  @override
+  void initState() {
+    super.initState();
+    final authState = ref.read(authProvider);
+    final uid = authState.user?.id;
+    if (uid != null && uid.isNotEmpty && !authState.isGuestActive) {
+      NewDeviceCleanSlateService.instance.markOnboardingArmed(uid);
+    }
+  }
 
   Future<void> _acknowledgeAndContinue() async {
     if (_isPreparing) return;
-    setState(() => _isPreparing = true);
-    try {
-      await E2eeService.instance.ensureIdentity();
-    } catch (_) {}
+    setState(() {
+      _isPreparing = true;
+      _errorMessage = null;
+    });
+
+    final result = await (widget.executeCleanSlateOverride?.call(ref) ??
+        NewDeviceCleanSlateService.instance.executeForActiveMaster(ref));
     if (!mounted) return;
+
+    if (!result.completed) {
+      setState(() {
+        _isPreparing = false;
+        _errorMessage = result.errorMessage ??
+            'Gagal menyiapkan perangkat baru. Periksa koneksi Anda lalu coba lagi.';
+      });
+      return;
+    }
+
     final authState = ref.read(authProvider);
+    final uid = authState.user?.id;
+    final autoLock = ref.read(autoLockControllerProvider);
+    autoLock.markAppUnlocked(ref: ref);
+
+    if (!authState.isGuestActive && uid != null && uid.isNotEmpty) {
+      unawaited(ProtocolV2Service.instance.tryBootstrapForCurrentUser(uid));
+    }
+    try {
+      unawaited(
+        ref
+            .read(chatRoomsProvider.notifier)
+            .reloadFromLocalCache(syncRemoteInBackground: true),
+      );
+    } catch (_) {}
+
+    if (result.heldRoomCount > 0) {
+      MekaarSnackbar.info(
+        context,
+        'Sebagian riwayat tetap dipertahankan karena penahanan hukum aktif.',
+      );
+    }
+
     if (authState.needsUsername) {
       Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
     } else if (DeepLinkService.consumePendingPasswordRecovery()) {
       Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
     } else {
-      final pendingRoutes =
-          ref.read(autoLockControllerProvider).consumePendingRoutes();
+      final pendingRoutes = autoLock.consumePendingRoutes();
       Navigator.pushReplacementNamed(context, AppRoutes.home);
       if (pendingRoutes.isNotEmpty) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -128,9 +197,9 @@ class _NewDeviceOnboardingScreenState
                       _GuideCard(
                         icon: SolarIconsBold.keyMinimalisticSquare,
                         iconColor: MekaarColors.primaryOf(context),
-                        title: 'Identitas Enkripsi Baru Dibuat',
+                        title: 'Riwayat Lama Dibersihkan di Perangkat Ini',
                         description:
-                            'Perangkat ini membuat kunci identitas baru secara lokal. Riwayat lama dari perangkat sebelumnya tidak dipindahkan otomatis.',
+                            'Perangkat ini membuat kunci identitas baru secara lokal. Riwayat obrolan privat dan grup sebelum ini dibersihkan dari tampilan perangkat ini agar tidak tampil rusak.',
                       ),
                       const SizedBox(height: MekaarSpacing.sm),
                       _GuideCard(
@@ -151,8 +220,31 @@ class _NewDeviceOnboardingScreenState
                     ],
                   ),
                 ),
+                if (_errorMessage != null) ...[
+                  const SizedBox(height: MekaarSpacing.sm),
+                  CustomCard(
+                    key: const ValueKey('new_device_clean_slate_error'),
+                    color: MekaarColors.errorTextOf(context)
+                        .withValues(alpha: 0.10),
+                    border: Border.all(
+                      color: MekaarColors.errorTextOf(context)
+                          .withValues(alpha: 0.35),
+                      width: 1,
+                    ),
+                    padding: const EdgeInsets.all(MekaarSpacing.sm),
+                    child: Text(
+                      _errorMessage!,
+                      style: MekaarTypography.bodySM.copyWith(
+                        color: textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                ],
                 const SizedBox(height: MekaarSpacing.md),
                 ElevatedButton(
+                  key: const ValueKey('new_device_continue_button'),
                   onPressed: _isPreparing ? null : _acknowledgeAndContinue,
                   style: ElevatedButton.styleFrom(
                     backgroundColor: MekaarColors.primaryOf(context),
@@ -173,7 +265,11 @@ class _NewDeviceOnboardingScreenState
                             color: Colors.white,
                           ),
                         )
-                      : const Text('Saya Mengerti, Lanjutkan'),
+                      : Text(
+                          _errorMessage != null
+                              ? 'Coba Lagi'
+                              : 'Saya Mengerti, Lanjutkan',
+                        ),
                 ),
               ],
             ),

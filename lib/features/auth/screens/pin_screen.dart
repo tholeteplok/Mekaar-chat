@@ -360,29 +360,31 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               if (!mounted) return;
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
-              autoLock.markAppUnlocked(ref: ref);
-
-              if (await shouldShowNewDeviceOnboarding(
+              final needsOnboarding = await shouldShowNewDeviceOnboarding(
                 authState: authState,
-              )) {
-                if (!mounted) return;
+              );
+              if (!mounted) return;
+              if (needsOnboarding) {
                 Navigator.pushReplacementNamed(
                   context,
                   AppRoutes.newDeviceOnboarding,
                 );
-              } else if (authState.needsUsername) {
-                Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
-              } else if (DeepLinkService.consumePendingPasswordRecovery()) {
-                Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
               } else {
-                final pendingRoutes = autoLock.consumePendingRoutes();
-                Navigator.pushReplacementNamed(context, AppRoutes.home);
-                if (pendingRoutes.isNotEmpty) {
-                  WidgetsBinding.instance.addPostFrameCallback((_) {
-                    for (final route in pendingRoutes) {
-                      handleNotificationRoute(route, bypassLockCheck: true);
-                    }
-                  });
+                autoLock.markAppUnlocked(ref: ref);
+                if (authState.needsUsername) {
+                  Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+                } else if (DeepLinkService.consumePendingPasswordRecovery()) {
+                  Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+                } else {
+                  final pendingRoutes = autoLock.consumePendingRoutes();
+                  Navigator.pushReplacementNamed(context, AppRoutes.home);
+                  if (pendingRoutes.isNotEmpty) {
+                    WidgetsBinding.instance.addPostFrameCallback((_) {
+                      for (final route in pendingRoutes) {
+                        handleNotificationRoute(route, bypassLockCheck: true);
+                      }
+                    });
+                  }
                 }
               }
             }
@@ -447,15 +449,22 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           if (!mounted) return;
           HapticService.trigger(MekaarHapticIntent.success);
 
+          final needsOnboarding = await shouldShowNewDeviceOnboarding(
+            authState: authState,
+          );
+          if (!mounted) return;
+
           final autoLock = ref.read(autoLockControllerProvider);
-          autoLock.markAppUnlocked(ref: ref);
-          if (!isDecoy &&
-              authState.user != null &&
-              authState.user!.id.isNotEmpty) {
-            unawaited(
-              ProtocolV2Service.instance
-                  .tryBootstrapForCurrentUser(authState.user!.id),
-            );
+          if (!needsOnboarding) {
+            autoLock.markAppUnlocked(ref: ref);
+            if (!isDecoy &&
+                authState.user != null &&
+                authState.user!.id.isNotEmpty) {
+              unawaited(
+                ProtocolV2Service.instance
+                    .tryBootstrapForCurrentUser(authState.user!.id),
+              );
+            }
           }
           unawaited(
             PushNotificationService.ingestNativeOpaqueEnvelopes()
@@ -496,10 +505,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               context,
               AppRoutes.guestPinSetupGate,
             );
-          } else if (await shouldShowNewDeviceOnboarding(
-            authState: authState,
-          )) {
-            if (!mounted) return;
+          } else if (needsOnboarding) {
             Navigator.pushReplacementNamed(
               context,
               AppRoutes.newDeviceOnboarding,

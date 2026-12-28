@@ -4865,7 +4865,7 @@ class ChatRepository {
 
     final myRows = await _supabaseService.client
         .from('room_participants')
-        .select('room_id, rooms!inner(id, is_group)')
+        .select('room_id, chat_rooms!inner(id, room_type)')
         .eq('profile_id', userId);
 
     final roomIds = <String>[];
@@ -4873,10 +4873,13 @@ class ChatRepository {
     for (final row in myRows as List) {
       final rid = (row['room_id'] ?? '').toString();
       if (rid.isEmpty) continue;
-      roomIds.add(rid);
-      final roomObj = row['rooms'];
-      isGroupByRoom[rid] =
-          roomObj is Map ? (roomObj['is_group'] == true) : false;
+      final roomObj = row['chat_rooms'];
+      final isGroup =
+          roomObj is Map ? (roomObj['room_type'] == 'group') : false;
+      if (!isGroupByRoom.containsKey(rid)) {
+        roomIds.add(rid);
+      }
+      isGroupByRoom[rid] = isGroup;
     }
     if (roomIds.isEmpty) return const [];
 

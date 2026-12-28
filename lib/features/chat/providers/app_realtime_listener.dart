@@ -16,6 +16,7 @@ import '../../../data/services/protocol_v2_service.dart';
 import '../screens/chat_requests_screen.dart';
 import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/password_change_alert_listener.dart';
+import '../../auth/services/new_device_clean_slate_service.dart';
 import '../../guardian/providers/guardian_provider.dart';
 import 'call_invitation_listener.dart';
 import 'message_notification_listener.dart';
@@ -174,9 +175,12 @@ class AppRealtimeListener {
       );
     };
     if (!LocalMessageDatabase.instance.isDecoy) {
-      unawaited(
-        E2eeService.instance.ensureIdentity().catchError((_) {}),
-      );
+      unawaited(() async {
+        final skip = await NewDeviceCleanSlateService.instance
+            .shouldSkipBackgroundIdentityInit(userId);
+        if (skip) return;
+        await E2eeService.instance.ensureIdentity();
+      }().catchError((_) {}));
     }
 
     // Setup non-channel (auth state lokal & prefetch owner IDs)

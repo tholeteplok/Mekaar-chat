@@ -12,6 +12,7 @@ import '../../core/constants/strings.dart';
 import '../../core/storage/mekaar_secure_storage.dart';
 
 import 'supabase_service.dart';
+import '../../features/auth/services/new_device_clean_slate_service.dart';
 import 'group_e2ee_service.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import '../../features/auth/providers/password_change_alert_listener.dart';
@@ -118,7 +119,11 @@ class E2eeService {
   /// Memastikan identitas E2EE lokal tersedia untuk perangkat ini (device-only).
   /// Jika kunci lokal belum ada, buat identitas baru untuk perangkat ini dan
   /// tandai `_isFreshKey = true` agar alur perangkat baru dapat memandu penandaan ulang vault.
-  Future<void> ensureIdentity() async {
+  ///
+  /// Bila [allowDuringPendingCleanSlate] `false` (default untuk pemanggil latar)
+  /// dan clean slate perangkat baru sedang tertunda/armed, pembuatan identitas
+  /// baru dilewati agar tidak mendahului penandaan `history_cleared_at`.
+  Future<void> ensureIdentity({bool allowDuringPendingCleanSlate = false}) async {
     if (_identity != null) return;
     // Lock: jika inisialisasi sedang berjalan, tunggu hingga selesai
     if (_ensureIdentityCompleter != null) {
@@ -147,7 +152,18 @@ class E2eeService {
         _logger.e('Gagal memuat identitas dari secure storage', error: e);
       }
 
-      // 2. Identitas lokal tidak ada (perangkat baru / instal ulang):
+      // 2. Gerbang balapan clean slate: jangan buat identitas baru dari jalur latar.
+      if (!allowDuringPendingCleanSlate &&
+          await NewDeviceCleanSlateService.instance
+              .shouldSkipBackgroundIdentityInit(userId)) {
+        _logger.i(
+          'Melewati pembuatan identitas E2EE latar: clean slate perangkat baru tertunda.',
+        );
+        _ensureIdentityCompleter!.complete();
+        return;
+      }
+
+      // 3. Identitas lokal tidak ada (perangkat baru / instal ulang):
       //    Backup identitas bersifat device-only -> buat identitas baru untuk perangkat ini.
       _logger.i('Identitas lokal tidak ditemukan; membuat identitas E2EE device-only baru.');
       await _generateAndPublishIdentity(userId);
@@ -457,6 +473,12 @@ class E2eeService {
         _lastForceRefreshAt[roomId] = now;
       }
 
+      if (await NewDeviceCleanSlateService.instance
+          .shouldSkipBackgroundIdentityInit(_supabase.currentUserId)) {
+        throw E2eeUnavailableException(
+          'Menunggu penyiapan perangkat baru selesai',
+        );
+      }
       await ensureIdentity();
       final userId = _supabase.currentUserId;
       final identity = _identity;

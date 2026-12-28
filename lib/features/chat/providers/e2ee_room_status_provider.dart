@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
+import '../../../data/services/supabase_service.dart';
+import '../../auth/services/new_device_clean_slate_service.dart';
 
 enum E2eeRoomStatus {
   preparing,
@@ -137,7 +139,17 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     if (isGroup) {
       if (encryptionVersion >= 1) {
         state = E2eeRoomStatus.groupE2eeReady;
-        unawaited(E2eeService.instance.ensureIdentity());
+        final uid = SupabaseService().currentUserId;
+        unawaited(
+          NewDeviceCleanSlateService.instance
+              .shouldSkipBackgroundIdentityInit(uid)
+              .then((skip) {
+            if (!skip) {
+              return E2eeService.instance.ensureIdentity();
+            }
+            return null;
+          }),
+        );
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
@@ -156,8 +168,12 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     await Future.delayed(const Duration(milliseconds: 350));
     if (isStale() || _isGroup) return;
 
-    // 1. Pastikan identitas lokal E2EE sudah siap
-    await E2eeService.instance.ensureIdentity();
+    // 1. Pastikan identitas lokal E2EE sudah siap (lewati bila clean slate tertunda)
+    final uid = SupabaseService().currentUserId;
+    if (!await NewDeviceCleanSlateService.instance
+        .shouldSkipBackgroundIdentityInit(uid)) {
+      await E2eeService.instance.ensureIdentity();
+    }
     if (isStale() || _isGroup) return;
 
     state = E2eeRoomStatus.negotiating;
