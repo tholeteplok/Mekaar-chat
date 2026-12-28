@@ -60,6 +60,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
   String _statusMessage = '';
   bool _hasError = false;
   bool _isValidating = false;
+  bool _isConsentPromptOpen = false;
   bool _obscurePin = true;
   AutoLockController? _autoLockController;
 
@@ -261,29 +262,45 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           final hasConsented =
               await PrivacyConsentService.instance.hasConsented();
           if (!hasConsented && mounted) {
-            final confirmed = await MekaarDialog.showConfirmation<bool>(
-              context: context,
-              title: 'Sebelum Menyimpan PIN',
-              message:
-                  'Kunci enkripsi dan PIN hanya tersimpan di perangkat ini. Mengganti perangkat, menghapus aplikasi, atau lupa PIN akan menghapus riwayat percakapan lama secara permanen.',
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(context, false),
-                  child: const Text('Batal'),
-                ),
-                TextButton(
-                  onPressed: () => MekaarPublicUrlLauncher.open(
-                    context,
-                    MekaarPublicUrls.privacyLimits(),
+            if (_isConsentPromptOpen) return;
+            _isConsentPromptOpen = true;
+            bool? confirmed;
+            try {
+              var popped = false;
+              confirmed = await MekaarDialog.showConfirmation<bool>(
+                context: context,
+                title: 'Sebelum Menyimpan PIN',
+                message:
+                    'Kunci enkripsi dan PIN hanya tersimpan di perangkat ini. Mengganti perangkat, menghapus aplikasi, atau lupa PIN akan menghapus riwayat percakapan lama secara permanen.',
+                actions: [
+                  TextButton(
+                    onPressed: () {
+                      if (popped) return;
+                      popped = true;
+                      Navigator.pop(context, false);
+                    },
+                    child: const Text('Batal'),
                   ),
-                  child: const Text('Kebijakan Privasi'),
-                ),
-                FilledButton(
-                  onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Saya Paham'),
-                ),
-              ],
-            );
+                  TextButton(
+                    onPressed: () => MekaarPublicUrlLauncher.open(
+                      context,
+                      MekaarPublicUrls.privacyLimits(),
+                    ),
+                    child: const Text('Kebijakan Privasi'),
+                  ),
+                  FilledButton(
+                    onPressed: () {
+                      if (popped) return;
+                      popped = true;
+                      Navigator.pop(context, true);
+                    },
+                    child: const Text('Saya Paham'),
+                  ),
+                ],
+              );
+            } finally {
+              _isConsentPromptOpen = false;
+            }
             if (confirmed != true || !mounted) {
               setState(() {
                 _isValidating = false;
@@ -295,7 +312,25 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               });
               return;
             }
-            await PrivacyConsentService.instance.recordConsent();
+            try {
+              await PrivacyConsentService.instance.recordConsent();
+            } catch (_) {
+              if (mounted) {
+                MekaarSnackbar.error(
+                  context,
+                  'Gagal menyimpan persetujuan privasi di perangkat. Coba lagi.',
+                );
+                setState(() {
+                  _isValidating = false;
+                  _pin = '';
+                  _guestPin = '';
+                  _setupStage = _SetupStage.guestCreate;
+                  _statusMessage =
+                      'Gagal menyimpan persetujuan privasi di perangkat.';
+                });
+              }
+              return;
+            }
           }
 
           setState(() {

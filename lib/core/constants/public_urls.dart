@@ -13,6 +13,12 @@ class MekaarPublicUrls {
   static const String githubNewIssueBase = '$githubRepo/issues/new';
   static const String supportEmail = 'mekaar.chat@gmail.com';
 
+  /// Versi dokumen publik Syarat Layanan dan Kebijakan Privasi yang berlaku saat ini
+  /// (berlaku 27 Desember 2026, sesuai halaman publik).
+  /// WAJIB menaikkan konstanta ini pada rilis yang sama saat versi dokumen publik dinaikkan.
+  static const String currentTermsVersion = '1.0';
+  static const String currentPrivacyVersion = '1.0';
+
   static Uri bugReportGithubIssue({
     required String title,
     required String body,

@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter/services.dart';
@@ -34,6 +33,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _isLogin = true;
   bool _obscurePassword = true;
   bool _acceptedTerms = false;
+  bool _isSubmitting = false;
 
   @override
   void dispose() {
@@ -44,57 +44,75 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _submit() async {
+    if (_isSubmitting) return;
     if (!_formKey.currentState!.validate()) return;
 
-    final email = _emailController.text.trim();
-    final password = _passwordController.text;
-    final username = _usernameController.text.trim();
+    setState(() => _isSubmitting = true);
+    try {
+      final email = _emailController.text.trim();
+      final password = _passwordController.text;
+      final username = _usernameController.text.trim();
 
-    bool success = false;
-    if (_isLogin) {
-      success = await ref.read(authProvider.notifier).login(email, password);
-    } else {
-      if (!_acceptedTerms) {
-        MekaarSnackbar.warning(
+      bool success = false;
+      if (_isLogin) {
+        success = await ref.read(authProvider.notifier).login(email, password);
+      } else {
+        if (!_acceptedTerms) {
+          MekaarSnackbar.warning(
+            context,
+            'Setujui Syarat Layanan & Kebijakan Privasi terlebih dahulu untuk mendaftar.',
+          );
+          return;
+        }
+        try {
+          await PrivacyConsentService.instance.recordConsent();
+        } catch (_) {
+          if (mounted) {
+            MekaarSnackbar.error(
+              context,
+              'Gagal menyimpan persetujuan privasi di perangkat. Coba lagi.',
+            );
+          }
+          return;
+        }
+
+        success = await ref
+            .read(authProvider.notifier)
+            .register(email, password, username);
+      }
+
+      if (!success && mounted) {
+        TextInput.finishAutofillContext(shouldSave: false);
+        final error = ref.read(authProvider).error ?? 'Terjadi kesalahan';
+        MekaarSnackbar.error(context, error);
+        return;
+      }
+
+      if (!mounted) return;
+      TextInput.finishAutofillContext();
+      final authState = ref.read(authProvider);
+
+      // Verifikasi 2 Langkah (TOTP) jika diaktifkan.
+      if (authState.profile?.twoFaEnabled == true &&
+          authState.profile?.twoFaSecret != null) {
+        final verified = await Navigator.pushNamed(
           context,
-          'Setujui Syarat Layanan & Kebijakan Privasi terlebih dahulu untuk mendaftar.',
+          AppRoutes.twoFactor,
+          arguments: authState.profile!.twoFaSecret,
         );
-        return;
+        if (verified != true) {
+          // User membatalkan/verifikasi gagal — batalkan login agar aman.
+          await ref.read(authProvider.notifier).logout();
+          return;
+        }
       }
-      unawaited(PrivacyConsentService.instance.recordConsent());
 
-      success = await ref
-          .read(authProvider.notifier)
-          .register(email, password, username);
-    }
-
-    if (!success && mounted) {
-      TextInput.finishAutofillContext(shouldSave: false);
-      final error = ref.read(authProvider).error ?? 'Terjadi kesalahan';
-      MekaarSnackbar.error(context, error);
-      return;
-    }
-
-    if (!mounted) return;
-    TextInput.finishAutofillContext();
-    final authState = ref.read(authProvider);
-
-    // Verifikasi 2 Langkah (TOTP) jika diaktifkan.
-    if (authState.profile?.twoFaEnabled == true &&
-        authState.profile?.twoFaSecret != null) {
-      final verified = await Navigator.pushNamed(
-        context,
-        AppRoutes.twoFactor,
-        arguments: authState.profile!.twoFaSecret,
-      );
-      if (verified != true) {
-        // User membatalkan/verifikasi gagal — batalkan login agar aman.
-        await ref.read(authProvider.notifier).logout();
-        return;
+      if (!mounted) return;
+    } finally {
+      if (mounted) {
+        setState(() => _isSubmitting = false);
       }
     }
-
-    if (!mounted) return;
 
     // Peringatan login dari device baru.
     final isNewDevice = ref.read(authProvider).newDeviceLogin;
@@ -115,6 +133,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     }
 
     if (!mounted) return;
+    final authState = ref.read(authProvider);
     if (authState.isPinSet) {
       Navigator.pushReplacementNamed(context, AppRoutes.pin, arguments: false);
     } else {
