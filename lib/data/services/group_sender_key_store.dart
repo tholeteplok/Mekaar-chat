@@ -83,12 +83,45 @@ abstract class SenderKeyStore {
     Iterable<String> memberIds,
   );
 
-  /// Menghapus state sender key & skipped keys kuno dengan keyId < minKeyIdToKeep.
-  Future<void> purgeOldSenderStates(
+  /// Menyimpan beberapa state sender key terakhir per `(groupId, senderId)`
+  /// berdasarkan kebaruan `updated_at DESC`; state dengan [keepKeyId] tidak dibuang.
+  /// Skipped keys milik state yang dibuang ikut dihapus.
+  Future<void> pruneSenderStatesByRecency(
+    String groupId,
+    String senderId, {
+    int maxStates = 3,
+    int? keepKeyId,
+  });
+
+  /// Menghapus seluruh skipped keys untuk `(groupId, senderId, keyId)` tertentu
+  /// (dipakai saat mengganti sender state konflik secara atomik).
+  Future<void> deleteSkippedKeysForSenderKey(
     String groupId,
     String senderId,
-    int minKeyIdToKeep,
+    int keyId,
   );
+
+  /// Menyimpan kandidat SKDM konflik secara persisten ke karantina.
+  Future<void> saveQuarantinedCandidate(
+    QuarantinedSkdmCandidate candidate, {
+    int maxFingerprintsPerTuple = 3,
+  });
+
+  /// Mengambil kandidat karantina aktif (belum kedaluwarsa) sesuai filter opsional.
+  Future<List<QuarantinedSkdmCandidate>> getQuarantinedCandidates({
+    String? groupId,
+    String? senderId,
+    int? keyId,
+    DateTime? now,
+  });
+
+  /// Menghapus kandidat karantina sesuai filter opsional.
+  Future<void> deleteQuarantinedCandidates({
+    String? groupId,
+    String? senderId,
+    int? keyId,
+    String? identityEd25519Fingerprint,
+  });
 
   /// Mengambil himpunan ID pesan kontrol E2EE yang sudah selesai diproses secara terminal
   /// (berhasil diproses, ditolak permanen, atau gagal ratchet/kripto permanen).
@@ -110,6 +143,23 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   final Map<String, List<String>> _persistedMemberIds = {};
   final Map<String, Set<String>> _distributedMembers = {};
   final Set<String> _terminalControlIds = {};
+  final Map<String, QuarantinedSkdmCandidate> _quarantinedCandidates = {};
+
+  String _quarantineKey(
+    String groupId,
+    String senderId,
+    int keyId,
+    String identityEd25519Fp,
+  ) =>
+      '$groupId:$senderId:$keyId:$identityEd25519Fp';
+
+  static bool _bytesEqual(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
 
   String _senderStateKey(String groupId, String senderId, int keyId) =>
       '$groupId:$senderId:$keyId';
@@ -167,12 +217,16 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   Future<void> deleteSenderStatesForSender(String groupId, String senderId) async {
     _senderStates.removeWhere((k, _) => k.startsWith('$groupId:$senderId:'));
     _skippedKeys.removeWhere((k, _) => k.startsWith('$groupId:$senderId:'));
+    _quarantinedCandidates.removeWhere(
+      (_, v) => v.groupId == groupId && v.senderId == senderId,
+    );
   }
 
   @override
   Future<void> deleteSenderStatesForGroup(String groupId) async {
     _senderStates.removeWhere((k, _) => k.startsWith('$groupId:'));
     _skippedKeys.removeWhere((k, _) => k.startsWith('$groupId:'));
+    _quarantinedCandidates.removeWhere((_, v) => v.groupId == groupId);
   }
 
   @override
@@ -212,23 +266,147 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   }
 
   @override
-  Future<void> purgeOldSenderStates(
+  Future<void> pruneSenderStatesByRecency(
     String groupId,
-    String senderId,
-    int minKeyIdToKeep,
-  ) async {
+    String senderId, {
+    int maxStates = 3,
+    int? keepKeyId,
+  }) async {
+    final limit = maxStates < 1 ? 1 : maxStates;
+    final states = _senderStates.values
+        .where((v) => v.groupId == groupId && v.senderId == senderId)
+        .toList()
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+
+    final keepIds = <int>{};
+    if (keepKeyId != null) keepIds.add(keepKeyId);
+    for (final s in states) {
+      if (keepIds.length >= limit) break;
+      keepIds.add(s.keyId);
+    }
+
+    final droppedIds = <int>{};
+    for (final s in states) {
+      if (!keepIds.contains(s.keyId)) {
+        droppedIds.add(s.keyId);
+      }
+    }
+    if (droppedIds.isEmpty) return;
+
     _senderStates.removeWhere(
-      (k, v) =>
+      (_, v) =>
           v.groupId == groupId &&
           v.senderId == senderId &&
-          v.keyId < minKeyIdToKeep,
+          droppedIds.contains(v.keyId),
     );
     _skippedKeys.removeWhere(
-      (k, v) =>
+      (_, v) =>
           v.groupId == groupId &&
           v.senderId == senderId &&
-          v.keyId < minKeyIdToKeep,
+          droppedIds.contains(v.keyId),
     );
+  }
+
+  @override
+  Future<void> deleteSkippedKeysForSenderKey(
+    String groupId,
+    String senderId,
+    int keyId,
+  ) async {
+    _skippedKeys.removeWhere(
+      (_, v) =>
+          v.groupId == groupId &&
+          v.senderId == senderId &&
+          v.keyId == keyId,
+    );
+  }
+
+  @override
+  Future<void> saveQuarantinedCandidate(
+    QuarantinedSkdmCandidate candidate, {
+    int maxFingerprintsPerTuple = 3,
+  }) async {
+    final key = _quarantineKey(
+      candidate.groupId,
+      candidate.senderId,
+      candidate.keyId,
+      candidate.identityEd25519Fingerprint,
+    );
+    final existing = _quarantinedCandidates[key];
+    if (existing != null) {
+      if (_bytesEqual(
+        existing.signingPublicKeyBytes,
+        candidate.signingPublicKeyBytes,
+      )) {
+        // Kandidat identik: pertahankan counter terkecil yang valid.
+        if (candidate.counter < existing.counter) {
+          _quarantinedCandidates[key] = candidate;
+        } else {
+          _quarantinedCandidates[key] = existing.copyWith(
+            receivedAtUtc: candidate.receivedAtUtc.isAfter(existing.receivedAtUtc)
+                ? candidate.receivedAtUtc
+                : existing.receivedAtUtc,
+            expiresAtUtc: candidate.expiresAtUtc.isAfter(existing.expiresAtUtc)
+                ? candidate.expiresAtUtc
+                : existing.expiresAtUtc,
+          );
+        }
+      } else {
+        _quarantinedCandidates[key] = candidate;
+      }
+    } else {
+      _quarantinedCandidates[key] = candidate;
+    }
+
+    // Batasi maksimal N sidik jari berbeda per (groupId, senderId, keyId) secara LRU.
+    final cap = maxFingerprintsPerTuple < 1 ? 1 : maxFingerprintsPerTuple;
+    final sameTuple = _quarantinedCandidates.entries
+        .where(
+          (e) =>
+              e.value.groupId == candidate.groupId &&
+              e.value.senderId == candidate.senderId &&
+              e.value.keyId == candidate.keyId,
+        )
+        .toList()
+      ..sort((a, b) => b.value.receivedAtUtc.compareTo(a.value.receivedAtUtc));
+    if (sameTuple.length > cap) {
+      for (final dropped in sameTuple.sublist(cap)) {
+        _quarantinedCandidates.remove(dropped.key);
+      }
+    }
+  }
+
+  @override
+  Future<List<QuarantinedSkdmCandidate>> getQuarantinedCandidates({
+    String? groupId,
+    String? senderId,
+    int? keyId,
+    DateTime? now,
+  }) async {
+    final ref = (now ?? DateTime.now()).toUtc();
+    _quarantinedCandidates.removeWhere((_, v) => v.isExpired(ref));
+    return _quarantinedCandidates.values
+        .where((v) =>
+            (groupId == null || v.groupId == groupId) &&
+            (senderId == null || v.senderId == senderId) &&
+            (keyId == null || v.keyId == keyId))
+        .toList()
+      ..sort((a, b) => b.receivedAtUtc.compareTo(a.receivedAtUtc));
+  }
+
+  @override
+  Future<void> deleteQuarantinedCandidates({
+    String? groupId,
+    String? senderId,
+    int? keyId,
+    String? identityEd25519Fingerprint,
+  }) async {
+    _quarantinedCandidates.removeWhere((k, v) =>
+        (groupId == null || v.groupId == groupId) &&
+        (senderId == null || v.senderId == senderId) &&
+        (keyId == null || v.keyId == keyId) &&
+        (identityEd25519Fingerprint == null ||
+            v.identityEd25519Fingerprint == identityEd25519Fingerprint));
   }
 
   @override
@@ -295,6 +473,7 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     _persistedMemberIds.clear();
     _distributedMembers.clear();
     _terminalControlIds.clear();
+    _quarantinedCandidates.clear();
   }
 }
 
@@ -311,6 +490,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   static const String tableMembershipTracker = 'group_membership_tracker';
   static const String tableSkdmDistributed = 'group_skdm_distributed';
   static const String tableProcessedControls = 'group_processed_controls';
+  static const String tableSkdmQuarantine = 'group_skdm_quarantine';
   static const int _maxProcessedControls = 3000;
   static const int _retainedProcessedControls = 2500;
 
@@ -382,6 +562,33 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         recorded_at TEXT NOT NULL
       )
     ''');
+
+    await _ensureQuarantineTable(db);
+  }
+
+  static Future<void> _ensureQuarantineTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tableSkdmQuarantine (
+        group_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        key_id INTEGER NOT NULL,
+        identity_ed25519_fp TEXT NOT NULL,
+        chain_key TEXT NOT NULL,
+        signing_pub_key TEXT NOT NULL,
+        counter INTEGER NOT NULL,
+        received_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (group_id, sender_id, key_id, identity_ed25519_fp)
+      )
+    ''');
+  }
+
+  static bool _sqlBytesEqual(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   @override
@@ -544,6 +751,12 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         where: 'group_id = ? AND sender_id = ?',
         whereArgs: [groupId, senderId],
       );
+      await _ensureQuarantineTable(db);
+      await db.delete(
+        tableSkdmQuarantine,
+        where: 'group_id = ? AND sender_id = ?',
+        whereArgs: [groupId, senderId],
+      );
     } catch (e) {
       _logger.e('Gagal menghapus sender states ($groupId, $senderId): $e');
     }
@@ -560,6 +773,12 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       );
       await db.delete(
         tableSkippedKeys,
+        where: 'group_id = ?',
+        whereArgs: [groupId],
+      );
+      await _ensureQuarantineTable(db);
+      await db.delete(
+        tableSkdmQuarantine,
         where: 'group_id = ?',
         whereArgs: [groupId],
       );
@@ -709,25 +928,253 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   }
 
   @override
-  Future<void> purgeOldSenderStates(
+  Future<void> pruneSenderStatesByRecency(
+    String groupId,
+    String senderId, {
+    int maxStates = 3,
+    int? keepKeyId,
+  }) async {
+    try {
+      final db = await _db;
+      final limit = maxStates < 1 ? 1 : maxStates;
+      final rows = await db.query(
+        tableSenderStates,
+        columns: ['key_id', 'updated_at'],
+        where: 'group_id = ? AND sender_id = ?',
+        whereArgs: [groupId, senderId],
+        orderBy: 'updated_at DESC',
+      );
+      final keepIds = <int>{};
+      if (keepKeyId != null) keepIds.add(keepKeyId);
+      for (final row in rows) {
+        if (keepIds.length >= limit) break;
+        final kid = row['key_id'] as int?;
+        if (kid != null) keepIds.add(kid);
+      }
+
+      for (final row in rows) {
+        final kid = row['key_id'] as int?;
+        if (kid == null || keepIds.contains(kid)) continue;
+        await db.delete(
+          tableSenderStates,
+          where: 'group_id = ? AND sender_id = ? AND key_id = ?',
+          whereArgs: [groupId, senderId, kid],
+        );
+        await db.delete(
+          tableSkippedKeys,
+          where: 'group_id = ? AND sender_id = ? AND key_id = ?',
+          whereArgs: [groupId, senderId, kid],
+        );
+      }
+    } catch (e) {
+      _logger.w('Gagal merapikan sender state ($groupId, $senderId): $e');
+    }
+  }
+
+  @override
+  Future<void> deleteSkippedKeysForSenderKey(
     String groupId,
     String senderId,
-    int minKeyIdToKeep,
+    int keyId,
   ) async {
     try {
       final db = await _db;
       await db.delete(
-        tableSenderStates,
-        where: 'group_id = ? AND sender_id = ? AND key_id < ?',
-        whereArgs: [groupId, senderId, minKeyIdToKeep],
-      );
-      await db.delete(
         tableSkippedKeys,
-        where: 'group_id = ? AND sender_id = ? AND key_id < ?',
-        whereArgs: [groupId, senderId, minKeyIdToKeep],
+        where: 'group_id = ? AND sender_id = ? AND key_id = ?',
+        whereArgs: [groupId, senderId, keyId],
       );
     } catch (e) {
-      _logger.w('Gagal membersihkan sender state kuno ($groupId, $senderId): $e');
+      _logger.w(
+        'Gagal menghapus skipped keys ($groupId, $senderId, $keyId): $e',
+      );
+    }
+  }
+
+  @override
+  Future<void> saveQuarantinedCandidate(
+    QuarantinedSkdmCandidate candidate, {
+    int maxFingerprintsPerTuple = 3,
+  }) async {
+    final db = await _db;
+    await _ensureQuarantineTable(db);
+
+    final existingRows = await db.query(
+      tableSkdmQuarantine,
+      where:
+          'group_id = ? AND sender_id = ? AND key_id = ? AND identity_ed25519_fp = ?',
+      whereArgs: [
+        candidate.groupId,
+        candidate.senderId,
+        candidate.keyId,
+        candidate.identityEd25519Fingerprint,
+      ],
+      limit: 1,
+    );
+
+    QuarantinedSkdmCandidate toStore = candidate;
+    if (existingRows.isNotEmpty) {
+      final row = existingRows.first;
+      final existingSigPub = base64Decode(row['signing_pub_key'] as String);
+      final existingCtr = row['counter'] as int;
+      final existingReceived =
+          DateTime.parse(row['received_at'] as String).toUtc();
+      final existingExpires =
+          DateTime.parse(row['expires_at'] as String).toUtc();
+      if (_sqlBytesEqual(existingSigPub, candidate.signingPublicKeyBytes) &&
+          candidate.counter >= existingCtr) {
+        toStore = QuarantinedSkdmCandidate(
+          groupId: candidate.groupId,
+          senderId: candidate.senderId,
+          keyId: candidate.keyId,
+          chainKey: base64Decode(row['chain_key'] as String),
+          signingPublicKeyBytes: existingSigPub,
+          counter: existingCtr,
+          identityEd25519Fingerprint: candidate.identityEd25519Fingerprint,
+          receivedAtUtc: candidate.receivedAtUtc.isAfter(existingReceived)
+              ? candidate.receivedAtUtc.toUtc()
+              : existingReceived,
+          expiresAtUtc: candidate.expiresAtUtc.isAfter(existingExpires)
+              ? candidate.expiresAtUtc.toUtc()
+              : existingExpires,
+        );
+      }
+    }
+
+    await db.insert(
+      tableSkdmQuarantine,
+      {
+        'group_id': toStore.groupId,
+        'sender_id': toStore.senderId,
+        'key_id': toStore.keyId,
+        'identity_ed25519_fp': toStore.identityEd25519Fingerprint,
+        'chain_key': base64Encode(toStore.chainKey),
+        'signing_pub_key': base64Encode(toStore.signingPublicKeyBytes),
+        'counter': toStore.counter,
+        'received_at': toStore.receivedAtUtc.toUtc().toIso8601String(),
+        'expires_at': toStore.expiresAtUtc.toUtc().toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+
+    final cap = maxFingerprintsPerTuple < 1 ? 1 : maxFingerprintsPerTuple;
+    final rows = await db.query(
+      tableSkdmQuarantine,
+      columns: ['identity_ed25519_fp'],
+      where: 'group_id = ? AND sender_id = ? AND key_id = ?',
+      whereArgs: [candidate.groupId, candidate.senderId, candidate.keyId],
+      orderBy: 'received_at DESC',
+    );
+    if (rows.length > cap) {
+      for (final dropped in rows.sublist(cap)) {
+        final fp = dropped['identity_ed25519_fp'] as String?;
+        if (fp == null) continue;
+        await db.delete(
+          tableSkdmQuarantine,
+          where:
+              'group_id = ? AND sender_id = ? AND key_id = ? AND identity_ed25519_fp = ?',
+          whereArgs: [candidate.groupId, candidate.senderId, candidate.keyId, fp],
+        );
+      }
+    }
+  }
+
+  @override
+  Future<List<QuarantinedSkdmCandidate>> getQuarantinedCandidates({
+    String? groupId,
+    String? senderId,
+    int? keyId,
+    DateTime? now,
+  }) async {
+    try {
+      final db = await _db;
+      await _ensureQuarantineTable(db);
+      final refIso = (now ?? DateTime.now()).toUtc().toIso8601String();
+      await db.delete(
+        tableSkdmQuarantine,
+        where: 'expires_at < ?',
+        whereArgs: [refIso],
+      );
+
+      final clauses = <String>[];
+      final args = <Object?>[];
+      if (groupId != null) {
+        clauses.add('group_id = ?');
+        args.add(groupId);
+      }
+      if (senderId != null) {
+        clauses.add('sender_id = ?');
+        args.add(senderId);
+      }
+      if (keyId != null) {
+        clauses.add('key_id = ?');
+        args.add(keyId);
+      }
+
+      final rows = await db.query(
+        tableSkdmQuarantine,
+        where: clauses.isEmpty ? null : clauses.join(' AND '),
+        whereArgs: args.isEmpty ? null : args,
+        orderBy: 'received_at DESC',
+      );
+      return rows
+          .map(
+            (r) => QuarantinedSkdmCandidate(
+              groupId: r['group_id'] as String,
+              senderId: r['sender_id'] as String,
+              keyId: r['key_id'] as int,
+              chainKey: base64Decode(r['chain_key'] as String),
+              signingPublicKeyBytes:
+                  base64Decode(r['signing_pub_key'] as String),
+              counter: r['counter'] as int,
+              identityEd25519Fingerprint: r['identity_ed25519_fp'] as String,
+              receivedAtUtc:
+                  DateTime.parse(r['received_at'] as String).toUtc(),
+              expiresAtUtc: DateTime.parse(r['expires_at'] as String).toUtc(),
+            ),
+          )
+          .toList();
+    } catch (e) {
+      _logger.w('Gagal membaca kandidat karantina SKDM: ${e.runtimeType}');
+      return const [];
+    }
+  }
+
+  @override
+  Future<void> deleteQuarantinedCandidates({
+    String? groupId,
+    String? senderId,
+    int? keyId,
+    String? identityEd25519Fingerprint,
+  }) async {
+    try {
+      final db = await _db;
+      await _ensureQuarantineTable(db);
+      final clauses = <String>[];
+      final args = <Object?>[];
+      if (groupId != null) {
+        clauses.add('group_id = ?');
+        args.add(groupId);
+      }
+      if (senderId != null) {
+        clauses.add('sender_id = ?');
+        args.add(senderId);
+      }
+      if (keyId != null) {
+        clauses.add('key_id = ?');
+        args.add(keyId);
+      }
+      if (identityEd25519Fingerprint != null) {
+        clauses.add('identity_ed25519_fp = ?');
+        args.add(identityEd25519Fingerprint);
+      }
+      await db.delete(
+        tableSkdmQuarantine,
+        where: clauses.isEmpty ? null : clauses.join(' AND '),
+        whereArgs: args.isEmpty ? null : args,
+      );
+    } catch (e) {
+      _logger.w('Gagal menghapus kandidat karantina SKDM: ${e.runtimeType}');
     }
   }
 
@@ -919,6 +1366,10 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       try {
         await _ensureProcessedControlsTable(db);
         await db.delete(tableProcessedControls);
+      } catch (_) {}
+      try {
+        await _ensureQuarantineTable(db);
+        await db.delete(tableSkdmQuarantine);
       } catch (_) {}
     } catch (e) {
       _logger.e('Gagal clear all sender keys: $e');

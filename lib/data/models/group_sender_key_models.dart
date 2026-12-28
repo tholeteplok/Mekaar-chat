@@ -6,7 +6,8 @@ class SenderKeyRecord {
   /// ID ruang obrolan grup
   final String groupId;
 
-  /// Versi monoton naik dari sender key (bertambah setiap rekey/rotasi)
+  /// Penanda epoch positif untuk sender key (acak 31-bit saat inisialisasi awal,
+  /// atau `+1` saat rotasi; bukan penanda monoton global).
   final int keyId;
 
   /// Kunci rantai 32-byte saat ini (titik awal / state ratchet berikutnya)
@@ -68,7 +69,7 @@ class SenderKeyState {
   /// ID anggota pengirim pesan
   final String senderId;
 
-  /// ID sender key aktif pengirim
+  /// Penanda epoch sender key aktif pengirim (bukan penanda monoton global).
   final int keyId;
 
   /// Kunci rantai 32-byte saat ini untuk pengirim ini
@@ -109,6 +110,74 @@ class SenderKeyState {
           signingPublicKeyBytes ?? this.signingPublicKeyBytes,
       counter: counter ?? this.counter,
       updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+}
+
+/// Hasil terstruktur pendaftaran state sender key dari SKDM.
+enum SenderKeyRegistrationResult {
+  /// State baru berhasil dipasang untuk `(groupId, senderId, keyId)`.
+  installed,
+
+  /// State dengan kunci tanda tangan sama sudah ada (dipertahankan atau di-backfill).
+  retainedOrBackfilled,
+
+  /// Konflik: kunci tanda tangan berbeda untuk `(groupId, senderId, keyId)` yang sama.
+  /// State lama TIDAK ditimpa.
+  signingKeyConflict,
+
+  /// Ditolak: rantai HKDF untuk backfill tidak cocok atau melewati batas aman.
+  rejectedInvalidChain,
+}
+
+/// Kandidat SKDM konflik yang dikarantina secara persisten di SQLCipher
+/// sampai sidik jari identitas Ed25519 pengesahnya terverifikasi persis.
+class QuarantinedSkdmCandidate {
+  final String groupId;
+  final String senderId;
+  final int keyId;
+  final List<int> chainKey;
+  final List<int> signingPublicKeyBytes;
+  final int counter;
+  final String identityEd25519Fingerprint;
+  final DateTime receivedAtUtc;
+  final DateTime expiresAtUtc;
+
+  const QuarantinedSkdmCandidate({
+    required this.groupId,
+    required this.senderId,
+    required this.keyId,
+    required this.chainKey,
+    required this.signingPublicKeyBytes,
+    required this.counter,
+    required this.identityEd25519Fingerprint,
+    required this.receivedAtUtc,
+    required this.expiresAtUtc,
+  });
+
+  bool isExpired([DateTime? now]) {
+    final ref = (now ?? DateTime.now()).toUtc();
+    return expiresAtUtc.toUtc().isBefore(ref);
+  }
+
+  QuarantinedSkdmCandidate copyWith({
+    List<int>? chainKey,
+    List<int>? signingPublicKeyBytes,
+    int? counter,
+    DateTime? receivedAtUtc,
+    DateTime? expiresAtUtc,
+  }) {
+    return QuarantinedSkdmCandidate(
+      groupId: groupId,
+      senderId: senderId,
+      keyId: keyId,
+      chainKey: chainKey ?? this.chainKey,
+      signingPublicKeyBytes:
+          signingPublicKeyBytes ?? this.signingPublicKeyBytes,
+      counter: counter ?? this.counter,
+      identityEd25519Fingerprint: identityEd25519Fingerprint,
+      receivedAtUtc: receivedAtUtc ?? this.receivedAtUtc,
+      expiresAtUtc: expiresAtUtc ?? this.expiresAtUtc,
     );
   }
 }

@@ -1,0 +1,533 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+
+import '../../../data/models/group_sender_key_models.dart';
+import '../../../data/repositories/chat_repository.dart';
+import '../../../data/services/e2ee_key_trust_service.dart';
+import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/group_e2ee_service.dart';
+import '../../../data/services/group_key_distribution_service.dart';
+import '../../../data/services/group_sender_key_store.dart';
+import '../../../data/services/local_message_database.dart';
+import '../../../data/services/supabase_service.dart';
+
+/// Status hasil pemulihan satu ketuk kunci anggota grup v1.
+enum GroupKeyRecoveryStatus {
+  appliedAndRecovered,
+  verifiedAwaitingSkdm,
+  fingerprintChangedMidFlight,
+  notActiveMember,
+  guestCloakedBlocked,
+  failed,
+}
+
+/// Ringkasan hasil operasi pemulihan satu ketuk yang jujur untuk UI.
+@immutable
+class GroupKeyRecoveryResult {
+  final GroupKeyRecoveryStatus status;
+  final int recoveredCount;
+  final int unrecoverableCounterCount;
+  final int remainingFailedCount;
+  final List<int> appliedKeyIds;
+  final bool requestedSkdm;
+  final String? refreshedX25519Fingerprint;
+  final String? refreshedEd25519Fingerprint;
+  final String? errorMessage;
+
+  const GroupKeyRecoveryResult({
+    required this.status,
+    this.recoveredCount = 0,
+    this.unrecoverableCounterCount = 0,
+    this.remainingFailedCount = 0,
+    this.appliedKeyIds = const [],
+    this.requestedSkdm = false,
+    this.refreshedX25519Fingerprint,
+    this.refreshedEd25519Fingerprint,
+    this.errorMessage,
+  });
+
+  bool get isSuccess =>
+      status == GroupKeyRecoveryStatus.appliedAndRecovered ||
+      status == GroupKeyRecoveryStatus.verifiedAwaitingSkdm;
+
+  /// Pesan jujur untuk snackbar/dialog pasca-pemulihan sesuai hasil aktual.
+  String buildHonestSummary(String memberName) {
+    switch (status) {
+      case GroupKeyRecoveryStatus.appliedAndRecovered:
+        if (unrecoverableCounterCount > 0) {
+          return 'Kunci $memberName terverifikasi. Pesan baru berikutnya akan terbaca; '
+              '$unrecoverableCounterCount pesan sebelumnya terlewati dan perlu kirim ulang.';
+        }
+        if (recoveredCount > 0) {
+          return 'Kunci $memberName terverifikasi. $recoveredCount pesan dipulihkan dan pesan baru akan terbaca.';
+        }
+        return 'Kunci $memberName terverifikasi. Pesan baru kini dapat dibaca.';
+      case GroupKeyRecoveryStatus.verifiedAwaitingSkdm:
+        return 'Kunci $memberName terverifikasi. Kunci pesan grup sedang diminta secara otomatis.';
+      case GroupKeyRecoveryStatus.fingerprintChangedMidFlight:
+        return 'Sidik jari $memberName kembali berubah. Cocokkan ulang sidik jari terbaru sebelum memverifikasi.';
+      case GroupKeyRecoveryStatus.notActiveMember:
+        return '$memberName sudah tidak aktif di grup ini sehingga pemulihan dibatalkan.';
+      case GroupKeyRecoveryStatus.guestCloakedBlocked:
+        return 'Pemulihan tidak dijalankan pada ruang yang disembunyikan di sesi kedua.';
+      case GroupKeyRecoveryStatus.failed:
+        return errorMessage ?? 'Gagal memverifikasi kunci $memberName. Coba lagi nanti.';
+    }
+  }
+}
+
+/// Port opsional agar [GroupKeyRecoveryCoordinator] dapat diuji deterministik
+/// tanpa jaringan atau Supabase live.
+typedef PeerKeyFetcher = Future<({String? x25519PublicKey, String? ed25519IdentityKey})>
+    Function(String userId);
+typedef ActiveMemberChecker = Future<bool> Function(
+  String groupId,
+  String memberUserId,
+  String ownerUserId,
+);
+typedef SharedGroupsFinder = Future<List<String>> Function(
+  String ownerUserId,
+  String peerUserId,
+);
+typedef SkdmRequester = Future<void> Function({
+  required String groupId,
+  required String currentUserId,
+  required String targetSenderId,
+  required int keyId,
+});
+typedef TargetedRetryRunner = Future<
+    ({
+      int recoveredCount,
+      int unrecoverableCounterCount,
+      int remainingFailedCount,
+    })> Function({
+  required String roomId,
+  required String senderId,
+  int? keyId,
+});
+
+/// Koordinator tunggal single-flight untuk verifikasi sidik jari v1 dan
+/// pemulihan Sender State grup (dipakai banner ChatScreen, Detail Grup,
+/// dan Info Kontak).
+class GroupKeyRecoveryCoordinator {
+  GroupKeyRecoveryCoordinator({
+    E2eeKeyTrustService? keyTrustService,
+    GroupE2eeService? groupE2eeService,
+    SenderKeyStore? senderKeyStore,
+    GroupKeyDistributionService? distributionService,
+    PeerKeyFetcher? peerKeyFetcher,
+    ActiveMemberChecker? activeMemberChecker,
+    SharedGroupsFinder? sharedGroupsFinder,
+    SkdmRequester? skdmRequester,
+    TargetedRetryRunner? targetedRetryRunner,
+    bool Function(String groupId, String senderId)? guestCloakGuard,
+    bool Function()? isDecoyChecker,
+  })  : _keyTrustService = keyTrustService ?? E2eeKeyTrustService.instance,
+        _groupE2eeService = groupE2eeService ?? GroupE2eeService.instance,
+        _senderKeyStore = senderKeyStore ?? SqlCipherSenderKeyStore.instance,
+        _distributionService =
+            distributionService ?? GroupKeyDistributionService.instance,
+        _peerKeyFetcher = peerKeyFetcher,
+        _activeMemberChecker = activeMemberChecker,
+        _sharedGroupsFinder = sharedGroupsFinder,
+        _skdmRequester = skdmRequester,
+        _targetedRetryRunner = targetedRetryRunner,
+        _guestCloakGuard = guestCloakGuard,
+        _isDecoyChecker = isDecoyChecker;
+
+  static final GroupKeyRecoveryCoordinator instance =
+      GroupKeyRecoveryCoordinator();
+
+  final E2eeKeyTrustService _keyTrustService;
+  final GroupE2eeService _groupE2eeService;
+  final SenderKeyStore _senderKeyStore;
+  final GroupKeyDistributionService _distributionService;
+  final PeerKeyFetcher? _peerKeyFetcher;
+  final ActiveMemberChecker? _activeMemberChecker;
+  final SharedGroupsFinder? _sharedGroupsFinder;
+  final SkdmRequester? _skdmRequester;
+  final TargetedRetryRunner? _targetedRetryRunner;
+  final bool Function(String groupId, String senderId)? _guestCloakGuard;
+  final bool Function()? _isDecoyChecker;
+
+  final Map<String, Future<GroupKeyRecoveryResult>> _inFlight = {};
+
+  bool _isCloaked(String groupId, String senderId) {
+    final isDecoy = _isDecoyChecker?.call() ?? LocalMessageDatabase.instance.isDecoy;
+    if (isDecoy) return true;
+    final guard = _guestCloakGuard ?? _distributionService.guestCloakGuard;
+    return guard?.call(groupId, senderId) ?? false;
+  }
+
+  Future<({String? x25519PublicKey, String? ed25519IdentityKey})> _fetchFreshPeerKeys(
+    String userId,
+  ) async {
+    final custom = _peerKeyFetcher;
+    if (custom != null) return custom(userId);
+    return E2eeService.instance.getPeerPublicKeys(userId);
+  }
+
+  Future<bool> _isActiveMember(
+    String groupId,
+    String memberUserId,
+    String ownerUserId,
+    ChatRepository chatRepository,
+  ) async {
+    final custom = _activeMemberChecker;
+    if (custom != null) return custom(groupId, memberUserId, ownerUserId);
+    try {
+      final rows = await SupabaseService()
+          .client
+          .from('room_participants')
+          .select('profile_id')
+          .eq('room_id', groupId)
+          .inFilter('profile_id', [memberUserId, ownerUserId])
+          .isFilter('deleted_at', null);
+      final ids = (rows as List)
+          .map((p) => p['profile_id'] as String?)
+          .whereType<String>()
+          .toSet();
+      return ids.contains(memberUserId) && ids.contains(ownerUserId);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _requestSkdm({
+    required String groupId,
+    required String currentUserId,
+    required String targetSenderId,
+    required int keyId,
+  }) async {
+    final custom = _skdmRequester;
+    if (custom != null) {
+      await custom(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        targetSenderId: targetSenderId,
+        keyId: keyId,
+      );
+      return;
+    }
+    await _distributionService.requestSenderKeyFromMember(
+      groupId: groupId,
+      currentUserId: currentUserId,
+      targetSenderId: targetSenderId,
+      keyId: keyId,
+    );
+  }
+
+  Future<
+      ({
+        int recoveredCount,
+        int unrecoverableCounterCount,
+        int remainingFailedCount,
+      })> _runTargetedRetry({
+    required ChatRepository chatRepository,
+    required String roomId,
+    required String senderId,
+    int? keyId,
+  }) async {
+    final custom = _targetedRetryRunner;
+    if (custom != null) {
+      return custom(roomId: roomId, senderId: senderId, keyId: keyId);
+    }
+    return chatRepository.retryTargetedGroupMessages(
+      roomId: roomId,
+      senderId: senderId,
+      keyId: keyId,
+    );
+  }
+
+  /// Operasi satu ketuk 7 langkah (single-flight per `(groupId, memberUserId)`).
+  Future<GroupKeyRecoveryResult> verifyAndRecoverGroupMember({
+    required String groupId,
+    required String ownerUserId,
+    required String memberUserId,
+    required String displayedX25519Fingerprint,
+    required String displayedEd25519Fingerprint,
+    required ChatRepository chatRepository,
+    int? preferredKeyId,
+  }) {
+    final key = '$groupId:$memberUserId';
+    final existing = _inFlight[key];
+    if (existing != null) return existing;
+
+    late final Future<GroupKeyRecoveryResult> future;
+    future = _executeSingleGroupRecovery(
+      groupId: groupId,
+      ownerUserId: ownerUserId,
+      memberUserId: memberUserId,
+      displayedX25519Fingerprint: displayedX25519Fingerprint,
+      displayedEd25519Fingerprint: displayedEd25519Fingerprint,
+      chatRepository: chatRepository,
+      preferredKeyId: preferredKeyId,
+    ).whenComplete(() {
+      if (identical(_inFlight[key], future)) {
+        _inFlight.remove(key);
+      }
+    });
+    _inFlight[key] = future;
+    return future;
+  }
+
+  Future<GroupKeyRecoveryResult> _executeSingleGroupRecovery({
+    required String groupId,
+    required String ownerUserId,
+    required String memberUserId,
+    required String displayedX25519Fingerprint,
+    required String displayedEd25519Fingerprint,
+    required ChatRepository chatRepository,
+    int? preferredKeyId,
+  }) async {
+    if (_isCloaked(groupId, memberUserId)) {
+      return const GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.guestCloakedBlocked,
+      );
+    }
+
+    // 1. Ambil ulang kunci profil segar dan pastikan sidik jari masih sama persis.
+    String freshXFp = '';
+    String freshEdFp = '';
+    try {
+      final freshKeys = await _fetchFreshPeerKeys(memberUserId);
+      final xPub = freshKeys.x25519PublicKey;
+      final edPub = freshKeys.ed25519IdentityKey;
+      freshXFp = (xPub != null && xPub.isNotEmpty)
+          ? E2eeService.getPublicKeyFingerprint(xPub)
+          : '';
+      freshEdFp = (edPub != null && edPub.isNotEmpty)
+          ? E2eeService.getPublicKeyFingerprint(edPub)
+          : '';
+    } catch (_) {
+      return const GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage: 'Gagal memeriksa kunci terbaru dari server. Coba lagi.',
+      );
+    }
+
+    final normDispX = displayedX25519Fingerprint.trim();
+    final normDispEd = displayedEd25519Fingerprint.trim();
+    if (freshXFp != normDispX || freshEdFp != normDispEd) {
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.fingerprintChangedMidFlight,
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
+
+    // 2. Pastikan pengirim masih anggota aktif grup.
+    final isActive = await _isActiveMember(
+      groupId,
+      memberUserId,
+      ownerUserId,
+      chatRepository,
+    );
+    if (!isActive) {
+      return const GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.notActiveMember,
+      );
+    }
+
+    // 3. Tandai sidik jari v1 persis itu terverifikasi (TIDAK bypass v2).
+    await _keyTrustService.markVerified(
+      ownerUserId: ownerUserId,
+      peerUserId: memberUserId,
+      currentFingerprint: freshXFp,
+      currentEd25519Fingerprint: freshEdFp.isNotEmpty ? freshEdFp : null,
+      namespace: KeyTrustNamespace.v1,
+    );
+
+    // 4. Terapkan kandidat karantina yang sidik jari Ed25519-nya sama persis.
+    final candidates = await _senderKeyStore.getQuarantinedCandidates(
+      groupId: groupId,
+      senderId: memberUserId,
+    );
+    final matching = candidates
+        .where((c) => c.identityEd25519Fingerprint == freshEdFp)
+        .toList();
+
+    if (matching.isNotEmpty) {
+      final appliedKeyIds = <int>[];
+      int totalRecovered = 0;
+      int totalUnrecoverable = 0;
+      int totalRemaining = 0;
+
+      for (final candidate in matching) {
+        await _groupE2eeService.replaceSenderStateWithVerifiedCandidate(
+          groupId: groupId,
+          senderId: memberUserId,
+          keyId: candidate.keyId,
+          chainKey: candidate.chainKey,
+          signingPublicKeyBytes: candidate.signingPublicKeyBytes,
+          counter: candidate.counter,
+        );
+        await _senderKeyStore.deleteQuarantinedCandidates(
+          groupId: groupId,
+          senderId: memberUserId,
+          keyId: candidate.keyId,
+          identityEd25519Fingerprint: freshEdFp,
+        );
+        appliedKeyIds.add(candidate.keyId);
+
+        final retryRes = await _runTargetedRetry(
+          chatRepository: chatRepository,
+          roomId: groupId,
+          senderId: memberUserId,
+          keyId: candidate.keyId,
+        );
+        totalRecovered += retryRes.recoveredCount;
+        totalUnrecoverable += retryRes.unrecoverableCounterCount;
+        totalRemaining += retryRes.remainingFailedCount;
+      }
+
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.appliedAndRecovered,
+        recoveredCount: totalRecovered,
+        unrecoverableCounterCount: totalUnrecoverable,
+        remainingFailedCount: totalRemaining,
+        appliedKeyIds: appliedKeyIds,
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
+
+    // 5. Jika kandidat belum ada, kirim group_sk_request untuk grup/pengirim/keyId relevan.
+    final reqKeyId = preferredKeyId ?? 1;
+    await _requestSkdm(
+      groupId: groupId,
+      currentUserId: ownerUserId,
+      targetSenderId: memberUserId,
+      keyId: reqKeyId,
+    );
+
+    // 6. Retry terarah pesan gagal bila ada state yang sudah cocok.
+    final retryRes = await _runTargetedRetry(
+      chatRepository: chatRepository,
+      roomId: groupId,
+      senderId: memberUserId,
+    );
+
+    return GroupKeyRecoveryResult(
+      status: GroupKeyRecoveryStatus.verifiedAwaitingSkdm,
+      recoveredCount: retryRes.recoveredCount,
+      unrecoverableCounterCount: retryRes.unrecoverableCounterCount,
+      remainingFailedCount: retryRes.remainingFailedCount,
+      requestedSkdm: true,
+      refreshedX25519Fingerprint: freshXFp,
+      refreshedEd25519Fingerprint: freshEdFp,
+    );
+  }
+
+  /// Dipanggil dari Info Kontak saat verifikasi namespace v1 dilakukan:
+  /// memulihkan seluruh grup aktif bersama (termasuk yang memiliki kandidat karantina).
+  Future<GroupKeyRecoveryResult> recoverSharedGroupsForVerifiedContact({
+    required String ownerUserId,
+    required String peerUserId,
+    required String displayedX25519Fingerprint,
+    required String displayedEd25519Fingerprint,
+    required ChatRepository chatRepository,
+  }) {
+    final key = 'contact:$peerUserId';
+    final existing = _inFlight[key];
+    if (existing != null) return existing;
+
+    late final Future<GroupKeyRecoveryResult> future;
+    future = () async {
+      // Ambil daftar kandidat karantina untuk peer ini terlebih dahulu.
+      final quarantined = await _senderKeyStore.getQuarantinedCandidates(
+        senderId: peerUserId,
+      );
+      final groupIds = <String>{
+        for (final c in quarantined) c.groupId,
+      };
+      final customFinder = _sharedGroupsFinder;
+      if (customFinder != null) {
+        groupIds.addAll(await customFinder(ownerUserId, peerUserId));
+      }
+
+      final visibleGroupIds =
+          groupIds.where((gid) => !_isCloaked(gid, peerUserId)).toList();
+
+      if (visibleGroupIds.isEmpty) {
+        // Tetap tandai trust v1 bila tidak ada grup yang memiliki kandidat karantina.
+        await _keyTrustService.markVerified(
+          ownerUserId: ownerUserId,
+          peerUserId: peerUserId,
+          currentFingerprint: displayedX25519Fingerprint,
+          currentEd25519Fingerprint: displayedEd25519Fingerprint.isNotEmpty
+              ? displayedEd25519Fingerprint
+              : null,
+          namespace: KeyTrustNamespace.v1,
+        );
+        return GroupKeyRecoveryResult(
+          status: GroupKeyRecoveryStatus.appliedAndRecovered,
+          refreshedX25519Fingerprint: displayedX25519Fingerprint,
+          refreshedEd25519Fingerprint: displayedEd25519Fingerprint,
+        );
+      }
+
+      int totalRecovered = 0;
+      int totalUnrecoverable = 0;
+      int totalRemaining = 0;
+      final appliedKeyIds = <int>[];
+      bool requestedSkdm = false;
+      bool anyApplied = false;
+
+      for (final groupId in visibleGroupIds) {
+        final res = await verifyAndRecoverGroupMember(
+          groupId: groupId,
+          ownerUserId: ownerUserId,
+          memberUserId: peerUserId,
+          displayedX25519Fingerprint: displayedX25519Fingerprint,
+          displayedEd25519Fingerprint: displayedEd25519Fingerprint,
+          chatRepository: chatRepository,
+        );
+        if (res.status == GroupKeyRecoveryStatus.fingerprintChangedMidFlight) {
+          return res;
+        }
+        if (res.status == GroupKeyRecoveryStatus.appliedAndRecovered) {
+          anyApplied = true;
+          appliedKeyIds.addAll(res.appliedKeyIds);
+        }
+        if (res.requestedSkdm) requestedSkdm = true;
+        totalRecovered += res.recoveredCount;
+        totalUnrecoverable += res.unrecoverableCounterCount;
+        totalRemaining += res.remainingFailedCount;
+      }
+
+      return GroupKeyRecoveryResult(
+        status: anyApplied
+            ? GroupKeyRecoveryStatus.appliedAndRecovered
+            : GroupKeyRecoveryStatus.verifiedAwaitingSkdm,
+        recoveredCount: totalRecovered,
+        unrecoverableCounterCount: totalUnrecoverable,
+        remainingFailedCount: totalRemaining,
+        appliedKeyIds: appliedKeyIds,
+        requestedSkdm: requestedSkdm,
+        refreshedX25519Fingerprint: displayedX25519Fingerprint,
+        refreshedEd25519Fingerprint: displayedEd25519Fingerprint,
+      );
+    }().whenComplete(() {
+      if (identical(_inFlight[key], future)) {
+        _inFlight.remove(key);
+      }
+    });
+    _inFlight[key] = future;
+    return future;
+  }
+
+  /// Helper untuk mengetahui apakah masih ada kandidat karantina aktif bagi
+  /// `(groupId, senderId)` yang belum kedaluwarsa.
+  static Future<List<QuarantinedSkdmCandidate>> activeCandidatesFor({
+    required String groupId,
+    required String senderId,
+    SenderKeyStore? store,
+  }) {
+    return (store ?? SqlCipherSenderKeyStore.instance).getQuarantinedCandidates(
+      groupId: groupId,
+      senderId: senderId,
+    );
+  }
+}

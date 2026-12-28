@@ -35,7 +35,10 @@ import '../../../data/repositories/forwarding_protection_repository.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
+import '../../../data/services/group_key_distribution_service.dart';
+import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/protocol_v2_service.dart';
+import '../widgets/group_key_recovery_sheet.dart';
 import '../widgets/safety_number_sheet.dart';
 import '../providers/chat_provider.dart';
 import '../providers/chat_draft_provider.dart';
@@ -278,6 +281,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _isUsingV2KeyTrust = false;
   List<({String userId, String displayName, PeerKeyEvaluation evaluation})>
   _changedGroupMemberKeys = const [];
+  StreamSubscription<GroupKeyConflictEvent>? _groupKeyConflictSub;
   final GlobalKey _liveBannerKey = GlobalKey();
   final GlobalKey _keyChangedBannerKey = GlobalKey();
   double _measuredLiveBannerHeight = 0.0;
@@ -845,6 +849,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void initState() {
     super.initState();
     _isGroup = widget.isGroup;
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      _groupKeyConflictSub = GroupKeyDistributionService
+          .instance.onGroupKeyConflictChanged
+          .listen((event) {
+        if (!mounted || !_effectiveIsGroup || event.groupId != widget.chatId) {
+          return;
+        }
+        unawaited(_loadGroupParticipants());
+        if (event.autoApplied) {
+          unawaited(
+            ref.read(chatRepositoryProvider).retryTargetedGroupMessages(
+                  roomId: event.groupId,
+                  senderId: event.senderId,
+                  keyId: event.keyId,
+                ),
+          );
+        }
+      });
+    }
     _hiddenCallIds = Set<String>.from(
       _hiddenCallsMemoryCache[widget.chatId] ??
           CallRepository.getCachedHiddenCallIds(widget.chatId),
@@ -1156,8 +1179,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           peerUserId: memberId,
           currentFingerprint: fp,
           currentEd25519Fingerprint: edFp,
+          namespace: KeyTrustNamespace.v1,
         );
-        if (eval.shouldShowBanner) {
+        var hasActiveQuarantine = false;
+        if (!LocalMessageDatabase.instance.isDecoy) {
+          try {
+            final q = await SqlCipherSenderKeyStore.instance
+                .getQuarantinedCandidates(
+              groupId: widget.chatId,
+              senderId: memberId,
+            );
+            hasActiveQuarantine = q.isNotEmpty;
+          } catch (_) {}
+        }
+        if (eval.shouldShowBanner || hasActiveQuarantine) {
           changed.add((
             userId: memberId,
             displayName: participantNames[memberId] ?? 'Anggota',
@@ -1414,6 +1449,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   @override
   void dispose() {
+    _groupKeyConflictSub?.cancel();
+    _groupKeyConflictSub = null;
     _roomPinChannel?.unsubscribe();
     _roomPinChannel = null;
     WidgetsBinding.instance.removeObserver(this);
@@ -3327,20 +3364,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         : MekaarColors.warnAmber;
                     final firstItem = _changedGroupMemberKeys.first;
                     final bannerText = _changedGroupMemberKeys.length == 1
-                        ? 'Kunci identitas ${firstItem.displayName} berubah. Ketuk untuk memeriksa di detail grup.'
-                        : '${_changedGroupMemberKeys.length} anggota grup mengalami perubahan kunci identitas. Ketuk untuk memeriksa.';
+                        ? 'Kunci identitas ${firstItem.displayName} berubah. Ketuk untuk verifikasi & pulihkan.'
+                        : '${_changedGroupMemberKeys.length} anggota grup mengalami perubahan kunci identitas. Ketuk untuk verifikasi & pulihkan.';
                     void openGroupKeyInfo() {
-                      Navigator.pushNamed(
-                        context,
-                        AppRoutes.groupDetails,
-                        arguments: {
-                          'roomId': widget.chatId,
-                          'groupName': _effectiveChatName,
-                          'groupAvatarUrl': _resolvedAvatarUrl,
-                        },
-                      ).then((_) {
-                        if (mounted) unawaited(_loadGroupParticipants());
-                      });
+                      final ownerId = ref.read(authProvider).user?.id ?? '';
+                      if (ownerId.isEmpty) return;
+                      unawaited(() async {
+                        final res = await GroupKeyRecoverySheet.show(
+                          context,
+                          groupId: widget.chatId,
+                          ownerUserId: ownerId,
+                          memberUserId: firstItem.userId,
+                          memberDisplayName: firstItem.displayName,
+                          x25519Fingerprint:
+                              firstItem.evaluation.currentFingerprint,
+                          ed25519Fingerprint:
+                              firstItem.evaluation.currentEd25519Fingerprint ??
+                                  '',
+                          chatRepository: ref.read(chatRepositoryProvider),
+                        );
+                        if (!context.mounted) return;
+                        if (res != null) {
+                          final summary =
+                              res.buildHonestSummary(firstItem.displayName);
+                          if (res.isSuccess) {
+                            MekaarSnackbar.success(context, summary);
+                          } else {
+                            MekaarSnackbar.warning(context, summary);
+                          }
+                          unawaited(_loadGroupParticipants());
+                        }
+                      }());
                     }
 
                     keyChangedBanner = MekaarBanner(

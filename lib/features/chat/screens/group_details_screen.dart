@@ -41,6 +41,7 @@ import '../../auth/providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
 import '../widgets/add_group_members_sheet.dart';
 import '../widgets/chat_room_privacy_sheet.dart';
+import '../widgets/group_key_recovery_sheet.dart';
 
 class GroupDetailsScreen extends ConsumerStatefulWidget {
   final String roomId;
@@ -509,19 +510,48 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                     : null,
                 onTap: () {
                   Navigator.pop(ctx);
-                  Navigator.pushNamed(
-                    context,
-                    AppRoutes.contactSettings,
-                    arguments: {
-                      'roomId': '',
-                      'chatName': targetName,
-                      'chatAvatar': targetName.isNotEmpty ? targetName[0] : 'K',
-                      'otherUserId': targetUserId,
-                      'isGuardian': false,
-                    },
-                  ).then((_) {
-                    if (mounted) unawaited(_checkAllMembersKeyTrust());
-                  });
+                  final ownerId = _currentUserId ?? '';
+                  final trustEval = _memberKeyTrust[targetUserId];
+                  if (ownerId.isEmpty || trustEval == null) {
+                    Navigator.pushNamed(
+                      context,
+                      AppRoutes.contactSettings,
+                      arguments: {
+                        'roomId': '',
+                        'chatName': targetName,
+                        'chatAvatar':
+                            targetName.isNotEmpty ? targetName[0] : 'K',
+                        'otherUserId': targetUserId,
+                        'isGuardian': false,
+                      },
+                    ).then((_) {
+                      if (mounted) unawaited(_checkAllMembersKeyTrust());
+                    });
+                    return;
+                  }
+                  unawaited(() async {
+                    final res = await GroupKeyRecoverySheet.show(
+                      context,
+                      groupId: widget.roomId,
+                      ownerUserId: ownerId,
+                      memberUserId: targetUserId,
+                      memberDisplayName: targetName,
+                      x25519Fingerprint: trustEval.currentFingerprint,
+                      ed25519Fingerprint:
+                          trustEval.currentEd25519Fingerprint ?? '',
+                      chatRepository: ref.read(chatRepositoryProvider),
+                    );
+                    if (!mounted) return;
+                    if (res != null) {
+                      final summary = res.buildHonestSummary(targetName);
+                      if (res.isSuccess) {
+                        MekaarSnackbar.success(context, summary);
+                      } else {
+                        MekaarSnackbar.warning(context, summary);
+                      }
+                      unawaited(_checkAllMembersKeyTrust());
+                    }
+                  }());
                 },
               ),
 

@@ -31,6 +31,29 @@ enum SystemControlProcessOutcome {
   /// exception tak terduga) — JANGAN sembunyikan di server & JANGAN tandai permanen;
   /// tetap disembunyikan dari UI agar bisa dicoba ulang pada sinkronisasi berikutnya.
   transientFailure,
+
+  /// SKDM valid tetapi konflik signing key dengan state lokal yang sudah ada.
+  /// Kandidat telah disimpan persisten ke karantina; boleh terminal di server
+  /// namun TIDAK boleh dianggap sukses pasang atau memicu retry sebelum verifikasi.
+  quarantinedConflict,
+}
+
+/// Event pemberitahuan saat konflik SKDM dikarantina atau otomatis diterapkan
+/// setelah sidik jari Ed25519 terverifikasi persis.
+class GroupKeyConflictEvent {
+  final String groupId;
+  final String senderId;
+  final int keyId;
+  final String identityEd25519Fingerprint;
+  final bool autoApplied;
+
+  const GroupKeyConflictEvent({
+    required this.groupId,
+    required this.senderId,
+    required this.keyId,
+    required this.identityEd25519Fingerprint,
+    required this.autoApplied,
+  });
 }
 
 /// Kategori alasan hasil pemrosesan SKDM / SK Request yang aman dicatat
@@ -44,6 +67,9 @@ enum SkdmFailureReason {
   membershipCheckTransient,
   identityKeyMissing,
   signatureInvalidFreshKey,
+  signingKeyConflictQuarantined,
+  quarantineStoreFailed,
+  invalidChainBackfill,
   parseFailed,
   sendFailed,
   peerIdentityFrozen,
@@ -70,6 +96,7 @@ class GroupKeyDistributionService {
     ChatRepository? chatRepository,
     SenderKeyStore? senderKeyStore,
     SupabaseService? supabaseService,
+    E2eeKeyTrustService? keyTrustService,
     Future<String?> Function(String userId)? identityKeyResolver,
     Future<bool> Function(String groupId, String senderId, String currentUserId)?
         membershipVerifier,
@@ -77,6 +104,7 @@ class GroupKeyDistributionService {
         _chatRepository = chatRepository ?? ChatRepository(SupabaseService()),
         _senderKeyStore = senderKeyStore ?? SqlCipherSenderKeyStore.instance,
         _supabase = supabaseService ?? SupabaseService(),
+        _keyTrustService = keyTrustService ?? E2eeKeyTrustService.instance,
         _identityKeyResolver = identityKeyResolver,
         _membershipVerifier = membershipVerifier;
 
@@ -86,12 +114,14 @@ class GroupKeyDistributionService {
   static final Logger _logger = Logger();
   static final Ed25519 _ed25519 = Ed25519();
   static const Duration _controlCooldown = Duration(seconds: 15);
+  static const Duration signatureFailureCooldown = Duration(minutes: 5);
   static const Duration _publishedIdentityCacheTtl = Duration(seconds: 60);
 
   final GroupE2eeService _groupE2eeService;
   final ChatRepository _chatRepository;
   final SenderKeyStore _senderKeyStore;
   final SupabaseService _supabase;
+  final E2eeKeyTrustService _keyTrustService;
   final Future<String?> Function(String userId)? _identityKeyResolver;
   final Future<bool> Function(
       String groupId, String senderId, String currentUserId)? _membershipVerifier;
@@ -101,10 +131,24 @@ class GroupKeyDistributionService {
   final Map<String, String> _publishedIdentityKeyCache = {};
   final Map<String, DateTime> _publishedIdentityKeyCacheAt = {};
   final Map<String, DateTime> _skRequestCooldown = {};
+  final Map<String, DateTime> _sigFailureRequestCooldown = {};
+  final Map<String, Future<bool>> _inFlightSigFailureRequests = {};
   final Map<String, DateTime> _skReplyCooldown = {};
   final Map<SkdmFailureReason, int> _diagnosticsCounters = {};
   final Set<String> _undecryptableControlIds = {};
   final Set<String> _terminalControlIdsCache = {};
+  final StreamController<GroupKeyConflictEvent> _conflictController =
+      StreamController<GroupKeyConflictEvent>.broadcast();
+
+  /// Stream event saat SKDM konflik dikarantina atau otomatis diterapkan.
+  Stream<GroupKeyConflictEvent> get onGroupKeyConflictChanged =>
+      _conflictController.stream;
+
+  void _emitConflictEvent(GroupKeyConflictEvent event) {
+    if (!_conflictController.isClosed) {
+      _conflictController.add(event);
+    }
+  }
   /// Gerbang pra-dekripsi opsional untuk mode Guest/vault (dipasang oleh AppRealtimeListener).
   bool Function(String roomId, String senderId)? guestCloakGuard;
   SkdmFailureReason? _lastFailureReason;
@@ -135,6 +179,8 @@ class GroupKeyDistributionService {
     _publishedIdentityKeyCache.clear();
     _publishedIdentityKeyCacheAt.clear();
     _skRequestCooldown.clear();
+    _sigFailureRequestCooldown.clear();
+    _inFlightSigFailureRequests.clear();
     _skReplyCooldown.clear();
     _diagnosticsCounters.clear();
     _undecryptableControlIds.clear();
@@ -523,29 +569,29 @@ class GroupKeyDistributionService {
       }
 
       // K-10: Evaluasi & catat sidik jari kunci identitas Ed25519 pengirim secara lokal (non-fatal di test)
-      if (currentUserId != null &&
-          senderIdentityKeyB64 != null &&
-          senderIdentityKeyB64.isNotEmpty) {
+      final edFp = (senderIdentityKeyB64 != null &&
+              senderIdentityKeyB64.isNotEmpty)
+          ? E2eeService.getPublicKeyFingerprint(senderIdentityKeyB64)
+          : '';
+      PeerKeyEvaluation? edEval;
+      if (currentUserId != null && edFp.isNotEmpty) {
         try {
-          final edFp = E2eeService.getPublicKeyFingerprint(senderIdentityKeyB64);
-          if (edFp.isNotEmpty) {
-            final edEval = await E2eeKeyTrustService.instance
-                .evaluatePeerEd25519Fingerprint(
-              ownerUserId: currentUserId,
-              peerUserId: expectedSenderId,
-              currentEd25519Fingerprint: edFp,
+          edEval = await _keyTrustService.evaluatePeerEd25519Fingerprint(
+            ownerUserId: currentUserId,
+            peerUserId: expectedSenderId,
+            currentEd25519Fingerprint: edFp,
+            namespace: KeyTrustNamespace.v1,
+          );
+          if (edEval.hasEd25519Changed) {
+            _logger.w(
+              'Peringatan K-10: Kunci identitas Ed25519 pengirim $expectedSenderId berubah.',
             );
-            if (edEval.hasEd25519Changed) {
-              _logger.w(
-                'Peringatan K-10: Kunci identitas Ed25519 pengirim $expectedSenderId berubah.',
-              );
-            }
           }
         } catch (_) {}
       }
 
-      // Daftarkan ke engine GroupE2eeService beserta counter akurat
-      await _groupE2eeService.registerSenderKeyState(
+      // Daftarkan ke engine GroupE2eeService beserta counter akurat dan periksa hasil terstruktur
+      final regResult = await _groupE2eeService.registerSenderKeyState(
         groupId: skdm.groupId,
         senderId: skdm.senderId,
         keyId: skdm.keyId,
@@ -554,11 +600,121 @@ class GroupKeyDistributionService {
         counter: skdm.counter,
       );
 
-      _logger.i('SKDM dari ${skdm.senderId} berhasil diverifikasi dengan identity key & didaftarkan untuk grup ${skdm.groupId}');
-      return _recordResult(
-        SystemControlProcessOutcome.processed,
-        SkdmFailureReason.none,
-      );
+      switch (regResult) {
+        case SenderKeyRegistrationResult.installed:
+        case SenderKeyRegistrationResult.retainedOrBackfilled:
+          _logger.i(
+            'SKDM dari ${skdm.senderId} berhasil diverifikasi dengan identity key '
+            '& didaftarkan untuk grup ${skdm.groupId} (status=$regResult)',
+          );
+          return _recordResult(
+            SystemControlProcessOutcome.processed,
+            SkdmFailureReason.none,
+          );
+
+        case SenderKeyRegistrationResult.rejectedInvalidChain:
+          _logger.w(
+            'SKDM backfill dari ${skdm.senderId} untuk grup ${skdm.groupId} '
+            '(keyId: ${skdm.keyId}) ditolak karena rantai HKDF tidak cocok/melampaui batas.',
+          );
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.invalidChainBackfill,
+          );
+
+        case SenderKeyRegistrationResult.signingKeyConflict:
+          if (edFp.isEmpty) {
+            return _recordResult(
+              SystemControlProcessOutcome.transientFailure,
+              SkdmFailureReason.identityKeyMissing,
+            );
+          }
+
+          final alreadyVerifiedExact = currentUserId != null &&
+              edEval != null &&
+              edEval.ed25519Verified &&
+              !edEval.hasEd25519Changed &&
+              edEval.currentEd25519Fingerprint == edFp;
+
+          if (alreadyVerifiedExact) {
+            await _groupE2eeService.replaceSenderStateWithVerifiedCandidate(
+              groupId: skdm.groupId,
+              senderId: skdm.senderId,
+              keyId: skdm.keyId,
+              chainKey: skdm.chainKey,
+              signingPublicKeyBytes: skdm.signingPublicKeyBytes,
+              counter: skdm.counter,
+            );
+            await _senderKeyStore.deleteQuarantinedCandidates(
+              groupId: skdm.groupId,
+              senderId: skdm.senderId,
+              keyId: skdm.keyId,
+            );
+            _emitConflictEvent(
+              GroupKeyConflictEvent(
+                groupId: skdm.groupId,
+                senderId: skdm.senderId,
+                keyId: skdm.keyId,
+                identityEd25519Fingerprint: edFp,
+                autoApplied: true,
+              ),
+            );
+            _logger.i(
+              'SKDM konflik dari ${skdm.senderId} otomatis diterapkan karena '
+              'sidik jari Ed25519 sudah terverifikasi persis (grup ${skdm.groupId}, keyId: ${skdm.keyId}).',
+            );
+            return _recordResult(
+              SystemControlProcessOutcome.processed,
+              SkdmFailureReason.none,
+            );
+          }
+
+          // Belum terverifikasi atau berubah: karantina persisten sebelum terminal!
+          final candidate = QuarantinedSkdmCandidate(
+            groupId: skdm.groupId,
+            senderId: skdm.senderId,
+            keyId: skdm.keyId,
+            chainKey: skdm.chainKey,
+            signingPublicKeyBytes: skdm.signingPublicKeyBytes,
+            counter: skdm.counter,
+            identityEd25519Fingerprint: edFp,
+            receivedAtUtc: referenceNow,
+            expiresAtUtc: referenceNow.add(maxSkdmAge),
+          );
+          try {
+            await _senderKeyStore.saveQuarantinedCandidate(
+              candidate,
+              maxFingerprintsPerTuple: 3,
+            );
+          } catch (e) {
+            _logger.e(
+              'Gagal menyimpan kandidat karantina SKDM (${skdm.groupId}, '
+              '${skdm.senderId}, keyId: ${skdm.keyId}): ${e.runtimeType}',
+            );
+            return _recordResult(
+              SystemControlProcessOutcome.transientFailure,
+              SkdmFailureReason.quarantineStoreFailed,
+            );
+          }
+
+          _emitConflictEvent(
+            GroupKeyConflictEvent(
+              groupId: skdm.groupId,
+              senderId: skdm.senderId,
+              keyId: skdm.keyId,
+              identityEd25519Fingerprint: edFp,
+              autoApplied: false,
+            ),
+          );
+          _logger.w(
+            'SKDM konflik dari ${skdm.senderId} dikarantina menunggu verifikasi '
+            'pengguna (grup ${skdm.groupId}, keyId: ${skdm.keyId}).',
+          );
+          return _recordResult(
+            SystemControlProcessOutcome.quarantinedConflict,
+            SkdmFailureReason.signingKeyConflictQuarantined,
+          );
+      }
     } catch (e) {
       _logger.e('Gagal memproses SKDM (transient): ${e.runtimeType}');
       return _recordResult(
@@ -648,7 +804,7 @@ class GroupKeyDistributionService {
 
         // Jalankan rekeying sender key kita
         final existingKey = await _senderKeyStore.getOurSenderKey(groupId);
-        final nextKeyId = (existingKey?.keyId ?? 0) + 1;
+        final nextKeyId = GroupE2eeService.nextRotationKeyId(existingKey?.keyId);
         final newRecord = await _groupE2eeService.generateSenderKey(
           groupId,
           keyId: nextKeyId,
@@ -741,7 +897,7 @@ class GroupKeyDistributionService {
     required List<String> memberUserIds,
   }) async {
     final existingKey = await _senderKeyStore.getOurSenderKey(groupId);
-    final nextKeyId = (existingKey?.keyId ?? 0) + 1;
+    final nextKeyId = GroupE2eeService.nextRotationKeyId(existingKey?.keyId);
     final newRecord = await _groupE2eeService.generateSenderKey(
       groupId,
       keyId: nextKeyId,
@@ -869,6 +1025,94 @@ class GroupKeyDistributionService {
     } catch (e) {
       _logger.e('Gagal mengirim sender_key_request ke $targetSenderId: $e');
     }
+  }
+
+  /// Meminta SKDM terarah akibat kegagalan verifikasi tanda tangan pesan grup.
+  /// Dilindungi single-flight per `(groupId, targetSenderId, keyId)`, cooldown
+  /// 5 menit, verifikasi keanggotaan aktif, dan gerbang guest/decoy.
+  Future<bool> requestSenderKeyOnSignatureFailure({
+    required String groupId,
+    required String currentUserId,
+    required String targetSenderId,
+    required int keyId,
+    DateTime? now,
+  }) {
+    if (groupId.isEmpty ||
+        currentUserId.isEmpty ||
+        targetSenderId.isEmpty ||
+        targetSenderId == currentUserId ||
+        keyId <= 0) {
+      return Future<bool>.value(false);
+    }
+    if (LocalMessageDatabase.instance.isDecoy ||
+        (guestCloakGuard != null && guestCloakGuard!(groupId, targetSenderId))) {
+      return Future<bool>.value(false);
+    }
+
+    final tupleKey = '$groupId:$targetSenderId:$keyId';
+    final inFlight = _inFlightSigFailureRequests[tupleKey];
+    if (inFlight != null) return inFlight;
+
+    final refNow = (now ?? DateTime.now()).toUtc();
+    final lastSent = _sigFailureRequestCooldown[tupleKey];
+    if (lastSent != null &&
+        refNow.difference(lastSent) < signatureFailureCooldown) {
+      return Future<bool>.value(false);
+    }
+
+    late final Future<bool> future;
+    future = () async {
+      try {
+        final isMember = await _verifyBothActiveGroupMembersDetailed(
+          groupId,
+          targetSenderId,
+          currentUserId,
+        );
+        if (isMember != true) {
+          return false;
+        }
+        _sigFailureRequestCooldown[tupleKey] = refNow;
+
+        final request = SenderKeyRequest(
+          groupId: groupId,
+          requesterId: currentUserId,
+          targetSenderId: targetSenderId,
+          keyId: keyId,
+          requestedAt: refNow,
+        );
+        final controlPayload = jsonEncode({
+          'type': controlTypeSkRequest,
+          'payload': request.toJson(),
+        });
+        try {
+          final directRoomId =
+              await _chatRepository.createRoom(targetSenderId, 'normal');
+          await _chatRepository.sendMessage(
+            directRoomId,
+            controlPayload,
+            type: MessageType.system,
+            isGroup: false,
+          );
+          _logger.i(
+            'sender_key_request (sig_failure) dikirim ke $targetSenderId '
+            'untuk grup $groupId (keyId: $keyId)',
+          );
+          return true;
+        } catch (e) {
+          _sigFailureRequestCooldown.remove(tupleKey);
+          _logger.e(
+            'Gagal mengirim sender_key_request (sig_failure) ke $targetSenderId: ${e.runtimeType}',
+          );
+          return false;
+        }
+      } finally {
+        if (identical(_inFlightSigFailureRequests[tupleKey], future)) {
+          _inFlightSigFailureRequests.remove(tupleKey);
+        }
+      }
+    }();
+    _inFlightSigFailureRequests[tupleKey] = future;
+    return future;
   }
 
   /// Versi diagnostik terstruktur dari [handleIncomingSystemControlMessageWithOutcome].

@@ -1076,6 +1076,10 @@ class ChatRepository {
       _processedControlMessageIds.add(msg.id);
       return (handled: true, shouldHide: true);
     }
+    if (outcome == SystemControlProcessOutcome.quarantinedConflict) {
+      _processedControlMessageIds.add(msg.id);
+      return (handled: false, shouldHide: true);
+    }
     if (outcome == SystemControlProcessOutcome.permanentReject) {
       _processedControlMessageIds.add(msg.id);
       return (handled: false, shouldHide: true);
@@ -1197,6 +1201,179 @@ class ChatRepository {
         ),
       );
     } catch (_) {}
+  }
+
+  void _handleGroupSignatureFailure({
+    required String roomId,
+    required String? currentUserId,
+    required String senderId,
+    required String rawEnvelopeJson,
+  }) {
+    if (currentUserId == null ||
+        currentUserId.isEmpty ||
+        senderId == currentUserId ||
+        LocalMessageDatabase.instance.isDecoy) {
+      return;
+    }
+    final activeMembers = _roomActiveMemberIds[roomId];
+    if (activeMembers != null && !activeMembers.contains(senderId)) {
+      return;
+    }
+    final env = GroupMessageEnvelope.tryParse(rawEnvelopeJson);
+    if (env == null || env.keyId <= 0) return;
+    unawaited(
+      GroupKeyDistributionService.instance.requestSenderKeyOnSignatureFailure(
+        groupId: roomId,
+        currentUserId: currentUserId,
+        targetSenderId: senderId,
+        keyId: env.keyId,
+      ),
+    );
+  }
+
+  /// Mendaftarkan pool & controller pesan ruang aktif untuk pengujian retry terarah.
+  @visibleForTesting
+  void registerActiveRoomPoolForTest(
+    String roomId,
+    Map<String, Message> pool, {
+    StreamController<List<Message>>? controller,
+  }) {
+    _activeRoomMessagePools[roomId] = pool;
+    if (controller != null) {
+      _activeRoomControllers[roomId] = controller;
+    }
+  }
+
+  /// Retry pemulihan terarah untuk pesan `undecryptable` & `pending` milik
+  /// [senderId] di grup [roomId] (opsional disaring [keyId]).
+  /// Diurutkan kronologis, diperbarui di pool & SQLite, lalu dipancarkan ke stream UI.
+  Future<
+      ({
+        int recoveredCount,
+        int unrecoverableCounterCount,
+        int remainingFailedCount,
+      })> retryTargetedGroupMessages({
+    required String roomId,
+    required String senderId,
+    int? keyId,
+    Future<Map<String, String>> Function(List<String> messageIds)?
+        rawEnvelopeFetcherForTest,
+  }) async {
+    final pool = _activeRoomMessagePools[roomId];
+    final ctrl = _activeRoomControllers[roomId];
+    if (pool == null) {
+      return (
+        recoveredCount: 0,
+        unrecoverableCounterCount: 0,
+        remainingFailedCount: 0,
+      );
+    }
+
+    final targetEntries = pool.entries
+        .where(
+          (e) =>
+              e.value.senderId == senderId &&
+              (e.value.content == GroupE2eeService.undecryptableSentinel ||
+                  GroupE2eeService.isPendingKey(e.value.content)),
+        )
+        .toList()
+      ..sort((a, b) => a.value.createdAt.compareTo(b.value.createdAt));
+
+    if (targetEntries.isEmpty) {
+      return (
+        recoveredCount: 0,
+        unrecoverableCounterCount: 0,
+        remainingFailedCount: 0,
+      );
+    }
+
+    final targetIds = targetEntries.map((e) => e.key).toList();
+    final Map<String, String> rawById = {};
+    if (rawEnvelopeFetcherForTest != null) {
+      rawById.addAll(await rawEnvelopeFetcherForTest(targetIds));
+    } else {
+      try {
+        final rawRows = await _supabaseService.client
+            .from('messages')
+            .select('id, content')
+            .inFilter('id', targetIds);
+        for (final row in rawRows) {
+          final id = row['id'] as String?;
+          final content = row['content'] as String?;
+          if (id != null && content != null) {
+            rawById[id] = content;
+          }
+        }
+      } catch (_) {}
+    }
+
+    final filtered =
+        <({Message msg, String rawEnvelope, GroupMessageEnvelope env})>[];
+    for (final entry in targetEntries) {
+      final raw = rawById[entry.key];
+      if (raw == null || raw.isEmpty) continue;
+      final env = GroupMessageEnvelope.tryParse(raw);
+      if (env == null) continue;
+      if (keyId != null && env.keyId != keyId) continue;
+      filtered.add((msg: entry.value, rawEnvelope: raw, env: env));
+    }
+
+    filtered.sort((a, b) {
+      final tsCmp = a.msg.createdAt.compareTo(b.msg.createdAt);
+      if (tsCmp != 0) return tsCmp;
+      return a.env.counter.compareTo(b.env.counter);
+    });
+
+    int recoveredCount = 0;
+    int unrecoverableCounterCount = 0;
+    int remainingFailedCount = 0;
+    final List<Message> updatedMsgs = [];
+    bool hasUpdated = false;
+
+    for (final item in filtered) {
+      try {
+        final plain = await decryptGroupMessageOnce(
+          roomId: roomId,
+          msg: item.msg,
+          rawEnvelopeJson: item.rawEnvelope,
+        );
+        if (plain.isNotEmpty && !GroupE2eeService.isUndecryptable(plain)) {
+          final updatedMsg = item.msg.copyWith(content: plain);
+          pool[item.msg.id] = updatedMsg;
+          updatedMsgs.add(updatedMsg);
+          recoveredCount++;
+          hasUpdated = true;
+        } else {
+          remainingFailedCount++;
+        }
+      } on GroupE2eeReplayOrMissingKeyException {
+        if (item.msg.content != GroupE2eeService.unrecoverableCounterSentinel) {
+          pool[item.msg.id] = item.msg.copyWith(
+            content: GroupE2eeService.unrecoverableCounterSentinel,
+          );
+          hasUpdated = true;
+        }
+        unrecoverableCounterCount++;
+      } catch (_) {
+        remainingFailedCount++;
+      }
+    }
+
+    if (updatedMsgs.isNotEmpty && saveLocalMessageOverrideForTest == null) {
+      unawaited(LocalMessageDatabase.instance.saveMessagesBatch(updatedMsgs));
+    }
+
+    if (hasUpdated && ctrl != null && !ctrl.isClosed) {
+      final sorted = pool.values.toList()
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      ctrl.add(sorted);
+    }
+
+    return (
+      recoveredCount: recoveredCount,
+      unrecoverableCounterCount: unrecoverableCounterCount,
+      remainingFailedCount: remainingFailedCount,
+    );
   }
 
   /// Mencoba mendekripsi ulang pesan grup yang sebelumnya tertunda (pending key)
@@ -2638,6 +2815,13 @@ class ChatRepository {
                 contentSource.updatedAt.toUtc();
             resolvedPlain = plain;
           }
+        } on GroupE2eeSignatureException {
+          _handleGroupSignatureFailure(
+            roomId: roomId,
+            currentUserId: currentUserId,
+            senderId: contentSource.senderId,
+            rawEnvelopeJson: contentSource.content,
+          );
         } catch (_) {
           // Biarkan resolvedPlain null untuk fallback aman di bawah
         }
@@ -3058,7 +3242,17 @@ class ChatRepository {
                               return m.copyWith(
                                 content: GroupE2eeService.pendingKeySentinel,
                               );
-                            } on GroupE2eeReplayOrMissingKeyException {
+                            } on GroupE2eeSignatureException {
+                          _handleGroupSignatureFailure(
+                            roomId: roomId,
+                            currentUserId: userId,
+                            senderId: m.senderId,
+                            rawEnvelopeJson: m.content,
+                          );
+                          return m.copyWith(
+                            content: GroupE2eeService.undecryptableSentinel,
+                          );
+                        } on GroupE2eeReplayOrMissingKeyException {
                               return m.copyWith(
                                 content: GroupE2eeService
                                     .unrecoverableCounterSentinel,
@@ -3069,6 +3263,16 @@ class ChatRepository {
                               content: GroupE2eeService.pendingKeySentinel,
                             );
                           }
+                        } on GroupE2eeSignatureException {
+                          _handleGroupSignatureFailure(
+                            roomId: roomId,
+                            currentUserId: userId,
+                            senderId: m.senderId,
+                            rawEnvelopeJson: m.content,
+                          );
+                          return m.copyWith(
+                            content: GroupE2eeService.undecryptableSentinel,
+                          );
                         } on GroupE2eeReplayOrMissingKeyException {
                           return m.copyWith(
                             content:
@@ -3808,6 +4012,14 @@ class ChatRepository {
               }
               _decryptedContentCache[raw.id] = plain;
               resolvedMsg = raw.copyWith(content: plain);
+            } on GroupE2eeSignatureException {
+              _handleGroupSignatureFailure(
+                roomId: roomId,
+                currentUserId: currentUserId,
+                senderId: raw.senderId,
+                rawEnvelopeJson: raw.content,
+              );
+              return null;
             } catch (_) {
               return null;
             }

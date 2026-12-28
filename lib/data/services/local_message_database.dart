@@ -33,8 +33,9 @@ class LocalMessageDatabase {
   static const String _groupSenderKeysTableName = 'group_sender_keys';
   static const String _groupSenderStatesTableName = 'group_sender_states';
   static const String _groupSkippedKeysTableName = 'group_skipped_keys';
+  static const String _groupSkdmQuarantineTableName = 'group_skdm_quarantine';
   static const String _roomFilterMetaTableName = 'room_filter_metadata';
-  static const int _dbVersion = 10;
+  static const int _dbVersion = 11;
   static const int _sqlInChunkSize = 500;
   bool _ftsAvailable = true;
 
@@ -267,6 +268,9 @@ class LocalMessageDatabase {
                 WHERE reply_to_id IS NOT NULL
               ''');
             } catch (_) {}
+          }
+          if (oldVersion < 11) {
+            await _createGroupSkdmQuarantineTable(db);
           }
         },
       );
@@ -644,6 +648,25 @@ class LocalMessageDatabase {
         message_key TEXT NOT NULL,
         expires_at TEXT NOT NULL,
         PRIMARY KEY (group_id, sender_id, key_id, counter)
+      )
+    ''');
+
+    await _createGroupSkdmQuarantineTable(db);
+  }
+
+  Future<void> _createGroupSkdmQuarantineTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_groupSkdmQuarantineTableName (
+        group_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        key_id INTEGER NOT NULL,
+        identity_ed25519_fp TEXT NOT NULL,
+        chain_key TEXT NOT NULL,
+        signing_pub_key TEXT NOT NULL,
+        counter INTEGER NOT NULL,
+        received_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (group_id, sender_id, key_id, identity_ed25519_fp)
       )
     ''');
   }

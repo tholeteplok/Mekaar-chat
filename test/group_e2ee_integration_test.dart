@@ -44,7 +44,7 @@ void main() {
         plaintext: plaintext,
       );
 
-      expect(envelope.keyId, equals(1));
+      expect(envelope.keyId, greaterThan(0));
       expect(envelope.counter, equals(0));
       expect(envelope.ciphertextB64.isNotEmpty, isTrue);
       expect(envelope.signatureB64.isNotEmpty, isTrue);
@@ -52,7 +52,7 @@ void main() {
       final envelopeJson = envelope.toJsonString();
       final decodedMap = jsonDecode(envelopeJson) as Map<String, dynamic>;
       expect(decodedMap['v'], equals(1));
-      expect(decodedMap['kid'], equals(1));
+      expect(decodedMap['kid'], equals(envelope.keyId));
     });
 
     test('Skenario 2: Bob gagal dekripsi jika belum punya SKDM (pendingKeySentinel)', () async {

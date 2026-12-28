@@ -271,7 +271,8 @@ void main() {
         await charlieDist.verifyAndProcessSkdm(skdmForCharlie, expectedSenderId: aliceId),
         isTrue,
       );
-      final charlieState = await charlieStore.getSenderState(groupId, aliceId, 1);
+      final charlieState =
+          await charlieStore.getSenderState(groupId, aliceId, msg11.keyId);
       expect(charlieState!.counter, equals(11));
     });
 

@@ -254,10 +254,48 @@ class GroupE2eeService {
         .timeout(const Duration(seconds: 2));
   }
 
+  /// Batas atas positif 31-bit aman untuk `keyId` sender key.
+  static const int maxSafeKeyId = 0x7FFFFFFF;
+
+  /// Batas jumlah state sender key terakhir per `(groupId, senderId)` yang dipertahankan.
+  static const int maxRetainedSenderStates = 3;
+
+  /// Menghasilkan `keyId` acak positif 31-bit (`1 .. 0x7FFFFFFF`) memakai `Random.secure()`.
+  int _generateRandomPositiveKeyId({int? excludeKeyId}) {
+    for (int i = 0; i < 8; i++) {
+      final candidate = _secureRandom.nextInt(maxSafeKeyId) + 1;
+      if (candidate > 0 && candidate != excludeKeyId) {
+        return candidate;
+      }
+    }
+    return excludeKeyId == 1 ? 2 : 1;
+  }
+
+  /// Menghitung `keyId` berikutnya untuk rotasi/rekey dari [existingKeyId].
+  /// Jika mendekati batas integer aman, pilih `keyId` acak positif yang tidak sama.
+  static int nextRotationKeyId(int? existingKeyId, {Random? random}) {
+    if (existingKeyId != null &&
+        existingKeyId > 0 &&
+        existingKeyId < maxSafeKeyId - 1) {
+      return existingKeyId + 1;
+    }
+    final rng = random ?? Random.secure();
+    for (int i = 0; i < 8; i++) {
+      final candidate = rng.nextInt(maxSafeKeyId) + 1;
+      if (candidate > 0 && candidate != existingKeyId) {
+        return candidate;
+      }
+    }
+    return existingKeyId == 1 ? 2 : 1;
+  }
+
   Future<SenderKeyRecord> _generateSenderKeyUnlocked(
     String groupId, {
-    int keyId = 1,
+    int? keyId,
   }) async {
+    final effectiveKeyId = (keyId != null && keyId > 0)
+        ? keyId
+        : _generateRandomPositiveKeyId();
     final chainKey = Uint8List(32);
     for (int i = 0; i < 32; i++) {
       chainKey[i] = _secureRandom.nextInt(256);
@@ -269,7 +307,7 @@ class GroupE2eeService {
     final now = DateTime.now().toUtc();
     final record = SenderKeyRecord(
       groupId: groupId,
-      keyId: keyId,
+      keyId: effectiveKeyId,
       chainKey: chainKey,
       signingKeyPair: keyPair,
       signingPublicKeyBytes: pubKey.bytes,
@@ -279,7 +317,7 @@ class GroupE2eeService {
     );
 
     await _store.saveOurSenderKey(record);
-    _logger.d('Sender key baru digenerate untuk grup $groupId (keyId: $keyId)');
+    _logger.d('Sender key baru digenerate untuk grup $groupId (keyId: $effectiveKeyId)');
     return record;
   }
 
@@ -288,14 +326,18 @@ class GroupE2eeService {
   ) async {
     final existing = await _store.getOurSenderKey(groupId);
     if (existing != null) return existing;
-    return await _generateSenderKeyUnlocked(groupId, keyId: 1);
+    return await _generateSenderKeyUnlocked(
+      groupId,
+      keyId: _generateRandomPositiveKeyId(),
+    );
   }
 
   /// Menghasilkan pasangan sender key aktif baru untuk akun kita di suatu grup.
   /// Dipanggil saat membuat grup, saat pertama kali mengirim pesan, atau saat rotasi/rekey.
+  /// Jika [keyId] tidak diberikan, dipilih integer acak positif 31-bit.
   Future<SenderKeyRecord> generateSenderKey(
     String groupId, {
-    int keyId = 1,
+    int? keyId,
   }) {
     return _withChainLock(
       'enc:$groupId',
@@ -312,7 +354,9 @@ class GroupE2eeService {
   }
 
   /// Mendaftarkan atau memperbarui state sender key anggota lain (misal dari SKDM yang diterima).
-  Future<void> registerSenderKeyState({
+  /// Mengembalikan [SenderKeyRegistrationResult] agar konflik kunci tanda tangan
+  /// tidak pernah dianggap sukses pasang secara diam-diam.
+  Future<SenderKeyRegistrationResult> registerSenderKeyState({
     required String groupId,
     required String senderId,
     required int keyId,
@@ -332,10 +376,10 @@ class GroupE2eeService {
       if (existing != null) {
         if (!_bytesEqual(existing.signingPublicKeyBytes, signingPublicKeyBytes)) {
           _logger.w(
-            'Menolak penimpaan signingPublicKey berbeda untuk $senderId '
-            'di grup $groupId (keyId: $keyId)',
+            'Konflik signingPublicKey berbeda untuk $senderId '
+            'di grup $groupId (keyId: $keyId); state lama dipertahankan.',
           );
-          return;
+          return SenderKeyRegistrationResult.signingKeyConflict;
         }
 
         // State existing berada pada posisi rantai lebih awal atau sama:
@@ -345,7 +389,7 @@ class GroupE2eeService {
             'Mempertahankan sender state lebih awal/sama untuk $senderId '
             '(keyId: $keyId, existingCounter: ${existing.counter}, incomingCounter: $counter)',
           );
-          return;
+          return SenderKeyRegistrationResult.retainedOrBackfilled;
         }
 
         // Backfill skipped message keys untuk [counter .. existing.counter - 1]
@@ -358,7 +402,7 @@ class GroupE2eeService {
             'Melewati backfill SKDM untuk $senderId (keyId: $keyId): '
             'gap=$gap melebihi batas maxSkippedKeys=$maxSkippedKeys',
           );
-          return;
+          return SenderKeyRegistrationResult.rejectedInvalidChain;
         }
         final currentSkipped = await _store.getSkippedKeyCount(
           groupId,
@@ -370,7 +414,7 @@ class GroupE2eeService {
             'Melewati backfill SKDM untuk $senderId (keyId: $keyId): '
             'total skipped (${currentSkipped + gap}) melebihi maxSkippedKeys=$maxSkippedKeys',
           );
-          return;
+          return SenderKeyRegistrationResult.rejectedInvalidChain;
         }
 
         var tempChainKey = List<int>.from(chainKey);
@@ -406,7 +450,7 @@ class GroupE2eeService {
             'Menolak backfill SKDM untuk $senderId (keyId: $keyId): '
             'chainKey hasil derivasi tidak cocok dengan existing.chainKey pada counter ${existing.counter}',
           );
-          return;
+          return SenderKeyRegistrationResult.rejectedInvalidChain;
         }
 
         for (final skipped in pendingSkipped) {
@@ -416,7 +460,7 @@ class GroupE2eeService {
           'Backfill ${pendingSkipped.length} skipped keys untuk $senderId '
           'di grup $groupId (keyId: $keyId, rentang: $counter..${existing.counter - 1})',
         );
-        return;
+        return SenderKeyRegistrationResult.retainedOrBackfilled;
       }
 
       final state = SenderKeyState(
@@ -430,10 +474,59 @@ class GroupE2eeService {
       );
 
       await _store.saveSenderState(state);
-      if (keyId > 2) {
-        await _store.purgeOldSenderStates(groupId, senderId, keyId - 2);
-      }
+      await _store.pruneSenderStatesByRecency(
+        groupId,
+        senderId,
+        maxStates: maxRetainedSenderStates,
+        keepKeyId: keyId,
+      );
       _logger.d('Sender state disimpan untuk $senderId di grup $groupId (keyId: $keyId, counter: $counter)');
+      return SenderKeyRegistrationResult.installed;
+    });
+  }
+
+  /// Mengganti sender state konflik untuk `(groupId, senderId, keyId)` secara atomik
+  /// HANYA setelah sidik jari identitas Ed25519 kandidat terverifikasi persis.
+  /// Seluruh `skipped_keys` milik state lama pada `keyId` sama ikut dihapus.
+  Future<void> replaceSenderStateWithVerifiedCandidate({
+    required String groupId,
+    required String senderId,
+    required int keyId,
+    required List<int> chainKey,
+    required List<int> signingPublicKeyBytes,
+    int counter = 0,
+  }) {
+    if (keyId <= 0 || counter < 0) {
+      throw const GroupE2eeException('keyId atau counter kandidat tidak valid');
+    }
+    if (chainKey.length != 32 || signingPublicKeyBytes.length != 32) {
+      throw const GroupE2eeException(
+        'Panjang chainKey atau signingPublicKey kandidat tidak valid',
+      );
+    }
+
+    return _withChainLock('dec:$groupId:$senderId:$keyId', () async {
+      await _store.deleteSkippedKeysForSenderKey(groupId, senderId, keyId);
+      final state = SenderKeyState(
+        groupId: groupId,
+        senderId: senderId,
+        keyId: keyId,
+        chainKey: chainKey,
+        signingPublicKeyBytes: signingPublicKeyBytes,
+        counter: counter,
+        updatedAt: DateTime.now().toUtc(),
+      );
+      await _store.saveSenderState(state);
+      await _store.pruneSenderStatesByRecency(
+        groupId,
+        senderId,
+        maxStates: maxRetainedSenderStates,
+        keepKeyId: keyId,
+      );
+      _logger.i(
+        'Sender state terverifikasi dipasang untuk $senderId '
+        'di grup $groupId (keyId: $keyId, counter: $counter)',
+      );
     });
   }
 

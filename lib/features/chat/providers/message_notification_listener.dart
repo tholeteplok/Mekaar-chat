@@ -221,6 +221,28 @@ class MessageNotificationListener {
                   msg: groupMsg,
                   rawEnvelopeJson: rawContent,
                 );
+          } on GroupE2eeSignatureException {
+            final isGuestCloaked =
+                GroupKeyDistributionService.instance.guestCloakGuard
+                        ?.call(roomId, senderId) ??
+                    false;
+            final env = GroupMessageEnvelope.tryParse(rawContent);
+            if (!LocalMessageDatabase.instance.isDecoy &&
+                senderId != currentUserId &&
+                !isGuestCloaked &&
+                env != null &&
+                env.keyId > 0) {
+              unawaited(
+                GroupKeyDistributionService.instance
+                    .requestSenderKeyOnSignatureFailure(
+                  groupId: roomId,
+                  currentUserId: currentUserId,
+                  targetSenderId: senderId,
+                  keyId: env.keyId,
+                ),
+              );
+            }
+            decryptedContent = GroupE2eeService.undecryptableSentinel;
           } on GroupE2eeMissingSenderStateException catch (e) {
             final isGuestCloaked =
                 GroupKeyDistributionService.instance.guestCloakGuard

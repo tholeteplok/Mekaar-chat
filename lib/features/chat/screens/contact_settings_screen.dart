@@ -28,6 +28,7 @@ import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/widgets/private_vault_dialogs.dart';
 import '../../chat/widgets/chat_room_privacy_sheet.dart';
 import '../../chat/widgets/send_chat_invite_dialog.dart';
+import '../../chat/services/group_key_recovery_coordinator.dart';
 import '../../settings/providers/block_provider.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
@@ -911,38 +912,91 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                             foregroundColor: Colors.white,
                                           ),
                                           onPressed: () async {
-                                            final next = await E2eeKeyTrustService
-                                                .instance
-                                                .markVerified(
-                                                  ownerUserId: ownerId,
-                                                  peerUserId:
-                                                      widget.otherUserId,
-                                                  currentFingerprint:
-                                                      _e2eeFingerprint,
-                                                  currentEd25519Fingerprint:
-                                                      _ed25519Fingerprint,
-                                                  namespace:
-                                                      _activeTrustNamespace,
-                                                );
                                             if (_activeTrustNamespace ==
                                                 KeyTrustNamespace.v2) {
+                                              final next =
+                                                  await E2eeKeyTrustService
+                                                      .instance
+                                                      .markVerified(
+                                                ownerUserId: ownerId,
+                                                peerUserId: widget.otherUserId,
+                                                currentFingerprint:
+                                                    _e2eeFingerprint,
+                                                currentEd25519Fingerprint:
+                                                    _ed25519Fingerprint,
+                                                namespace: KeyTrustNamespace.v2,
+                                              );
                                               await ProtocolV2Service.instance
                                                   .acceptVerifiedPeerIdentityChange(
                                                 widget.otherUserId,
                                               );
+                                              if (mounted) {
+                                                setState(
+                                                  () => _keyTrustEvaluation =
+                                                      next,
+                                                );
+                                              }
+                                              setDialogState(() {});
+                                              if (dialogCtx.mounted) {
+                                                MekaarSnackbar.success(
+                                                  dialogCtx,
+                                                  'Sidik jari ditandai terverifikasi.',
+                                                );
+                                              }
+                                              return;
                                             }
-                                            if (mounted) {
-                                              setState(
-                                                () =>
-                                                    _keyTrustEvaluation = next,
+
+                                            final recovery =
+                                                await GroupKeyRecoveryCoordinator
+                                                    .instance
+                                                    .recoverSharedGroupsForVerifiedContact(
+                                              ownerUserId: ownerId,
+                                              peerUserId: widget.otherUserId,
+                                              displayedX25519Fingerprint:
+                                                  _e2eeFingerprint,
+                                              displayedEd25519Fingerprint:
+                                                  _ed25519Fingerprint,
+                                              chatRepository: ref.read(
+                                                chatRepositoryProvider,
+                                              ),
+                                            );
+                                            if (recovery.isSuccess && mounted) {
+                                              final eval =
+                                                  await E2eeKeyTrustService
+                                                      .instance
+                                                      .evaluatePeerFingerprint(
+                                                ownerUserId: ownerId,
+                                                peerUserId: widget.otherUserId,
+                                                currentFingerprint:
+                                                    _e2eeFingerprint,
+                                                currentEd25519Fingerprint:
+                                                    _ed25519Fingerprint,
+                                                namespace: KeyTrustNamespace.v1,
                                               );
+                                              if (mounted) {
+                                                setState(
+                                                  () => _keyTrustEvaluation =
+                                                      eval,
+                                                );
+                                              }
                                             }
                                             setDialogState(() {});
                                             if (dialogCtx.mounted) {
-                                              MekaarSnackbar.success(
-                                                dialogCtx,
-                                                'Sidik jari ditandai terverifikasi.',
+                                              final msg = recovery
+                                                  .buildHonestSummary(
+                                                widget.chatName,
                                               );
+                                              if (recovery.isSuccess) {
+                                                MekaarSnackbar.success(
+                                                  dialogCtx,
+                                                  msg,
+                                                );
+                                              } else {
+                                                MekaarSnackbar.warning(
+                                                  dialogCtx,
+                                                  msg,
+                                                );
+                                              }
                                             }
                                           },
                                           child: Text(
