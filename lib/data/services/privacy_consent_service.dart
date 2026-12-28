@@ -133,6 +133,10 @@ class PrivacyConsentService {
   static Future<void> _defaultSecureDelete(String key) =>
       MekaarSecureStorage.instance.delete(key: key);
 
+  static bool _isCurrentVersion(PrivacyConsentRecord record) =>
+      record.termsVersion == MekaarPublicUrls.currentTermsVersion &&
+      record.privacyVersion == MekaarPublicUrls.currentPrivacyVersion;
+
   /// Mencatat persetujuan lokal bersama versi Syarat & Privasi saat ini.
   /// Melempar [PrivacyConsentStorageException] jika kedua penyimpanan gagal.
   Future<void> recordConsent({DateTime? timestamp}) async {
@@ -155,8 +159,7 @@ class PrivacyConsentService {
 
     try {
       final prefs = await _prefsProvider();
-      await prefs.setString(keyConsentRecord, encoded);
-      prefsOk = true;
+      prefsOk = await prefs.setString(keyConsentRecord, encoded);
     } catch (_) {}
 
     if (!secureOk && !prefsOk) {
@@ -167,22 +170,32 @@ class PrivacyConsentService {
   }
 
   /// Membaca catatan consent ber-versi dari SharedPreferences lalu SecureStorage.
+  /// Jika SharedPreferences memuat catatan ber-versi tidak cocok, tetap memeriksa
+  /// SecureStorage agar catatan versi saat ini tidak tertutup oleh catatan basi.
   /// Tidak pernah melakukan backfill dari kunci timestamp lama.
   Future<PrivacyConsentRecord?> getConsentRecord() async {
+    PrivacyConsentRecord? fallbackRecord;
+
     try {
       final prefs = await _prefsProvider();
       final raw = prefs.getString(keyConsentRecord);
       final parsed = PrivacyConsentRecord.tryFromJsonString(raw);
-      if (parsed != null) return parsed;
+      if (parsed != null) {
+        if (_isCurrentVersion(parsed)) return parsed;
+        fallbackRecord = parsed;
+      }
     } catch (_) {}
 
     try {
       final raw = await _secureRead(keyConsentRecord);
       final parsed = PrivacyConsentRecord.tryFromJsonString(raw);
-      if (parsed != null) return parsed;
+      if (parsed != null) {
+        if (_isCurrentVersion(parsed)) return parsed;
+        fallbackRecord ??= parsed;
+      }
     } catch (_) {}
 
-    return null;
+    return fallbackRecord;
   }
 
   /// Mengambil stempel waktu ISO-8601 dari catatan ber-versi bila ada,
@@ -209,13 +222,12 @@ class PrivacyConsentService {
     return null;
   }
 
-  /// Benar hanya bila catatan ber-versi ada dan kedua versinya sama persis
-  /// dengan konstanta versi saat ini (fail-closed).
+  /// Benar bila salah satu penyimpanan memuat catatan ber-versi yang kedua
+  /// versinya sama persis dengan konstanta versi saat ini (fail-closed).
   Future<bool> hasConsented() async {
     final record = await getConsentRecord();
     if (record == null) return false;
-    return record.termsVersion == MekaarPublicUrls.currentTermsVersion &&
-        record.privacyVersion == MekaarPublicUrls.currentPrivacyVersion;
+    return _isCurrentVersion(record);
   }
 
   /// Menghapus catatan baru dan kunci lama di kedua penyimpanan.
