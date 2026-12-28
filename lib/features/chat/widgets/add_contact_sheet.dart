@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/session_visibility_gate.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/utils/validators.dart';
 import '../../../data/repositories/chat_request_repository.dart';
@@ -204,12 +205,10 @@ class _AddContactSheetContentState
       if (!mounted) return;
       Navigator.pop(context);
 
-      final rawName =
-          (profile['display_name'] as String?)?.isNotEmpty == true
-              ? profile['display_name'] as String
-              : profile['full_name'] as String? ??
-                  profile['username'] as String? ??
-                  'User';
+      final rawName = ProfileNameResolver.fromMap(
+        profile,
+        fallback: 'User',
+      );
       final chatArgs = {
         'chatId': roomId,
         'chatName': rawName,

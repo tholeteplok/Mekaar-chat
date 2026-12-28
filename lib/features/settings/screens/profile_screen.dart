@@ -13,6 +13,7 @@ import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/account_reauth_gate.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/bubbles/full_screen_image_viewer.dart';
@@ -182,12 +183,19 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     }
   }
 
+  String _initialEditableDisplayName(dynamic profile) {
+    if (profile == null) return '';
+    final disp = profile.displayName as String?;
+    if (disp != null) return disp.trim();
+    return ((profile.fullName as String?) ?? '').trim();
+  }
+
   @override
   void initState() {
     super.initState();
     final profile = ref.read(authProvider).profile;
     _displayNameController = TextEditingController(
-      text: profile?.displayName ?? profile?.fullName ?? '',
+      text: _initialEditableDisplayName(profile),
     );
     _bioController = TextEditingController(text: profile?.bio ?? '');
   }
@@ -212,10 +220,9 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
       if (mounted) {
         MekaarSnackbar.error(context, 'Gagal memperbarui nama tampilan.');
       }
-      _displayNameController.text =
-          ref.read(authProvider).profile?.displayName ??
-          ref.read(authProvider).profile?.fullName ??
-          '';
+      _displayNameController.text = _initialEditableDisplayName(
+        ref.read(authProvider).profile,
+      );
     }
   }
 
@@ -356,11 +363,12 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     final user = authState.user;
     final profile = authState.profile;
 
-    final userName =
-        profile?.displayName ??
-        profile?.fullName ??
-        profile?.username ??
-        'User';
+    final userName = ProfileNameResolver.resolve(
+      displayName: profile?.displayName,
+      fullName: profile?.fullName,
+      username: profile?.username,
+      fallback: 'User',
+    );
     final userEmail = user?.email ?? '';
     final username = profile?.username ?? '';
     final canPop = ModalRoute.of(context)?.canPop ?? false;
@@ -506,13 +514,20 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                           label: 'Nama',
                           isEditing: _isEditingDisplayName,
                           controller: _displayNameController,
-                          value:
-                              profile?.displayName ??
-                              profile?.fullName ??
-                              profile?.username ??
-                              'Belum diatur',
-                          onToggle: () =>
-                              setState(() => _isEditingDisplayName = true),
+                          value: ProfileNameResolver.resolve(
+                            displayName: profile?.displayName,
+                            fullName: profile?.fullName,
+                            username: profile?.username,
+                            fallback: 'Belum diatur',
+                          ),
+                          hintText: username.trim().isNotEmpty
+                              ? username.trim()
+                              : 'Ketik Nama...',
+                          onToggle: () {
+                            _displayNameController.text =
+                                _initialEditableDisplayName(profile);
+                            setState(() => _isEditingDisplayName = true);
+                          },
                           onSave: _saveDisplayName,
                         ),
                         Divider(
@@ -635,6 +650,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
     VoidCallback? onToggle,
     VoidCallback? onSave,
     String? subtitle,
+    String? hintText,
     bool isLocked = false,
     String? lockedTooltip,
     VoidCallback? onLockedTap,
@@ -685,7 +701,7 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                             width: 2,
                           ),
                         ),
-                        hintText: 'Ketik $label...',
+                        hintText: hintText ?? 'Ketik $label...',
                       ),
                     )
                   : Column(

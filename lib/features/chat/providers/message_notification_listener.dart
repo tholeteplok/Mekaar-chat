@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 
 import '../../../core/constants/strings.dart';
 import '../../../core/services/locked_notification_policy.dart';
@@ -520,9 +521,10 @@ class MessageNotificationListener {
       try {
         final profile = await repo.searchProfileById(senderId);
         if (profile != null) {
-          senderName = (profile['full_name'] as String?) ??
-              (profile['username'] as String?) ??
-              'Seseorang';
+          senderName = ProfileNameResolver.fromMap(
+            profile,
+            fallback: 'Seseorang',
+          );
           _senderNameCache[senderId] = senderName;
         }
       } catch (_) {

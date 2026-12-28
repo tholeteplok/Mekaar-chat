@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../constants/colors.dart';
 import '../constants/dimensions.dart';
@@ -37,6 +38,8 @@ class MekaarBottomSheet extends StatelessWidget {
   final bool showDragHandle;
   final bool showCloseButton;
   final bool isScrollControlled;
+  final bool scrollableBody;
+  final ValueListenable<bool>? dismissLockedListenable;
   final EdgeInsetsGeometry? padding;
   final Color? backgroundColor;
 
@@ -53,6 +56,8 @@ class MekaarBottomSheet extends StatelessWidget {
     this.showDragHandle = true,
     this.showCloseButton = true,
     this.isScrollControlled = true,
+    this.scrollableBody = true,
+    this.dismissLockedListenable,
     this.padding,
     this.backgroundColor,
   });
@@ -77,6 +82,8 @@ class MekaarBottomSheet extends StatelessWidget {
     bool isScrollControlled = true,
     bool isDismissible = true,
     bool enableDrag = true,
+    bool scrollableBody = true,
+    ValueListenable<bool>? dismissLockedListenable,
     EdgeInsetsGeometry? padding,
     Color? backgroundColor,
     ShapeBorder? shape,
@@ -102,6 +109,8 @@ class MekaarBottomSheet extends StatelessWidget {
           showDragHandle: showDragHandle,
           showCloseButton: showCloseButton ?? isDismissible,
           isScrollControlled: isScrollControlled,
+          scrollableBody: scrollableBody,
+          dismissLockedListenable: dismissLockedListenable,
           padding: padding,
           backgroundColor: backgroundColor,
           child: built,
@@ -176,7 +185,7 @@ class MekaarBottomSheet extends StatelessWidget {
       crossAxisAlignment:
           isCentered ? CrossAxisAlignment.center : CrossAxisAlignment.start,
       children: [
-        if (titleWidget != null) titleWidget,
+        ?titleWidget,
         if (_hasSubtitle) ...[
           if (titleWidget != null) const SizedBox(height: MekaarSpacing.xxs),
           Text(
@@ -190,19 +199,31 @@ class MekaarBottomSheet extends StatelessWidget {
   }
 
   Widget _buildCloseButton(BuildContext context) {
-    return IconButton(
-      key: closeButtonKey,
-      icon: Icon(
-        MekaarIcons.close,
-        size: MekaarSizes.iconMd,
-        color: MekaarColors.textSecondaryOf(context),
-      ),
-      tooltip: 'Tutup',
-      constraints: const BoxConstraints(
-        minWidth: MekaarSizes.touchTargetMin,
-        minHeight: MekaarSizes.touchTargetMin,
-      ),
-      onPressed: () => Navigator.of(context).maybePop(),
+    Widget buildButton(BuildContext ctx, bool locked) {
+      return IconButton(
+        key: closeButtonKey,
+        icon: Icon(
+          MekaarIcons.close,
+          size: MekaarSizes.iconMd,
+          color: locked
+              ? MekaarColors.textMutedOf(ctx)
+              : MekaarColors.textSecondaryOf(ctx),
+        ),
+        tooltip: 'Tutup',
+        constraints: const BoxConstraints(
+          minWidth: MekaarSizes.touchTargetMin,
+          minHeight: MekaarSizes.touchTargetMin,
+        ),
+        onPressed: locked ? null : () => Navigator.of(ctx).maybePop(),
+      );
+    }
+
+    if (dismissLockedListenable == null) {
+      return buildButton(context, false);
+    }
+    return ValueListenableBuilder<bool>(
+      valueListenable: dismissLockedListenable!,
+      builder: (ctx, locked, _) => buildButton(ctx, locked),
     );
   }
 
@@ -272,7 +293,7 @@ class MekaarBottomSheet extends StatelessWidget {
     final effectiveBg = backgroundColor ?? MekaarColors.surfaceOf(context);
     final isDark = MekaarColors.isDarkContext(context);
 
-    return Padding(
+    final sheetBody = Padding(
       padding: EdgeInsets.only(
         bottom: MediaQuery.of(context).viewInsets.bottom,
       ),
@@ -332,10 +353,12 @@ class MekaarBottomSheet extends StatelessWidget {
                   ],
                   // Konten sheet
                   Flexible(
-                    child: SingleChildScrollView(
-                      physics: const ClampingScrollPhysics(),
-                      child: child,
-                    ),
+                    child: scrollableBody
+                        ? SingleChildScrollView(
+                            physics: const ClampingScrollPhysics(),
+                            child: child,
+                          )
+                        : child,
                   ),
                 ],
               ),
@@ -343,6 +366,22 @@ class MekaarBottomSheet extends StatelessWidget {
           ),
         ),
       ),
+    );
+
+    if (dismissLockedListenable == null) {
+      return sheetBody;
+    }
+
+    return ValueListenableBuilder<bool>(
+      valueListenable: dismissLockedListenable!,
+      builder: (ctx, locked, body) => GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onVerticalDragStart: locked ? (_) {} : null,
+        onVerticalDragUpdate: locked ? (_) {} : null,
+        onVerticalDragEnd: locked ? (_) {} : null,
+        child: body,
+      ),
+      child: sheetBody,
     );
   }
 }

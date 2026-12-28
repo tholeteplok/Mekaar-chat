@@ -3,6 +3,7 @@ import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/services/session_visibility_gate.dart';
+import '../../core/utils/profile_name_resolver.dart';
 import '../models/chat_request_model.dart';
 import '../models/group_invitation_model.dart';
 import '../services/supabase_service.dart';
@@ -251,11 +252,10 @@ class ChatRequestRepository {
         }
 
         if (profile != null) {
-          final username = (profile['display_name'] as String?)?.isNotEmpty == true
-              ? profile['display_name']
-              : (profile['full_name'] as String?)?.isNotEmpty == true
-                  ? profile['full_name']
-                  : profile['username'] ?? 'Pengguna Mekaar';
+          final username = ProfileNameResolver.fromMap(
+            profile,
+            fallback: 'Pengguna Mekaar',
+          );
           map['sender_profile'] = {
             'username': username,
             'avatar_url': profile['avatar_url'],

@@ -1,3 +1,5 @@
+import '../../core/utils/profile_name_resolver.dart';
+
 class ContactItem {
   final String id;
   final String contactUserId;
@@ -33,18 +35,13 @@ class ContactItem {
 
   /// Nama prioritas untuk ditampilkan pada antarmuka:
   /// Alias lokal -> Display Name -> Full Name -> Username
-  String get effectiveName {
-    if (aliasName != null && aliasName!.trim().isNotEmpty) {
-      return aliasName!.trim();
-    }
-    if (displayName != null && displayName!.trim().isNotEmpty) {
-      return displayName!.trim();
-    }
-    if (fullName != null && fullName!.trim().isNotEmpty) {
-      return fullName!.trim();
-    }
-    return username.isNotEmpty ? username : 'Pengguna Mekaar';
-  }
+  String get effectiveName => ProfileNameResolver.resolve(
+        alias: aliasName,
+        displayName: displayName,
+        fullName: fullName,
+        username: username,
+        fallback: 'Pengguna Mekaar',
+      );
 
   factory ContactItem.fromJson(
     Map<String, dynamic> json, {

@@ -1,3 +1,4 @@
+import '../../core/utils/profile_name_resolver.dart';
 import '../models/sos_session_model.dart';
 import '../services/supabase_service.dart';
 
@@ -109,16 +110,16 @@ class SOSRepository {
   Future<List<Map<String, dynamic>>> getActiveSOSForGuardians() async {
     final sessionsResponse = await _supabaseService.client
         .from('sos_sessions')
-        .select('*, profiles:user_id(full_name, username, email)')
+        .select('*, profiles:user_id(display_name, full_name, username, email)')
         .eq('status', 'active');
 
     return (sessionsResponse as List).map((e) {
       final sessionMap = Map<String, dynamic>.from(e);
       final profile = sessionMap['profiles'] as Map<String, dynamic>;
-      sessionMap['user_name'] =
-          profile['full_name'] as String? ??
-          profile['username'] as String? ??
-          'User';
+      sessionMap['user_name'] = ProfileNameResolver.fromMap(
+        profile,
+        fallback: 'User',
+      );
       sessionMap['user_email'] = profile['email'] as String? ?? '';
       return sessionMap;
     }).toList();
@@ -181,17 +182,17 @@ class SOSRepository {
     // 2. Fetch active SOS sessions of those owners
     final sessionsResponse = await _supabaseService.client
         .from('sos_sessions')
-        .select('*, profiles:user_id(username, full_name, email, avatar_url)')
+        .select('*, profiles:user_id(username, display_name, full_name, email, avatar_url)')
         .inFilter('user_id', ownerIds)
         .eq('status', 'active');
 
     return (sessionsResponse as List).map((e) {
       final sessionMap = Map<String, dynamic>.from(e);
       final profile = sessionMap['profiles'] as Map<String, dynamic>;
-      sessionMap['user_name'] =
-          profile['full_name'] as String? ??
-          profile['username'] as String? ??
-          'User';
+      sessionMap['user_name'] = ProfileNameResolver.fromMap(
+        profile,
+        fallback: 'User',
+      );
       sessionMap['user_email'] = profile['email'] as String? ?? '';
       return sessionMap;
     }).toList();
@@ -296,17 +297,17 @@ class SOSRepository {
     try {
       final response = await _supabaseService.client
           .from('sos_sessions')
-          .select('*, profiles:user_id(username, full_name, email, avatar_url)')
+          .select('*, profiles:user_id(username, display_name, full_name, email, avatar_url)')
           .eq('id', sessionId)
           .maybeSingle();
       if (response == null) return null;
       final sessionMap = Map<String, dynamic>.from(response);
       if (sessionMap['profiles'] is Map) {
         final profile = sessionMap['profiles'] as Map<String, dynamic>;
-        sessionMap['user_name'] =
-            profile['full_name'] as String? ??
-            profile['username'] as String? ??
-            'User';
+        sessionMap['user_name'] = ProfileNameResolver.fromMap(
+          profile,
+          fallback: 'User',
+        );
         sessionMap['user_email'] = profile['email'] as String? ?? '';
       }
       return sessionMap;

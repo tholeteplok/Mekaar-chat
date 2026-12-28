@@ -231,6 +231,7 @@ Jika sebuah fitur baru membutuhkan tampilan yang belum didukung oleh komponen ya
 
 - **Dua varian resmi saja:** `MekaarSheetHeaderAlignment.center` (default) dan `MekaarSheetHeaderAlignment.start`.
 - **Struktur satu baris:** `[icon chip / leading] [judul + lencana + subjudul] [✕ 48dp]`.
+- **Opsi Layout & Kunci Dinamis:** Parameter `scrollableBody` (default `true`) dapat diset `false` bila sheet memiliki daftar gulir + footer tetap di bawah; `dismissLockedListenable` (`ValueListenable<bool>?`) menonaktifkan tombol tutup `✕` serta menahan drag vertikal saat operasi kritis (mis. pengiriman multi-tujuan) berlangsung.
 - **Sheet Pemulihan Kunci Grup (`GroupKeyRecoverySheet`):** Menggunakan `MekaarBottomSheet.show` (tanpa pembungkus ganda), menampilkan sidik jari X25519 & Ed25519 di dalam `CustomCard`, tombol utama 48dp `"Sudah cocok — verifikasi & pulihkan"`, dan tombol sekunder 48dp `"Nanti"`.
   - `icon` (`IconData?`) dirender di dalam chip standar (padding `10`, radius `MekaarRadius.base`, aksen alpha `0.12`).
   - `leading` (`Widget?`) digunakan untuk header identitas/avatar.

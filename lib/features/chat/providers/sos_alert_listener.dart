@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/services/locked_notification_policy.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../data/repositories/sos_repository.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
@@ -136,9 +137,10 @@ class SOSAlertListener {
       final profile =
           await _ref.read(chatRepositoryProvider).searchProfileById(userId);
       if (profile != null) {
-        victimName = (profile['full_name'] as String?) ??
-            (profile['username'] as String?) ??
-            'Seseorang';
+        victimName = ProfileNameResolver.fromMap(
+          profile,
+          fallback: 'Seseorang',
+        );
       }
     } catch (_) {
       // Fallback ke nama default.
@@ -240,9 +242,10 @@ class SOSAlertListener {
             final profile =
                 await _ref.read(chatRepositoryProvider).searchProfileById(userId);
             if (profile != null) {
-              victimName = (profile['full_name'] as String?) ??
-                  (profile['username'] as String?) ??
-                  'Seseorang';
+              victimName = ProfileNameResolver.fromMap(
+                profile,
+                fallback: 'Seseorang',
+              );
             }
           } catch (_) {}
         }

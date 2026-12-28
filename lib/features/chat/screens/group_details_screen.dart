@@ -12,6 +12,7 @@ import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/utils/e2ee_sentinel_presenter.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/utils/video_file_detector.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/avatar.dart';
@@ -431,11 +432,10 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     final targetUserId = participant['profile_id'] as String;
     final targetRole = participant['role'] as String? ?? 'member';
     final profile = participant['public_profiles'] as Map<String, dynamic>? ?? {};
-    final targetName = (profile['display_name'] as String?)?.isNotEmpty == true
-        ? profile['display_name'] as String
-        : profile['full_name'] as String? ??
-            profile['username'] as String? ??
-            'Anggota';
+    final targetName = ProfileNameResolver.fromMap(
+      profile,
+      fallback: 'Anggota',
+    );
 
     await MekaarBottomSheet.show<void>(
       context: context,
@@ -1189,12 +1189,10 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     final memberId = p['profile_id'] as String;
     final isSelf = memberId == _currentUserId;
 
-    final memberName =
-        (profile['display_name'] as String?)?.isNotEmpty == true
-            ? profile['display_name'] as String
-            : profile['full_name'] as String? ??
-                profile['username'] as String? ??
-                'Anggota';
+    final memberName = ProfileNameResolver.fromMap(
+      profile,
+      fallback: 'Anggota',
+    );
     final username = profile['username'] as String? ?? '';
     final memberAvatar = profile['avatar_url'] as String?;
     final memberTrust = _memberKeyTrust[memberId];

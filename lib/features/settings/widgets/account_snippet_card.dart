@@ -5,6 +5,7 @@ import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -24,10 +25,12 @@ class AccountSnippetCard extends ConsumerWidget {
     final profile = authState.profile;
     final user = authState.user;
 
-    final displayName = profile?.displayName ??
-        profile?.fullName ??
-        profile?.username ??
-        'Pengguna';
+    final displayName = ProfileNameResolver.resolve(
+      displayName: profile?.displayName,
+      fullName: profile?.fullName,
+      username: profile?.username,
+      fallback: 'Pengguna',
+    );
     final username = profile?.username;
     final handleText = (username != null && username.isNotEmpty)
         ? '@$username'

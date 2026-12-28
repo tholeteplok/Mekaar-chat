@@ -1,3 +1,5 @@
+import '../../core/utils/profile_name_resolver.dart';
+
 enum LastSeenPrivacy {
   everyone('everyone', 'Semua orang'),
   contacts('contacts', 'Kontak saya'),
@@ -93,6 +95,20 @@ class Profile {
   });
 
   bool get hasUsername => username.trim().isNotEmpty;
+
+  String get effectiveName => ProfileNameResolver.resolve(
+        displayName: displayName,
+        fullName: fullName,
+        username: username,
+        fallback: 'User',
+      );
+
+  String effectiveNameOr(String fallback) => ProfileNameResolver.resolve(
+        displayName: displayName,
+        fullName: fullName,
+        username: username,
+        fallback: fallback,
+      );
 
   int get remainingUsernameCooldownDays {
     if (usernameLastChangedAt == null) return 0;

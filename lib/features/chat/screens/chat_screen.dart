@@ -18,6 +18,7 @@ import '../../../core/utils/chat_text_formatter.dart';
 import '../../../core/utils/call_history_presenter.dart';
 import '../../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/utils/group_resend_marker_resolver.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
@@ -647,11 +648,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .maybeSingle();
 
         if (profile != null && mounted) {
-          final name = (profile['display_name'] as String?)?.isNotEmpty == true
-              ? profile['display_name'] as String
-              : profile['full_name'] as String? ??
-                    profile['username'] as String? ??
-                    'User';
+          final name = ProfileNameResolver.fromMap(
+            profile,
+            fallback: 'User',
+          );
           final avatar = name.isNotEmpty ? name[0].toUpperCase() : 'U';
           final avatarUrl = profile['avatar_url'] as String?;
 
@@ -705,12 +705,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           }
           final profile = p['public_profiles'] as Map<String, dynamic>?;
           if (pid != null && profile != null) {
-            final name =
-                (profile['display_name'] as String?)?.isNotEmpty == true
-                ? profile['display_name'] as String
-                : profile['full_name'] as String? ??
-                      profile['username'] as String? ??
-                      'Anggota';
+            final name = ProfileNameResolver.fromMap(
+              profile,
+              fallback: 'Anggota',
+            );
             names[pid] = name;
             avatars[pid] = profile['avatar_url'] as String?;
             if (pid != currentUserId) {

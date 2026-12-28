@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/navigation/app_navigator.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/services/locked_notification_policy.dart';
 import '../../../core/services/session_visibility_gate.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -140,11 +141,10 @@ class CallInvitationListener {
             try {
               final profile = await chatRepo.searchProfileById(callerId);
               if (profile != null) {
-                callerName = (profile['display_name'] as String?)?.isNotEmpty == true
-                    ? profile['display_name'] as String
-                    : (profile['full_name'] as String?) ??
-                        (profile['username'] as String?) ??
-                        'Seseorang';
+                callerName = ProfileNameResolver.fromMap(
+                  profile,
+                  fallback: 'Seseorang',
+                );
               }
             } catch (_) {}
           }
@@ -281,11 +281,10 @@ class CallInvitationListener {
     try {
       final profile = await repo.searchProfileById(callerId);
       if (profile != null) {
-        callerName = (profile['display_name'] as String?)?.isNotEmpty == true
-            ? profile['display_name'] as String
-            : (profile['full_name'] as String?) ??
-                (profile['username'] as String?) ??
-                'Seseorang';
+        callerName = ProfileNameResolver.fromMap(
+          profile,
+          fallback: 'Seseorang',
+        );
         callerAvatarUrl = profile['avatar_url'] as String?;
       }
     } catch (e) {
@@ -473,11 +472,10 @@ class CallInvitationListener {
           try {
             final profile = await chatRepo.searchProfileById(callerId);
             if (profile != null) {
-              callerName = (profile['display_name'] as String?)?.isNotEmpty == true
-                  ? profile['display_name'] as String
-                  : (profile['full_name'] as String?) ??
-                      (profile['username'] as String?) ??
-                      'Seseorang';
+              callerName = ProfileNameResolver.fromMap(
+                profile,
+                fallback: 'Seseorang',
+              );
             }
           } catch (_) {}
 

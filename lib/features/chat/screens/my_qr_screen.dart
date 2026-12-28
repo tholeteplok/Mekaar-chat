@@ -15,6 +15,7 @@ import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/custom_card.dart';
@@ -145,8 +146,12 @@ class _MyQrScreenState extends ConsumerState<MyQrScreen> {
   Widget build(BuildContext context) {
     final authState = ref.watch(authProvider);
     final userId = ref.read(supabaseServiceProvider).currentUserId;
-    final name =
-        authState.profile?.fullName ?? authState.profile?.username ?? 'User';
+    final name = ProfileNameResolver.resolve(
+      displayName: authState.profile?.displayName,
+      fullName: authState.profile?.fullName,
+      username: authState.profile?.username,
+      fallback: 'User',
+    );
     final username = authState.profile?.username ?? '';
     final avatarUrl = authState.profile?.avatarUrl;
 

@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
@@ -252,11 +253,10 @@ class _CreateGroupDetailsScreenState
                 ),
                 itemBuilder: (context, index) {
                   final profile = widget.selectedUserProfiles[index];
-                  final name = (profile['display_name'] as String?)?.isNotEmpty == true
-                      ? profile['display_name'] as String
-                      : profile['full_name'] as String? ??
-                          profile['username'] as String? ??
-                          'Anggota';
+                  final name = ProfileNameResolver.fromMap(
+                    profile,
+                    fallback: 'Anggota',
+                  );
                   final username = profile['username'] as String? ?? '';
                   final avatarUrl = profile['avatar_url'] as String?;
 

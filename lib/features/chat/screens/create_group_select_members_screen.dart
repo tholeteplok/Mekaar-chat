@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/typography.dart';
@@ -104,13 +105,11 @@ class _CreateGroupSelectMembersScreenState
                 itemBuilder: (context, index) {
                   final userId = _selectedUserIds.elementAt(index);
                   final profile = _selectedUserProfiles[userId] ?? {};
-                  final name = (profile['alias_name'] as String?)?.isNotEmpty == true
-                      ? profile['alias_name'] as String
-                      : (profile['display_name'] as String?)?.isNotEmpty == true
-                          ? profile['display_name'] as String
-                          : profile['full_name'] as String? ??
-                              profile['username'] as String? ??
-                              'Kontak';
+                  final name = ProfileNameResolver.fromMap(
+                    profile,
+                    alias: profile['alias_name'] as String?,
+                    fallback: 'Kontak',
+                  );
                   final avatarUrl = profile['avatar_url'] as String?;
 
                   return Stack(

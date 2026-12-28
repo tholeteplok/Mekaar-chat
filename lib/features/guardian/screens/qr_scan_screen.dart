@@ -4,6 +4,7 @@ import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/constants/colors.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
 import '../../../core/widgets/mika_illustration.dart';
@@ -112,10 +113,10 @@ class _QrScanScreenState extends ConsumerState<QrScanScreen> {
     bool video = false;
     bool sending = false;
 
-    final name =
-        profile['full_name'] as String? ??
-        profile['username'] as String? ??
-        'User';
+    final name = ProfileNameResolver.fromMap(
+      profile,
+      fallback: 'User',
+    );
     final username = profile['username'] as String? ?? '';
 
     return MekaarBottomSheet.show<bool?>(

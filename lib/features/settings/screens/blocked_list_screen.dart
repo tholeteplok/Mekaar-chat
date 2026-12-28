@@ -4,6 +4,7 @@ import '../../../core/constants/colors.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/utils/error_resolver.dart';
+import '../../../core/utils/profile_name_resolver.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
@@ -83,9 +84,10 @@ class BlockedListScreen extends ConsumerWidget {
                         future: repo.searchProfileById(blocked.blockedId),
                         builder: (context, snapshot) {
                           final profile = snapshot.data;
-                          final name = profile?['full_name'] as String? ??
-                              profile?['username'] as String? ??
-                              'Pengguna';
+                          final name = ProfileNameResolver.fromMap(
+                            profile,
+                            fallback: 'Pengguna',
+                          );
                           return ListTile(
                             contentPadding: const EdgeInsets.symmetric(
                               horizontal: 20,
