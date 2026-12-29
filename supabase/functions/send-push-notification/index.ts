@@ -36,36 +36,85 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-// Sliding-window rate limiter in-memory per isolate untuk pemanggil JWT (S-07)
-const jwtRateBuckets = new Map<string, number[]>();
-const JWT_RATE_WINDOW_MS = 60_000;
+// Rate limit JWT memakai RPC DB service_role-only `consume_edge_rate_limit`
+// (tanpa fallback in-memory per isolate).
+const PUSH_RATE_WINDOW_SECONDS = 60;
+const MESSAGE_INSERT_MAX_AGE_MS = 120_000;
+const CALL_INSERT_MAX_AGE_MS = 120_000;
+const CALL_UPDATE_MAX_AGE_MS = 60_000;
 
-function checkJwtPushRateLimit(userId: string, table: string): boolean {
+async function consumePushRateLimitDb(
+  supabaseClient: ReturnType<typeof createClient>,
+  userId: string,
+  table: string,
+): Promise<{ allowed: boolean; error: boolean }> {
   const maxRequests = table === "calls" ? 10 : 30;
-  const now = Date.now();
-  const key = `${table}:${userId}`;
-
-  if (jwtRateBuckets.size > 500) {
-    for (const [bucketKey, timestamps] of jwtRateBuckets.entries()) {
-      const fresh = timestamps.filter((ts) => now - ts < JWT_RATE_WINDOW_MS);
-      if (fresh.length === 0) {
-        jwtRateBuckets.delete(bucketKey);
-      } else {
-        jwtRateBuckets.set(bucketKey, fresh);
-      }
+  try {
+    const { data, error } = await supabaseClient.rpc("consume_edge_rate_limit", {
+      p_bucket_key: `push:${table}:${userId}`,
+      p_max_requests: maxRequests,
+      p_window_seconds: PUSH_RATE_WINDOW_SECONDS,
+    });
+    if (error || typeof data !== "boolean") {
+      console.error("send-push-notification: consume_edge_rate_limit gagal.");
+      return { allowed: false, error: true };
     }
+    return { allowed: data, error: false };
+  } catch {
+    console.error("send-push-notification: consume_edge_rate_limit exception.");
+    return { allowed: false, error: true };
   }
+}
 
-  const recent = (jwtRateBuckets.get(key) ?? []).filter(
-    (ts) => now - ts < JWT_RATE_WINDOW_MS,
-  );
-  if (recent.length >= maxRequests) {
-    jwtRateBuckets.set(key, recent);
-    return false;
+function isTimestampStale(rawTs: string | undefined | null, maxAgeMs: number): boolean {
+  if (!rawTs || typeof rawTs !== "string") return true;
+  const ms = Date.parse(rawTs);
+  if (!Number.isFinite(ms)) return true;
+  return Date.now() - ms > maxAgeMs;
+}
+
+async function isUserSuspended(
+  supabaseClient: ReturnType<typeof createClient>,
+  profileId: string,
+): Promise<boolean> {
+  const { data, error } = await supabaseClient
+    .from("profiles")
+    .select("is_suspended")
+    .eq("id", profileId)
+    .maybeSingle();
+  if (error || !data) return true; // fail-closed
+  return data.is_suspended === true;
+}
+
+async function isPairBlocked(
+  supabaseClient: ReturnType<typeof createClient>,
+  userA: string,
+  userB: string,
+): Promise<boolean> {
+  const { data, error } = await supabaseClient
+    .from("user_blocks")
+    .select("blocker_id")
+    .or(`and(blocker_id.eq.${userA},blocked_id.eq.${userB}),and(blocker_id.eq.${userB},blocked_id.eq.${userA})`)
+    .limit(1);
+  if (error) return true; // fail-closed
+  return Array.isArray(data) && data.length > 0;
+}
+
+async function getBlockedCounterparts(
+  supabaseClient: ReturnType<typeof createClient>,
+  senderId: string,
+): Promise<Set<string> | null> {
+  const blocked = new Set<string>();
+  const { data, error } = await supabaseClient
+    .from("user_blocks")
+    .select("blocker_id, blocked_id")
+    .or(`blocker_id.eq.${senderId},blocked_id.eq.${senderId}`);
+  if (error || !Array.isArray(data)) return null;
+  for (const row of data) {
+    if (row.blocker_id === senderId && row.blocked_id) blocked.add(row.blocked_id);
+    if (row.blocked_id === senderId && row.blocker_id) blocked.add(row.blocker_id);
   }
-  recent.push(now);
-  jwtRateBuckets.set(key, recent);
-  return true;
+  return blocked;
 }
 
 // Firebase app singleton (di-initialize sekali per cold start)
@@ -117,9 +166,10 @@ interface MessageRecord {
   id: string;
   room_id: string;
   sender_id: string;
-  content: string | null;
+  content?: string | null;
   msg_type: string;
   is_deleted: boolean;
+  is_silent_deleted?: boolean;
   is_encrypted?: boolean;
   is_control_event?: boolean;
   created_at: string;
@@ -133,6 +183,7 @@ interface CallRecord {
   call_type: string;
   status: string;
   created_at: string;
+  updated_at?: string;
 }
 
 // â”€â”€ Helper: deteksi & bersihkan FCM token yang sudah tidak valid â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -303,10 +354,34 @@ Deno.serve(async (req: Request) => {
 
     // Jika dipanggil via JWT Client Token (bukan webhook secret database),
     // batasi HANYA untuk messages dan calls milik authenticated user (anti-spoofing),
-    // terapkan rate limit per pengguna, dan verifikasi bahwa record benar-benar ada di DB (S-07).
-    // Tabel sos_sessions dan device_commands WAJIB hanya lewat pg_net webhook internal (Remediasi H1).
+    // terapkan rate limit DB per pengguna, dan TIMPA payload.record dengan baris
+    // otoritatif dari DB (S-07 / Wave 1).
     if (authenticatedUserId) {
-      if (!checkJwtPushRateLimit(authenticatedUserId, payload.table)) {
+      if (await isUserSuspended(supabaseClient, authenticatedUserId)) {
+        return new Response(
+          JSON.stringify({ error: "Forbidden: Account suspended" }),
+          {
+            status: 403,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          },
+        );
+      }
+
+      const rl = await consumePushRateLimitDb(
+        supabaseClient,
+        authenticatedUserId,
+        payload.table,
+      );
+      if (rl.error) {
+        return new Response(
+          JSON.stringify({ error: "Service unavailable: Rate limit check failed" }),
+          {
+            status: 503,
+            headers: { ...corsHeaders, "Content-Type": "application/json" },
+          },
+        );
+      }
+      if (!rl.allowed) {
         return new Response(
           JSON.stringify({ error: "Too Many Requests: Push rate limit exceeded" }),
           {
@@ -317,10 +392,10 @@ Deno.serve(async (req: Request) => {
       }
 
       if (payload.table === "messages") {
-        const msg = payload.record as MessageRecord;
-        if (!msg.id || !msg.room_id || msg.sender_id !== authenticatedUserId) {
+        const msgInput = payload.record as Partial<MessageRecord>;
+        if (!msgInput.id || !msgInput.room_id) {
           return new Response(
-            JSON.stringify({ error: "Forbidden: Sender ID does not match authenticated user" }),
+            JSON.stringify({ error: "Forbidden: Invalid message payload" }),
             {
               status: 403,
               headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -332,16 +407,17 @@ Deno.serve(async (req: Request) => {
           await Promise.all([
             supabaseClient
               .from("messages")
-              .select("id")
-              .eq("id", msg.id)
-              .eq("room_id", msg.room_id)
+              .select("id, room_id, sender_id, msg_type, is_deleted, is_silent_deleted, is_encrypted, is_control_event, created_at")
+              .eq("id", msgInput.id)
+              .eq("room_id", msgInput.room_id)
               .eq("sender_id", authenticatedUserId)
               .eq("is_deleted", false)
+              .eq("is_silent_deleted", false)
               .maybeSingle(),
             supabaseClient
               .from("room_participants")
               .select("profile_id")
-              .eq("room_id", msg.room_id)
+              .eq("room_id", msgInput.room_id)
               .eq("profile_id", authenticatedUserId)
               .is("deleted_at", null)
               .maybeSingle(),
@@ -356,16 +432,14 @@ Deno.serve(async (req: Request) => {
             },
           );
         }
+
+        // Timpa payload.record dengan baris otoritatif dari DB
+        payload.record = existingMsg as Record<string, unknown>;
       } else if (payload.table === "calls") {
-        const call = payload.record as CallRecord;
-        if (
-          !call.id ||
-          !call.room_id ||
-          !call.receiver_id ||
-          call.caller_id !== authenticatedUserId
-        ) {
+        const callInput = payload.record as Partial<CallRecord>;
+        if (!callInput.id) {
           return new Response(
-            JSON.stringify({ error: "Forbidden: Caller ID does not match authenticated user" }),
+            JSON.stringify({ error: "Forbidden: Invalid call payload" }),
             {
               status: 403,
               headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -375,11 +449,9 @@ Deno.serve(async (req: Request) => {
 
         const { data: existingCall, error: callErr } = await supabaseClient
           .from("calls")
-          .select("id")
-          .eq("id", call.id)
-          .eq("room_id", call.room_id)
-          .eq("caller_id", authenticatedUserId)
-          .eq("receiver_id", call.receiver_id)
+          .select("id, room_id, caller_id, receiver_id, call_type, status, created_at, updated_at")
+          .eq("id", callInput.id)
+          .or(`caller_id.eq.${authenticatedUserId},receiver_id.eq.${authenticatedUserId}`)
           .maybeSingle();
 
         if (callErr || !existingCall) {
@@ -391,6 +463,19 @@ Deno.serve(async (req: Request) => {
             },
           );
         }
+
+        if (payload.type === "INSERT" && existingCall.caller_id !== authenticatedUserId) {
+          return new Response(
+            JSON.stringify({ error: "Forbidden: Caller ID does not match authenticated user" }),
+            {
+              status: 403,
+              headers: { ...corsHeaders, "Content-Type": "application/json" },
+            },
+          );
+        }
+
+        // Timpa payload.record dengan baris otoritatif dari DB
+        payload.record = existingCall as Record<string, unknown>;
       } else {
         console.warn(
           `⛔ Percobaan trigger push tidak sah untuk tabel '${payload.table}' oleh user ${authenticatedUserId}`,
@@ -407,21 +492,15 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    let pushPayload: {
-      token: string;
-      data: Record<string, string>;
-      android?: { priority: string };
-      apns?: { payload: Record<string, unknown> };
-    } | null = null;
-
     // â”€â”€ Handle Message INSERT â”€â”€
     if (payload.table === "messages") {
       const msg = payload.record as MessageRecord;
 
-      // Skip system messages, deleted messages, dan event kontrol append-only v2
+      // Skip system messages, deleted/silent-deleted messages, dan event kontrol append-only v2
       if (
         msg.msg_type === "system" ||
         msg.is_deleted ||
+        msg.is_silent_deleted === true ||
         msg.is_control_event === true
       ) {
         return new Response(JSON.stringify({ ok: true, skipped: true }), {
@@ -429,13 +508,37 @@ Deno.serve(async (req: Request) => {
         });
       }
 
+      // Tolak replay baris basi (> 120 detik pada INSERT)
+      if (payload.type === "INSERT" && isTimestampStale(msg.created_at, MESSAGE_INSERT_MAX_AGE_MS)) {
+        return new Response(JSON.stringify({ ok: true, skipped: true, reason: "stale_message" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Tolak pengirim tersuspensi
+      if (await isUserSuspended(supabaseClient, msg.sender_id)) {
+        return new Response(JSON.stringify({ ok: true, skipped: true, reason: "sender_suspended" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
       // Lookup penerima: semua peserta aktif room kecuali pengirim (EF-03)
-      const { data: participants, error: partErr } = await supabaseClient
-        .from("room_participants")
-        .select("profile_id, is_muted, muted_until")
-        .eq("room_id", msg.room_id)
-        .neq("profile_id", msg.sender_id)
-        .is("deleted_at", null);
+      const [{ data: participants, error: partErr }, blockedIds] = await Promise.all([
+        supabaseClient
+          .from("room_participants")
+          .select("profile_id, is_muted, muted_until")
+          .eq("room_id", msg.room_id)
+          .neq("profile_id", msg.sender_id)
+          .is("deleted_at", null),
+        getBlockedCounterparts(supabaseClient, msg.sender_id),
+      ]);
+
+      if (blockedIds === null) {
+        return new Response(
+          JSON.stringify({ ok: false, skipped: true, reason: "block_check_failed" }),
+          { status: 503, headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
 
       if (partErr || !participants || participants.length === 0) {
         return new Response(
@@ -449,6 +552,10 @@ Deno.serve(async (req: Request) => {
       const results = [];
 
       for (const p of participants) {
+        // Lewati penerima yang memiliki relasi blokir dua arah dengan pengirim
+        if (blockedIds.has(p.profile_id)) {
+          continue;
+        }
         // Skip jika participant mute room ini
         if (p.is_muted) {
           const mutedUntil = p.muted_until;
@@ -516,13 +623,14 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    // â”€â”€ Handle Call INSERT â”€â”€
+    // â”€â”€ Handle Call INSERT / UPDATE â”€â”€
     if (payload.table === "calls") {
       const call = payload.record as CallRecord;
 
       const isIncoming = call.status === "ringing" || call.status === "calling";
+      const isMissed = call.status === "missed";
       const isTerminalOrCancelled =
-        call.status === "missed" ||
+        isMissed ||
         call.status === "ended" ||
         call.status === "declined" ||
         call.status === "failed";
@@ -531,6 +639,56 @@ Deno.serve(async (req: Request) => {
         return new Response(JSON.stringify({ ok: true, skipped: true }), {
           headers: { ...corsHeaders, "Content-Type": "application/json" },
         });
+      }
+
+      // Tolak replay baris panggilan basi (> 120s INSERT, > 60s UPDATE)
+      if (payload.type === "INSERT" && isTimestampStale(call.created_at, CALL_INSERT_MAX_AGE_MS)) {
+        return new Response(JSON.stringify({ ok: true, skipped: true, reason: "stale_call_insert" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+      if (payload.type === "UPDATE" && isTimestampStale(call.updated_at ?? call.created_at, CALL_UPDATE_MAX_AGE_MS)) {
+        return new Response(JSON.stringify({ ok: true, skipped: true, reason: "stale_call_update" }), {
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+
+      // Tolak pengirim tersuspensi & relasi blokir dua arah
+      const [callerSuspended, pairBlocked, receiverPartRes] = await Promise.all([
+        isUserSuspended(supabaseClient, call.caller_id),
+        isPairBlocked(supabaseClient, call.caller_id, call.receiver_id),
+        supabaseClient
+          .from("room_participants")
+          .select("is_muted, muted_until")
+          .eq("room_id", call.room_id)
+          .eq("profile_id", call.receiver_id)
+          .is("deleted_at", null)
+          .maybeSingle(),
+      ]);
+
+      if (callerSuspended || pairBlocked) {
+        return new Response(
+          JSON.stringify({ ok: true, skipped: true, reason: callerSuspended ? "caller_suspended" : "blocked" }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+
+      // Hormati mute penerima untuk SELURUH status panggilan (incoming, missed, ended, declined, failed)
+      const receiverPart = receiverPartRes.data;
+      if (receiverPartRes.error || !receiverPart) {
+        return new Response(
+          JSON.stringify({ ok: true, skipped: true, reason: "receiver_not_active_participant" }),
+          { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+        );
+      }
+      if (receiverPart.is_muted) {
+        const mutedUntil = receiverPart.muted_until;
+        if (!mutedUntil || new Date(mutedUntil) > new Date()) {
+          return new Response(
+            JSON.stringify({ ok: true, skipped: true, reason: "room_muted" }),
+            { headers: { ...corsHeaders, "Content-Type": "application/json" } },
+          );
+        }
       }
 
       // Lookup FCM tokens penerima (semua device milik receiver)
@@ -546,11 +704,24 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      const isMissed = call.status === "missed";
+      const showIosAlert = isIncoming || isMissed;
       const genericCallTitle = "Mekaar";
       const genericCallBody = isMissed
         ? "Panggilan tak terjawab"
         : "Panggilan masuk";
+
+      const apnsAps = showIosAlert
+        ? {
+            alert: {
+              title: genericCallTitle,
+              body: genericCallBody,
+            },
+            sound: "default",
+            "content-available": 1,
+          }
+        : {
+            "content-available": 1,
+          };
 
       const messaging = getMessaging(getFirebaseApp());
       const callResults = [];
@@ -559,11 +730,9 @@ Deno.serve(async (req: Request) => {
         callResults.push(
           messaging.send({
             token: dt.token,
-            // Hybrid Notification + Data Payload (N-01 Opsi A: generik server, resolusi nama lokal Android)
-            notification: {
-              title: genericCallTitle,
-              body: genericCallBody,
-            },
+            // Android DATA-ONLY high-priority (tanpa blok top-level `notification:`
+            // maupun `android.notification:` agar penekanan native Guest/Vault/muted
+            // selalu berjalan di MekaarFirebaseMessagingReceiver).
             data: {
               type: "call",
               status: call.status,
@@ -574,23 +743,10 @@ Deno.serve(async (req: Request) => {
             },
             android: {
               priority: "high",
-              notification: {
-                channelId: "mekaar_calls_channel_v2",
-                sound: "default",
-                priority: "max",
-                tag: `call_${call.id}`,
-              },
             },
             apns: {
               payload: {
-                aps: {
-                  alert: {
-                    title: genericCallTitle,
-                    body: genericCallBody,
-                  },
-                  sound: "default",
-                  "content-available": 1,
-                },
+                aps: apnsAps,
               },
             },
           }).catch(async (e: unknown) => {

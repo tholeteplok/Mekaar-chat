@@ -1,7 +1,7 @@
 // turn-credentials — MEKAAR 2.0
 //
 // Supabase Edge Function untuk mencetak kredensial TURN Cloudflare berumur pendek
-// (24 jam) bagi pengguna terautentikasi Supabase.
+// (4 jam) bagi pengguna terautentikasi Supabase.
 //
 // Setup sebelum deploy:
 //   supabase secrets set CF_TURN_KEY_ID=<key_id> CF_TURN_API_TOKEN=<api_token>
@@ -19,34 +19,10 @@ const corsHeaders = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const CLOUDFLARE_TTL_SECONDS = 86400; // 24 jam (maksimum API: 48 jam)
+const CLOUDFLARE_TTL_SECONDS = 14400; // 4 jam (selaras staleMarginSeconds 1 jam di klien)
 const UPSTREAM_TIMEOUT_MS = 10_000;
-
-// Sliding-window rate limiter in-memory per isolate: 10 req/menit per user.
-const RATE_WINDOW_MS = 60_000;
+const RATE_WINDOW_SECONDS = 60;
 const RATE_MAX_REQUESTS = 10;
-const rateBuckets = new Map<string, number[]>();
-
-function checkRateLimit(userId: string): boolean {
-  const now = Date.now();
-  if (rateBuckets.size > 500) {
-    for (const [key, timestamps] of rateBuckets.entries()) {
-      const fresh = timestamps.filter((ts) => now - ts < RATE_WINDOW_MS);
-      if (fresh.length === 0) rateBuckets.delete(key);
-      else rateBuckets.set(key, fresh);
-    }
-  }
-  const recent = (rateBuckets.get(userId) ?? []).filter(
-    (ts) => now - ts < RATE_WINDOW_MS,
-  );
-  if (recent.length >= RATE_MAX_REQUESTS) {
-    rateBuckets.set(userId, recent);
-    return false;
-  }
-  recent.push(now);
-  rateBuckets.set(userId, recent);
-  return true;
-}
 
 function jsonResponse(body: unknown, status: number): Response {
   return new Response(JSON.stringify(body), {
@@ -75,9 +51,10 @@ Deno.serve(async (req: Request) => {
 
   const supabaseUrl = Deno.env.get("SUPABASE_URL");
   const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY");
-  if (!supabaseUrl || !supabaseAnonKey) {
-    console.error("turn-credentials: SUPABASE_URL/SUPABASE_ANON_KEY belum diset.");
-    return jsonResponse({ error: "Service unavailable" }, 502);
+  const supabaseServiceKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (!supabaseUrl || !supabaseAnonKey || !supabaseServiceKey) {
+    console.error("turn-credentials: env Supabase belum lengkap.");
+    return jsonResponse({ error: "Service unavailable" }, 503);
   }
 
   const authClient = createClient(supabaseUrl, supabaseAnonKey);
@@ -90,12 +67,40 @@ Deno.serve(async (req: Request) => {
     return jsonResponse({ error: "Unauthorized" }, 401);
   }
 
-  // 2. Batas laju per-pengguna.
-  if (!checkRateLimit(user.id)) {
+  const adminClient = createClient(supabaseUrl, supabaseServiceKey);
+
+  // 2. Tolak akun tersuspensi (fail-closed 403/503).
+  const { data: profile, error: profileErr } = await adminClient
+    .from("profiles")
+    .select("is_suspended")
+    .eq("id", user.id)
+    .maybeSingle();
+  if (profileErr || !profile) {
+    console.error("turn-credentials: gagal memverifikasi status profil.");
+    return jsonResponse({ error: "Service unavailable" }, 503);
+  }
+  if (profile.is_suspended === true) {
+    return jsonResponse({ error: "Forbidden: account suspended" }, 403);
+  }
+
+  // 3. Batas laju DB-backed 10/menit per-pengguna (fail-closed, tanpa in-memory fallback).
+  const { data: allowed, error: rlErr } = await adminClient.rpc(
+    "consume_edge_rate_limit",
+    {
+      p_bucket_key: `turn:${user.id}`,
+      p_max_requests: RATE_MAX_REQUESTS,
+      p_window_seconds: RATE_WINDOW_SECONDS,
+    },
+  );
+  if (rlErr || typeof allowed !== "boolean") {
+    console.error("turn-credentials: consume_edge_rate_limit gagal.");
+    return jsonResponse({ error: "Service unavailable" }, 503);
+  }
+  if (!allowed) {
     return jsonResponse({ error: "Too many requests" }, 429);
   }
 
-  // 3. Cetak kredensial ke Cloudflare.
+  // 4. Cetak kredensial ke Cloudflare.
   const keyId = Deno.env.get("CF_TURN_KEY_ID");
   const apiToken = Deno.env.get("CF_TURN_API_TOKEN");
   if (!keyId || !apiToken) {
