@@ -168,6 +168,32 @@ class E2eeKeyTrustService {
     } catch (_) {}
   }
 
+  /// D-H6: Menghapus seluruh catatan kepercayaan v1 & v2 milik [ownerUserId] saat wipe akun.
+  Future<void> clearForOwner(String ownerUserId) async {
+    final cleanOwner = ownerUserId.trim();
+    if (cleanOwner.isEmpty) return;
+    final prefixV1 = 'e2ee_key_trust_${cleanOwner}_';
+    final prefixV2 = 'e2ee_key_trust_v2_${cleanOwner}_';
+    try {
+      final all = await _secureStorage.readAll();
+      for (final key in all.keys) {
+        if (key.startsWith(prefixV1) || key.startsWith(prefixV2)) {
+          try {
+            await _secureStorage.delete(key: key);
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      for (final key in prefs.getKeys().toList()) {
+        if (key.startsWith(prefixV1) || key.startsWith(prefixV2)) {
+          await prefs.remove(key);
+        }
+      }
+    } catch (_) {}
+  }
+
   /// Mengevaluasi sidik jari kunci publik lawan bicara saat ini (X25519 + opsional Ed25519).
   /// - Pertama kali terlihat: langsung disematkan lokal (TOFU) sebagai `unverified`.
   /// - Sama dengan catatan tersimpan: `verified` atau `unverified`.

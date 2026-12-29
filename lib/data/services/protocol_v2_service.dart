@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -197,9 +198,16 @@ abstract class ProtocolV2NativeBridge {
 }
 
 class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
-  BigInt? _lastMasterKeySlotId;
+  final Map<BigInt, BigInt> _slotsByHandle = {};
 
-  BigInt? get lastMasterKeySlotId => _lastMasterKeySlotId;
+  BigInt? slotIdForHandle(BigInt handleId) => _slotsByHandle[handleId];
+
+  Future<({List<int> x25519, List<int> ed25519})> getLocalIdentity(
+    BigInt handleId,
+  ) async {
+    final dto = await rust_v2.v2LocalIdentity(handleId: handleId);
+    return (x25519: dto.x25519.toList(), ed25519: dto.ed25519.toList());
+  }
 
   @override
   Future<BigInt> initEngine({
@@ -209,12 +217,18 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
   }) async {
     await AegisShredderService.ensureInitialized();
     final slotId = await AegisMemoryGuardService.instance.storeKey(masterKey);
-    _lastMasterKeySlotId = slotId;
-    return rust_v2.v2InitEngine(
-      userId: userId,
-      dbPath: dbPath,
-      masterKeySlotId: slotId,
-    );
+    try {
+      final handleId = await rust_v2.v2InitEngine(
+        userId: userId,
+        dbPath: dbPath,
+        masterKeySlotId: slotId,
+      );
+      _slotsByHandle[handleId] = slotId;
+      return handleId;
+    } catch (_) {
+      await AegisMemoryGuardService.instance.zeroizeKey(slotId);
+      rethrow;
+    }
   }
 
   @override
@@ -223,10 +237,10 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
     required BigInt? masterKeySlotId,
   }) async {
     await rust_v2.v2CloseEngine(handleId: handleId);
-    final slot = masterKeySlotId ?? _lastMasterKeySlotId;
+    final slot = masterKeySlotId ?? _slotsByHandle.remove(handleId);
+    _slotsByHandle.remove(handleId);
     if (slot != null) {
       await AegisMemoryGuardService.instance.zeroizeKey(slot);
-      if (slot == _lastMasterKeySlotId) _lastMasterKeySlotId = null;
     }
   }
 
@@ -792,12 +806,26 @@ class ProtocolV2Service {
     return '$_storeKeyPrefix$safeUid';
   }
 
-  Future<Uint8List> _loadOrCreateMasterKey(String userId) async {
+  Future<Uint8List> _loadOrCreateMasterKey(
+    String userId, {
+    required String dbPath,
+  }) async {
     final storageKey = _masterKeyStorageKey(userId);
     final existing = await _secureStorage.read(key: storageKey);
     if (existing != null && existing.isNotEmpty) {
-      final decoded = base64Decode(existing);
-      if (decoded.length == 32) return decoded;
+      try {
+        final decoded = base64Decode(existing);
+        if (decoded.length == 32) return decoded;
+      } catch (_) {}
+      // D-M3: Dilarang menimpa diam-diam jika .redb sudah ada atau kunci korup.
+      throw StateError(
+        'KEYSTORE_MASTER_KEY_CORRUPT: Kunci store Protokol v2 rusak; tidak ditimpa otomatis.',
+      );
+    }
+    if (File(dbPath).existsSync()) {
+      throw StateError(
+        'KEYSTORE_MASTER_KEY_MISSING: Database Protokol v2 ada tetapi kunci Keystore hilang.',
+      );
     }
     final random = Random.secure();
     final key = Uint8List.fromList(
@@ -805,6 +833,40 @@ class ProtocolV2Service {
     );
     await _secureStorage.write(key: storageKey, value: base64Encode(key));
     return key;
+  }
+
+  /// D-H6: Menghapus file `.redb`, master key Keystore, dan state trust v2 milik akun.
+  Future<void> wipeLocalAccountData(String userId) async {
+    final cleanUid = userId.trim();
+    if (cleanUid.isEmpty) return;
+    await closeSession();
+    final safeUid = cleanUid.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    try {
+      final dir = await getApplicationSupportDirectory();
+      final dbFile = File('${dir.path}/protocol_v2_$safeUid.redb');
+      if (dbFile.existsSync()) {
+        await dbFile.delete();
+      }
+      final walFile = File('${dir.path}/protocol_v2_$safeUid.redb-wal');
+      if (walFile.existsSync()) {
+        await walFile.delete();
+      }
+    } catch (e) {
+      _logger.w('Gagal menghapus file .redb Protokol v2 saat wipe akun: $e');
+    }
+    try {
+      await _secureStorage.delete(key: _masterKeyStorageKey(cleanUid));
+    } catch (e) {
+      _logger.w('Gagal menghapus master key Protokol v2 saat wipe akun: $e');
+    }
+    try {
+      await _keyTrustService.clearForOwner(cleanUid);
+    } catch (_) {}
+    _peerIdentityCache.clear();
+    _lastDeviceId = null;
+    _lastDeviceEpoch = null;
+    _lastBootstrapUserId = null;
+    _lastBootstrapArgs = null;
   }
 
   void _setBootstrapState(int generation, ProtocolV2BootstrapState next) {
@@ -836,7 +898,7 @@ class ProtocolV2Service {
     if (h != null) {
       try {
         final slotId = _bridge is FrbProtocolV2Bridge
-            ? _bridge.lastMasterKeySlotId
+            ? _bridge.slotIdForHandle(h)
             : null;
         await _bridge.closeEngine(handleId: h, masterKeySlotId: slotId);
       } catch (e) {
@@ -864,7 +926,7 @@ class ProtocolV2Service {
       if (_handleId != null) {
         await _closeEngineOnly();
       }
-      final masterKey = await _loadOrCreateMasterKey(userId);
+      final masterKey = await _loadOrCreateMasterKey(userId, dbPath: dbPath);
       try {
         _handleId = await _bridge.initEngine(
           userId: userId,
@@ -878,6 +940,7 @@ class ProtocolV2Service {
       }
       completer.complete();
     } catch (e, st) {
+      completer.future.ignore();
       completer.completeError(e, st);
       rethrow;
     } finally {
@@ -925,8 +988,9 @@ class ProtocolV2Service {
     return closeFuture;
   }
 
-  /// Mengecek jumlah prekey di server; melakukan refill otomatis bila `< minThreshold`
-  /// atau bundle belum pernah dipublikasikan.
+  /// Mengecek jumlah prekey di server; melakukan refill otomatis bila `< minThreshold`,
+  /// bundle belum ada, fallback hilang/kedaluwarsa, atau device/epoch/identitas
+  /// di server tidak cocok dengan perangkat lokal (D-C2).
   Future<bool> publishAndRefillPrekeys({
     required String deviceId,
     required int deviceEpoch,
@@ -939,14 +1003,40 @@ class ProtocolV2Service {
     final counts = await _transport.getMyPrekeyCounts();
     final olmCount = (counts['olm_otk_count'] as int?) ?? 0;
     final hasBundle = counts['bundle_serial'] != null;
+    final serverDeviceId = counts['device_id'] as String?;
+    final serverDeviceEpoch = (counts['device_epoch'] as num?)?.toInt();
+    final hasOlmFallback = counts['has_olm_fallback'] as bool? ?? true;
+    final deviceMismatch =
+        serverDeviceId != null && serverDeviceId != deviceId;
+    final epochMismatch =
+        serverDeviceEpoch != null && serverDeviceEpoch != deviceEpoch;
+    var identityMismatch = false;
+    final activeUid = _activeUserId;
+    if (hasBundle && activeUid != null && activeUid.isNotEmpty) {
+      try {
+        final serverId = await _transport.fetchPeerIdentity(activeUid);
+        if (serverId != null && _bridge is FrbProtocolV2Bridge) {
+          final localId = await _bridge.getLocalIdentity(h);
+          identityMismatch = !listEquals(serverId.x25519, localId.x25519) ||
+              !listEquals(serverId.ed25519, localId.ed25519);
+        }
+      } catch (_) {}
+    }
+
     final needsFbRotation = await _bridge.needsFallbackRotation(handleId: h);
     final poolEmpty = hasBundle && olmCount == 0;
 
-    if (hasBundle && olmCount >= minThreshold && !needsFbRotation) {
+    if (hasBundle &&
+        olmCount >= minThreshold &&
+        hasOlmFallback &&
+        !deviceMismatch &&
+        !epochMismatch &&
+        !identityMismatch &&
+        !needsFbRotation) {
       return false;
     }
 
-    if (needsFbRotation || poolEmpty) {
+    if (needsFbRotation || poolEmpty || !hasOlmFallback) {
       await _bridge.rotateFallbackKeyJson(handleId: h, deviceId: deviceId);
     }
 
@@ -1164,9 +1254,13 @@ class ProtocolV2Service {
             'Kunci keamanan terverifikasi berubah; pengiriman dibekukan sampai ditinjau.',
       );
     }
+    final wrappedBundleJson = jsonEncode({
+      'expected_peer_user_id': peerUserId,
+      'bundle': normalized,
+    });
     final identityChanged = await _bridge.initOutboundSession(
       handleId: h,
-      peerBundleJson: jsonEncode(normalized),
+      peerBundleJson: wrappedBundleJson,
       allowIdentityChange: true,
     );
     _peerIdentityCache[peerUserId] = (x25519: xBytes, ed25519: edBytes);
@@ -1202,11 +1296,12 @@ class ProtocolV2Service {
   }
 
   /// Bootstrap aman non-throwing untuk lifecycle login / startup aplikasi.
-  /// Menggunakan *single-flight lock* agar event auth ganda (`initialSession` /
-  /// `userUpdated`) tidak pernah membuka database `.redb` yang sama bersamaan.
+  /// D-C4: Membuka database `.redb` lokal terlebih dulu agar resume offline tetap
+  /// dapat mendekripsi pesan lokal/staged walau RPC `fetchActiveDeviceEpoch` gagal.
   Future<void> tryBootstrapForCurrentUser(
     String userId, {
     bool force = false,
+    @visibleForTesting String? dbPathOverride,
   }) async {
     if (!isEnabled) return;
     if (await NewDeviceCleanSlateService.instance
@@ -1246,10 +1341,20 @@ class ProtocolV2Service {
     _inFlightBootstrap = completer.future;
     _inFlightBootstrapUserId = userId;
     try {
-      final dir = await getApplicationSupportDirectory();
-      final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-      final dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
-      final deviceId = await DeviceIdentityService.getDeviceId();
+      final String dbPath;
+      if (dbPathOverride != null && dbPathOverride.isNotEmpty) {
+        dbPath = dbPathOverride;
+      } else {
+        final dir = await getApplicationSupportDirectory();
+        final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+        dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
+      }
+      // 1. Buka store lokal lebih dulu (berjalan offline!).
+      await ensureInitialized(userId: userId, dbPath: dbPath);
+      if (gen != _bootstrapGeneration) return;
+      final deviceId = await DeviceIdentityService.getDeviceId(forUserId: userId);
+      _lastDeviceId = deviceId;
+      // 2. Sinkronisasi jaringan (best-effort untuk offline resume).
       final deviceEpoch = await _transport.fetchActiveDeviceEpoch(deviceId);
       if (gen != _bootstrapGeneration) return;
       await bootstrapSession(
@@ -1260,8 +1365,14 @@ class ProtocolV2Service {
         generation: gen,
       );
     } catch (e) {
-      _setBootstrapState(gen, ProtocolV2BootstrapState.failed(e.toString()));
-      _logger.w('ProtocolV2Service.tryBootstrapForCurrentUser gagal: $e');
+      // Bila engine lokal sudah terbuka saat jaringan offline, jangan menandai mati.
+      if (_handleId != null && _activeUserId == userId) {
+        _setBootstrapState(gen, const ProtocolV2BootstrapState.ready());
+        _logger.w('ProtocolV2Service bootstrap jaringan tertunda (offline-ready): $e');
+      } else {
+        _setBootstrapState(gen, ProtocolV2BootstrapState.failed(e.toString()));
+        _logger.w('ProtocolV2Service.tryBootstrapForCurrentUser gagal: $e');
+      }
     } finally {
       if (identical(_inFlightBootstrap, completer.future)) {
         _inFlightBootstrap = null;
@@ -1388,6 +1499,9 @@ class ProtocolV2Service {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
+    String? expectedRoomId,
+    String? expectedSenderId,
+    String? peerBundleJson,
   }) async {
     final eval = await _evaluatePeerV2IdentityTrust(
       peerUserId,
@@ -1399,6 +1513,16 @@ class ProtocolV2Service {
         eval.shouldShowBanner) {
       _setPeerFrozen(peerUserId, true);
     }
+    final payloadJson = (expectedRoomId != null ||
+            expectedSenderId != null ||
+            peerBundleJson != null)
+        ? jsonEncode({
+            'expected_room_id': expectedRoomId,
+            'expected_sender_id': expectedSenderId ?? peerUserId,
+            if (peerBundleJson != null) 'peer_bundle_json': peerBundleJson,
+            'envelope': jsonDecode(envelopeJson),
+          })
+        : envelopeJson;
     try {
       return await _bridge.decryptEnvelopeJson(
         handleId: _requireHandle,
@@ -1406,7 +1530,7 @@ class ProtocolV2Service {
         peerUserId: peerUserId,
         peerX25519: peerX25519,
         peerEd25519: peerEd25519,
-        envelopeJson: envelopeJson,
+        envelopeJson: payloadJson,
       );
     } catch (e) {
       if (e.toString().contains('PEER_IDENTITY_CHANGED') &&

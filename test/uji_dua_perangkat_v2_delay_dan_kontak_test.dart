@@ -33,6 +33,9 @@ class _FakeV2Service extends Fake implements ProtocolV2Service {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
+    String? expectedRoomId,
+    String? expectedSenderId,
+    String? peerBundleJson,
   }) async {
     decryptCalls++;
     await Future<void>.delayed(const Duration(milliseconds: 25));

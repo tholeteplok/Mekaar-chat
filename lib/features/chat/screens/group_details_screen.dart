@@ -34,6 +34,7 @@ import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../data/models/message_model.dart';
+import '../../../data/services/app_lifecycle_grace_coordinator.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/file_export_service.dart';
@@ -208,12 +209,15 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     HapticService.trigger(MekaarHapticIntent.selection);
 
     final picker = ImagePicker();
-    final image = await picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 600,
-      maxHeight: 600,
-      imageQuality: 85,
-      requestFullMetadata: false,
+    final image =
+        await AppLifecycleGraceCoordinator.instance.runWithExternalFlow(
+      () => picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 600,
+        maxHeight: 600,
+        imageQuality: 85,
+        requestFullMetadata: false,
+      ),
     );
     if (image == null || !mounted) return;
 

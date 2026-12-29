@@ -14,6 +14,7 @@ class _TestBridge implements ProtocolV2NativeBridge {
   int activeInits = 0;
   int maxConcurrentInits = 0;
   int closeCalls = 0;
+  int markPublishedCalls = 0;
   BigInt _nextHandle = BigInt.one;
   final List<String> events = [];
 
@@ -93,7 +94,9 @@ class _TestBridge implements ProtocolV2NativeBridge {
       });
 
   @override
-  Future<void> markPrekeysPublished({required BigInt handleId}) async {}
+  Future<void> markPrekeysPublished({required BigInt handleId}) async {
+    markPublishedCalls++;
+  }
 
   @override
   Future<bool> needsFallbackRotation({required BigInt handleId}) async {
@@ -293,9 +296,10 @@ void main() {
       final transport = _TestTransport()..failEpoch = true;
       final svc = buildService(bridge, transport);
 
-      // Bootstrap fails while locked / offline
+      // Wave 3 D-C4: local .redb opens before network sync; engine stays offline-ready.
       await svc.tryBootstrapForCurrentUser('alice');
-      expect(svc.bootstrapStateNotifier.value.hasFailed, isTrue);
+      expect(svc.isEngineReady, isTrue);
+      expect(svc.bootstrapStateNotifier.value.isReady, isTrue);
 
       // Opsi B: auto-lock closes v2 engine
       await svc.closeSession();
@@ -362,15 +366,17 @@ void main() {
         final transport = _TestTransport()..failPublish = true;
         final svc = buildService(bridge, transport);
 
-        // tokenRefreshed in background fails publish -> banner failed
+        // Wave 3 D-C4: local store stays open while background publish waits for network.
         await svc.tryBootstrapForCurrentUser('alice');
-        expect(svc.bootstrapStateNotifier.value.hasFailed, isTrue);
+        expect(svc.isEngineReady, isTrue);
+        expect(svc.bootstrapStateNotifier.value.isReady, isTrue);
 
-        // User resumes and unlocks with network restored
+        // User resumes and unlocks with network restored -> force sync completes publish
         transport.failPublish = false;
-        await svc.tryBootstrapForCurrentUser('alice');
+        await svc.tryBootstrapForCurrentUser('alice', force: true);
         expect(svc.bootstrapStateNotifier.value.isReady, isTrue);
         expect(svc.isEngineReady, isTrue);
+        expect(bridge.markPublishedCalls, greaterThanOrEqualTo(1));
       },
     );
 
@@ -430,9 +436,10 @@ void main() {
         );
 
         final appSrc = File('lib/app.dart').readAsStringSync();
+        expect(appSrc, contains('runSerializedTeardown('));
         expect(
           appSrc,
-          contains('unawaited(ProtocolV2Service.instance.closeSession());'),
+          contains('closeV2Session: () => ProtocolV2Service.instance.closeSession()'),
         );
         expect(appSrc, contains('LocalMessageDatabase.instance.isDecoy'));
         expect(appSrc, contains('tryBootstrapForCurrentUser(uid)'));
@@ -440,7 +447,7 @@ void main() {
         final pinSrc = File(
           'lib/features/auth/screens/pin_screen.dart',
         ).readAsStringSync();
-        expect(pinSrc, contains('if (!isDecoy &&'));
+        expect(pinSrc, isNot(contains('if (!isDecoy &&')));
         expect(pinSrc, contains('tryBootstrapForCurrentUser(authState.user!.id)'));
       },
     );

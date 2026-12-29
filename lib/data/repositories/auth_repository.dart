@@ -14,15 +14,19 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import '../models/user_model.dart';
 import '../services/database_key_service.dart';
+import '../services/device_identity_service.dart';
+import '../services/e2ee_key_trust_service.dart';
 import '../services/e2ee_service.dart';
 import '../services/group_e2ee_service.dart';
 import '../services/group_key_distribution_service.dart';
 import '../services/local_message_database.dart';
 import '../services/local_storage_usage_service.dart';
 import '../services/local_vault_database.dart';
+import '../services/protocol_v2_service.dart';
 import '../services/supabase_service.dart';
 import '../services/turn_credentials_service.dart';
 import '../services/video_playback_lifecycle_service.dart';
+import 'chat_repository.dart';
 import 'device_repository.dart';
 import '../../features/chat/providers/call_state_provider.dart';
 
@@ -829,6 +833,9 @@ class AuthRepository {
       GroupE2eeService.instance.clearSession();
       GroupKeyDistributionService.instance.clearSession();
       TurnCredentialsService.clearCache();
+      ChatRepository.clearAllSessionCaches();
+      await ProtocolV2Service.instance.closeSession();
+      await DeviceIdentityService.rotateDeviceId();
       await VideoPlaybackLifecycleService.instance.sweepAllVideoCaches();
       await LocalMessageDatabase.instance.clearAll();
     } catch (_) {}
@@ -940,6 +947,9 @@ class AuthRepository {
       try {
         GroupKeyDistributionService.instance.clearSession();
         TurnCredentialsService.clearCache();
+        ChatRepository.clearAllSessionCaches();
+        await ProtocolV2Service.instance.closeSession();
+        await DeviceIdentityService.rotateDeviceId();
         await LocalMessageDatabase.instance.clearAll();
       } catch (_) {}
       return;
@@ -1001,8 +1011,22 @@ class AuthRepository {
     }
 
     try {
+      await ProtocolV2Service.instance.wipeLocalAccountData(cleanUserId);
+    } catch (e) {
+      debugPrint('DeleteAccount wipe Protocol v2 warning: $e');
+    }
+
+    try {
+      await E2eeKeyTrustService.instance.clearForOwner(cleanUserId);
+    } catch (e) {
+      debugPrint('DeleteAccount wipe key trust warning: $e');
+    }
+
+    try {
       GroupKeyDistributionService.instance.clearSession();
       TurnCredentialsService.clearCache();
+      ChatRepository.clearAllSessionCaches();
+      await DeviceIdentityService.rotateDeviceId();
     } catch (_) {}
 
     try {

@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:uuid/uuid.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/services/aegis_shredder_service.dart';
+import '../../../data/services/app_lifecycle_grace_coordinator.dart';
 import '../../../core/constants/candy_theme_tokens.dart';
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/comic_theme_tokens.dart';
@@ -640,12 +641,15 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
       return;
     }
     try {
-      final pickedList = await _picker.pickMultipleMedia(
-        limit: MediaAttachmentLimits.maxImagesPerBatch,
-        imageQuality: 85,
-        maxWidth: 1920,
-        maxHeight: 1920,
-        requestFullMetadata: false,
+      final pickedList =
+          await AppLifecycleGraceCoordinator.instance.runWithExternalFlow(
+        () => _picker.pickMultipleMedia(
+          limit: MediaAttachmentLimits.maxImagesPerBatch,
+          imageQuality: 85,
+          maxWidth: 1920,
+          maxHeight: 1920,
+          requestFullMetadata: false,
+        ),
       );
       if (pickedList.isEmpty || !mounted) return;
 
@@ -776,8 +780,11 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
   Future<void> _pickDocument() async {
     if (widget.onSendMedia == null) return;
     try {
-      final pickedFiles = await FilePicker.pickFiles(
-        type: FileType.any,
+      final pickedFiles =
+          await AppLifecycleGraceCoordinator.instance.runWithExternalFlow(
+        () => FilePicker.pickFiles(
+          type: FileType.any,
+        ),
       );
 
       if (pickedFiles.isEmpty) return;

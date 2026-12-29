@@ -17,6 +17,12 @@ class SystemControlPayloadGuard {
     'group_sk_request',
   };
 
+  static const Set<String> appendOnlyV2ControlTypes = {
+    'reaction',
+    'edit',
+    'live_location_update',
+  };
+
   /// Mengembalikan `true` jika [content] adalah JSON payload kontrol internal
   /// (`group_skdm` atau `group_sk_request`).
   static bool isInternalControlPayload(String content) {
@@ -32,6 +38,26 @@ class SystemControlPayloadGuard {
     }
   }
 
+  /// Mengembalikan `true` jika [content] adalah amplop event kontrol
+  /// *append-only* Protokol v2 (`reaction`, `edit`, `live_location_update`).
+  ///
+  /// Event ini TIDAK boleh ditampilkan sebagai bubble pesan maupun dihapus
+  /// permanen dari server oleh sapuan kontrol SKDM.
+  static bool isV2AppendOnlyControlPayload(String content) {
+    final trimmed = content.trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is! Map || decoded['v'] != 2) return false;
+      final payload = decoded['payload'];
+      if (payload is! Map) return false;
+      final type = payload['type'];
+      return type is String && appendOnlyV2ControlTypes.contains(type);
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Deteksi pesan kontrol internal dari objek/field bertipe [MessageType].
   static bool isSystemControlMessage({
     required MessageType type,
@@ -39,6 +65,7 @@ class SystemControlPayloadGuard {
     bool isControlEvent = false,
   }) {
     if (isControlEvent) return true;
+    if (isV2AppendOnlyControlPayload(content)) return true;
     return type == MessageType.system && isInternalControlPayload(content);
   }
 
@@ -49,6 +76,7 @@ class SystemControlPayloadGuard {
     bool isControlEvent = false,
   }) {
     if (isControlEvent) return true;
+    if (isV2AppendOnlyControlPayload(content)) return true;
     return msgType == 'system' && isInternalControlPayload(content);
   }
 }

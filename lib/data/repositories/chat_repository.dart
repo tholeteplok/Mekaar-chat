@@ -16,6 +16,7 @@ import '../../core/utils/validators.dart';
 import '../../core/widgets/bubbles/bubble_media_helper.dart';
 import '../services/supabase_service.dart';
 import '../models/call_model.dart';
+import '../models/location_payload.dart';
 import '../models/message_model.dart';
 import '../models/group_sender_key_models.dart';
 import '../models/room_participant_preferences.dart';
@@ -27,6 +28,7 @@ import '../services/local_message_database.dart';
 import '../services/aegis_shredder_service.dart';
 import '../services/media_compressor.dart';
 import '../services/media_upload_service.dart';
+import '../services/protocol_v2_control_events.dart';
 import '../services/protocol_v2_decryption_coordinator.dart';
 import '../services/protocol_v2_service.dart';
 import '../services/push_notification_service.dart';
@@ -437,7 +439,27 @@ class ChatRepository {
   /// Ukuran jendela awal & halaman pagination pesan per room (A3).
   static const int defaultRoomPageSize = 300;
 
-  /// Membersihkan seluruh cache sesi in-memory saat logout.
+  /// Registri lemah seluruh instance aktif agar logout/ganti akun dapat
+  /// membersihkan cache lintas provider tanpa kebocoran memori (D-M1..M3).
+  static final List<WeakReference<ChatRepository>> _liveInstances = [];
+
+  /// Membersihkan cache in-memory di seluruh instance [ChatRepository] aktif.
+  static void clearAllSessionCaches() {
+    _liveInstances.removeWhere((ref) => ref.target == null);
+    for (final ref in _liveInstances.toList()) {
+      ref.target?.clearSessionCaches();
+    }
+  }
+
+  /// Buffer event kontrol *append-only* v2 (`edit`, `reaction`, `live_location_update`)
+  /// yang tiba sebelum pesan target termuat di pool lokal (*out-of-order*).
+  final Map<String, List<({String roomId, String actorUserId, V2AppendOnlyEnvelope event})>>
+      _pendingV2ControlEventsByTargetId = {};
+
+  /// Pelacakan idempoten event kontrol *append-only* v2 yang sudah diterapkan.
+  final Set<String> _appliedV2ControlEventIds = {};
+
+  /// Membersihkan seluruh cache sesi in-memory saat logout atau ganti akun.
   void clearSessionCaches() {
     _decryptedContentCache.clear();
     _decryptedUpdatedAtCache.clear();
@@ -449,6 +471,8 @@ class ChatRepository {
     _lastPendingKeySyncAttempt.clear();
     _processedControlMessageIds.clear();
     _inFlightControlMessageIds.clear();
+    _pendingV2ControlEventsByTargetId.clear();
+    _appliedV2ControlEventIds.clear();
     _roomEncryptionVersions.clear();
     _roomTypeCache.clear();
     _activeRoomMessagePools.clear();
@@ -533,7 +557,10 @@ class ChatRepository {
   ChatRepository(
     this._supabaseService, {
     Future<void> Function(String url)? deleteMediaByUrl,
-  }) : _deleteMediaByUrlOverride = deleteMediaByUrl;
+  }) : _deleteMediaByUrlOverride = deleteMediaByUrl {
+    _liveInstances.removeWhere((ref) => ref.target == null);
+    _liveInstances.add(WeakReference<ChatRepository>(this));
+  }
 
   /// ID pengguna saat ini dari Supabase Auth
   String? get currentUserId => _supabaseService.currentUserId;
@@ -613,6 +640,15 @@ class ChatRepository {
       _roomEncryptionVersions[roomId] = 2;
     }
     return upgraded;
+  }
+
+  /// Menyelesaikan ID lawan bicara untuk room 1:1 menggunakan sesi aktif.
+  Future<String?> resolveDirectPeerId(String roomId) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null || userId.isEmpty) return null;
+    final peerId = await _resolveDirectPeerId(roomId, userId);
+    if (peerId == null || peerId == userId) return null;
+    return peerId;
   }
 
   /// Menyelesaikan ID lawan bicara untuk room 1:1 (mengembalikan `currentUserId` untuk room mandiri).
@@ -802,80 +838,132 @@ class ChatRepository {
         );
       }
       try {
-        final plainBytes = await ProtocolV2DecryptionCoordinator.instance
-            .decryptAndPersistDirect(
-          messageId: msg.id,
-          peerUserId: msg.senderId,
-          peerX25519: peerIdentity.x25519,
-          peerEd25519: peerIdentity.ed25519,
-          envelopeJson: content,
-          tryLoadCachedPlaintext: () async {
-            final cached = _decryptedContentCache[msg.id];
-            if (isDecryptedCacheUsableForMessage(
-              incoming: msg,
-              cachedPlaintext: cached,
-              cachedUpdatedAt: _decryptedUpdatedAtCache[msg.id],
-              cachedCiphertext: _decryptedCiphertextCache[msg.id],
-            )) {
-              return utf8.encode(cached!);
-            }
-            try {
-              final localMsg =
-                  await LocalMessageDatabase.instance.getMessage(msg.id);
-              if (localMsg != null &&
-                  isDecryptedCacheUsableForMessage(
-                    incoming: msg,
-                    cachedPlaintext: localMsg.content,
-                    cachedUpdatedAt: localMsg.updatedAt.toUtc(),
-                  )) {
-                _decryptedContentCache[msg.id] = localMsg.content;
-                _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
-                _decryptedCiphertextCache[msg.id] = msg.content;
-                return utf8.encode(localMsg.content);
+        Future<List<int>> runDecrypt(
+          ({List<int> x25519, List<int> ed25519}) id,
+        ) {
+          return ProtocolV2DecryptionCoordinator.instance
+              .decryptAndPersistDirect(
+            messageId: msg.id,
+            peerUserId: msg.senderId,
+            peerX25519: id.x25519,
+            peerEd25519: id.ed25519,
+            envelopeJson: content,
+            expectedRoomId: roomId,
+            expectedSenderId: msg.senderId,
+            tryLoadCachedPlaintext: () async {
+              final cached = _decryptedContentCache[msg.id];
+              if (isDecryptedCacheUsableForMessage(
+                incoming: msg,
+                cachedPlaintext: cached,
+                cachedUpdatedAt: _decryptedUpdatedAtCache[msg.id],
+                cachedCiphertext: _decryptedCiphertextCache[msg.id],
+              )) {
+                return utf8.encode(cached!);
               }
-            } catch (_) {}
-            return null;
-          },
-          persistLocal: (decryptedBytes) async {
-            final decoded = utf8.decode(decryptedBytes);
-            final detectedControl =
-                SystemControlPayloadGuard.isSystemControlMessage(
-              type: msg.type,
-              content: decoded,
-              isControlEvent: msg.isControlEvent,
-            );
-            if (detectedControl) {
-              isControl = true;
-              // A2 + A4 + T1: Jangan pernah menulis payload kontrol plaintext ke DB lokal.
-              // Proses idempoten sebelum ack hanya bila berasal dari peer.
-              final r = await _runControlOutcome(
-                msg: msg,
-                myId: myId,
-                rawContent: decoded,
+              try {
+                final localMsg =
+                    await LocalMessageDatabase.instance.getMessage(msg.id);
+                if (localMsg != null &&
+                    isDecryptedCacheUsableForMessage(
+                      incoming: msg,
+                      cachedPlaintext: localMsg.content,
+                      cachedUpdatedAt: localMsg.updatedAt.toUtc(),
+                    )) {
+                  _decryptedContentCache[msg.id] = localMsg.content;
+                  _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
+                  _decryptedCiphertextCache[msg.id] = msg.content;
+                  return utf8.encode(localMsg.content);
+                }
+              } catch (_) {}
+              return null;
+            },
+            persistLocal: (decryptedBytes) async {
+              final decoded = utf8.decode(decryptedBytes);
+              if (SystemControlPayloadGuard.isV2AppendOnlyControlPayload(
+                decoded,
+              )) {
+                isControl = true;
+                handledInPersist = true;
+                // Jangan sembunyikan event konten append-only di server agar
+                // replay lintas sesi / pemuatan ulang tetap dapat merekonstruksi
+                // edit, reaksi, dan lokasi langsung.
+                shouldHidePermanently = false;
+                await _applyIncomingV2AppendOnlyControlEvent(
+                  roomId: roomId,
+                  actorUserId: msg.senderId,
+                  controlMessageId: msg.id,
+                  rawJson: decoded,
+                );
+                return;
+              }
+              final detectedControl =
+                  SystemControlPayloadGuard.isSystemControlMessage(
+                type: msg.type,
+                content: decoded,
+                isControlEvent: msg.isControlEvent,
               );
-              handledInPersist = r.handled;
-              shouldHidePermanently = r.shouldHide;
-              if (!shouldHidePermanently) {
-                // T1: Tahan ack staging v2 agar kegagalan sementara bisa di-retry idempoten.
-                throw const _TransientV2ControlException();
+              if (detectedControl) {
+                isControl = true;
+                // A2 + A4 + T1: Jangan pernah menulis payload kontrol plaintext ke DB lokal.
+                // Proses idempoten sebelum ack hanya bila berasal dari peer.
+                final r = await _runControlOutcome(
+                  msg: msg,
+                  myId: myId,
+                  rawContent: decoded,
+                );
+                handledInPersist = r.handled;
+                shouldHidePermanently = r.shouldHide;
+                if (!shouldHidePermanently) {
+                  // T1: Tahan ack staging v2 agar kegagalan sementara bisa di-retry idempoten.
+                  throw const _TransientV2ControlException();
+                }
+                return;
               }
-              return;
-            }
-            // W-2: Pesan pengguna v2 wajib tersimpan lokal SEBELUM ack dipanggil.
-            await LocalMessageDatabase.instance.saveMessage(
-              msg.copyWith(content: decoded),
-            );
-          },
-        );
+              // W-2: Pesan pengguna v2 wajib tersimpan lokal SEBELUM ack dipanggil.
+              await LocalMessageDatabase.instance.saveMessage(
+                msg.copyWith(content: decoded),
+              );
+            },
+          );
+        }
+
+        List<int> plainBytes;
+        try {
+          plainBytes = await runDecrypt(peerIdentity);
+        } catch (firstErr) {
+          final firstErrStr = firstErr.toString();
+          final shouldRefreshIdentity =
+              firstErr is! ProtocolV2IdentityFreezeException &&
+              firstErr is! _TransientV2ControlException &&
+              (firstErrStr.contains('PEER_IDENTITY_CHANGED') ||
+                  firstErrStr.contains('PreKey') ||
+                  firstErrStr.contains('PREKEY'));
+          if (!shouldRefreshIdentity) rethrow;
+          final refreshed =
+              await ProtocolV2Service.instance.refreshPeerIdentity(msg.senderId);
+          if (refreshed == null ||
+              ProtocolV2Service.instance.isPeerFrozen(msg.senderId) ||
+              (listEquals(refreshed.x25519, peerIdentity.x25519) &&
+                  listEquals(refreshed.ed25519, peerIdentity.ed25519))) {
+            rethrow;
+          }
+          plainBytes = await runDecrypt(refreshed);
+        }
         plain = utf8.decode(plainBytes);
         if (!isControl) {
-          isControl = SystemControlPayloadGuard.isSystemControlMessage(
-            type: msg.type,
-            content: plain,
-            isControlEvent: msg.isControlEvent,
-          );
-          if (isControl) {
-            shouldHidePermanently = true;
+          if (SystemControlPayloadGuard.isV2AppendOnlyControlPayload(plain)) {
+            isControl = true;
+            handledInPersist = true;
+            shouldHidePermanently = false;
+          } else {
+            isControl = SystemControlPayloadGuard.isSystemControlMessage(
+              type: msg.type,
+              content: plain,
+              isControlEvent: msg.isControlEvent,
+            );
+            if (isControl) {
+              shouldHidePermanently = true;
+            }
           }
         }
       } on _TransientV2ControlException {
@@ -1085,6 +1173,310 @@ class ChatRepository {
       return (handled: false, shouldHide: true);
     }
     return (handled: false, shouldHide: false);
+  }
+
+  /// Menerapkan event kontrol *append-only* v2 (`edit`, `reaction`, `live_location_update`)
+  /// secara idempoten ke cache RAM, pool stream aktif, dan SQLite lokal.
+  /// Bila pesan target belum ada, event ditahan di [_pendingV2ControlEventsByTargetId].
+  Future<void> _applyIncomingV2AppendOnlyControlEvent({
+    required String roomId,
+    required String actorUserId,
+    required String controlMessageId,
+    required String rawJson,
+  }) async {
+    if (_appliedV2ControlEventIds.contains(controlMessageId)) return;
+    final V2AppendOnlyEnvelope event;
+    try {
+      event = V2AppendOnlyEnvelope.decodeJson(rawJson);
+    } catch (_) {
+      return;
+    }
+    if (!event.isControlEvent) return;
+
+    final String? targetId = event.type == V2AppendOnlyEventType.liveLocationUpdate
+        ? event.payload['session_id'] as String?
+        : event.payload['target_message_id'] as String?;
+    if (targetId == null || targetId.isEmpty) return;
+
+    _appliedV2ControlEventIds.add(controlMessageId);
+    final applied = await _applySingleV2EventToTarget(
+      roomId: roomId,
+      targetId: targetId,
+      actorUserId: actorUserId,
+      event: event,
+    );
+    if (!applied) {
+      _pendingV2ControlEventsByTargetId
+          .putIfAbsent(targetId, () => [])
+          .add((roomId: roomId, actorUserId: actorUserId, event: event));
+    }
+  }
+
+  Future<bool> _applySingleV2EventToTarget({
+    required String roomId,
+    required String targetId,
+    required String actorUserId,
+    required V2AppendOnlyEnvelope event,
+  }) async {
+    Message? target = _activeRoomMessagePools[roomId]?[targetId];
+    if (target == null) {
+      try {
+        target = loadLocalMessageOverrideForTest != null
+            ? await loadLocalMessageOverrideForTest!(targetId)
+            : await LocalMessageDatabase.instance.getMessage(targetId);
+      } catch (_) {}
+    }
+    if (target == null) return false;
+
+    final Message updated;
+    if (event.type == V2AppendOnlyEventType.liveLocationUpdate) {
+      final prevLoc = LocationPayload.tryParse(
+        target.content,
+        messageCreatedAt: target.createdAt,
+      );
+      final currentMap = <String, V2LiveLocationPoint>{
+        if (prevLoc != null && prevLoc.isLive)
+          targetId: V2LiveLocationPoint(
+            sessionId: targetId,
+            lat: prevLoc.latitude,
+            lng: prevLoc.longitude,
+            accuracyM: 0,
+            expiresAtMs: prevLoc.expiresAtUtc?.millisecondsSinceEpoch ?? 0,
+            updatedAtMs: prevLoc.lastUpdatedAtUtc?.millisecondsSinceEpoch ?? 0,
+            isActive: !prevLoc.isExpiredAt(DateTime.now().toUtc()),
+          ),
+      };
+      final nowMs = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final isActive = event.payload['is_active'] as bool? ?? true;
+      final rawExpMs = (event.payload['expires_at_ms'] as num?)?.toInt() ?? nowMs;
+      final rawUpdMs = (event.payload['updated_at_ms'] as num?)?.toInt() ?? nowMs;
+      final rawLat = (event.payload['lat'] as num?)?.toDouble();
+      final rawLng = (event.payload['lng'] as num?)?.toDouble();
+      final nextMap = applyLiveLocationEvent(
+        current: currentMap,
+        event: event,
+        nowMs: nowMs,
+      );
+      final nextPt = nextMap[targetId];
+      final effectiveLat = nextPt?.lat ?? rawLat ?? prevLoc?.latitude ?? 0;
+      final effectiveLng = nextPt?.lng ?? rawLng ?? prevLoc?.longitude ?? 0;
+      final effectiveExpMs = nextPt?.expiresAtMs ??
+          (!isActive ? rawUpdMs : rawExpMs);
+      final effectiveUpdMs = nextPt?.updatedAtMs ?? rawUpdMs;
+      final formatted = LocationPayload.formatLive(
+        lat: effectiveLat,
+        lng: effectiveLng,
+        expiresAtUtc: DateTime.fromMillisecondsSinceEpoch(
+          effectiveExpMs,
+          isUtc: true,
+        ),
+        updatedAtUtc: DateTime.fromMillisecondsSinceEpoch(
+          effectiveUpdMs,
+          isUtc: true,
+        ),
+      );
+      updated = target.copyWith(
+        content: formatted,
+        updatedAt: DateTime.fromMillisecondsSinceEpoch(
+          effectiveUpdMs,
+          isUtc: true,
+        ),
+      );
+    } else {
+      // Edit hanya sah bila pengirim event sama dengan pengirim pesan asli.
+      if (event.type == V2AppendOnlyEventType.edit &&
+          target.senderId != actorUserId) {
+        return true;
+      }
+      updated = applyAppendOnlyControlEventToMessage(
+        target: target,
+        event: event,
+        actorUserId: actorUserId,
+      );
+    }
+
+    _decryptedContentCache[targetId] = updated.content;
+    _decryptedUpdatedAtCache[targetId] = updated.updatedAt.toUtc();
+    final pool = _activeRoomMessagePools[roomId];
+    if (pool != null && pool.containsKey(targetId)) {
+      pool[targetId] = updated;
+      final ctrl = _activeRoomControllers[roomId];
+      if (ctrl != null && !ctrl.isClosed) {
+        final sorted = pool.values.toList()
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        ctrl.add(sorted);
+      }
+    }
+    if (saveLocalMessageOverrideForTest != null) {
+      await saveLocalMessageOverrideForTest!(updated);
+    } else {
+      try {
+        await LocalMessageDatabase.instance.saveMessage(updated);
+      } catch (_) {}
+    }
+    return true;
+  }
+
+  /// Menerapkan buffer event kontrol *append-only* yang tiba sebelum pesan target.
+  Future<bool> _applyPendingV2ControlEventsToPool({
+    required String roomId,
+    required Map<String, Message> pool,
+  }) async {
+    if (_pendingV2ControlEventsByTargetId.isEmpty) return false;
+    var changed = false;
+    final targetIds = _pendingV2ControlEventsByTargetId.keys.toList();
+    for (final targetId in targetIds) {
+      if (!pool.containsKey(targetId)) continue;
+      final queued = _pendingV2ControlEventsByTargetId.remove(targetId);
+      if (queued == null || queued.isEmpty) continue;
+      for (final item in queued) {
+        if (item.roomId != roomId) continue;
+        final ok = await _applySingleV2EventToTarget(
+          roomId: roomId,
+          targetId: targetId,
+          actorUserId: item.actorUserId,
+          event: item.event,
+        );
+        if (ok) changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /// Mengirim event kontrol *append-only* v2 (`edit`, `reaction`, `live_location_update`)
+  /// sebagai baris `is_control_event = true` tanpa menimpa `messages.content` di server.
+  Future<void> _sendV2AppendOnlyControlEvent({
+    required String roomId,
+    required V2AppendOnlyEnvelope envelope,
+    required bool isGroup,
+  }) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) {
+      throw ProtocolV2DowngradeBlockedException(
+        roomId: roomId,
+        message: 'Sesi pengguna tidak aktif untuk mengirim event v2.',
+      );
+    }
+    if (!ProtocolV2Service.instance.isEnabled ||
+        !ProtocolV2Service.instance.isEngineReady) {
+      throw ProtocolV2DowngradeBlockedException(
+        roomId: roomId,
+        message:
+            'Protokol v2 belum siap; perubahan pada pesan v2 tidak boleh diturunkan ke v1.',
+      );
+    }
+
+    if (isGroup) {
+      throw ProtocolV2DowngradeBlockedException(
+        roomId: roomId,
+        message:
+            'Event append-only grup v2 menunggu aktivasi jalur grup Protokol v2.',
+      );
+    }
+
+    final peerId = await _resolveDirectPeerId(roomId, userId);
+    if (peerId == null) {
+      throw ProtocolV2DowngradeBlockedException(
+        roomId: roomId,
+        message: 'Identitas penerima tidak ditemukan untuk event v2.',
+      );
+    }
+
+    final rawJson = envelope.encodeJson();
+    final String finalContent;
+    if (peerId == userId) {
+      final blob = await ProtocolV2Service.instance.sealSelfMessage(
+        roomId: roomId,
+        plaintext: utf8.encode(rawJson),
+      );
+      finalContent =
+          '${ProtocolV2Service.selfMessagePrefix}${base64Encode(blob)}';
+    } else {
+      finalContent = await encryptDirectV2OrRejectDowngrade(
+        roomId: roomId,
+        peerUserId: peerId,
+        plaintext: utf8.encode(rawJson),
+        knownRoomEncryptionVersion: 2,
+      );
+    }
+
+    final inserted = await _supabaseService.client
+        .from('messages')
+        .insert({
+          'room_id': roomId,
+          'sender_id': userId,
+          'content': finalContent,
+          'msg_type': MessageType.system.name,
+          'is_encrypted': true,
+          'encryption_version': 2,
+          'is_control_event': true,
+        })
+        .select('id')
+        .maybeSingle();
+    final insertedId = inserted?['id'] as String?;
+    if (insertedId != null && insertedId.isNotEmpty) {
+      _appliedV2ControlEventIds.add(insertedId);
+    }
+  }
+
+  /// D-H4: Memulihkan pesan Protokol v2 yang tertahan di `v2_staging` Rust
+  /// setelah crash/background. Tidak pernah memanggil `ack` bila offline
+  /// atau bila room termasuk brankas yang disembunyikan pada mode Guest.
+  Future<int> recoverStagedV2Messages({
+    required bool isGuestMode,
+    Set<String> hiddenRoomIds = const {},
+    Future<Map<String, dynamic>?> Function(String messageId)? fetchRowOverride,
+  }) async {
+    if (!ProtocolV2Service.instance.isEnabled ||
+        !ProtocolV2Service.instance.isEngineReady ||
+        LocalMessageDatabase.instance.isDecoy) {
+      return 0;
+    }
+    final myId = _supabaseService.currentUserId;
+    if (myId == null || myId.isEmpty) return 0;
+
+    var recovered = 0;
+    await ProtocolV2DecryptionCoordinator.instance.drainPendingStaged(
+      onPendingStaged: (messageId) async {
+        Map<String, dynamic>? row;
+        try {
+          row = fetchRowOverride != null
+              ? await fetchRowOverride(messageId)
+              : await _supabaseService.client
+                  .from('messages')
+                  .select()
+                  .eq('id', messageId)
+                  .maybeSingle();
+        } catch (_) {
+          // Offline / gagal jaringan sementara: JANGAN ack agar tetap aman di staging.
+          return;
+        }
+        if (row == null) return;
+        final roomId = row['room_id'] as String?;
+        if (roomId == null || roomId.isEmpty) return;
+        final senderId = row['sender_id'] as String?;
+        final isCloakedByGuard =
+            GroupKeyDistributionService.instance.guestCloakGuard
+                    ?.call(roomId, senderId ?? '') ??
+                false;
+        if (isGuestMode && (hiddenRoomIds.contains(roomId) || isCloakedByGuard)) {
+          return;
+        }
+        try {
+          final msg = Message.fromJson(row);
+          final res = await decryptAndHandleDirectMessage(
+            roomId: roomId,
+            msg: msg,
+            currentUserId: myId,
+            triggerGroupRetry: true,
+          );
+          if (!res.isUndecryptable) {
+            recovered++;
+          }
+        } catch (_) {}
+      },
+    );
+    return recovered;
   }
 
   /// Mengenkripsi pesan 1:1 dengan Protokol v2 dan menolak *downgrade* diam-diam (D-8 A).
@@ -1706,6 +2098,10 @@ class ChatRepository {
     return true;
   }
 
+  /// Penjaga pra-dekripsi Guest opsional untuk menyembunyikan preview brankas
+  /// tanpa mengubah tanda tangan [getRooms] (menjaga kompatibilitas mock/test).
+  bool Function(String roomId, String? otherUserId)? guestCloakGuard;
+
   // Get active chat rooms for current user
   Future<List<Map<String, dynamic>>> getRooms({
     void Function(List<Map<String, dynamic>> fastRooms)? onInitialInboxReady,
@@ -1782,6 +2178,7 @@ class ChatRepository {
         onInitialInboxReady: onInitialInboxReady,
         rpcElapsedMs: rpcSw.elapsedMilliseconds,
         totalSw: inboxSw,
+        isRoomCloaked: guestCloakGuard,
       );
       unawaited(
         LocalMessageDatabase.instance
@@ -1799,6 +2196,7 @@ class ChatRepository {
       userId,
       hiddenMsgIds,
       snapshotGeneration: snapshotGeneration,
+      isRoomCloaked: guestCloakGuard,
     );
   }
 
@@ -1910,6 +2308,7 @@ class ChatRepository {
       required bool isUnreadFromOther,
     })? resolveLastMessageOverride,
     Future<bool> Function()? waitForV2BootstrapOverride,
+    bool Function(String roomId, String? otherUserId)? isRoomCloaked,
   }) async {
     final stage1Sw = Stopwatch()..start();
     final validItems = <Map<String, dynamic>>[];
@@ -2080,18 +2479,26 @@ class ChatRepository {
                         );
                   }
                 } else {
+                  final itemOtherUserId = item['otherUserId'] as String?;
+                  final cloakedInGuest =
+                      (isRoomCloaked?.call(roomId, itemOtherUserId) ?? false) ||
+                      (GroupKeyDistributionService.instance.guestCloakGuard
+                              ?.call(roomId, itemOtherUserId ?? lastMsgSenderId ?? '') ??
+                          false);
                   lastMessageText = isUnreadFromOther
                       ? '🔒 Pesan baru'
                       : '🔒 Pesan terenkripsi';
-                  decryptJob = (
-                    index: index,
-                    roomId: roomId,
-                    isGroup: isGroup,
-                    encVer: encVer,
-                    contentSource: contentSource,
-                    localMsg: localMsg,
-                    isUnreadFromOther: isUnreadFromOther,
-                  );
+                  if (!cloakedInGuest) {
+                    decryptJob = (
+                      index: index,
+                      roomId: roomId,
+                      isGroup: isGroup,
+                      encVer: encVer,
+                      contentSource: contentSource,
+                      localMsg: localMsg,
+                      isUnreadFromOther: isUnreadFromOther,
+                    );
+                  }
                 }
               } else if (!E2eeService.isUndecryptable(contentSource.content) &&
                   !GroupE2eeService.isUndecryptable(contentSource.content) &&
@@ -2320,6 +2727,7 @@ class ChatRepository {
     String userId,
     Set<String> hiddenMsgIds, {
     int? snapshotGeneration,
+    bool Function(String roomId, String? otherUserId)? isRoomCloaked,
   }) async {
     // Get rooms the current user participates in, filtering out deleted rooms
     dynamic roomsResponse;
@@ -2546,13 +2954,25 @@ class ChatRepository {
             !GroupE2eeService.isUndecryptable(localLastMsg.content);
         final contentSource = hasValidLocal ? localLastMsg : chosenMsg;
 
-        lastMessageText = await resolveLastMessageText(
-          roomId: roomId,
-          isGroup: isGroup,
-          contentSource: contentSource,
-          localMsg: hasValidLocal ? localLastMsg : null,
-          isUnreadFromOther: isUnreadFromOther,
-        );
+        final cloakedInGuest =
+            (isRoomCloaked?.call(roomId, isGroup ? null : otherUserId) ??
+                false) ||
+            (GroupKeyDistributionService.instance.guestCloakGuard
+                    ?.call(roomId, isGroup ? '' : otherUserId) ??
+                false);
+        if (cloakedInGuest && contentSource.isEncrypted) {
+          lastMessageText = isUnreadFromOther
+              ? '🔒 Pesan baru'
+              : '🔒 Pesan terenkripsi';
+        } else {
+          lastMessageText = await resolveLastMessageText(
+            roomId: roomId,
+            isGroup: isGroup,
+            contentSource: contentSource,
+            localMsg: hasValidLocal ? localLastMsg : null,
+            isUnreadFromOther: isUnreadFromOther,
+          );
+        }
       }
 
       return {
@@ -3413,6 +3833,13 @@ class ChatRepository {
 
           if (toPersist.isNotEmpty) {
             unawaited(LocalMessageDatabase.instance.saveMessagesBatch(toPersist));
+          }
+
+          if (await _applyPendingV2ControlEventsToPool(
+            roomId: roomId,
+            pool: messagePool,
+          )) {
+            poolChanged = true;
           }
 
           if (!controller.isClosed && (!hasEmittedData || poolChanged)) {
@@ -4508,9 +4935,117 @@ class ChatRepository {
     }
   }
 
+  /// Menentukan secara konservatif apakah sebuah baris pesan merupakan bagian
+  /// dari Protokol v2 (berlaku bahkan saat `ENABLE_PROTOCOL_V2 == false`).
+  @visibleForTesting
+  static bool isV2ProtectedRow({
+    required int roomEncryptionVersion,
+    required int rowEncryptionVersion,
+    required String rawContent,
+  }) =>
+      roomEncryptionVersion >= 2 ||
+      rowEncryptionVersion >= 2 ||
+      ProtocolV2Service.isV2WireEnvelope(rawContent);
+
+  Future<({String roomId, bool isEncrypted, int rowEncVer, String content, bool isGroup, int roomVer})?>
+      _fetchMessageEncryptionMeta(String messageId) async {
+    final row = await _supabaseService.client
+        .from('messages')
+        .select('room_id, is_encrypted, encryption_version, content')
+        .eq('id', messageId)
+        .maybeSingle();
+    if (row == null) return null;
+    final roomId = row['room_id'] as String;
+    final isGroup = await isGroupRoom(roomId);
+    final roomVer = await getRoomEncryptionVersion(roomId);
+    final rowEncVer = (row['encryption_version'] as num?)?.toInt() ?? 0;
+    final content = (row['content'] as String?) ?? '';
+    return (
+      roomId: roomId,
+      isEncrypted: row['is_encrypted'] == true,
+      rowEncVer: rowEncVer,
+      content: content,
+      isGroup: isGroup,
+      roomVer: roomVer,
+    );
+  }
+
+  void _applyLocalMessageMutation({
+    required String messageId,
+    required String newContent,
+    required DateTime now,
+    DateTime? editedAt,
+  }) {
+    _decryptedContentCache[messageId] = newContent;
+    _decryptedUpdatedAtCache[messageId] = now;
+    for (final entry in _activeRoomControllers.entries) {
+      final pool = _activeRoomMessagePools[entry.key];
+      final existing = pool?[messageId];
+      if (pool == null || existing == null) continue;
+      final updated = existing.copyWith(
+        content: newContent,
+        updatedAt: now,
+        editedAt: editedAt ?? existing.editedAt,
+      );
+      pool[messageId] = updated;
+      unawaited(LocalMessageDatabase.instance.saveMessage(updated));
+      if (!entry.value.isClosed) {
+        final sorted = pool.values.toList()
+          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        entry.value.add(sorted);
+      }
+    }
+  }
+
   // Perbarui konten pesan lokasi live (berbagi lokasi sukarela, bukan SOS).
+  // Pada room/baris Protokol v2, dikirim sebagai event append-only (D-C1)
+  // tanpa menimpa `messages.content` secara in-place.
   Future<void> updateMessageContent(String messageId, String content) async {
-    final contentToStore = await _reencryptIfNeeded(messageId, content);
+    final meta = await _fetchMessageEncryptionMeta(messageId);
+    if (meta != null &&
+        isV2ProtectedRow(
+          roomEncryptionVersion: meta.roomVer,
+          rowEncryptionVersion: meta.rowEncVer,
+          rawContent: meta.content,
+        )) {
+      final parsedLoc = LocationPayload.tryParse(content);
+      if (parsedLoc == null || !parsedLoc.isLive) {
+        throw ProtocolV2DowngradeBlockedException(
+          roomId: meta.roomId,
+          message:
+              'Pesan Protokol v2 tidak boleh ditimpa secara in-place dengan ciphertext v1.',
+        );
+      }
+      final nowUtc = DateTime.now().toUtc();
+      final updatedAtUtc = parsedLoc.lastUpdatedAtUtc ?? nowUtc;
+      final expiresAtUtc = parsedLoc.expiresAtUtc ?? nowUtc;
+      final isActive = !parsedLoc.isExpiredAt(nowUtc);
+      await _sendV2AppendOnlyControlEvent(
+        roomId: meta.roomId,
+        isGroup: meta.isGroup,
+        envelope: V2AppendOnlyEnvelope.liveLocationUpdate(
+          sessionId: messageId,
+          lat: parsedLoc.latitude,
+          lng: parsedLoc.longitude,
+          accuracyM: 0,
+          expiresAtMs: expiresAtUtc.millisecondsSinceEpoch,
+          updatedAtMs: updatedAtUtc.millisecondsSinceEpoch,
+          isActive: isActive,
+        ),
+      );
+      _applyLocalMessageMutation(
+        messageId: messageId,
+        newContent: content,
+        now: updatedAtUtc,
+      );
+      return;
+    }
+
+    final contentToStore = await _reencryptIfNeeded(
+      messageId,
+      content,
+      preloadedMeta: meta,
+    );
     await _supabaseService.client
         .from('messages')
         .update({
@@ -4522,27 +5057,41 @@ class ChatRepository {
 
   // Bila pesan asal terenkripsi, konten baru harus dienkripsi ulang
   // dengan kunci room yang sama sebelum ditulis ke server. Fail-closed:
-  // bila re-enkripsi gagal karena sebab sementara, lempar error alih-alih
-  // menyimpan plaintext ke pesan yang seharusnya terenkripsi.
-  Future<String> _reencryptIfNeeded(String messageId, String newContent) async {
-    Map<String, dynamic>? row;
-    try {
-      row = await _supabaseService.client
-          .from('messages')
-          .select('room_id, is_encrypted')
-          .eq('id', messageId)
-          .maybeSingle();
-    } catch (e) {
-      throw Exception('Gagal memeriksa status enkripsi pesan: $e');
+  // bila room/baris adalah Protokol v2 (bahkan saat flag mati), tolak
+  // penimpaan in-place dengan ciphertext v1 (D-C1).
+  Future<String> _reencryptIfNeeded(
+    String messageId,
+    String newContent, {
+    ({String roomId, bool isEncrypted, int rowEncVer, String content, bool isGroup, int roomVer})?
+        preloadedMeta,
+  }) async {
+    ({String roomId, bool isEncrypted, int rowEncVer, String content, bool isGroup, int roomVer})?
+        meta = preloadedMeta;
+    if (meta == null) {
+      try {
+        meta = await _fetchMessageEncryptionMeta(messageId);
+      } catch (e) {
+        throw Exception('Gagal memeriksa status enkripsi pesan: $e');
+      }
     }
 
-    if (row == null || row['is_encrypted'] != true) return newContent;
+    if (meta == null) return newContent;
+    if (isV2ProtectedRow(
+      roomEncryptionVersion: meta.roomVer,
+      rowEncryptionVersion: meta.rowEncVer,
+      rawContent: meta.content,
+    )) {
+      throw ProtocolV2DowngradeBlockedException(
+        roomId: meta.roomId,
+        message:
+            'Pesan Protokol v2 tidak boleh ditimpa secara in-place dengan ciphertext v1.',
+      );
+    }
+    if (!meta.isEncrypted) return newContent;
 
-    final msgRoomId = row['room_id'] as String;
-    final isGroup = await isGroupRoom(msgRoomId);
-    if (isGroup) {
-      final encVer = await getRoomEncryptionVersion(msgRoomId);
-      if (encVer >= 1) {
+    final msgRoomId = meta.roomId;
+    if (meta.isGroup) {
+      if (meta.roomVer >= 1) {
         final userId = _supabaseService.currentUserId;
         if (userId == null) {
           throw Exception('Sesi pengguna tidak aktif untuk enkripsi ulang grup.');
@@ -4691,52 +5240,97 @@ class ChatRepository {
   }
 
   /// Edit isi teks pesan. Hanya pengirim di chat non-guardian yang boleh.
-  /// Menerapkan pembaruan lokal instan (0ms optimistic) ke memori, SQLite,
-  /// dan message pool sebelum transmisi ke Supabase.
+  /// Pada room/baris Protokol v2, dikirim sebagai event *append-only* (D-C1)
+  /// tanpa menimpa `messages.content` di server.
   Future<void> editMessage(String messageId, String newContent) async {
     final now = DateTime.now().toUtc();
     final nowIso = now.toIso8601String();
 
-    // 1. Pembaruan optimistik instan ke cache memori & message pool aktif
-    _decryptedContentCache[messageId] = newContent;
-    _decryptedUpdatedAtCache[messageId] = now;
-    for (final pool in _activeRoomMessagePools.values) {
-      final existing = pool[messageId];
+    final meta = await _fetchMessageEncryptionMeta(messageId);
+    if (meta != null &&
+        isV2ProtectedRow(
+          roomEncryptionVersion: meta.roomVer,
+          rowEncryptionVersion: meta.rowEncVer,
+          rawContent: meta.content,
+        )) {
+      await _sendV2AppendOnlyControlEvent(
+        roomId: meta.roomId,
+        isGroup: meta.isGroup,
+        envelope: V2AppendOnlyEnvelope.edit(
+          targetMessageId: messageId,
+          newBody: newContent,
+          editedAtMs: now.millisecondsSinceEpoch,
+        ),
+      );
+      _applyLocalMessageMutation(
+        messageId: messageId,
+        newContent: newContent,
+        now: now,
+        editedAt: now,
+      );
+      return;
+    }
+
+    // Simpan snapshot sebelumnya agar cache/UI bisa di-rollback bila re-enkripsi gagal.
+    final prevCachedContent = _decryptedContentCache[messageId];
+    final prevCachedUpdatedAt = _decryptedUpdatedAtCache[messageId];
+    final prevPoolMessages = <String, Message>{};
+    for (final entry in _activeRoomMessagePools.entries) {
+      final existing = entry.value[messageId];
       if (existing != null) {
-        pool[messageId] = existing.copyWith(content: newContent, editedAt: now);
-      }
-    }
-    // Emit segera ke stream UI agar bubble berubah tanpa menunggu jaringan
-    for (final entry in _activeRoomControllers.entries) {
-      final pool = _activeRoomMessagePools[entry.key];
-      if (pool != null &&
-          pool.containsKey(messageId) &&
-          !entry.value.isClosed) {
-        final sorted = pool.values.toList()
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        entry.value.add(sorted);
+        prevPoolMessages[entry.key] = existing;
       }
     }
 
-    // 2. Simpan ke SQLite lokal agar tersedia offline
-    for (final pool in _activeRoomMessagePools.values) {
-      final updated = pool[messageId];
-      if (updated != null) {
-        unawaited(LocalMessageDatabase.instance.saveMessage(updated));
-        break;
-      }
-    }
+    // 1. Pembaruan optimistik instan ke cache memori & message pool aktif (jalur v1/v0)
+    _applyLocalMessageMutation(
+      messageId: messageId,
+      newContent: newContent,
+      now: now,
+      editedAt: now,
+    );
 
-    // 3. Re-enkripsi & kirim ke Supabase
-    final contentToStore = await _reencryptIfNeeded(messageId, newContent);
-    await _supabaseService.client
-        .from('messages')
-        .update({
-          'content': contentToStore,
-          'edited_at': nowIso,
-          'updated_at': nowIso,
-        })
-        .eq('id', messageId);
+    // 2. Re-enkripsi & kirim ke Supabase
+    try {
+      final contentToStore = await _reencryptIfNeeded(
+        messageId,
+        newContent,
+        preloadedMeta: meta,
+      );
+      await _supabaseService.client
+          .from('messages')
+          .update({
+            'content': contentToStore,
+            'edited_at': nowIso,
+            'updated_at': nowIso,
+          })
+          .eq('id', messageId);
+    } catch (_) {
+      if (prevCachedContent != null) {
+        _decryptedContentCache[messageId] = prevCachedContent;
+      } else {
+        _decryptedContentCache.remove(messageId);
+      }
+      if (prevCachedUpdatedAt != null) {
+        _decryptedUpdatedAtCache[messageId] = prevCachedUpdatedAt;
+      } else {
+        _decryptedUpdatedAtCache.remove(messageId);
+      }
+      for (final entry in prevPoolMessages.entries) {
+        final pool = _activeRoomMessagePools[entry.key];
+        if (pool != null) {
+          pool[messageId] = entry.value;
+          unawaited(LocalMessageDatabase.instance.saveMessage(entry.value));
+          final ctrl = _activeRoomControllers[entry.key];
+          if (ctrl != null && !ctrl.isClosed) {
+            final sorted = pool.values.toList()
+              ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+            ctrl.add(sorted);
+          }
+        }
+      }
+      rethrow;
+    }
   }
 
   /// Toggle emoji reaction. Uses RPC for atomic add/remove, then updates

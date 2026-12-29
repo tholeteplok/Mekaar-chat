@@ -63,6 +63,24 @@ class MasterSessionBootstrap {
       }
     } catch (_) {}
 
+    // D-C3: Muat cache Vault & hidden rooms lebih dulu agar reload room tidak
+    // pernah mendekripsi ruang Vault sebelum gerbang privasi siap di mode Guest.
+    try {
+      final vaultRepo = ref.read(privateContactRepositoryProvider);
+      await Future.wait([
+        vaultRepo.preloadCache(),
+        ref.read(hiddenContactUserIdsProvider.notifier).loadHiddenContacts(),
+        ref.read(hiddenRoomIdsProvider.notifier).loadHiddenRooms(),
+      ]).timeout(const Duration(seconds: 2));
+      unawaited(vaultRepo.syncToNativeVault(isVaultUnlocked: false));
+      if (isDecoy && !isDuress) {
+        final hiddenRooms = await vaultRepo.getHiddenRoomIds();
+        for (final rid in hiddenRooms) {
+          unawaited(NotificationService.cancelMessageNotification(rid));
+        }
+      }
+    } catch (_) {}
+
     final tasks = <Future<void>>[
       () async {
         try {
@@ -81,23 +99,6 @@ class MasterSessionBootstrap {
                 .timeout(const Duration(seconds: 2));
           } catch (_) {}
         }(),
-      () async {
-        try {
-          final vaultRepo = ref.read(privateContactRepositoryProvider);
-          await Future.wait([
-            vaultRepo.preloadCache(),
-            ref.read(hiddenContactUserIdsProvider.notifier).loadHiddenContacts(),
-            ref.read(hiddenRoomIdsProvider.notifier).loadHiddenRooms(),
-          ]).timeout(const Duration(seconds: 2));
-          unawaited(vaultRepo.syncToNativeVault(isVaultUnlocked: false));
-          if (isDecoy && !isDuress) {
-            final hiddenRooms = await vaultRepo.getHiddenRoomIds();
-            for (final rid in hiddenRooms) {
-              unawaited(NotificationService.cancelMessageNotification(rid));
-            }
-          }
-        } catch (_) {}
-      }(),
       if (triggerPurge && !isDuress)
         () async {
           try {

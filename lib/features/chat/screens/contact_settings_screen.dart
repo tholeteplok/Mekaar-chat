@@ -27,6 +27,7 @@ import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/widgets/private_vault_dialogs.dart';
 import '../../chat/widgets/chat_room_privacy_sheet.dart';
+import '../../chat/widgets/safety_number_sheet.dart';
 import '../../chat/widgets/send_chat_invite_dialog.dart';
 import '../../chat/services/group_key_recovery_coordinator.dart';
 import '../../settings/providers/block_provider.dart';
@@ -122,8 +123,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     if (ProtocolV2Service.instance.isEnabled &&
         ProtocolV2Service.instance.isEngineReady &&
         widget.otherUserId.isNotEmpty) {
-      final isV2Room = widget.roomId.isNotEmpty &&
-          await repo.isRoomProtocolV2Active(widget.roomId);
+      final isV2Room = directRoom.isNotEmpty &&
+          await repo.isRoomProtocolV2Active(directRoom);
       if (isV2Room) {
         final v2Id = await ProtocolV2Service.instance.refreshPeerIdentity(
           widget.otherUserId,
@@ -205,6 +206,74 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       _lastSeenAt = lastSeen;
       _isLoading = false;
     });
+  }
+
+  Future<void> _handleShowSafetyNumberV2() async {
+    final peerId = widget.otherUserId;
+    try {
+      final peerIdentity =
+          await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
+      if (!mounted) return;
+      if (peerIdentity == null) {
+        MekaarSnackbar.info(
+          context,
+          'Kunci Protokol v2 lawan bicara belum tersedia.',
+        );
+        return;
+      }
+      final safetyNumber = await ProtocolV2Service.instance.computeSafetyNumber(
+        peerX25519: peerIdentity.x25519,
+        peerEd25519: peerIdentity.ed25519,
+      );
+      if (!mounted) return;
+      final xFp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(peerIdentity.x25519),
+      );
+      final edFp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(peerIdentity.ed25519),
+      );
+      final ownerId = ref.read(authProvider).user?.id ?? '';
+      PeerKeyEvaluation? eval;
+      if (ownerId.isNotEmpty && xFp.isNotEmpty) {
+        eval = await E2eeKeyTrustService.instance.evaluatePeerFingerprint(
+          ownerUserId: ownerId,
+          peerUserId: peerId,
+          currentFingerprint: xFp,
+          currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+          namespace: KeyTrustNamespace.v2,
+        );
+        ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
+      }
+      if (!mounted) return;
+      await SafetyNumberSheet.show(
+        context,
+        peerDisplayName: widget.chatName,
+        safetyNumber: safetyNumber,
+        isVerified: eval?.isVerified ?? false,
+        onMarkVerified: ownerId.isEmpty
+            ? null
+            : () async {
+                final next = await E2eeKeyTrustService.instance.markVerified(
+                  ownerUserId: ownerId,
+                  peerUserId: peerId,
+                  currentFingerprint: xFp,
+                  currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+                  namespace: KeyTrustNamespace.v2,
+                );
+                await ProtocolV2Service.instance
+                    .acceptVerifiedPeerIdentityChange(peerId);
+                if (!mounted) return;
+                setState(() {
+                  _keyTrustEvaluation = next;
+                  _activeTrustNamespace = KeyTrustNamespace.v2;
+                });
+                Navigator.of(context).pop();
+              },
+      );
+    } catch (e) {
+      if (!mounted) return;
+      MekaarSnackbar.error(context, 'Gagal memuat nomor keamanan: $e');
+    }
   }
 
   Future<void> _handleChatTap() async {
@@ -644,6 +713,19 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                         value: _isMuted,
                         onChanged: _toggleMute,
                       ),
+                      if (ProtocolV2Service.instance.isEnabled &&
+                          ProtocolV2Service.instance.isEngineReady &&
+                          widget.otherUserId.isNotEmpty) ...[
+                        const SettingsDivider(),
+                        SettingsNavTile(
+                          icon: SolarIconsOutline.shieldCheck,
+                          iconColor: MekaarColors.guardianTeal,
+                          title: 'Nomor Keamanan (Protokol v2)',
+                          subtitle:
+                              'Bandingkan 60 digit kunci identitas lawan bicara secara langsung',
+                          onTap: _handleShowSafetyNumberV2,
+                        ),
+                      ],
                       const SettingsDivider(),
                       SettingsNavTile(
                         icon: SolarIconsOutline.shieldCheck,

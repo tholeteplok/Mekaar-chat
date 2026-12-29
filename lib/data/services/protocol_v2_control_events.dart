@@ -28,6 +28,8 @@ class V2LiveLocationPoint {
   final double lng;
   final double accuracyM;
   final int expiresAtMs;
+  final int updatedAtMs;
+  final bool isActive;
 
   const V2LiveLocationPoint({
     required this.sessionId,
@@ -35,6 +37,8 @@ class V2LiveLocationPoint {
     required this.lng,
     required this.accuracyM,
     required this.expiresAtMs,
+    this.updatedAtMs = 0,
+    this.isActive = true,
   });
 }
 
@@ -128,6 +132,8 @@ class V2AppendOnlyEnvelope {
     required double lng,
     required double accuracyM,
     required int expiresAtMs,
+    int? updatedAtMs,
+    bool isActive = true,
   }) =>
       V2AppendOnlyEnvelope._(
         version: 2,
@@ -139,6 +145,9 @@ class V2AppendOnlyEnvelope {
           'lng': lng,
           'accuracy_m': accuracyM,
           'expires_at_ms': expiresAtMs,
+          'updated_at_ms':
+              updatedAtMs ?? DateTime.now().toUtc().millisecondsSinceEpoch,
+          'is_active': isActive,
         },
       );
 
@@ -229,6 +238,8 @@ Message applyAppendOnlyControlEventToMessage({
 }
 
 /// *Reducer* idempoten untuk memperbarui peta lokasi langsung & memangkas sesi kedaluwarsa.
+/// Memakai `updatedAtMs` dan `isActive` agar penghentian dini ("Stop sharing")
+/// dengan `expiresAtMs` lebih kecil tetap diterima (D-C1).
 Map<String, V2LiveLocationPoint> applyLiveLocationEvent({
   required Map<String, V2LiveLocationPoint> current,
   required V2AppendOnlyEnvelope event,
@@ -236,7 +247,7 @@ Map<String, V2LiveLocationPoint> applyLiveLocationEvent({
 }) {
   final next = <String, V2LiveLocationPoint>{};
   current.forEach((k, v) {
-    if (v.expiresAtMs > nowMs) {
+    if (v.isActive && v.expiresAtMs > nowMs) {
       next[k] = v;
     }
   });
@@ -248,15 +259,23 @@ Map<String, V2LiveLocationPoint> applyLiveLocationEvent({
   final lng = (event.payload['lng'] as num?)?.toDouble();
   final accuracyM = (event.payload['accuracy_m'] as num?)?.toDouble() ?? 0.0;
   final expiresAtMs = (event.payload['expires_at_ms'] as num?)?.toInt();
+  final updatedAtMs = (event.payload['updated_at_ms'] as num?)?.toInt() ?? 0;
+  final isActive = event.payload['is_active'] as bool? ?? true;
   if (sessionId == null || lat == null || lng == null || expiresAtMs == null) {
     return next;
   }
-  if (expiresAtMs <= nowMs) {
+  final prev = current[sessionId];
+  if (prev != null && updatedAtMs > 0 && prev.updatedAtMs > updatedAtMs) {
+    return next;
+  }
+  if (!isActive || expiresAtMs <= nowMs) {
     next.remove(sessionId);
     return next;
   }
-  final prev = next[sessionId];
-  if (prev != null && prev.expiresAtMs > expiresAtMs) {
+  if (prev != null &&
+      updatedAtMs == 0 &&
+      prev.updatedAtMs == 0 &&
+      prev.expiresAtMs > expiresAtMs) {
     return next;
   }
   next[sessionId] = V2LiveLocationPoint(
@@ -265,6 +284,8 @@ Map<String, V2LiveLocationPoint> applyLiveLocationEvent({
     lng: lng,
     accuracyM: accuracyM,
     expiresAtMs: expiresAtMs,
+    updatedAtMs: updatedAtMs,
+    isActive: isActive,
   );
   return next;
 }

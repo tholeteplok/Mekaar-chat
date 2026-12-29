@@ -15,13 +15,25 @@ import '../../core/storage/mekaar_secure_storage.dart';
 class DeviceIdentityService {
   static const _storageKey = 'mekaar_persistent_device_id';
   static const _legacyStorageKey = 'mekaar_device_id';
+  static const _ownerUidStorageKey = 'mekaar_device_id_owner_uid';
   static const _secureStorage = MekaarSecureStorage.instance;
   static String? _cachedDeviceId;
   static String? _cachedDeviceLabel;
+  static String? _cachedOwnerUid;
 
-  /// Mendapatkan device_id permanen per instalasi.
+  /// Mendapatkan device_id permanen untuk sesi saat ini.
   /// Membaca dari SharedPreferences atau FlutterSecureStorage, atau men-generate UUID baru sekali saja.
-  static Future<String> getDeviceId() async {
+  static Future<String> getDeviceId({String? forUserId}) async {
+    final cleanUid = forUserId?.trim();
+    if (cleanUid != null && cleanUid.isNotEmpty) {
+      final owner = await getOwnerUserId();
+      if (owner != null && owner.isNotEmpty && owner != cleanUid) {
+        return rotateDeviceId(newOwnerUserId: cleanUid);
+      }
+      if (owner == null || owner.isEmpty) {
+        await _persistOwnerUid(cleanUid);
+      }
+    }
     if (_cachedDeviceId != null) return _cachedDeviceId!;
 
     SharedPreferences? prefs;
@@ -31,7 +43,6 @@ class DeviceIdentityService {
           prefs.getString(_legacyStorageKey);
       if (storedFromPrefs != null && storedFromPrefs.isNotEmpty) {
         _cachedDeviceId = storedFromPrefs;
-        // Pastikan tersimpan juga dengan key baru dan di secure storage
         await prefs.setString(_storageKey, storedFromPrefs);
         try {
           await _secureStorage.write(key: _storageKey, value: storedFromPrefs);
@@ -63,7 +74,72 @@ class DeviceIdentityService {
     try {
       await _secureStorage.write(key: _storageKey, value: newId);
     } catch (_) {}
+    if (cleanUid != null && cleanUid.isNotEmpty) {
+      await _persistOwnerUid(cleanUid);
+    }
 
+    _cachedDeviceId = newId;
+    return newId;
+  }
+
+  /// Membaca UID pemilik terakhir `device_id` (D-C5).
+  static Future<String?> getOwnerUserId() async {
+    if (_cachedOwnerUid != null) return _cachedOwnerUid;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final uid = prefs.getString(_ownerUidStorageKey);
+      if (uid != null && uid.isNotEmpty) {
+        _cachedOwnerUid = uid;
+        return uid;
+      }
+    } catch (_) {}
+    try {
+      final uid = await _secureStorage.read(key: _ownerUidStorageKey);
+      if (uid != null && uid.isNotEmpty) {
+        _cachedOwnerUid = uid;
+        return uid;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> _persistOwnerUid(String? userId) async {
+    final clean = userId?.trim();
+    _cachedOwnerUid = (clean != null && clean.isNotEmpty) ? clean : null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_cachedOwnerUid == null) {
+        await prefs.remove(_ownerUidStorageKey);
+      } else {
+        await prefs.setString(_ownerUidStorageKey, _cachedOwnerUid!);
+      }
+    } catch (_) {}
+    try {
+      if (_cachedOwnerUid == null) {
+        await _secureStorage.delete(key: _ownerUidStorageKey);
+      } else {
+        await _secureStorage.write(
+          key: _ownerUidStorageKey,
+          value: _cachedOwnerUid!,
+        );
+      }
+    } catch (_) {}
+  }
+
+  /// D-C5: Mengganti `device_id` dengan UUID baru saat logout/hapus akun/ganti akun
+  /// agar akun berikutnya tidak mewarisi identitas perangkat akun sebelumnya.
+  static Future<String> rotateDeviceId({String? newOwnerUserId}) async {
+    final newId = const Uuid().v4();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_storageKey, newId);
+      await prefs.remove(_legacyStorageKey);
+    } catch (_) {}
+    try {
+      await _secureStorage.write(key: _storageKey, value: newId);
+      await _secureStorage.delete(key: _legacyStorageKey);
+    } catch (_) {}
+    await _persistOwnerUid(newOwnerUserId);
     _cachedDeviceId = newId;
     return newId;
   }
@@ -79,8 +155,6 @@ class DeviceIdentityService {
         final android = await info.androidInfo;
         final brand = android.brand;
         final model = android.model;
-        // Hindari duplikasi brand jika model sudah mengandung brand
-        // e.g. "Samsung SM-S926B" → "Samsung SM-S926B" bukan "Samsung Samsung..."
         if (model.toLowerCase().startsWith(brand.toLowerCase())) {
           _cachedDeviceLabel = model;
         } else {
@@ -88,8 +162,7 @@ class DeviceIdentityService {
         }
       } else if (Platform.isIOS) {
         final ios = await info.iosInfo;
-        _cachedDeviceLabel = ios.utsname.machine; // e.g. "iPhone16,1"
-        // Mapping ke nama komersial bisa ditambahkan nanti
+        _cachedDeviceLabel = ios.utsname.machine;
       } else {
         _cachedDeviceLabel = 'Perangkat tidak dikenal';
       }
@@ -113,5 +186,6 @@ class DeviceIdentityService {
   static void resetCache() {
     _cachedDeviceId = null;
     _cachedDeviceLabel = null;
+    _cachedOwnerUid = null;
   }
 }

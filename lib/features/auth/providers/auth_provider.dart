@@ -146,11 +146,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
               );
             }
             state = state.copyWith(user: incomingUser);
-            unawaited(
-              ProtocolV2Service.instance.tryBootstrapForCurrentUser(
-                incomingUser.id,
-              ),
-            );
+            // D-C3: Engine Protokol v2 hanya di-bootstrap sesudah layar PIN terbuka.
           }
         case AuthChangeEvent.signedOut:
           OptInDiagnosticsService.instance.updateSessionGate(
@@ -199,11 +195,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
             session.user.id,
           ),
         );
-        unawaited(
-          ProtocolV2Service.instance.tryBootstrapForCurrentUser(
-            session.user.id,
-          ),
-        );
+        // D-C3: Tunda bootstrap Protokol v2 sampai sesi PIN dibuka (Master atau Guest).
       }
 
       final results = await Future.wait([

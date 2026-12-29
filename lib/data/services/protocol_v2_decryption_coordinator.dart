@@ -50,6 +50,9 @@ class ProtocolV2DecryptionCoordinator {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
+    String? expectedRoomId,
+    String? expectedSenderId,
+    String? peerBundleJson,
     required Future<void> Function(List<int> plaintext) persistLocal,
     Future<List<int>?> Function()? tryLoadCachedPlaintext,
   }) async {
@@ -67,6 +70,9 @@ class ProtocolV2DecryptionCoordinator {
         peerX25519: peerX25519,
         peerEd25519: peerEd25519,
         envelopeJson: envelopeJson,
+        expectedRoomId: expectedRoomId,
+        expectedSenderId: expectedSenderId ?? peerUserId,
+        peerBundleJson: peerBundleJson,
       );
       // Bila persistLocal melempar error, ack TIDAK dipanggil agar
       // staging Rust tetap utuh untuk retry idempoten.

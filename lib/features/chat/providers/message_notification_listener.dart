@@ -91,18 +91,65 @@ class MessageNotificationListener {
     if (roomId == null || senderId == null || currentUserId == null) return;
     if (isDeleted) return;
 
-    // Gerbang Guest Pra-Dekripsi (Pra-v2):
-    // Saat mode Guest aktif dan pesan berasal dari kontak/room tersembunyi (vault),
-    // hentikan seketika SEBELUM mutasi inbox, dekripsi, atau tulis ke LocalMessageDatabase
-    // (mencegah kebocoran plaintext/FTS5 & kemajuan ratchet Olm di v2; senyap total tanpa antrean buram).
+    // Gerbang Guest & Kunci Layar Pra-Dekripsi (D-C3):
+    // 1. Saat mode Guest aktif dan pesan berasal dari kontak/room tersembunyi (vault),
+    //    termasuk gema pesan sendiri (otherUserId: null bila senderId == currentUserId),
+    //    hentikan seketika SEBELUM mutasi inbox, dekripsi, atau tulis ke LocalMessageDatabase.
+    // 2. Saat layar terkunci (PIN aktif), JANGAN pernah mendekripsi pesan atau memajukan
+    //    ratchet v2/Sender Keys; cukup tampilkan notifikasi generik sesuai kebijakan.
     final isGuestActive = _ref.read(authProvider).isGuestActive;
-    if (isGuestActive &&
+    final cloakCheckUserId = senderId == currentUserId ? null : senderId;
+    final isCloakedInGuest = isGuestActive &&
         VaultIsolationHelper.isRoomCloaked(
           _ref,
           roomId: roomId,
-          otherUserId: senderId,
-        )) {
+          otherUserId: cloakCheckUserId,
+        );
+    if (isCloakedInGuest) {
       lastPendingInsertForTest = Future<void>.value();
+      return;
+    }
+
+    final isLockScreenActive =
+        _ref.read(autoLockControllerProvider).isLockScreenActive;
+    if (isLockScreenActive) {
+      lastPendingInsertForTest = Future<void>.value();
+      final isPotentialControlWhileLocked =
+          isControlEvent || (msgType == 'system' && isEncrypted);
+      if (senderId != currentUserId && !isPotentialControlWhileLocked) {
+        final isVaultRestricted = VaultIsolationHelper.isRoomOrContactVaulted(
+          _ref,
+          roomId: roomId,
+          otherUserId: senderId,
+        );
+        final lockedEnabled = _ref
+            .read(notificationPreferencesProvider)
+            .valueOrNull
+            ?.lockedNotificationsEnabled;
+        final policyAction = LockedNotificationPolicy.evaluate(
+          isLocked: true,
+          lockedNotificationsEnabled: lockedEnabled,
+          kind: LockedNotificationKind.message,
+          isVaultRestricted: isVaultRestricted,
+          sessionMode: isGuestActive ? 'decoy' : 'master',
+        );
+        if (policyAction == LockedNotificationAction.showGeneric) {
+          final isGroupRoom =
+              (_ref.read(chatRoomsProvider).valueOrNull ?? const []).any(
+                (r) => r['id'] == roomId && r['isGroup'] == true,
+              );
+          unawaited(
+            NotificationService.showMessageNotification(
+              title: 'Mekaar',
+              body: 'Pesan baru',
+              roomId: roomId,
+              isGroup: isGroupRoom,
+              isVaultLocked: true,
+              allowInAppBanner: false,
+            ),
+          );
+        }
+      }
       return;
     }
 

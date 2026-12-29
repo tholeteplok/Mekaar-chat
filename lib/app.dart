@@ -23,6 +23,7 @@ import 'features/chat/providers/screen_protection_provider.dart';
 import 'features/settings/providers/privacy_provider.dart';
 import 'core/services/session_visibility_gate.dart';
 import 'data/services/aegis_memory_guard_service.dart';
+import 'data/services/app_lifecycle_grace_coordinator.dart';
 import 'data/services/protocol_v2_service.dart';
 import 'data/services/push_notification_service.dart';
 import 'data/services/database_key_service.dart';
@@ -228,6 +229,42 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       unawaited(ref.read(chatRepositoryProvider).reconnectActiveRoomStreams());
     } catch (_) {}
     try {
+      if (!ref.read(autoLockControllerProvider).isLockScreenActive) {
+        final v2 = ProtocolV2Service.instance;
+        final isGuest = ref.read(authProvider).isGuestActive;
+        final hiddenRooms = ref.read(hiddenRoomIdsProvider);
+        if (v2.isEnabled) {
+          final uid = ref.read(authProvider).user?.id;
+          if ((!v2.isEngineReady ||
+                  v2.bootstrapStateNotifier.value.hasFailed) &&
+              uid != null &&
+              uid.isNotEmpty) {
+            unawaited(
+              v2.tryBootstrapForCurrentUser(uid).then((_) {
+                if (!mounted || LocalMessageDatabase.instance.isDecoy) return;
+                if (ref.read(autoLockControllerProvider).isLockScreenActive) {
+                  return;
+                }
+                unawaited(
+                  ref.read(chatRepositoryProvider).recoverStagedV2Messages(
+                        isGuestMode: isGuest,
+                        hiddenRoomIds: hiddenRooms,
+                      ),
+                );
+              }),
+            );
+          } else if (v2.isEngineReady) {
+            unawaited(
+              ref.read(chatRepositoryProvider).recoverStagedV2Messages(
+                    isGuestMode: isGuest,
+                    hiddenRoomIds: hiddenRooms,
+                  ),
+            );
+          }
+        }
+      }
+    } catch (_) {}
+    try {
       unawaited(
         ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false),
       );
@@ -273,12 +310,19 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       // Kirim ringkasan agregat chat bila switch opt-in aktif & sesi Master terbuka (fire-and-forget)
       unawaited(OptInDiagnosticsService.instance.flushChatDiagnostics());
 
-      // Opsi B: Tutup engine Protokol v2 (zeroize penuh hingga CryptoStore Rust) lalu
-      // hapus seluruh kunci kriptografi slot dari memori fisik RAM saat background/detached.
-      unawaited(ProtocolV2Service.instance.closeSession());
-      unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-      unawaited(DatabaseKeyService.instance.lockVault());
+      // D-C4: Hormati jendela grace picker (galeri/kamera/file), kecuali detached,
+      // lalu jalankan teardown berurutan: closeSession -> zeroizeAllKeys -> lockVault.
+      unawaited(
+        AppLifecycleGraceCoordinator.instance.runSerializedTeardown(
+          forceImmediate: state == AppLifecycleState.detached,
+          closeV2Session: () => ProtocolV2Service.instance.closeSession(),
+          zeroizeAllKeys: () =>
+              AegisMemoryGuardService.instance.zeroizeAllKeys(),
+          lockVault: () => DatabaseKeyService.instance.lockVault(),
+        ),
+      );
     } else if (state == AppLifecycleState.resumed) {
+      AppLifecycleGraceCoordinator.instance.onAppResumed();
       if (_isAppSwitcherHidden && mounted) {
         setState(() => _isAppSwitcherHidden = false);
       }
@@ -318,12 +362,39 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
           if (!ref.read(autoLockControllerProvider).isLockScreenActive) {
             unawaited(ref.read(chatRepositoryProvider).updateLastSeen());
             final v2 = ProtocolV2Service.instance;
-            if (v2.isEnabled &&
-                (!v2.isEngineReady ||
-                    v2.bootstrapStateNotifier.value.hasFailed)) {
-              final uid = ref.read(authProvider).user?.id;
-              if (uid != null && uid.isNotEmpty) {
-                unawaited(v2.tryBootstrapForCurrentUser(uid));
+            final isGuest = ref.read(authProvider).isGuestActive;
+            final hiddenRooms = ref.read(hiddenRoomIdsProvider);
+            if (v2.isEnabled) {
+              if (!v2.isEngineReady ||
+                  v2.bootstrapStateNotifier.value.hasFailed) {
+                final uid = ref.read(authProvider).user?.id;
+                if (uid != null && uid.isNotEmpty) {
+                  unawaited(
+                    v2.tryBootstrapForCurrentUser(uid).then((_) {
+                      if (!mounted || LocalMessageDatabase.instance.isDecoy) {
+                        return;
+                      }
+                      if (ref
+                          .read(autoLockControllerProvider)
+                          .isLockScreenActive) {
+                        return;
+                      }
+                      unawaited(
+                        ref.read(chatRepositoryProvider).recoverStagedV2Messages(
+                              isGuestMode: isGuest,
+                              hiddenRoomIds: hiddenRooms,
+                            ),
+                      );
+                    }),
+                  );
+                }
+              } else {
+                unawaited(
+                  ref.read(chatRepositoryProvider).recoverStagedV2Messages(
+                        isGuestMode: isGuest,
+                        hiddenRoomIds: hiddenRooms,
+                      ),
+                );
               }
             }
           }

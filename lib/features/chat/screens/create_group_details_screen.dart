@@ -12,6 +12,7 @@ import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/mekaar_top_bar.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../../data/services/app_lifecycle_grace_coordinator.dart';
 import '../../settings/providers/privacy_provider.dart';
 import '../providers/chat_provider.dart';
 
@@ -47,12 +48,15 @@ class _CreateGroupDetailsScreenState
   Future<void> _pickAvatar() async {
     HapticService.trigger(MekaarHapticIntent.selection);
     final picker = ImagePicker();
-    final image = await picker.pickImage(
-      source: ImageSource.gallery,
-      maxWidth: 600,
-      maxHeight: 600,
-      imageQuality: 85,
-      requestFullMetadata: false,
+    final image =
+        await AppLifecycleGraceCoordinator.instance.runWithExternalFlow(
+      () => picker.pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 600,
+        maxHeight: 600,
+        imageQuality: 85,
+        requestFullMetadata: false,
+      ),
     );
     if (image != null) {
       setState(() => _avatarFile = File(image.path));

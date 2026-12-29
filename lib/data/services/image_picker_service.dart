@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../core/widgets/avatar_crop_screen.dart';
+import 'app_lifecycle_grace_coordinator.dart';
 
 /// Layanan pemilihan & pemotongan foto profil 1:1 (tanpa dialog izin berulang).
 ///
@@ -52,12 +53,15 @@ class ImagePickerService {
   }) async {
     try {
       // 1. Pilih foto langsung via System Photo Picker / Kamera (1x alur).
-      final pickedFile = await _picker.pickImage(
-        source: source,
-        imageQuality: 100,
-        maxWidth: 2048,
-        maxHeight: 2048,
-        requestFullMetadata: false,
+      final pickedFile =
+          await AppLifecycleGraceCoordinator.instance.runWithExternalFlow(
+        () => _picker.pickImage(
+          source: source,
+          imageQuality: 100,
+          maxWidth: 2048,
+          maxHeight: 2048,
+          requestFullMetadata: false,
+        ),
       );
 
       if (pickedFile == null) return null;

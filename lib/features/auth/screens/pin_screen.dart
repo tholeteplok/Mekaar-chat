@@ -457,9 +457,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           final autoLock = ref.read(autoLockControllerProvider);
           if (!needsOnboarding) {
             autoLock.markAppUnlocked(ref: ref);
-            if (!isDecoy &&
-                authState.user != null &&
-                authState.user!.id.isNotEmpty) {
+            if (authState.user != null && authState.user!.id.isNotEmpty) {
               unawaited(
                 ProtocolV2Service.instance
                     .tryBootstrapForCurrentUser(authState.user!.id),

@@ -1593,42 +1593,94 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _triggerBurnOnExit() => _controller.triggerBurnOnExit();
 
   Future<void> _handleShowSafetyNumber() async {
-    final peerId = _resolvedOtherUserId;
-    if (peerId == null || !ProtocolV2Service.instance.isEngineReady) return;
+    var peerId = _resolvedOtherUserId ?? widget.otherUserId;
+    if (peerId == null || peerId.isEmpty) {
+      try {
+        peerId = await ref
+            .read(chatRepositoryProvider)
+            .resolveDirectPeerId(widget.chatId);
+      } catch (_) {}
+    }
+    if (peerId == null || peerId.isEmpty || !mounted) {
+      if (mounted) {
+        MekaarSnackbar.info(
+          context,
+          'Identitas lawan bicara belum tersedia.',
+        );
+      }
+      return;
+    }
+    if (!ProtocolV2Service.instance.isEngineReady) {
+      await ProtocolV2Service.instance.waitForInFlightBootstrap(
+        timeout: const Duration(seconds: 2),
+      );
+      if (!mounted) return;
+    }
+    if (!ProtocolV2Service.instance.isEngineReady) {
+      MekaarSnackbar.info(
+        context,
+        'Mesin Protokol v2 belum siap. Coba lagi sebentar.',
+      );
+      return;
+    }
     try {
       final peerIdentity =
-          await ProtocolV2Service.instance.fetchPeerIdentity(peerId);
-      if (peerIdentity == null || !mounted) return;
+          await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
+      if (peerIdentity == null || !mounted) {
+        if (mounted) {
+          MekaarSnackbar.info(
+            context,
+            'Kunci Protokol v2 lawan bicara belum tersedia.',
+          );
+        }
+        return;
+      }
       final safetyNumber =
           await ProtocolV2Service.instance.computeSafetyNumber(
         peerX25519: peerIdentity.x25519,
         peerEd25519: peerIdentity.ed25519,
       );
-      if (!mounted) return;
       final ownerId = ref.read(authProvider).user?.id ?? '';
+      final xFp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(peerIdentity.x25519),
+      );
+      final edFp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(peerIdentity.ed25519),
+      );
+      var isVerified = _peerKeyTrust?.isVerified ?? false;
+      if (ownerId.isNotEmpty && xFp.isNotEmpty) {
+        final eval = await E2eeKeyTrustService.instance.evaluatePeerFingerprint(
+          ownerUserId: ownerId,
+          peerUserId: peerId,
+          currentFingerprint: xFp,
+          currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+          namespace: KeyTrustNamespace.v2,
+        );
+        ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
+        isVerified = eval.isVerified;
+        if (mounted) {
+          setState(() => _peerKeyTrust = eval);
+        }
+      }
+      if (!mounted) return;
+      final resolvedPeerId = peerId;
       await SafetyNumberSheet.show(
         context,
         peerDisplayName: _resolvedChatName ?? widget.chatName,
         safetyNumber: safetyNumber,
-        isVerified: _peerKeyTrust?.isVerified ?? false,
+        isVerified: isVerified,
         onMarkVerified: ownerId.isEmpty
             ? null
             : () async {
-                final xFp = E2eeService.getPublicKeyFingerprint(
-                  base64Encode(peerIdentity.x25519),
-                );
-                final edFp = E2eeService.getPublicKeyFingerprint(
-                  base64Encode(peerIdentity.ed25519),
-                );
                 await E2eeKeyTrustService.instance.markVerified(
                   ownerUserId: ownerId,
-                  peerUserId: peerId,
+                  peerUserId: resolvedPeerId,
                   currentFingerprint: xFp,
                   currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
                   namespace: KeyTrustNamespace.v2,
                 );
                 await ProtocolV2Service.instance
-                    .acceptVerifiedPeerIdentityChange(peerId);
+                    .acceptVerifiedPeerIdentityChange(resolvedPeerId);
                 if (mounted) {
                   Navigator.of(context).pop();
                   unawaited(_checkPeerKeyTrust());
@@ -1823,7 +1875,49 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 isBurnOnExit: _burnOnExit,
                 flushNow: true,
               );
-          if (e is ProtocolV2PendingApprovalException ||
+          if (e is ProtocolV2DowngradeBlockedException) {
+            final peerName = _resolvedChatName ?? widget.chatName;
+            final peerId = _resolvedOtherUserId ?? widget.otherUserId;
+            final isRoomLockedV2 = e.message.contains('sudah Protokol v2') ||
+                e.message.contains('tidak boleh ditimpa') ||
+                e.message.contains('downgrade ke v1 diblokir');
+            if (!isRoomLockedV2) {
+              unawaited(
+                SafetyNumberSheet.showDowngradeConfirmation(
+                  context,
+                  peerDisplayName: peerName,
+                ).then((allowV1) {
+                  if (!mounted) return;
+                  if (allowV1) {
+                    MekaarSnackbar.info(
+                      context,
+                      'Kirim ulang pesan setelah status enkripsi lawan diperbarui.',
+                    );
+                  }
+                }),
+              );
+            } else {
+              unawaited(() async {
+                final hasPeerBundle = peerId != null && peerId.isNotEmpty
+                    ? await ProtocolV2Service.instance
+                        .hasPeerV2Bundle(peerId)
+                        .catchError((_) => true)
+                    : true;
+                if (!mounted) return;
+                if (!hasPeerBundle) {
+                  await SafetyNumberSheet.showDowngradeConfirmation(
+                    context,
+                    peerDisplayName: peerName,
+                  );
+                } else {
+                  MekaarSnackbar.error(
+                    context,
+                    'Pesan ditahan: ruang ini terkunci Protokol v2 dan tidak diturunkan ke v1.',
+                  );
+                }
+              }());
+            }
+          } else if (e is ProtocolV2PendingApprovalException ||
               ProtocolV2Service.isPendingApprovalBundleError(e)) {
             MekaarSnackbar.info(context, ErrorResolver.resolve(e));
           } else {
@@ -1834,7 +1928,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           }
         } else {
           _pendingFailedSend = recovery.buffered;
-          if (e is ProtocolV2PendingApprovalException ||
+          if (e is ProtocolV2DowngradeBlockedException) {
+            MekaarSnackbar.error(
+              context,
+              'Pesan ditahan: ruang ini terkunci Protokol v2 dan tidak diturunkan ke v1. Teks gagal tersimpan sementara.',
+              duration: const Duration(seconds: 6),
+              actionLabel: 'Pulihkan',
+              onAction: () {
+                if (mounted) {
+                  _restorePendingFailedSend();
+                }
+              },
+            );
+          } else if (e is ProtocolV2PendingApprovalException ||
               ProtocolV2Service.isPendingApprovalBundleError(e)) {
             MekaarSnackbar.info(context, ErrorResolver.resolve(e));
           } else {
@@ -3279,6 +3385,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     final bannerColor =
                         isDanger ? MekaarColors.sosCoral : MekaarColors.warnAmber;
                     void openContactKeyInfo() {
+                      if (!_effectiveIsGroup &&
+                          ProtocolV2Service.instance.isEnabled &&
+                          ProtocolV2Service.instance.isEngineReady) {
+                        unawaited(_handleShowSafetyNumber());
+                        return;
+                      }
                       final peerId = _effectiveOtherUserId ?? '';
                       if (peerId.isEmpty) return;
                       Navigator.pushNamed(
