@@ -372,5 +372,99 @@ void main() {
       expect(probe, contains('v_inbox_eq := (v_inbox_actual = v_inbox_expected);'));
       expect(probe, contains('DISTINCT ON (m.room_id)'));
     });
+
+    test('probe_199_bebas_specifier_printf_jwt_reset_epoch_dan_explain_dinamis', () {
+      final probe = probeFile.readAsStringSync();
+      final migSql = migFile.readAsStringSync();
+
+      // 1. Tolak specifier printf non-PostgreSQL di seluruh literal format(...)
+      final formatCallRe = RegExp(r"format\('((?:[^']|'')*)'");
+      final badSpecRe = RegExp(r'%\.[0-9]+[a-zA-Z]|%[dfgux]');
+      for (final entry in {'probe_wave1_199.sql': probe, 'migration_199': migSql}.entries) {
+        final matches = formatCallRe.allMatches(entry.value).toList();
+        expect(matches, isNotEmpty, reason: '${entry.key} harus memiliki format()');
+        for (final m in matches) {
+          final fmtLiteral = m.group(1) ?? '';
+          expect(
+            badSpecRe.hasMatch(fmtLiteral),
+            isFalse,
+            reason: 'Specifier non-PostgreSQL ditemukan di ${entry.key}: $fmtLiteral',
+          );
+        }
+      }
+
+      // 2. Setiap RESET ROLE; wajib langsung diikuti reset request.jwt.claims ke '{}'
+      final lines = probe.split('\n');
+      var resetRoleCount = 0;
+      var resetJwtAfterRoleCount = 0;
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].trim() == 'RESET ROLE;') {
+          resetRoleCount++;
+          expect(
+            i + 1 < lines.length &&
+                lines[i + 1].trim() ==
+                    "PERFORM set_config('request.jwt.claims', '{}', TRUE);",
+            isTrue,
+            reason: 'RESET ROLE; baris ${i + 1} wajib membersihkan request.jwt.claims',
+          );
+          resetJwtAfterRoleCount++;
+        }
+      }
+      final allClearJwtCount = RegExp(
+        r"PERFORM set_config\('request\.jwt\.claims', '\{\}', TRUE\);",
+      ).allMatches(probe).length;
+      expect(resetRoleCount, greaterThan(0));
+      expect(resetJwtAfterRoleCount, resetRoleCount);
+      expect(allClearJwtCount, resetRoleCount);
+
+      // 3. Semua EXPLAIN dalam loop PL/pgSQL wajib dinamis via EXECUTE
+      expect(probe, isNot(contains('FOR v_explain_line IN\n    EXPLAIN')));
+      expect(probe, isNot(contains('FOR v_explain_line IN EXPLAIN')));
+      expect(
+        RegExp(r'FOR v_explain_line IN EXECUTE').allMatches(probe).length,
+        5,
+      );
+
+      // 4. Skenario 04 & 05 wajib membaca device_epoch hasil register_device_v2
+      //    dan tidak memanggil dua register_device_v2 berturut-turut sebelum cleanup
+      expect(
+        probe,
+        contains("v_reg_res := public.register_device_v2('dev-199-a'"),
+      );
+      expect(
+        probe,
+        contains("v_caller_epoch := (v_reg_res->>'device_epoch')::bigint;"),
+      );
+      expect(
+        probe,
+        contains("v_reg_res := public.register_device_v2('dev-199-b'"),
+      );
+      expect(
+        probe,
+        contains("v_recv_epoch := (v_reg_res->>'device_epoch')::bigint;"),
+      );
+      expect(
+        probe,
+        isNot(contains("register_device_v2('dev-199-dup'")),
+      );
+      expect(probe, contains("'dev-199-a', v_caller_epoch, 1"));
+      expect(
+        RegExp(r"'dev-199-b', v_recv_epoch, 1").allMatches(probe).length,
+        3,
+      );
+      expect(probe, contains('v_dup_soft_revoked'));
+
+      // 5. Fixture eksplisit approved_only & hapus v_third sebelum pesan Skenario 08
+      expect(
+        probe,
+        contains("chat_invitation_mode = 'approved_only'"),
+      );
+      final delThirdIdx = probe.indexOf(
+        'DELETE FROM public.room_participants\n  WHERE room_id = v_room_normal AND profile_id = v_third;',
+      );
+      final sc08Idx = probe.indexOf('-- ── 08. bump_group_epoch');
+      expect(delThirdIdx, greaterThan(0));
+      expect(delThirdIdx, lessThan(sc08Idx));
+    });
   });
 }

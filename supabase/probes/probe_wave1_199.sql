@@ -65,6 +65,10 @@ DECLARE
   v_race_status TEXT;
   v_hide_denied BOOLEAN := FALSE;
 
+  v_reg_res JSONB;
+  v_caller_epoch BIGINT := 1;
+  v_recv_epoch BIGINT := 1;
+  v_dup_soft_revoked BOOLEAN := FALSE;
   v_list_cnt INT := 0;
   v_dup_revoked INT := 0;
   v_dup_active_cnt INT := 0;
@@ -205,6 +209,7 @@ BEGIN
     (v_susp,   'p199u' || left(v_susp::text, 8),   'p199_u_' || v_susp::text   || '@example.test', 'pin', TRUE)
   ON CONFLICT (id) DO NOTHING;
   UPDATE public.profiles SET is_suspended = TRUE WHERE id = v_susp;
+  UPDATE public.profiles SET chat_invitation_mode = 'approved_only' WHERE id IN (v_caller, v_recv, v_third, v_susp);
 
   INSERT INTO public.chat_rooms (id, room_type, name, created_by, encryption_version, group_epoch) VALUES
     (v_room_normal,   'normal', 'P199 Normal', v_caller, 0, 1),
@@ -238,6 +243,7 @@ BEGIN
   )
   RETURNING * INTO v_ins_row;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   v_call_ins := v_ins_row.id;
   v_ins_ok := (
@@ -251,9 +257,9 @@ BEGIN
   INSERT INTO _probe_199_results VALUES (
     '01_calls_insert_forces_server_defaults',
     CASE WHEN v_ins_ok THEN 'PASS' ELSE 'FAIL' END,
-    format('created_delta=%.2fs updated_delta=%.2fs started=%s ended=%s dur=%s',
-           EXTRACT(EPOCH FROM (v_ins_row.created_at - v_now_ref)),
-           EXTRACT(EPOCH FROM (v_ins_row.updated_at - v_now_ref)),
+    format('created_delta=%ss updated_delta=%ss started=%s ended=%s dur=%s',
+           round(EXTRACT(EPOCH FROM (v_ins_row.created_at - v_now_ref))::numeric, 2),
+           round(EXTRACT(EPOCH FROM (v_ins_row.updated_at - v_now_ref))::numeric, 2),
            COALESCE(v_ins_row.started_at::text, 'NULL'),
            COALESCE(v_ins_row.ended_at::text, 'NULL'),
            v_ins_row.duration_seconds)
@@ -278,6 +284,7 @@ BEGIN
   UPDATE public.calls SET status = 'ended', updated_at = v_now_ref + INTERVAL '2 days' WHERE id = v_call_upd;
   SELECT updated_at INTO v_upd_term_after FROM public.calls WHERE id = v_call_upd;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   v_upd_ok := (
     ABS(EXTRACT(EPOCH FROM (v_upd_past - v_now_ref))) < 10
@@ -288,9 +295,9 @@ BEGIN
   INSERT INTO _probe_199_results VALUES (
     '02_calls_update_forces_updated_at_now',
     CASE WHEN v_upd_ok THEN 'PASS' ELSE 'FAIL' END,
-    format('past_delta=%.2fs fut_delta=%.2fs term_frozen=%s',
-           EXTRACT(EPOCH FROM (v_upd_past - v_now_ref)),
-           EXTRACT(EPOCH FROM (v_upd_fut - v_now_ref)),
+    format('past_delta=%ss fut_delta=%ss term_frozen=%s',
+           round(EXTRACT(EPOCH FROM (v_upd_past - v_now_ref))::numeric, 2),
+           round(EXTRACT(EPOCH FROM (v_upd_fut - v_now_ref))::numeric, 2),
            (v_upd_term_after = v_upd_term_orig))
   );
 
@@ -316,6 +323,7 @@ BEGIN
   END;
 
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_recv, 'role', 'authenticated')::text, TRUE);
   SET LOCAL ROLE authenticated;
@@ -323,12 +331,14 @@ BEGIN
   UPDATE public.calls SET status = 'ended', ended_at = NOW() + INTERVAL '5 hours', duration_seconds = 99999 WHERE id = v_call_id;
   UPDATE public.calls SET status = 'declined', ended_at = NOW() WHERE id = v_call_race;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_caller, 'role', 'authenticated')::text, TRUE);
   SET LOCAL ROLE authenticated;
   UPDATE public.calls SET status = 'missed', duration_seconds = 7777 WHERE id = v_call_id;
   UPDATE public.calls SET status = 'missed' WHERE id = v_call_race;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   SELECT status, duration_seconds INTO v_status_after, v_dur_after FROM public.calls WHERE id = v_call_id;
   SELECT status INTO v_race_status FROM public.calls WHERE id = v_call_race;
@@ -341,6 +351,7 @@ BEGIN
     v_hide_denied := TRUE;
   END;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   INSERT INTO _probe_199_results VALUES (
     '03_calls_role_matrix_immutability_and_post_terminal_freeze',
@@ -355,13 +366,30 @@ BEGIN
   -- ── 04. Soft-revoke perangkat, cleanup duplikat, & list_my_devices ──────────
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_caller, 'role', 'authenticated')::text, TRUE);
   SET LOCAL ROLE authenticated;
-  PERFORM public.register_device_v2('dev-199-dup', 'fcm-dup', 'HP A', 'android', '3.0.0');
-  PERFORM public.register_device_v2('dev-199-a', 'fcm-199-a', 'HP A', 'android', '3.0.0');
+  v_reg_res := public.register_device_v2('dev-199-a', 'fcm-199-a', 'HP A', 'android', '3.0.0');
+  v_caller_epoch := (v_reg_res->>'device_epoch')::bigint;
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
+
+  -- Seed baris duplikat aktif legacy (same device_label & platform) sebagai postgres
+  -- agar cleanup_my_duplicate_devices() benar-benar menguji soft-revoke duplikat
+  -- tanpa menaikkan active_device_epoch lewat register_device_v2 kedua.
+  INSERT INTO public.user_devices (
+    profile_id, device_id, fcm_token, device_label, platform, app_version,
+    device_epoch, is_active, protocol_v2_active, last_seen_at
+  )
+  VALUES (
+    v_caller, 'dev-199-dup', 'fcm-dup', 'HP A', 'android', '2.16.0',
+    v_caller_epoch, TRUE, FALSE, NOW() - INTERVAL '1 hour'
+  );
+
+  PERFORM set_config('request.jwt.claims', json_build_object('sub', v_caller, 'role', 'authenticated')::text, TRUE);
+  SET LOCAL ROLE authenticated;
   v_dup_revoked := public.cleanup_my_duplicate_devices();
   SELECT COUNT(*) INTO v_dup_active_cnt FROM public.list_my_devices();
 
   PERFORM public.publish_v2_prekey_bundle(
-    'dev-199-a', 1, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
+    'dev-199-a', v_caller_epoch, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
     jsonb_build_array(jsonb_build_object('key_id','k1','public_key',repeat('o',44),'signature',repeat('g',88))),
     '[]'::jsonb,
     jsonb_build_object('key_id','fb1','public_key',repeat('f',44),'signature',repeat('h',88))
@@ -369,6 +397,15 @@ BEGIN
   PERFORM public.revoke_device('dev-199-a');
   SELECT COUNT(*) INTO v_list_cnt FROM public.list_my_devices();
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
+
+  SELECT EXISTS (
+    SELECT 1 FROM public.user_devices
+    WHERE profile_id = v_caller
+      AND device_id = 'dev-199-dup'
+      AND is_active IS FALSE
+      AND fcm_token IS NULL
+  ) INTO v_dup_soft_revoked;
 
   SELECT is_active, fcm_token INTO v_revoked_active, v_revoked_fcm
   FROM public.user_devices WHERE profile_id = v_caller AND device_id = 'dev-199-a';
@@ -379,19 +416,20 @@ BEGIN
 
   INSERT INTO _probe_199_results VALUES (
     '04_soft_revoke_devices_and_list_my_devices',
-    CASE WHEN v_dup_revoked >= 1 AND v_dup_active_cnt = 1
+    CASE WHEN v_dup_revoked >= 1 AND v_dup_soft_revoked AND v_dup_active_cnt = 1
           AND v_revoked_active IS FALSE AND v_revoked_fcm IS NULL
           AND v_otk_left = 0 AND v_list_cnt = 0
           AND v_active_dev_after IS NULL AND v_profile_fcm_after IS NULL
          THEN 'PASS' ELSE 'FAIL' END,
-    format('dup_rev=%s dup_act=%s active=%s dev_fcm=%s otk=%s list=%s prof_dev=%s prof_fcm=%s',
-           v_dup_revoked, v_dup_active_cnt, v_revoked_active, v_revoked_fcm,
+    format('dup_rev=%s dup_soft=%s dup_act=%s epoch=%s active=%s dev_fcm=%s otk=%s list=%s prof_dev=%s prof_fcm=%s',
+           v_dup_revoked, v_dup_soft_revoked, v_dup_active_cnt, v_caller_epoch,
+           v_revoked_active, v_revoked_fcm,
            v_otk_left, v_list_cnt, v_active_dev_after, v_profile_fcm_after)
   );
 
   -- ── 05. Hardening assert_active_v2_device & publish_v2_prekey_bundle ────────
   BEGIN
-    PERFORM public.assert_active_v2_device(v_caller, 'dev-199-a', 1);
+    PERFORM public.assert_active_v2_device(v_caller, 'dev-199-a', v_caller_epoch);
   EXCEPTION WHEN insufficient_privilege THEN
     v_assert_null_denied := TRUE;
   END;
@@ -403,11 +441,12 @@ BEGIN
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_recv, 'role', 'authenticated')::text, TRUE);
   SET LOCAL ROLE authenticated;
-  PERFORM public.register_device_v2('dev-199-b', 'fcm-199-b', 'HP B', 'android', '3.0.0');
+  v_reg_res := public.register_device_v2('dev-199-b', 'fcm-199-b', 'HP B', 'android', '3.0.0');
+  v_recv_epoch := (v_reg_res->>'device_epoch')::bigint;
 
   BEGIN
     PERFORM public.publish_v2_prekey_bundle(
-      'dev-199-b', 1, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
+      'dev-199-b', v_recv_epoch, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
       '[]'::jsonb,
       jsonb_build_array(jsonb_build_object('key_id','pq1','public_key',repeat('q',64),'signature','')),
       NULL
@@ -421,7 +460,7 @@ BEGIN
   END LOOP;
   BEGIN
     PERFORM public.publish_v2_prekey_bundle(
-      'dev-199-b', 1, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
+      'dev-199-b', v_recv_epoch, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
       v_arr, '[]'::jsonb, NULL
     );
   EXCEPTION WHEN invalid_parameter_value THEN
@@ -429,20 +468,21 @@ BEGIN
   END;
 
   PERFORM public.publish_v2_prekey_bundle(
-    'dev-199-b', 1, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
+    'dev-199-b', v_recv_epoch, 1, repeat('x', 44), repeat('e', 44), repeat('p', 64), repeat('s', 88),
     jsonb_build_array(jsonb_build_object('key_id','b1','public_key',repeat('o',44),'signature',repeat('g',88))),
     jsonb_build_array(jsonb_build_object('key_id','p1','public_key',repeat('q',64),'signature',repeat('g',88))),
     jsonb_build_object('key_id','fb2','public_key',repeat('f',44),'signature',repeat('h',88))
   );
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   INSERT INTO _probe_199_results VALUES (
     '05_v2_assert_and_publish_hardening',
     CASE WHEN v_assert_null_denied AND v_assert_susp_denied
           AND v_pub_pq_nosig_denied AND v_pub_over100_denied
          THEN 'PASS' ELSE 'FAIL' END,
-    format('a_null=%s a_susp=%s pq_nosig=%s over100=%s',
-           v_assert_null_denied, v_assert_susp_denied, v_pub_pq_nosig_denied, v_pub_over100_denied)
+    format('a_null=%s a_susp=%s pq_nosig=%s over100=%s epoch=%s',
+           v_assert_null_denied, v_assert_susp_denied, v_pub_pq_nosig_denied, v_pub_over100_denied, v_recv_epoch)
   );
 
   -- ── 06. Claim: self-claim 42501, revoked ok=false/P0002, DELETE ... RETURNING
@@ -455,11 +495,13 @@ BEGIN
   END;
   v_claim_rev_res := public.claim_v2_prekey_bundle(v_caller);
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_caller, 'role', 'authenticated')::text, TRUE);
   SET LOCAL ROLE authenticated;
   v_claim_res := public.claim_v2_prekey_bundle(v_recv);
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   SELECT COUNT(*) INTO v_consumed_by_rows
   FROM public.v2_one_time_prekeys WHERE consumed_by IS NOT NULL;
@@ -503,6 +545,7 @@ BEGIN
     v_unauth_11_denied := TRUE;
   END;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   SELECT COALESCE((SELECT claim_count FROM public.v2_prekey_claim_rate_limits WHERE caller_id = v_third AND target_id = v_recv), 0)
     INTO v_unauth_pair_rl;
@@ -524,6 +567,7 @@ BEGIN
     v_auth_fail_11_denied := TRUE;
   END;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   SELECT COALESCE((SELECT claim_count FROM public.v2_prekey_claim_rate_limits WHERE caller_id = v_recv AND target_id = v_caller), 0)
     INTO v_auth_fail_pair_rl;
@@ -545,6 +589,7 @@ BEGIN
   -- (d) UUID target tak dikenal menaikkan caller RL tanpa rollback dan mengembalikan 42501 seragam
   v_unknown_res := public.claim_v2_prekey_bundle(v_unknown);
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   SELECT COALESCE((SELECT claim_count FROM public.v2_prekey_claim_caller_rate_limits WHERE caller_id = v_caller), 0)
     INTO v_unknown_caller_rl;
@@ -563,6 +608,12 @@ BEGIN
            v_target_rl_denied, v_unknown_res->>'error_code', v_unknown_caller_rl)
   );
 
+  -- Hapus v_third sesudah Skenario 03 & 07 selesai agar INSERT pesan di Skenario 08
+  -- tidak memicu handle_new_message_restore_rooms() (migrasi 140) yang mengembalikan
+  -- deleted_at = NULL dan membuat direct_counterparts di Skenario 12 non-deterministik.
+  DELETE FROM public.room_participants
+  WHERE room_id = v_room_normal AND profile_id = v_third;
+
   -- ── 08. bump_group_epoch, upgrade, anti-resurrection, & CHECK 0..2 ──────────
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_recv, 'role', 'authenticated')::text, TRUE);
   SET LOCAL ROLE authenticated;
@@ -572,6 +623,7 @@ BEGIN
     v_bump_member_denied := TRUE;
   END;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_caller, 'role', 'authenticated')::text, TRUE);
   SET LOCAL ROLE authenticated;
@@ -606,6 +658,7 @@ BEGIN
     v_enc_ver_denied := TRUE;
   END;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   INSERT INTO _probe_199_results VALUES (
     '08_bump_epoch_upgrade_anti_resurrection_and_check_range',
@@ -657,6 +710,7 @@ BEGIN
     v_rl_auth_denied := TRUE;
   END;
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   PERFORM set_config('request.jwt.claims', json_build_object('role', 'service_role')::text, TRUE);
   SET LOCAL ROLE service_role;
@@ -665,6 +719,7 @@ BEGIN
   UPDATE public.edge_rate_limits SET expires_at = NOW() - INTERVAL '1 minute' WHERE bucket_key = 'probe:199';
   v_rl_purged := public.purge_expired_edge_rate_limits();
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   INSERT INTO _probe_199_results VALUES (
     '10_edge_rate_limit_service_role_only',
@@ -689,42 +744,36 @@ BEGIN
     );
 
   SET LOCAL enable_seqscan = OFF;
-  FOR v_explain_line IN
-    EXPLAIN SELECT m.id FROM public.messages m
-    WHERE m.room_id = v_room_normal
-      AND m.is_deleted = FALSE
-      AND m.is_silent_deleted = FALSE
-      AND m.is_control_event = FALSE
-    ORDER BY m.created_at DESC
-    LIMIT 1
+  FOR v_explain_line IN EXECUTE format(
+    'EXPLAIN SELECT m.id FROM public.messages m WHERE m.room_id = %L::uuid AND m.is_deleted = FALSE AND m.is_silent_deleted = FALSE AND m.is_control_event = FALSE ORDER BY m.created_at DESC LIMIT 1',
+    v_room_normal
+  )
   LOOP
     v_exp_non_ctrl := v_exp_non_ctrl || v_explain_line || ' | ';
   END LOOP;
 
-  FOR v_explain_line IN
-    EXPLAIN SELECT m.id FROM public.messages m
-    WHERE m.auto_delete_at IS NOT NULL
+  FOR v_explain_line IN EXECUTE
+    'EXPLAIN SELECT m.id FROM public.messages m WHERE m.auto_delete_at IS NOT NULL AND m.auto_delete_at <= NOW() ORDER BY m.auto_delete_at ASC LIMIT 10'
   LOOP
     v_exp_auto_del := v_exp_auto_del || v_explain_line || ' | ';
   END LOOP;
 
-  FOR v_explain_line IN
-    EXPLAIN SELECT m.id FROM public.messages m
-    WHERE m.is_silent_deleted = TRUE AND m.deleted_at IS NOT NULL
+  FOR v_explain_line IN EXECUTE
+    'EXPLAIN SELECT m.id FROM public.messages m WHERE m.is_silent_deleted = TRUE AND m.deleted_at IS NOT NULL AND m.deleted_at <= NOW() ORDER BY m.deleted_at ASC LIMIT 10'
   LOOP
     v_exp_silent_del := v_exp_silent_del || v_explain_line || ' | ';
   END LOOP;
 
-  FOR v_explain_line IN
-    EXPLAIN SELECT cr.id FROM public.chat_rooms cr
-    WHERE cr.scheduled_wipe_target_at IS NOT NULL
+  FOR v_explain_line IN EXECUTE
+    'EXPLAIN SELECT cr.id FROM public.chat_rooms cr WHERE cr.scheduled_wipe_target_at IS NOT NULL AND cr.scheduled_wipe_target_at <= NOW() ORDER BY cr.scheduled_wipe_target_at ASC LIMIT 10'
   LOOP
     v_exp_sched_wipe := v_exp_sched_wipe || v_explain_line || ' | ';
   END LOOP;
 
-  FOR v_explain_line IN
-    EXPLAIN SELECT cr.id FROM public.chat_rooms cr
-    WHERE cr.pinned_message_id IS NOT NULL
+  FOR v_explain_line IN EXECUTE format(
+    'EXPLAIN SELECT cr.id FROM public.chat_rooms cr WHERE cr.pinned_message_id IS NOT NULL AND cr.pinned_message_id = %L::uuid',
+    v_msg_del
+  )
   LOOP
     v_exp_pinned := v_exp_pinned || v_explain_line || ' | ';
   END LOOP;
@@ -741,13 +790,22 @@ BEGIN
   INSERT INTO _probe_199_results VALUES (
     '11_indexes_exist_and_explain_partial_indexes',
     CASE WHEN v_idx_count = 7 AND v_all_explain_ok THEN 'PASS' ELSE 'FAIL' END,
-    format('idx=%s/7 non_ctrl=%s auto_del=%s silent_del=%s wipe=%s pinned=%s',
+    format('idx=%s/7 non_ctrl=%s auto_del=%s silent_del=%s wipe=%s pinned=%s%s',
            v_idx_count,
            (v_exp_non_ctrl ILIKE '%idx_messages_room_non_control_created%'),
            (v_exp_auto_del ILIKE '%idx_messages_auto_delete_at_partial%'),
            (v_exp_silent_del ILIKE '%idx_messages_silent_deleted_at_partial%'),
            (v_exp_sched_wipe ILIKE '%idx_chat_rooms_scheduled_wipe_partial%'),
-           (v_exp_pinned ILIKE '%idx_chat_rooms_pinned_message_partial%'))
+           (v_exp_pinned ILIKE '%idx_chat_rooms_pinned_message_partial%'),
+           CASE WHEN NOT v_all_explain_ok THEN
+             ' plans=['
+             || CASE WHEN v_exp_non_ctrl NOT ILIKE '%idx_messages_room_non_control_created%' THEN 'non_ctrl:' || left(v_exp_non_ctrl, 120) || ' ' ELSE '' END
+             || CASE WHEN v_exp_auto_del NOT ILIKE '%idx_messages_auto_delete_at_partial%' THEN 'auto_del:' || left(v_exp_auto_del, 120) || ' ' ELSE '' END
+             || CASE WHEN v_exp_silent_del NOT ILIKE '%idx_messages_silent_deleted_at_partial%' THEN 'silent_del:' || left(v_exp_silent_del, 120) || ' ' ELSE '' END
+             || CASE WHEN v_exp_sched_wipe NOT ILIKE '%idx_chat_rooms_scheduled_wipe_partial%' THEN 'wipe:' || left(v_exp_sched_wipe, 120) || ' ' ELSE '' END
+             || CASE WHEN v_exp_pinned NOT ILIKE '%idx_chat_rooms_pinned_message_partial%' THEN 'pinned:' || left(v_exp_pinned, 120) ELSE '' END
+             || ']'
+           ELSE '' END)
   );
 
   -- ── 12. Ekuivalensi penuh get_user_inbox LATERAL vs DISTINCT ON (migrasi 175)
@@ -765,6 +823,7 @@ BEGIN
   SET LOCAL ROLE authenticated;
   v_inbox_actual := public.get_user_inbox();
   RESET ROLE;
+  PERFORM set_config('request.jwt.claims', '{}', TRUE);
 
   -- Kueri referensi identik Migrasi 175 (DISTINCT ON) untuk perbandingan isi & urutan
   WITH my_rooms AS (
