@@ -45,24 +45,46 @@ class SosStreamingService {
   bool _isCleaningUp = false;
   bool _isCleanedUp = false;
 
+  static const Duration defaultDeniedRecheckCooldown = Duration(seconds: 15);
+  static const Duration defaultTransientErrorRetryCooldown =
+      Duration(seconds: 3);
+
   String? _activeSessionId;
   String? _expectedOwnerUserId;
   Set<String> _allowedGuardianIds = <String>{};
-  final Set<String> _recheckedGuardianIds = <String>{};
+  final Map<String, DateTime> _deniedGuardianRetryAfter = <String, DateTime>{};
   final Set<String> _inFlightGuardianChecks = <String>{};
   String? _activeViewerUserId;
   Future<bool> Function(String guardianUserId)? _verifyGuardianAuthorized;
+  Future<void>? _inFlightStop;
 
   @visibleForTesting
   Future<RTCPeerConnection> Function(Map<String, dynamic> configuration)?
   createPeerConnectionOverride;
 
   @visibleForTesting
+  DateTime Function()? clockOverride;
+
+  @visibleForTesting
+  Duration deniedRecheckCooldown = defaultDeniedRecheckCooldown;
+
+  @visibleForTesting
+  Duration transientErrorRetryCooldown = defaultTransientErrorRetryCooldown;
+
+  DateTime _nowUtc() => (clockOverride?.call() ?? DateTime.now()).toUtc();
+
+  @visibleForTesting
   String? get activeViewerUserId => _activeViewerUserId;
 
   @visibleForTesting
-  Set<String> get recheckedGuardianIdsForTest =>
-      Set<String>.unmodifiable(_recheckedGuardianIds);
+  Set<String> get recheckedGuardianIdsForTest {
+    final now = _nowUtc();
+    return Set<String>.unmodifiable(
+      _deniedGuardianRetryAfter.entries
+          .where((entry) => entry.value.isAfter(now))
+          .map((entry) => entry.key),
+    );
+  }
 
   @visibleForTesting
   void configureBroadcastForTest({
@@ -75,10 +97,11 @@ class SosStreamingService {
     _peerConnection = peerConnection;
     _activeSessionId = sessionId.trim();
     _allowedGuardianIds = Set<String>.from(allowedGuardianIds ?? const <String>{});
-    _recheckedGuardianIds.clear();
+    _deniedGuardianRetryAfter.clear();
     _inFlightGuardianChecks.clear();
     _activeViewerUserId = null;
     _verifyGuardianAuthorized = verifyGuardianAuthorized;
+    _inFlightStop = null;
     _isCleanedUp = false;
     _isCleaningUp = false;
   }
@@ -93,6 +116,7 @@ class SosStreamingService {
     _peerConnection = peerConnection;
     _activeSessionId = sessionId.trim();
     _expectedOwnerUserId = expectedOwnerUserId.trim();
+    _inFlightStop = null;
     _isCleanedUp = false;
     _isCleaningUp = false;
   }
@@ -189,9 +213,10 @@ class SosStreamingService {
     _activeSessionId = normalizedSessionId;
     _expectedOwnerUserId = null;
     _allowedGuardianIds = Set<String>.from(allowedGuardianIds ?? const <String>{});
-    _recheckedGuardianIds.clear();
+    _deniedGuardianRetryAfter.clear();
     _inFlightGuardianChecks.clear();
     _activeViewerUserId = null;
+    _inFlightStop = null;
     _verifyGuardianAuthorized = verifyGuardianAuthorized ??
         (guardianUserId) => _defaultVerifyGuardianAuthorized(
           ownerId: myUserId,
@@ -272,9 +297,10 @@ class SosStreamingService {
     _activeSessionId = normalizedSessionId;
     _expectedOwnerUserId = normalizedOwnerId;
     _allowedGuardianIds = <String>{};
-    _recheckedGuardianIds.clear();
+    _deniedGuardianRetryAfter.clear();
     _inFlightGuardianChecks.clear();
     _activeViewerUserId = null;
+    _inFlightStop = null;
     _verifyGuardianAuthorized = null;
     _pendingCandidates.clear();
     _myLocalCandidates.clear();
@@ -362,31 +388,26 @@ class SosStreamingService {
     required String ownerId,
     required String guardianId,
   }) async {
-    try {
-      final nowUtc = DateTime.now().toUtc();
-      final nowIso = nowUtc.toIso8601String();
-      final row = await _client
-          .from('guardians')
-          .select('status, expires_at, permissions')
-          .eq('owner_id', ownerId)
-          .eq('guardian_id', guardianId)
-          .eq('status', 'active')
-          .or('expires_at.is.null,expires_at.gt.$nowIso')
-          .maybeSingle();
-      if (row == null) return false;
-      final rawExpiry = row['expires_at'] as String?;
-      if (rawExpiry != null) {
-        final expiresAt = DateTime.tryParse(rawExpiry);
-        if (expiresAt == null || !expiresAt.toUtc().isAfter(nowUtc)) {
-          return false;
-        }
+    final nowUtc = _nowUtc();
+    final nowIso = nowUtc.toIso8601String();
+    final row = await _client
+        .from('guardians')
+        .select('status, expires_at, permissions')
+        .eq('owner_id', ownerId)
+        .eq('guardian_id', guardianId)
+        .eq('status', 'active')
+        .or('expires_at.is.null,expires_at.gt.$nowIso')
+        .maybeSingle();
+    if (row == null) return false;
+    final rawExpiry = row['expires_at'] as String?;
+    if (rawExpiry != null) {
+      final expiresAt = DateTime.tryParse(rawExpiry);
+      if (expiresAt == null || !expiresAt.toUtc().isAfter(nowUtc)) {
+        return false;
       }
-      final perms = row['permissions'];
-      return perms is Map &&
-          (perms['video'] == true || perms['mic'] == true);
-    } catch (_) {
-      return false;
     }
+    final perms = row['permissions'];
+    return perms is Map && (perms['video'] == true || perms['mic'] == true);
   }
 
   static String? _asNonEmptyString(dynamic value) {
@@ -437,23 +458,33 @@ class SosStreamingService {
         }
         if (type == 'guardian_joined') {
           if (!_allowedGuardianIds.contains(senderId)) {
-            if (_recheckedGuardianIds.contains(senderId) ||
-                _inFlightGuardianChecks.contains(senderId)) {
-              _logger.w('SosStreaming: Abaikan retry guardian_joined (sudah di-recheck): $senderId');
+            if (_inFlightGuardianChecks.contains(senderId)) {
+              _logger.w('SosStreaming: Abaikan retry guardian_joined (re-check sedang berjalan): $senderId');
+              return;
+            }
+            final retryAfter = _deniedGuardianRetryAfter[senderId];
+            if (retryAfter != null && _nowUtc().isBefore(retryAfter)) {
+              _logger.w('SosStreaming: Abaikan retry guardian_joined (cooldown aktif): $senderId');
               return;
             }
             final verifier = _verifyGuardianAuthorized;
             if (verifier == null) {
-              _recheckedGuardianIds.add(senderId);
+              _deniedGuardianRetryAfter[senderId] =
+                  _nowUtc().add(deniedRecheckCooldown);
               return;
             }
             _inFlightGuardianChecks.add(senderId);
             bool authorized = false;
+            bool transientError = false;
             try {
               authorized = await verifier(senderId);
+            } catch (e) {
+              transientError = true;
+              _logger.w(
+                'SosStreaming: Re-check guardian error sesaat (akan dicoba ulang): $senderId ($e)',
+              );
             } finally {
               _inFlightGuardianChecks.remove(senderId);
-              _recheckedGuardianIds.add(senderId);
             }
             // Cek ulang status lifecycle & viewer lock pasca-await (tutup race).
             if (_isCleaningUp ||
@@ -463,9 +494,16 @@ class SosStreamingService {
               return;
             }
             if (!authorized) {
-              _logger.w('SosStreaming: Menolak guardian_joined tak berizin: $senderId');
+              final cooldown = transientError
+                  ? transientErrorRetryCooldown
+                  : deniedRecheckCooldown;
+              _deniedGuardianRetryAfter[senderId] = _nowUtc().add(cooldown);
+              _logger.w(
+                'SosStreaming: Menolak guardian_joined (${transientError ? "error sesaat" : "belum berizin"}), cooldown ${cooldown.inSeconds}s: $senderId',
+              );
               return;
             }
+            _deniedGuardianRetryAfter.remove(senderId);
             _allowedGuardianIds.add(senderId);
           }
           _activeViewerUserId ??= senderId;
@@ -689,15 +727,28 @@ class SosStreamingService {
   // 6. Cleanup (Idempoten)
   // ──────────────────────────────────────────────────────────────────────────
 
-  Future<void> stopStream(String sessionId, String myUserId) async {
-    await _broadcastSignal(
-      sessionId.trim(),
-      myUserId,
-      'stream_ended',
-      {},
-      timeout: const Duration(milliseconds: 800),
-    );
-    await cleanUp();
+  Future<void> stopStream(String sessionId, String myUserId) {
+    final existing = _inFlightStop;
+    if (existing != null) return existing;
+    late final Future<void> stopFuture;
+    stopFuture = () async {
+      try {
+        await _broadcastSignal(
+          sessionId.trim(),
+          myUserId,
+          'stream_ended',
+          {},
+          timeout: const Duration(milliseconds: 800),
+        );
+        await cleanUp();
+      } finally {
+        if (identical(_inFlightStop, stopFuture)) {
+          _inFlightStop = null;
+        }
+      }
+    }();
+    _inFlightStop = stopFuture;
+    return stopFuture;
   }
 
   Future<void> cleanUp() async {
@@ -710,7 +761,7 @@ class SosStreamingService {
     _activeSessionId = null;
     _expectedOwnerUserId = null;
     _allowedGuardianIds.clear();
-    _recheckedGuardianIds.clear();
+    _deniedGuardianRetryAfter.clear();
     _inFlightGuardianChecks.clear();
     _verifyGuardianAuthorized = null;
     _pendingCandidates.clear();

@@ -4,11 +4,31 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:mekaar_chat/core/constants/webrtc_config.dart';
+import 'package:mekaar_chat/data/models/sos_session_model.dart';
+import 'package:mekaar_chat/data/repositories/sos_repository.dart';
 import 'package:mekaar_chat/data/services/sos_streaming_service.dart';
 import 'package:mekaar_chat/data/services/turn_credentials_service.dart';
 import 'package:mekaar_chat/data/services/webrtc_signaling_service.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
+import 'package:mekaar_chat/features/sos/providers/sos_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _RecordingSosRepository extends Fake implements SOSRepository {
+  final List<String> events;
+
+  _RecordingSosRepository(this.events);
+
+  @override
+  Future<SOSSession?> getActiveSOS() async => null;
+
+  @override
+  Future<void> endSession(String sessionId, {String reason = 'manual'}) async {
+    events.add('db:endSession:$sessionId:$reason');
+  }
+
+  @override
+  Future<Set<String>> getMyActiveMediaGuardians() async => <String>{};
+}
 
 class _FakePeerConnection extends Fake implements RTCPeerConnection {
   int createOfferCalls = 0;
@@ -714,5 +734,250 @@ void main() {
       expect(WebRtcConfig.hasDynamicTurn, isFalse);
       expect(WebRtcConfig.hasAnyTurnServer, isFalse);
     });
+
+    test(
+      'guardian_recheck_ditolak_tidak_terkunci_permanen_izin_tiba_belakangan',
+      () async {
+        final client = _RecordingSupabaseClient();
+        final pc = _FakePeerConnection();
+        var fakeNow = DateTime.parse('2026-12-29T10:00:00Z');
+        var granted = false;
+        var dbCalls = 0;
+        var viewerJoinedCalls = 0;
+
+        final sos = SosStreamingService(client);
+        sos.clockOverride = () => fakeNow;
+        sos.deniedRecheckCooldown = const Duration(seconds: 15);
+        sos.onViewerJoined = () => viewerJoinedCalls++;
+        sos.configureBroadcastForTest(
+          peerConnection: pc,
+          sessionId: 'sos-late-perm',
+          allowedGuardianIds: {},
+          verifyGuardianAuthorized: (id) async {
+            dbCalls++;
+            return granted && id == 'guardian-late';
+          },
+        );
+
+        // Penolakan pertama -> cooldown aktif; spam dalam cooldown tidak membanjiri DB.
+        for (var i = 0; i < 3; i++) {
+          await sos.handleSignalForTest(
+            {
+              'session_id': 'sos-late-perm',
+              'sender_id': 'guardian-late',
+              'signal_type': 'guardian_joined',
+              'data': {},
+            },
+            'victim-1',
+          );
+        }
+        expect(dbCalls, equals(1));
+        expect(sos.activeViewerUserId, isNull);
+        expect(sos.recheckedGuardianIdsForTest, contains('guardian-late'));
+
+        // Interleaving: izin baru diberikan saat masih di dalam cooldown -> tetap ditahan.
+        granted = true;
+        fakeNow = fakeNow.add(const Duration(seconds: 10));
+        await sos.handleSignalForTest(
+          {
+            'session_id': 'sos-late-perm',
+            'sender_id': 'guardian-late',
+            'signal_type': 'guardian_joined',
+            'data': {},
+          },
+          'victim-1',
+        );
+        expect(dbCalls, equals(1));
+        expect(sos.activeViewerUserId, isNull);
+
+        // Lewati cooldown -> re-check ulang berhasil, viewer terkunci & offer dibuat.
+        fakeNow = fakeNow.add(const Duration(seconds: 6));
+        expect(sos.recheckedGuardianIdsForTest, isEmpty);
+        await sos.handleSignalForTest(
+          {
+            'session_id': 'sos-late-perm',
+            'sender_id': 'guardian-late',
+            'signal_type': 'guardian_joined',
+            'data': {},
+          },
+          'victim-1',
+        );
+        expect(dbCalls, equals(2));
+        expect(sos.activeViewerUserId, equals('guardian-late'));
+        expect(viewerJoinedCalls, equals(1));
+        expect(pc.createOfferCalls, equals(1));
+
+        // Retry setelah diizinkan tidak memicu query DB tambahan.
+        await sos.handleSignalForTest(
+          {
+            'session_id': 'sos-late-perm',
+            'sender_id': 'guardian-late',
+            'signal_type': 'guardian_joined',
+            'data': {},
+          },
+          'victim-1',
+        );
+        expect(dbCalls, equals(2));
+        await sos.cleanUp();
+      },
+    );
+
+    test(
+      'guardian_recheck_error_sesaat_tidak_terkunci_permanen',
+      () async {
+        final client = _RecordingSupabaseClient();
+        final pc = _FakePeerConnection();
+        var fakeNow = DateTime.parse('2026-12-29T11:00:00Z');
+        var failNetwork = true;
+        var dbCalls = 0;
+
+        final sos = SosStreamingService(client);
+        sos.clockOverride = () => fakeNow;
+        sos.deniedRecheckCooldown = const Duration(seconds: 15);
+        sos.transientErrorRetryCooldown = const Duration(seconds: 3);
+        sos.configureBroadcastForTest(
+          peerConnection: pc,
+          sessionId: 'sos-transient-err',
+          allowedGuardianIds: {},
+          verifyGuardianAuthorized: (id) async {
+            dbCalls++;
+            if (failNetwork) {
+              throw StateError('transient DB timeout');
+            }
+            return id == 'guardian-ok';
+          },
+        );
+
+        await sos.handleSignalForTest(
+          {
+            'session_id': 'sos-transient-err',
+            'sender_id': 'guardian-ok',
+            'signal_type': 'guardian_joined',
+            'data': {},
+          },
+          'victim-1',
+        );
+        expect(dbCalls, equals(1));
+        expect(sos.activeViewerUserId, isNull);
+
+        // Retry segera dalam backoff error 3s tetap ditahan tanpa memukul DB.
+        fakeNow = fakeNow.add(const Duration(seconds: 2));
+        await sos.handleSignalForTest(
+          {
+            'session_id': 'sos-transient-err',
+            'sender_id': 'guardian-ok',
+            'signal_type': 'guardian_joined',
+            'data': {},
+          },
+          'victim-1',
+        );
+        expect(dbCalls, equals(1));
+
+        // Setelah backoff error sesaat (>3s, masih <15s cooldown penolakan penuh),
+        // jaringan pulih -> retry berhasil dan viewer terkunci.
+        failNetwork = false;
+        fakeNow = fakeNow.add(const Duration(seconds: 2));
+        await sos.handleSignalForTest(
+          {
+            'session_id': 'sos-transient-err',
+            'sender_id': 'guardian-ok',
+            'signal_type': 'guardian_joined',
+            'data': {},
+          },
+          'victim-1',
+        );
+        expect(dbCalls, equals(2));
+        expect(sos.activeViewerUserId, equals('guardian-ok'));
+        await sos.cleanUp();
+      },
+    );
+
+    test(
+      'urutan_stream_ended_jalur_audio_dan_video_identik_sebelum_terminal',
+      () async {
+        final timeline = <String>[];
+        final audioClient = _RecordingSupabaseClient()
+          ..onSendBroadcast = (_, payload) async {
+            timeline.add('audio:send:${payload['signal_type']}');
+            return ChannelResponse.ok;
+          };
+        final videoClient = _RecordingSupabaseClient()
+          ..onSendBroadcast = (_, payload) async {
+            timeline.add('video:send:${payload['signal_type']}');
+            return ChannelResponse.ok;
+          };
+        final audioSos = SosStreamingService(audioClient)
+          ..createPeerConnectionOverride = (_) async => _FakePeerConnection();
+        final videoSos = SosStreamingService(videoClient)
+          ..createPeerConnectionOverride = (_) async => _FakePeerConnection();
+
+        await audioSos.startBroadcast(
+          sessionId: 'sos-order-audio',
+          myUserId: 'victim-1',
+          allowedGuardianIds: {'g-1'},
+        );
+        await videoSos.startBroadcast(
+          sessionId: 'sos-order-video',
+          myUserId: 'victim-1',
+          allowedGuardianIds: {'g-1'},
+        );
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+
+        final repo = _RecordingSosRepository(timeline);
+        final notifier = SOSNotifier(repo);
+        addTearDown(notifier.dispose);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+
+        final nowUtc = DateTime.parse('2026-12-29T12:00:00Z');
+        final session = SOSSession(
+          id: 'sos-order-1',
+          userId: 'victim-1',
+          startedAt: nowUtc,
+          status: 'active',
+          micEnabled: true,
+          videoEnabled: true,
+          createdAt: nowUtc,
+        );
+        Future<void> videoStopper(String sid, String uid) async {
+          await videoSos.stopStream('sos-order-video', uid);
+          timeline.add('video:stopped');
+        }
+
+        notifier.registerVideoBroadcastStopper(videoStopper);
+        notifier.seedActiveSessionForTest(
+          session,
+          audioBroadcastService: audioSos,
+          isAudioStreaming: true,
+          isVideoStreaming: true,
+        );
+
+        await notifier.endSOS(reason: 'manual');
+
+        final audioEndIdx = timeline.indexOf('audio:send:stream_ended');
+        final videoEndIdx = timeline.indexOf('video:send:stream_ended');
+        final dbEndIdx = timeline.indexOf('db:endSession:sos-order-1:manual');
+
+        expect(audioEndIdx, greaterThanOrEqualTo(0));
+        expect(videoEndIdx, greaterThanOrEqualTo(0));
+        expect(dbEndIdx, greaterThan(audioEndIdx));
+        expect(dbEndIdx, greaterThan(videoEndIdx));
+        expect(
+          audioClient.events.indexOf('removeChannel:sos_stream:sos-order-audio'),
+          greaterThan(audioClient.events.indexOf('send:stream_ended')),
+        );
+        expect(
+          videoClient.events.indexOf('removeChannel:sos_stream:sos-order-video'),
+          greaterThan(videoClient.events.indexOf('send:stream_ended')),
+        );
+
+        final videoScreenSrc = File(
+          'lib/features/sos/screens/video_emergency_screen.dart',
+        ).readAsStringSync();
+        expect(videoScreenSrc, contains('registerVideoBroadcastStopper('));
+        expect(videoScreenSrc, contains('await _stopVideoBroadcast();'));
+        expect(videoScreenSrc, isNot(contains('_streamingService?.cleanUp();')));
+        expect(videoScreenSrc, contains('unregisterVideoBroadcastStopper('));
+      },
+    );
   });
 }

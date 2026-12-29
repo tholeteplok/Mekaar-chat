@@ -185,6 +185,22 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
   SosStreamingService? _audioBroadcastService;
   bool _audioBroadcastPausedForVideo = false;
+  Future<void> Function(String sessionId, String userId)?
+      _activeVideoBroadcastStopper;
+
+  void registerVideoBroadcastStopper(
+    Future<void> Function(String sessionId, String userId) stopper,
+  ) {
+    _activeVideoBroadcastStopper = stopper;
+  }
+
+  void unregisterVideoBroadcastStopper(
+    Future<void> Function(String sessionId, String userId) stopper,
+  ) {
+    if (identical(_activeVideoBroadcastStopper, stopper)) {
+      _activeVideoBroadcastStopper = null;
+    }
+  }
 
   Timer? _timer;
   StreamSubscription? _locationSubscription;
@@ -658,6 +674,46 @@ class SOSNotifier extends StateNotifier<SOSState> {
     }
   }
 
+  Future<void> _stopVideoBroadcastIfRegistered({
+    required String sessionId,
+    required String userId,
+  }) async {
+    final stopper = _activeVideoBroadcastStopper;
+    if (stopper == null) return;
+    try {
+      await stopper(sessionId, userId);
+    } catch (e) {
+      _logger.w('Gagal menghentikan siaran video SOS: $e');
+    }
+  }
+
+  Future<void> _stopActiveMediaBroadcasts({
+    required String sessionId,
+    required String userId,
+  }) async {
+    await _stopAudioOnlyBroadcast(sessionId: sessionId, userId: userId);
+    await _stopVideoBroadcastIfRegistered(
+      sessionId: sessionId,
+      userId: userId,
+    );
+  }
+
+  @visibleForTesting
+  void seedActiveSessionForTest(
+    SOSSession session, {
+    SosStreamingService? audioBroadcastService,
+    bool isAudioStreaming = false,
+    bool isVideoStreaming = false,
+  }) {
+    _audioBroadcastService = audioBroadcastService;
+    state = SOSState(
+      status: SOSStatus.active,
+      activeSession: session,
+      isAudioStreaming: isAudioStreaming,
+      isVideoStreaming: isVideoStreaming,
+    );
+  }
+
   /// Hentikan sementara siaran audio-only saat korban membuka `VideoEmergencyScreen` (`SG-09`).
   Future<void> pauseAudioBroadcastForVideo() async {
     if (_audioBroadcastService != null) {
@@ -776,9 +832,9 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
     state = state.copyWith(status: SOSStatus.ending, clearMessage: true);
 
-    // Kirim stream_ended saat status sesi di DB masih 'active' agar lolos
-    // policy RLS realtime.messages (migrasi 198).
-    await _stopAudioOnlyBroadcast(
+    // Kirim stream_ended (audio & video) saat status sesi di DB masih 'active'
+    // agar lolos policy RLS realtime.messages (migrasi 198).
+    await _stopActiveMediaBroadcasts(
       sessionId: session.id,
       userId: session.userId,
     );
@@ -789,6 +845,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
       state = state.copyWith(
         status: SOSStatus.active,
         isAudioStreaming: false,
+        isVideoStreaming: false,
         message: 'SOS gagal diakhiri. Periksa koneksi, lalu coba lagi.',
       );
       return;
@@ -1001,6 +1058,15 @@ class SOSNotifier extends StateNotifier<SOSState> {
   /// Toggle video streaming state
   void toggleVideo(bool enabled) {
     if (state.status != SOSStatus.active) return;
+    final session = state.activeSession;
+    if (!enabled && session != null && _activeVideoBroadcastStopper != null) {
+      unawaited(
+        _stopVideoBroadcastIfRegistered(
+          sessionId: session.id,
+          userId: session.userId,
+        ),
+      );
+    }
     state = state.copyWith(
       isVideoStreaming: enabled,
       needsInactivityAck: false,

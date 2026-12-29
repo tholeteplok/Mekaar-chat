@@ -34,6 +34,10 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
   bool _isFrontCamera = true;
   bool _isSwitchingCamera = false;
   bool _isScreenLocked = false;
+  bool _isStopping = false;
+  bool _rendererDisposed = false;
+  String? _activeBroadcastSessionId;
+  String? _activeBroadcastUserId;
   Timer? _timer;
   int _recordingSeconds = 0;
   SosStreamState _streamState = SosStreamState.idle;
@@ -124,6 +128,11 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
         final userId = SupabaseService().currentUserId;
 
         if (sessionId != null && userId != null) {
+          _activeBroadcastSessionId = sessionId;
+          _activeBroadcastUserId = userId;
+          _sosNotifier?.registerVideoBroadcastStopper(
+            _stopVideoStreamBeforeEnd,
+          );
           final allowedGuardians = await ref
               .read(sosRepositoryProvider)
               .getMyActiveMediaGuardians();
@@ -132,6 +141,10 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
             myUserId: userId,
             allowedGuardianIds: allowedGuardians,
           );
+          if (!mounted) {
+            await _stopVideoBroadcast(sessionId: sessionId, userId: userId);
+            return;
+          }
         }
       }
     } catch (_) {}
@@ -223,20 +236,41 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
     }
   }
 
-  void _stopRecording() {
-    _timer?.cancel();
-    final currentSos = ref.read(sosProvider);
-    final sessionId = currentSos.activeSession?.id;
-    final userId = SupabaseService().currentUserId;
-
-    if (sessionId != null && userId != null) {
-      _streamingService?.stopStream(sessionId, userId);
+  Future<void> _stopVideoBroadcast({
+    String? sessionId,
+    String? userId,
+  }) async {
+    final service = _streamingService;
+    _streamingService = null;
+    final activeSosSessionId =
+        mounted ? ref.read(sosProvider).activeSession?.id : null;
+    final sid = sessionId ?? _activeBroadcastSessionId ?? activeSosSessionId;
+    final uid = userId ?? _activeBroadcastUserId ?? SupabaseService().currentUserId;
+    _activeBroadcastSessionId = null;
+    _activeBroadcastUserId = null;
+    if (service == null) return;
+    if (sid != null && sid.isNotEmpty && uid != null && uid.isNotEmpty) {
+      await service.stopStream(sid, uid);
     } else {
-      _streamingService?.cleanUp();
+      await service.cleanUp();
     }
+  }
 
-    _localRenderer.dispose();
-    ref.read(sosProvider.notifier).toggleVideo(false);
+  Future<void> _stopVideoStreamBeforeEnd(String sessionId, String userId) =>
+      _stopVideoBroadcast(sessionId: sessionId, userId: userId);
+
+  Future<void> _stopRecording() async {
+    if (_isStopping) return;
+    _isStopping = true;
+    _timer?.cancel();
+    await _stopVideoBroadcast();
+
+    if (!_rendererDisposed) {
+      _rendererDisposed = true;
+      _localRenderer.srcObject = null;
+      _localRenderer.dispose();
+    }
+    _sosNotifier?.toggleVideo(false);
 
     if (mounted) {
       Navigator.pop(context);
@@ -246,8 +280,15 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
   @override
   void dispose() {
     _timer?.cancel();
-    _streamingService?.cleanUp();
-    _localRenderer.dispose();
+    _sosNotifier?.unregisterVideoBroadcastStopper(_stopVideoStreamBeforeEnd);
+    if (_streamingService != null) {
+      unawaited(_stopVideoBroadcast());
+    }
+    if (!_rendererDisposed) {
+      _rendererDisposed = true;
+      _localRenderer.srcObject = null;
+      _localRenderer.dispose();
+    }
     unawaited(_sosNotifier?.resumeAudioBroadcastAfterVideo());
     _screenProtectionController?.leaveMandatorySurface('sos_video');
     super.dispose();
