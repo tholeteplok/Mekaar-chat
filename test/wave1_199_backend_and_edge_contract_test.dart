@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 
 void main() {
   group('Wave 1 — Migrasi 199, Probe 199, & Kontrak Edge Functions', () {
@@ -207,6 +209,168 @@ void main() {
         mainSrc,
         contains("'updated_at': DateTime.now().toUtc().toIso8601String()"),
       );
+    });
+
+    test('calls_insert_dan_update_paksa_kolom_server', () {
+      final sql = migFile.readAsStringSync();
+
+      // BEFORE INSERT trigger memaksa created_at/updated_at=NOW(), started_at/ended_at=NULL, duration_seconds=0
+      expect(sql, contains('CREATE OR REPLACE FUNCTION public.guard_calls_insert_defaults()'));
+      expect(sql, contains('BEFORE INSERT ON public.calls'));
+      expect(sql, contains('NEW.created_at := v_now;'));
+      expect(sql, contains('NEW.updated_at := v_now;'));
+      expect(sql, contains('NEW.started_at := NULL;'));
+      expect(sql, contains('NEW.ended_at := NULL;'));
+      expect(sql, contains('NEW.duration_seconds := 0;'));
+      expect(
+        sql,
+        contains(
+          'REVOKE ALL ON FUNCTION public.guard_calls_insert_defaults() FROM PUBLIC, anon, authenticated;',
+        ),
+      );
+
+      // UPDATE non-terminal memaksa updated_at ke jam server (bukan clamp nilai klien)
+      final updStart = sql.indexOf(
+        'CREATE OR REPLACE FUNCTION public.guard_calls_monotonic_transition()',
+      );
+      final updEnd = sql.indexOf(
+        'CREATE OR REPLACE FUNCTION public.transition_call_status(',
+      );
+      final updBody = sql.substring(updStart, updEnd);
+      expect(updBody, contains('NEW.updated_at := v_now;'));
+      expect(
+        updBody,
+        isNot(contains('LEAST(COALESCE(NEW.updated_at, v_now), v_max_clock)')),
+      );
+    });
+
+    test('claim_gagal_berulang_tanpa_rollback_counter', () {
+      final sql = migFile.readAsStringSync();
+
+      // Tabel caller RL untuk target UUID tak dikenal
+      expect(
+        sql,
+        contains('CREATE TABLE IF NOT EXISTS public.v2_prekey_claim_caller_rate_limits'),
+      );
+      expect(
+        sql,
+        contains(
+          'REVOKE ALL ON TABLE public.v2_prekey_claim_caller_rate_limits FROM PUBLIC, anon, authenticated;',
+        ),
+      );
+
+      // Jalur gagal terhitung mengembalikan ok=false JSONB (tidak RAISE EXCEPTION yang me-rollback counter)
+      final claimStart = sql.indexOf(
+        'CREATE OR REPLACE FUNCTION public.claim_v2_prekey_bundle(',
+      );
+      final claimEnd = sql.indexOf(
+        'CREATE OR REPLACE FUNCTION public.bump_group_epoch(',
+      );
+      final claimBody = sql.substring(claimStart, claimEnd);
+      expect(claimBody.indexOf('v_rl.claim_count + 1'), lessThan(claimBody.indexOf('can_access_v2_peer_bundle')));
+      expect(claimBody.indexOf('v_trl.claim_count + 1'), lessThan(claimBody.indexOf('IF v_target_suspended OR v_target_active_device IS NULL')));
+      expect(claimBody, contains("'ok', false"));
+      expect(claimBody, contains("'ok', true"));
+      expect(claimBody, contains("'error_code', '42501'"));
+      expect(claimBody, contains("'error_code', 'P0002'"));
+
+      // Grant can_access_v2_peer_bundle ikut diperketat
+      expect(sql, contains("'public.can_access_v2_peer_bundle(uuid,uuid)'"));
+
+      // Parser Dart menerjemahkan ok=false menjadi PostgrestException yang kompatibel
+      final okRes = SupabaseProtocolV2Transport.parseClaimRpcResult({
+        'ok': true,
+        'profile_id': 'u-bob',
+      });
+      expect(okRes['profile_id'], 'u-bob');
+
+      expect(
+        () => SupabaseProtocolV2Transport.parseClaimRpcResult({
+          'ok': false,
+          'error_code': '42501',
+          'error': 'Tidak diizinkan mengklaim bundle v2 target tanpa relasi aktif',
+        }),
+        throwsA(
+          isA<PostgrestException>()
+              .having((e) => e.code, 'code', '42501')
+              .having(
+                (e) => ProtocolV2Service.isPendingApprovalBundleError(e),
+                'isPendingApproval',
+                isTrue,
+              ),
+        ),
+      );
+
+      expect(
+        () => SupabaseProtocolV2Transport.parseClaimRpcResult({
+          'ok': false,
+          'error_code': '42501',
+          'error': 'Rate limit klaim prekey terlampaui (maks 10 per 10 menit)',
+        }),
+        throwsA(
+          isA<PostgrestException>()
+              .having((e) => e.code, 'code', '42501')
+              .having(
+                (e) => ProtocolV2Service.isPendingApprovalBundleError(e),
+                'isPendingApproval',
+                isFalse,
+              ),
+        ),
+      );
+
+      expect(
+        () => SupabaseProtocolV2Transport.parseClaimRpcResult({
+          'ok': false,
+          'error_code': 'P0002',
+          'error': 'Bundle v2 target tidak ditemukan atau perangkat sudah dicabut',
+        }),
+        throwsA(isA<PostgrestException>().having((e) => e.code, 'code', 'P0002')),
+      );
+    });
+
+    test('probe_199_granular_explain_anon_public_dan_ekuivalensi_inbox', () {
+      final probe = probeFile.readAsStringSync();
+      expect(probe, contains('Prasyarat:'));
+      expect(probe, contains('Hasil yang diharapkan:'));
+      expect(probe, contains('BEGIN;'));
+      expect(probe, contains('ROLLBACK;'));
+
+      for (final scenario in const [
+        '01_calls_insert_forces_server_defaults',
+        '02_calls_update_forces_updated_at_now',
+        '03_calls_role_matrix_immutability_and_post_terminal_freeze',
+        '04_soft_revoke_devices_and_list_my_devices',
+        '05_v2_assert_and_publish_hardening',
+        '06_claim_self_revoked_and_delete_returning',
+        '07_claim_failed_rate_limit_persists_without_rollback',
+        '08_bump_epoch_upgrade_anti_resurrection_and_check_range',
+        '09_grants_anon_and_public_revoked_all_rpcs',
+        '10_edge_rate_limit_service_role_only',
+        '11_indexes_exist_and_explain_partial_indexes',
+        '12_inbox_equivalence_keys_values_and_order',
+      ]) {
+        expect(probe, contains("'$scenario'"));
+      }
+
+      // Cek anon & PUBLIC via aclexplode
+      expect(probe, contains("has_function_privilege('anon', v_oid, 'EXECUTE')"));
+      expect(probe, contains('aclexplode(COALESCE(p.proacl'));
+      expect(probe, contains('a.grantee = 0'));
+
+      // Cek seluruh 5 partial index pada EXPLAIN
+      for (final idx in const [
+        'idx_messages_room_non_control_created',
+        'idx_messages_auto_delete_at_partial',
+        'idx_messages_silent_deleted_at_partial',
+        'idx_chat_rooms_scheduled_wipe_partial',
+        'idx_chat_rooms_pinned_message_partial',
+      ]) {
+        expect(probe, contains('%$idx%'));
+      }
+
+      // Ekuivalensi inbox aktual vs query referensi Migrasi 175
+      expect(probe, contains('v_inbox_eq := (v_inbox_actual = v_inbox_expected);'));
+      expect(probe, contains('DISTINCT ON (m.room_id)'));
     });
   });
 }

@@ -509,15 +509,27 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
     });
   }
 
+  @visibleForTesting
+  static Map<String, dynamic> parseClaimRpcResult(dynamic res) {
+    if (res is! Map) {
+      throw StateError('Format respons claim_v2_prekey_bundle tidak valid');
+    }
+    final map = Map<String, dynamic>.from(res);
+    if (map['ok'] == false) {
+      throw PostgrestException(
+        message: map['error']?.toString() ?? 'Klaim bundle Protokol v2 ditolak.',
+        code: map['error_code']?.toString(),
+      );
+    }
+    return map;
+  }
+
   @override
   Future<Map<String, dynamic>> claimPrekeyBundle(String targetProfileId) async {
     final res = await _client.rpc('claim_v2_prekey_bundle', params: {
       'p_target_profile_id': targetProfileId,
     });
-    if (res is Map) {
-      return Map<String, dynamic>.from(res);
-    }
-    throw StateError('Format respons claim_v2_prekey_bundle tidak valid');
+    return parseClaimRpcResult(res);
   }
 
   @override

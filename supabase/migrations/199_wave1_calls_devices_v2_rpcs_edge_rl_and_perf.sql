@@ -39,6 +39,58 @@ CREATE POLICY "Allow participants to update calls"
     AND public.is_user_active()
   );
 
+CREATE OR REPLACE FUNCTION public.guard_calls_insert_defaults()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
+DECLARE
+  v_role TEXT := COALESCE(auth.role(), '');
+  v_uid UUID := auth.uid();
+  v_is_privileged BOOLEAN := (
+    v_role = 'service_role'
+    OR (v_uid IS NULL AND session_user IN ('postgres', 'supabase_admin'))
+  );
+  v_now TIMESTAMPTZ := NOW();
+BEGIN
+  IF NOT v_is_privileged THEN
+    IF v_uid IS NULL OR NOT public.is_user_active() THEN
+      RAISE EXCEPTION 'Pengguna tidak aktif atau tidak terotentikasi.'
+        USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW.caller_id IS DISTINCT FROM v_uid THEN
+      RAISE EXCEPTION 'caller_id wajib sama dengan pengguna yang login.'
+        USING ERRCODE = '42501';
+    END IF;
+
+    IF NEW.status NOT IN ('calling', 'ringing') THEN
+      RAISE EXCEPTION 'Status awal panggilan tidak sah: %.', NEW.status
+        USING ERRCODE = '42501';
+    END IF;
+
+    NEW.created_at := v_now;
+    NEW.updated_at := v_now;
+    NEW.started_at := NULL;
+    NEW.ended_at := NULL;
+    NEW.duration_seconds := 0;
+  ELSE
+    NEW.created_at := COALESCE(NEW.created_at, v_now);
+    NEW.updated_at := COALESCE(NEW.updated_at, v_now);
+    NEW.duration_seconds := COALESCE(NEW.duration_seconds, 0);
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_guard_calls_insert_defaults ON public.calls;
+CREATE TRIGGER trg_guard_calls_insert_defaults
+  BEFORE INSERT ON public.calls
+  FOR EACH ROW
+  EXECUTE FUNCTION public.guard_calls_insert_defaults();
+
 -- Konsolidasikan trigger immutabilitas ke guard_calls_monotonic_transition
 -- (NULL-safe IS DISTINCT FROM pada 6 kolom immutable).
 DROP TRIGGER IF EXISTS trg_check_call_update_immutability ON public.calls;
@@ -133,8 +185,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  -- 5. Clamp jam server (aman untuk timestamp lokal non-UTC WIB dari klien live)
-  NEW.updated_at := LEAST(COALESCE(NEW.updated_at, v_now), v_max_clock);
+  -- 5. Paksa updated_at ke jam server (aman dari clock skew / timestamp klien)
+  NEW.updated_at := v_now;
 
   IF NEW.status IN ('calling', 'ringing') THEN
     NEW.started_at := OLD.started_at;
@@ -577,6 +629,16 @@ ALTER TABLE public.v2_prekey_claim_target_rate_limits ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.v2_prekey_claim_target_rate_limits FROM PUBLIC, anon, authenticated;
 GRANT ALL ON TABLE public.v2_prekey_claim_target_rate_limits TO service_role;
 
+CREATE TABLE IF NOT EXISTS public.v2_prekey_claim_caller_rate_limits (
+  caller_id UUID PRIMARY KEY REFERENCES public.profiles(id) ON DELETE CASCADE,
+  window_started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  claim_count INTEGER NOT NULL DEFAULT 1
+);
+
+ALTER TABLE public.v2_prekey_claim_caller_rate_limits ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.v2_prekey_claim_caller_rate_limits FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.v2_prekey_claim_caller_rate_limits TO service_role;
+
 -- Bersihkan baris OTK lama yang sempat menyimpan retensi consumed_by
 DELETE FROM public.v2_one_time_prekeys
 WHERE consumed_at IS NOT NULL OR consumed_by IS NOT NULL;
@@ -825,6 +887,8 @@ DECLARE
   v_now TIMESTAMPTZ := NOW();
   v_rl public.v2_prekey_claim_rate_limits%ROWTYPE;
   v_trl public.v2_prekey_claim_target_rate_limits%ROWTYPE;
+  v_crl public.v2_prekey_claim_caller_rate_limits%ROWTYPE;
+  v_target_exists BOOLEAN := FALSE;
   v_target_active_device TEXT;
   v_target_active_epoch BIGINT;
   v_target_suspended BOOLEAN;
@@ -850,9 +914,46 @@ BEGIN
     RAISE EXCEPTION 'Self-claim bundle v2 ditolak.' USING ERRCODE = '42501';
   END IF;
 
-  IF NOT public.can_access_v2_peer_bundle(v_caller_id, p_target_profile_id) THEN
-    RAISE EXCEPTION 'Tidak diizinkan mengklaim bundle v2 target tanpa relasi aktif'
-      USING ERRCODE = '42501';
+  -- Kunci profil target FOR SHARE (atau catat ketidakadaan untuk RL caller)
+  SELECT active_device_id, COALESCE(active_device_epoch, 1), COALESCE(is_suspended, FALSE)
+  INTO v_target_active_device, v_target_active_epoch, v_target_suspended
+  FROM public.profiles
+  WHERE id = p_target_profile_id
+  FOR SHARE;
+  v_target_exists := FOUND;
+
+  -- 0. Target UUID tidak ada: hitung pada caller RL dan RETURN tanpa rollback
+  IF NOT v_target_exists THEN
+    INSERT INTO public.v2_prekey_claim_caller_rate_limits (
+      caller_id, window_started_at, claim_count
+    )
+    VALUES (v_caller_id, v_now, 0)
+    ON CONFLICT (caller_id) DO NOTHING;
+
+    SELECT * INTO v_crl
+    FROM public.v2_prekey_claim_caller_rate_limits
+    WHERE caller_id = v_caller_id
+    FOR UPDATE;
+
+    IF v_crl.window_started_at + INTERVAL '10 minutes' <= v_now THEN
+      UPDATE public.v2_prekey_claim_caller_rate_limits
+      SET window_started_at = v_now, claim_count = 1
+      WHERE caller_id = v_caller_id;
+    ELSE
+      IF v_crl.claim_count >= 30 THEN
+        RAISE EXCEPTION 'Rate limit klaim prekey terlampaui (maks 30 per 10 menit)'
+          USING ERRCODE = '42501';
+      END IF;
+      UPDATE public.v2_prekey_claim_caller_rate_limits
+      SET claim_count = v_crl.claim_count + 1
+      WHERE caller_id = v_caller_id;
+    END IF;
+
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error_code', '42501',
+      'error', 'Tidak diizinkan mengklaim bundle v2 target tanpa relasi aktif'
+    );
   END IF;
 
   -- 1. Rate limit per pasangan (caller_id, target_id): maks 10 klaim / 10 menit
@@ -881,7 +982,17 @@ BEGIN
     WHERE caller_id = v_caller_id AND target_id = p_target_profile_id;
   END IF;
 
-  -- 2. Rate limit global per target: maks 30 klaim / 10 menit
+  -- 2. Relasi akses gagal: RETURN terstruktur agar counter pasangan tidak di-rollback
+  --    dan orang asing tidak mencemari rate limit global target.
+  IF NOT public.can_access_v2_peer_bundle(v_caller_id, p_target_profile_id) THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error_code', '42501',
+      'error', 'Tidak diizinkan mengklaim bundle v2 target tanpa relasi aktif'
+    );
+  END IF;
+
+  -- 3. Rate limit global per target: maks 30 klaim / 10 menit (dihitung sebelum cek bundle)
   INSERT INTO public.v2_prekey_claim_target_rate_limits (
     target_id, window_started_at, claim_count
   )
@@ -907,16 +1018,13 @@ BEGIN
     WHERE target_id = p_target_profile_id;
   END IF;
 
-  -- 3. Kunci profil target FOR SHARE & pastikan aktif / tidak tersuspensi
-  SELECT active_device_id, COALESCE(active_device_epoch, 1), COALESCE(is_suspended, FALSE)
-  INTO v_target_active_device, v_target_active_epoch, v_target_suspended
-  FROM public.profiles
-  WHERE id = p_target_profile_id
-  FOR SHARE;
-
-  IF NOT FOUND OR v_target_suspended OR v_target_active_device IS NULL THEN
-    RAISE EXCEPTION 'Bundle v2 target tidak tersedia atau perangkat nonaktif'
-      USING ERRCODE = 'P0002';
+  -- 4. Target tersuspensi / perangkat nonaktif: RETURN tanpa rollback counter
+  IF v_target_suspended OR v_target_active_device IS NULL THEN
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error_code', 'P0002',
+      'error', 'Bundle v2 target tidak tersedia atau perangkat nonaktif'
+    );
   END IF;
 
   SELECT b.* INTO v_bundle
@@ -930,12 +1038,16 @@ BEGIN
     AND ud.is_active = TRUE
     AND ud.protocol_v2_active = TRUE;
 
+  -- 5. Bundle tidak ditemukan / perangkat dicabut: RETURN tanpa rollback counter
   IF v_bundle.profile_id IS NULL THEN
-    RAISE EXCEPTION 'Bundle v2 target tidak ditemukan atau perangkat sudah dicabut'
-      USING ERRCODE = 'P0002';
+    RETURN jsonb_build_object(
+      'ok', false,
+      'error_code', 'P0002',
+      'error', 'Bundle v2 target tidak ditemukan atau perangkat sudah dicabut'
+    );
   END IF;
 
-  -- 4. Konsumsi atomik DELETE ... RETURNING (tanpa retensi metadata consumed_by)
+  -- 6. Konsumsi atomik DELETE ... RETURNING (tanpa retensi metadata consumed_by)
   WITH picked AS (
     SELECT id
     FROM public.v2_one_time_prekeys
@@ -985,6 +1097,7 @@ BEGIN
     AND consumed_at IS NULL;
 
   RETURN jsonb_build_object(
+    'ok', true,
     'profile_id', v_bundle.profile_id,
     'device_id', v_bundle.device_id,
     'device_epoch', v_bundle.device_epoch,
@@ -1656,6 +1769,7 @@ DECLARE
   v_auth_sigs TEXT[] := ARRAY[
     'public.publish_v2_prekey_bundle(text,bigint,bigint,text,text,text,text,jsonb,jsonb,jsonb)',
     'public.claim_v2_prekey_bundle(uuid)',
+    'public.can_access_v2_peer_bundle(uuid,uuid)',
     'public.get_my_v2_prekey_counts()',
     'public.register_device_v2(text,text,text,text,text)',
     'public.register_device(text,text,text,text,text)',
@@ -1718,6 +1832,10 @@ BEGIN
 
   IF to_regprocedure('public.notify_push_webhook()') IS NOT NULL THEN
     REVOKE ALL ON FUNCTION public.notify_push_webhook() FROM PUBLIC, anon, authenticated;
+  END IF;
+
+  IF to_regprocedure('public.guard_calls_insert_defaults()') IS NOT NULL THEN
+    REVOKE ALL ON FUNCTION public.guard_calls_insert_defaults() FROM PUBLIC, anon, authenticated;
   END IF;
 
   IF to_regprocedure('public.guard_calls_monotonic_transition()') IS NOT NULL THEN
