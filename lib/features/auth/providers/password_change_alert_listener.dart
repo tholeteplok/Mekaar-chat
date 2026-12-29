@@ -14,6 +14,7 @@ import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../data/models/sos_session_model.dart';
 import '../../../data/services/notification_service.dart';
 import '../../sos/providers/sos_provider.dart';
+import '../../chat/providers/call_state_provider.dart';
 import 'auth_provider.dart';
 
 enum SecurityAlertKind { passwordChanged, e2eeIdentityReset }
@@ -470,6 +471,8 @@ class PasswordChangeAlertListener {
     } catch (_) {
       serverHasPinIsFresh = false;
     }
+
+    await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
 
     try {
       if (_localSignOutOverride != null) {

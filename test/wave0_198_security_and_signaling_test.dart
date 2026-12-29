@@ -7,6 +7,7 @@ import 'package:mekaar_chat/core/constants/webrtc_config.dart';
 import 'package:mekaar_chat/data/services/sos_streaming_service.dart';
 import 'package:mekaar_chat/data/services/turn_credentials_service.dart';
 import 'package:mekaar_chat/data/services/webrtc_signaling_service.dart';
+import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 class _FakePeerConnection extends Fake implements RTCPeerConnection {
@@ -66,11 +67,17 @@ class _FakePeerConnection extends Fake implements RTCPeerConnection {
 class _FakeRealtimeChannel extends RealtimeChannel {
   final String channelTopic;
   final RealtimeChannelConfig opts;
+  final List<String> events;
+  final Future<ChannelResponse> Function(String event, Map<String, dynamic> payload)?
+      onSendBroadcast;
 
   _FakeRealtimeChannel({
     required this.channelTopic,
     required this.opts,
-  }) : super(channelTopic, RealtimeClient('ws://localhost:1234/realtime'));
+    List<String>? events,
+    this.onSendBroadcast,
+  })  : events = events ?? <String>[],
+        super(channelTopic, RealtimeClient('ws://localhost:1234/realtime'));
 
   @override
   RealtimeChannel onBroadcast({
@@ -91,7 +98,14 @@ class _FakeRealtimeChannel extends RealtimeChannel {
   Future<ChannelResponse> sendBroadcastMessage({
     required String event,
     required Map<String, dynamic> payload,
-  }) async => ChannelResponse.ok;
+  }) async {
+    final sigType = payload['signal_type'] ?? payload['type'] ?? event;
+    events.add('send:$sigType');
+    if (onSendBroadcast != null) {
+      return onSendBroadcast!(event, payload);
+    }
+    return ChannelResponse.ok;
+  }
 
   @override
   Future<String> unsubscribe([Duration? timeout]) async => 'ok';
@@ -99,6 +113,9 @@ class _FakeRealtimeChannel extends RealtimeChannel {
 
 class _RecordingSupabaseClient extends SupabaseClient {
   final List<_FakeRealtimeChannel> createdChannels = [];
+  final List<String> events = [];
+  Future<ChannelResponse> Function(String event, Map<String, dynamic> payload)?
+      onSendBroadcast;
 
   _RecordingSupabaseClient()
     : super('https://example.supabase.co', 'public-anon-key');
@@ -108,13 +125,22 @@ class _RecordingSupabaseClient extends SupabaseClient {
     String name, {
     RealtimeChannelConfig opts = const RealtimeChannelConfig(),
   }) {
-    final ch = _FakeRealtimeChannel(channelTopic: name, opts: opts);
+    final ch = _FakeRealtimeChannel(
+      channelTopic: name,
+      opts: opts,
+      events: events,
+      onSendBroadcast: onSendBroadcast,
+    );
     createdChannels.add(ch);
     return ch;
   }
 
   @override
-  Future<String> removeChannel(RealtimeChannel channel) async => 'ok';
+  Future<String> removeChannel(RealtimeChannel channel) async {
+    final topic = channel is _FakeRealtimeChannel ? channel.channelTopic : '';
+    events.add('removeChannel:$topic');
+    return 'ok';
+  }
 }
 
 void main() {
@@ -402,13 +428,17 @@ void main() {
         verifyGuardianAuthorized: (_) async => false,
       );
 
-      // Pengirim asing, null, atau session_id berbeda ditolak
+      // Pengirim asing, null, non-string, atau session_id berbeda ditolak tanpa crash
       await sos.handleSignalForTest(
         {'session_id': 'sos-1', 'sender_id': 'stranger', 'signal_type': 'guardian_joined', 'data': {}},
         'victim-1',
       );
       await sos.handleSignalForTest(
         {'session_id': 'sos-1', 'sender_id': null, 'signal_type': 'stream_ended', 'data': {}},
+        'victim-1',
+      );
+      await sos.handleSignalForTest(
+        {'session_id': 'sos-1', 'sender_id': 12345, 'signal_type': 'guardian_joined', 'data': {}},
         'victim-1',
       );
       await sos.handleSignalForTest(
@@ -440,26 +470,249 @@ void main() {
       await sos.cleanUp();
     });
 
-    test('Interleaving 3: guardrail teardown IncomingCallScreen, CallScreen hangup order, dan auth signedOut', () {
+    test('Interleaving 2c: SosStreamingService viewer & WebRtcSignalingService callee menolak pengirim asing/self/session salah', () async {
+      final client = _RecordingSupabaseClient();
+      final pcSos = _FakePeerConnection();
+      final sosViewer = SosStreamingService(client);
+      sosViewer.configureViewerForTest(
+        peerConnection: pcSos,
+        sessionId: 'sos-v1',
+        expectedOwnerUserId: 'owner-legit',
+      );
+
+      await sosViewer.handleSignalForTest(
+        {'session_id': 'sos-v1', 'sender_id': 'stranger', 'signal_type': 'offer', 'data': {'sdp': 'v=0\r\n'}},
+        'guardian-1',
+      );
+      await sosViewer.handleSignalForTest(
+        {'session_id': 'sos-v1', 'sender_id': 'guardian-1', 'signal_type': 'offer', 'data': {'sdp': 'v=0\r\n'}},
+        'guardian-1',
+      );
+      await sosViewer.handleSignalForTest(
+        {'session_id': 'wrong-sos', 'sender_id': 'owner-legit', 'signal_type': 'offer', 'data': {'sdp': 'v=0\r\n'}},
+        'guardian-1',
+      );
+      expect(pcSos.setRemoteDescriptionCalls, equals(0));
+
+      await sosViewer.handleSignalForTest(
+        {'session_id': 'sos-v1', 'sender_id': 'owner-legit', 'signal_type': 'offer', 'data': {'sdp': 'v=0\r\n'}},
+        'guardian-1',
+      );
+      expect(pcSos.setRemoteDescriptionCalls, equals(1));
+      await sosViewer.cleanUp();
+
+      final pcCall = _FakePeerConnection();
+      final callSig = WebRtcSignalingService(client);
+      callSig.configureSessionForTest(
+        peerConnection: pcCall,
+        myUserId: 'callee-1',
+        isCaller: false,
+        expectedPeerUserId: 'caller-legit',
+        everConnected: false,
+      );
+      await callSig.handleSignalForTest(
+        {'sender': 'stranger', 'signal_type': 'offer', 'data': {'sdp': 'v=0\r\n', 'type': 'offer'}},
+        'callee-1',
+        false,
+      );
+      await callSig.handleSignalForTest(
+        {'sender': 'callee-1', 'signal_type': 'offer', 'data': {'sdp': 'v=0\r\n', 'type': 'offer'}},
+        'callee-1',
+        false,
+      );
+      await callSig.handleSignalForTest(
+        {'sender': '   ', 'signal_type': 'offer', 'data': {'sdp': 'v=0\r\n', 'type': 'offer'}},
+        'callee-1',
+        false,
+      );
+      expect(pcCall.setRemoteDescriptionCalls, equals(0));
+      await callSig.cleanUp();
+    });
+
+    test('Interleaving 3: ActiveCallHangupCoordinator & guardrail pencabutan perangkat di tengah panggilan', () async {
+      final coordinator = ActiveCallHangupCoordinator.instance;
+      coordinator.resetForTest();
+      var hangupRan = false;
+      coordinator.registerHangupHandler(() async {
+        hangupRan = true;
+      });
+      await coordinator.hangupActiveCallBeforeSignOut();
+      expect(hangupRan, isTrue);
+      expect(coordinator.hasActiveHandler, isFalse);
+
+      // Timeout/error tidak boleh memblokir proses signOut
+      coordinator.registerHangupHandler(() async => throw StateError('network down'));
+      await coordinator.hangupActiveCallBeforeSignOut();
+      expect(coordinator.hasActiveHandler, isFalse);
+
       final incomingSrc = File('lib/features/chat/screens/incoming_call_screen.dart').readAsStringSync();
       expect(incomingSrc, contains('opts: const RealtimeChannelConfig(private: true)'));
+      expect(incomingSrc, contains('AuthChangeEvent.signedOut'));
+      expect(incomingSrc, isNot(contains('Supabase.instance.client.removeChannel')));
       expect(incomingSrc.indexOf('await _releaseSignalingChannel();'), lessThan(incomingSrc.indexOf('Navigator.pushReplacementNamed(')));
 
       final callSrc = File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
       expect(callSrc, contains('_watchAuthStateForDeviceRevocation()'));
       expect(callSrc, contains('AuthChangeEvent.signedOut'));
+      expect(callSrc, contains('ActiveCallHangupCoordinator.instance.registerHangupHandler'));
       expect(callSrc, contains('RelayCallDecision.abortNoPrivateTurn'));
       expect(callSrc, contains('Panggilan dibatalkan: server relay tidak tersedia.'));
-      expect(
-        RegExp(
-          r'startSignaling\([\s\S]{0,200}_currentCallId \?\? widget\.roomId',
-        ).hasMatch(callSrc),
-        isFalse,
-      );
+      expect(callSrc.contains('_currentCallId ?? widget.roomId'), isFalse);
       expect(
         callSrc.indexOf('sendHangupSignalBestEffort(userId)'),
         lessThan(callSrc.indexOf('.endCall(_currentCallId!')),
       );
+      final initCatchIdx = callSrc.indexOf("Panggilan gagal disiapkan");
+      final initCatchBlock = callSrc.substring(initCatchIdx, initCatchIdx + 650);
+      expect(
+        initCatchBlock.indexOf('sendHangupSignalBestEffort'),
+        lessThan(initCatchBlock.indexOf("updateCallStatus(_currentCallId!, 'failed')")),
+      );
+    });
+
+    test('Interleaving 4: orang asing menyuntikkan sinyal di tengah panggilan aktif tetap ditolak', () async {
+      final client = _RecordingSupabaseClient();
+      final pc = _FakePeerConnection();
+      var hangupCalled = 0;
+      final service = WebRtcSignalingService(client);
+      service.onHangup = () => hangupCalled++;
+      service.configureSessionForTest(
+        peerConnection: pc,
+        myUserId: 'caller-1',
+        isCaller: true,
+        expectedPeerUserId: 'callee-legit',
+        everConnected: true,
+      );
+
+      await service.handleSignalForTest(
+        {'sender': 'stranger', 'signal_type': 'ice_restart_request', 'data': {}},
+        'caller-1',
+        true,
+      );
+      await service.handleSignalForTest(
+        {'sender': 'stranger', 'signal_type': 'hangup', 'data': {}},
+        'caller-1',
+        true,
+      );
+      await service.handleSignalForTest(
+        {'sender': 'stranger', 'signal_type': 'media_state', 'data': {'muted': true}},
+        'caller-1',
+        true,
+      );
+      expect(hangupCalled, equals(0));
+      expect(pc.createOfferCalls, equals(0));
+      await service.cleanUp();
+    });
+
+    test('Interleaving 5: hangup/stopStream sesudah status terminal tetap menyelesaikan cleanup tanpa throw', () async {
+      final client = _RecordingSupabaseClient()
+        ..onSendBroadcast = (_, _) async => throw StateError('RLS 42501 terminal');
+      final pc = _FakePeerConnection();
+      final sos = SosStreamingService(client);
+      sos.createPeerConnectionOverride = (_) async => pc;
+      await sos.startBroadcast(
+        sessionId: ' sos-term ',
+        myUserId: 'victim-1',
+        allowedGuardianIds: {'g-1'},
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      await sos.stopStream(' sos-term ', 'victim-1');
+      final sendEndIdx = client.events.indexOf('send:stream_ended');
+      final removeIdx = client.events.indexOf('removeChannel:sos_stream:sos-term');
+      expect(sendEndIdx, greaterThanOrEqualTo(0));
+      expect(removeIdx, greaterThan(sendEndIdx));
+
+      final callSig = WebRtcSignalingService(client);
+      callSig.sendSignalOverride = (_, _, _) async => throw StateError('terminal');
+      await callSig.sendHangupSignalBestEffort('caller-1');
+      await callSig.cleanUp();
+    });
+
+    test('Interleaving 6: guardian baru di tengah SOS re-check DB sekali & aman dari race verifier', () async {
+      final client = _RecordingSupabaseClient();
+      final pc = _FakePeerConnection();
+      var dbCalls = <String>[];
+      final gBCompleter = Completer<bool>();
+
+      final sos = SosStreamingService(client);
+      sos.configureBroadcastForTest(
+        peerConnection: pc,
+        sessionId: 'sos-mid',
+        allowedGuardianIds: {'guardian-a'},
+        verifyGuardianAuthorized: (id) async {
+          dbCalls.add(id);
+          if (id == 'guardian-b') return gBCompleter.future;
+          if (id == 'guardian-new') return true;
+          return false;
+        },
+      );
+
+      // Pengirim tak berizin di-spam 3x -> DB hanya dicek 1 kali
+      for (var i = 0; i < 3; i++) {
+        await sos.handleSignalForTest(
+          {'session_id': 'sos-mid', 'sender_id': 'stranger-x', 'signal_type': 'guardian_joined', 'data': {}},
+          'victim-1',
+        );
+      }
+      expect(dbCalls.where((id) => id == 'stranger-x').length, equals(1));
+      expect(sos.activeViewerUserId, isNull);
+
+      // Race: guardian-b mulai await verifier, lalu guardian-a mengunci viewer terlebih dulu
+      final pendingB = sos.handleSignalForTest(
+        {'session_id': 'sos-mid', 'sender_id': 'guardian-b', 'signal_type': 'guardian_joined', 'data': {}},
+        'victim-1',
+      );
+      await Future<void>.delayed(Duration.zero);
+      await sos.handleSignalForTest(
+        {'session_id': 'sos-mid', 'sender_id': 'guardian-a', 'signal_type': 'guardian_joined', 'data': {}},
+        'victim-1',
+      );
+      expect(sos.activeViewerUserId, equals('guardian-a'));
+
+      // Verifier guardian-b selesai true -> DILARANG menimpa lock guardian-a
+      gBCompleter.complete(true);
+      await pendingB;
+      expect(sos.activeViewerUserId, equals('guardian-a'));
+      await sos.cleanUp();
+
+      // Sesi baru: guardian baru diberi izin media di tengah sesi -> lolos & dikunci tanpa re-query DB
+      final sos2 = SosStreamingService(client);
+      var newCalls = 0;
+      sos2.configureBroadcastForTest(
+        peerConnection: _FakePeerConnection(),
+        sessionId: 'sos-mid-2',
+        allowedGuardianIds: {},
+        verifyGuardianAuthorized: (id) async {
+          newCalls++;
+          return id == 'guardian-new';
+        },
+      );
+      await sos2.handleSignalForTest(
+        {'session_id': 'sos-mid-2', 'sender_id': 'guardian-new', 'signal_type': 'guardian_joined', 'data': {}},
+        'victim-1',
+      );
+      await sos2.handleSignalForTest(
+        {'session_id': 'sos-mid-2', 'sender_id': 'guardian-new', 'signal_type': 'guardian_joined', 'data': {}},
+        'victim-1',
+      );
+      expect(newCalls, equals(1));
+      expect(sos2.activeViewerUserId, equals('guardian-new'));
+      await sos2.cleanUp();
+    });
+
+    test('WebRtcConfig.buildIceConfiguration tidak mencemari cache global tanpa expiry', () {
+      final invalidStun = <String, dynamic>{
+        'urls': <String>['stun:stun.cloudflare.com:3478'],
+        'username': 'u',
+        'credential': 'c',
+      };
+      WebRtcConfig.buildIceConfiguration(
+        relayOnly: false,
+        dynamicTurn: invalidStun,
+        includeCachedDynamic: true,
+      );
+      expect(WebRtcConfig.hasDynamicTurn, isFalse);
+      expect(WebRtcConfig.hasAnyTurnServer, isFalse);
     });
   });
 }

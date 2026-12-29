@@ -48,6 +48,8 @@ class SosStreamingService {
   String? _activeSessionId;
   String? _expectedOwnerUserId;
   Set<String> _allowedGuardianIds = <String>{};
+  final Set<String> _recheckedGuardianIds = <String>{};
+  final Set<String> _inFlightGuardianChecks = <String>{};
   String? _activeViewerUserId;
   Future<bool> Function(String guardianUserId)? _verifyGuardianAuthorized;
 
@@ -59,6 +61,10 @@ class SosStreamingService {
   String? get activeViewerUserId => _activeViewerUserId;
 
   @visibleForTesting
+  Set<String> get recheckedGuardianIdsForTest =>
+      Set<String>.unmodifiable(_recheckedGuardianIds);
+
+  @visibleForTesting
   void configureBroadcastForTest({
     required RTCPeerConnection peerConnection,
     required String sessionId,
@@ -67,8 +73,10 @@ class SosStreamingService {
   }) {
     _isBroadcaster = true;
     _peerConnection = peerConnection;
-    _activeSessionId = sessionId;
+    _activeSessionId = sessionId.trim();
     _allowedGuardianIds = Set<String>.from(allowedGuardianIds ?? const <String>{});
+    _recheckedGuardianIds.clear();
+    _inFlightGuardianChecks.clear();
     _activeViewerUserId = null;
     _verifyGuardianAuthorized = verifyGuardianAuthorized;
     _isCleanedUp = false;
@@ -83,7 +91,7 @@ class SosStreamingService {
   }) {
     _isBroadcaster = false;
     _peerConnection = peerConnection;
-    _activeSessionId = sessionId;
+    _activeSessionId = sessionId.trim();
     _expectedOwnerUserId = expectedOwnerUserId.trim();
     _isCleanedUp = false;
     _isCleaningUp = false;
@@ -166,15 +174,23 @@ class SosStreamingService {
     Set<String>? allowedGuardianIds,
     Future<bool> Function(String guardianUserId)? verifyGuardianAuthorized,
   }) async {
+    final normalizedSessionId = sessionId.trim();
+    if (normalizedSessionId.isEmpty) {
+      onError?.call(StateError('Identitas sesi SOS tidak valid'));
+      onStreamStateChange?.call(SosStreamState.error);
+      return;
+    }
     _isBroadcaster = true;
     _isCleanedUp = false;
     _isCleaningUp = false;
     _remoteDescriptionSet = false;
     _hasCreatedOffer = false;
     _hasReceivedAnswer = false;
-    _activeSessionId = sessionId.trim();
+    _activeSessionId = normalizedSessionId;
     _expectedOwnerUserId = null;
     _allowedGuardianIds = Set<String>.from(allowedGuardianIds ?? const <String>{});
+    _recheckedGuardianIds.clear();
+    _inFlightGuardianChecks.clear();
     _activeViewerUserId = null;
     _verifyGuardianAuthorized = verifyGuardianAuthorized ??
         (guardianUserId) => _defaultVerifyGuardianAuthorized(
@@ -189,7 +205,7 @@ class SosStreamingService {
     try {
       final pcFactory = createPeerConnectionOverride ?? createPeerConnection;
       _peerConnection = await pcFactory(_configuration);
-      _setupPeerConnectionListeners(sessionId, myUserId);
+      _setupPeerConnectionListeners(normalizedSessionId, myUserId);
 
       // Tambahkan track media lokal ke peer connection
       if (_localStream != null) {
@@ -199,7 +215,7 @@ class SosStreamingService {
       }
 
       // Kanal private sos_stream:<sessionId>
-      final channelTopic = 'sos_stream:$sessionId';
+      final channelTopic = 'sos_stream:$normalizedSessionId';
       _channel = _client.channel(
         channelTopic,
         opts: const RealtimeChannelConfig(private: true),
@@ -216,7 +232,9 @@ class SosStreamingService {
           onStreamStateChange?.call(SosStreamState.waitingForViewer);
 
           // Beritahu bahwa korban siap broadcast
-          _broadcastSignal(sessionId, myUserId, 'victim_ready', {});
+          unawaited(
+            _broadcastSignal(normalizedSessionId, myUserId, 'victim_ready', {}),
+          );
         } else if (status == RealtimeSubscribeStatus.channelError) {
           _logger.e('SosStreaming: Gagal subscribe kanal: $error');
           onError?.call(error ?? 'Kanal SOS stream error');
@@ -254,6 +272,8 @@ class SosStreamingService {
     _activeSessionId = normalizedSessionId;
     _expectedOwnerUserId = normalizedOwnerId;
     _allowedGuardianIds = <String>{};
+    _recheckedGuardianIds.clear();
+    _inFlightGuardianChecks.clear();
     _activeViewerUserId = null;
     _verifyGuardianAuthorized = null;
     _pendingCandidates.clear();
@@ -264,9 +284,9 @@ class SosStreamingService {
     try {
       final pcFactory = createPeerConnectionOverride ?? createPeerConnection;
       _peerConnection = await pcFactory(_configuration);
-      _setupPeerConnectionListeners(sessionId, myUserId);
+      _setupPeerConnectionListeners(normalizedSessionId, myUserId);
 
-      final channelTopic = 'sos_stream:$sessionId';
+      final channelTopic = 'sos_stream:$normalizedSessionId';
       _channel = _client.channel(
         channelTopic,
         opts: const RealtimeChannelConfig(private: true),
@@ -282,7 +302,12 @@ class SosStreamingService {
           _logger.i('SosStreaming: Guardian terhubung ke $channelTopic');
 
           // Kirim sinyal guardian_joined dengan retry
-          _startHandshakeRetry(sessionId, myUserId, 'guardian_joined', {});
+          _startHandshakeRetry(
+            normalizedSessionId,
+            myUserId,
+            'guardian_joined',
+            {},
+          );
         } else if (status == RealtimeSubscribeStatus.channelError) {
           _logger.e('SosStreaming: Gagal subscribe kanal: $error');
           onError?.call(error ?? 'Kanal SOS stream error');
@@ -308,7 +333,9 @@ class SosStreamingService {
           'sdpMLineIndex': candidate.sdpMLineIndex,
         };
         _myLocalCandidates.add(candidateMap);
-        _broadcastSignal(sessionId, myUserId, 'candidate', candidateMap);
+        unawaited(
+          _broadcastSignal(sessionId, myUserId, 'candidate', candidateMap),
+        );
       }
     };
 
@@ -362,58 +389,99 @@ class SosStreamingService {
     }
   }
 
+  static String? _asNonEmptyString(dynamic value) {
+    if (value is! String) return null;
+    final trimmed = value.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+
   Future<void> _handleSignal(Map<String, dynamic> payload, String myUserId) async {
-    final senderId = payload['sender_id'] as String?;
-    if (senderId == null || senderId.trim().isEmpty || senderId == myUserId) {
-      return; // Abaikan pengirim kosong/tidak valid/pesan sendiri
-    }
+    String? type;
+    try {
+      final senderId = _asNonEmptyString(payload['sender_id']);
+      if (senderId == null || senderId == myUserId) {
+        return; // Abaikan pengirim kosong/tidak valid/pesan sendiri
+      }
 
-    final sessionId = payload['session_id'] as String?;
-    if (sessionId == null ||
-        sessionId.isEmpty ||
-        _activeSessionId == null ||
-        sessionId != _activeSessionId) {
-      _logger.w('SosStreaming: Menolak sinyal dengan session_id tidak cocok.');
-      return;
-    }
-
-    final type = (payload['signal_type'] as String?) ??
-        (payload['type'] != 'broadcast' ? payload['type'] as String? : null);
-    final rawData = payload['data'];
-    final data = rawData is Map
-        ? Map<String, dynamic>.from(rawData)
-        : <String, dynamic>{};
-
-    if (!_isBroadcaster) {
-      if (_expectedOwnerUserId == null || senderId != _expectedOwnerUserId) {
-        _logger.w('SosStreaming: Viewer menolak sinyal dari non-pemilik: $senderId');
+      final sessionId = _asNonEmptyString(payload['session_id']);
+      final activeSessionId = _activeSessionId;
+      if (sessionId == null ||
+          activeSessionId == null ||
+          sessionId != activeSessionId) {
+        _logger.w('SosStreaming: Menolak sinyal dengan session_id tidak cocok.');
         return;
       }
-    } else {
-      if (_activeViewerUserId != null && senderId != _activeViewerUserId) {
-        _logger.w('SosStreaming: Broadcaster menolak sinyal dari non-viewer aktif: $senderId');
+
+      final rawSignalType = payload['signal_type'];
+      final rawType = payload['type'];
+      type = _asNonEmptyString(rawSignalType) ??
+          (rawType != 'broadcast' ? _asNonEmptyString(rawType) : null);
+      if (type == null) {
         return;
       }
-      if (type == 'guardian_joined') {
-        if (!_allowedGuardianIds.contains(senderId)) {
-          final verifier = _verifyGuardianAuthorized;
-          final authorized = verifier != null && await verifier(senderId);
-          if (!authorized) {
-            _logger.w('SosStreaming: Menolak guardian_joined tak berizin: $senderId');
+
+      final rawData = payload['data'];
+      final data = rawData is Map
+          ? Map<String, dynamic>.from(rawData)
+          : <String, dynamic>{};
+
+      if (!_isBroadcaster) {
+        if (_expectedOwnerUserId == null || senderId != _expectedOwnerUserId) {
+          _logger.w('SosStreaming: Viewer menolak sinyal dari non-pemilik: $senderId');
+          return;
+        }
+      } else {
+        if (_activeViewerUserId != null && senderId != _activeViewerUserId) {
+          _logger.w('SosStreaming: Broadcaster menolak sinyal dari non-viewer aktif: $senderId');
+          return;
+        }
+        if (type == 'guardian_joined') {
+          if (!_allowedGuardianIds.contains(senderId)) {
+            if (_recheckedGuardianIds.contains(senderId) ||
+                _inFlightGuardianChecks.contains(senderId)) {
+              _logger.w('SosStreaming: Abaikan retry guardian_joined (sudah di-recheck): $senderId');
+              return;
+            }
+            final verifier = _verifyGuardianAuthorized;
+            if (verifier == null) {
+              _recheckedGuardianIds.add(senderId);
+              return;
+            }
+            _inFlightGuardianChecks.add(senderId);
+            bool authorized = false;
+            try {
+              authorized = await verifier(senderId);
+            } finally {
+              _inFlightGuardianChecks.remove(senderId);
+              _recheckedGuardianIds.add(senderId);
+            }
+            // Cek ulang status lifecycle & viewer lock pasca-await (tutup race).
+            if (_isCleaningUp ||
+                _isCleanedUp ||
+                _activeSessionId != activeSessionId ||
+                (_activeViewerUserId != null && _activeViewerUserId != senderId)) {
+              return;
+            }
+            if (!authorized) {
+              _logger.w('SosStreaming: Menolak guardian_joined tak berizin: $senderId');
+              return;
+            }
+            _allowedGuardianIds.add(senderId);
+          }
+          _activeViewerUserId ??= senderId;
+          if (_activeViewerUserId != senderId) {
             return;
           }
-          _allowedGuardianIds.add(senderId);
+        } else if (_activeViewerUserId == null || senderId != _activeViewerUserId) {
+          _logger.w('SosStreaming: Broadcaster menolak sinyal $type sebelum viewer sah terkunci: $senderId');
+          return;
         }
-        _activeViewerUserId = senderId;
-      } else if (_activeViewerUserId == null || senderId != _activeViewerUserId) {
-        _logger.w('SosStreaming: Broadcaster menolak sinyal $type sebelum viewer sah terkunci: $senderId');
-        return;
       }
-    }
 
-    _logger.i('SosStreaming received signal: $type from $senderId');
+      if (_isCleaningUp || _isCleanedUp) return;
 
-    try {
+      _logger.i('SosStreaming received signal: $type from $senderId');
+
       switch (type) {
         case 'victim_ready':
           if (!_isBroadcaster) {
@@ -431,7 +499,7 @@ class SosStreamingService {
         case 'offer':
           if (!_isBroadcaster) {
             _retryTimer?.cancel();
-            final sdp = data['sdp'] as String?;
+            final sdp = data['sdp'] is String ? data['sdp'] as String : null;
             if (sdp != null) {
               final description = RTCSessionDescription(sdp, 'offer');
               await _peerConnection!.setRemoteDescription(description);
@@ -441,7 +509,9 @@ class SosStreamingService {
               // Buat dan kirim answer
               final answer = await _peerConnection!.createAnswer();
               await _peerConnection!.setLocalDescription(answer);
-              _broadcastSignal(sessionId, myUserId, 'answer', {'sdp': answer.sdp});
+              unawaited(
+                _broadcastSignal(sessionId, myUserId, 'answer', {'sdp': answer.sdp}),
+              );
               _retransmitLocalCandidates(sessionId, myUserId);
             }
           }
@@ -451,7 +521,7 @@ class SosStreamingService {
           if (_isBroadcaster) {
             _retryTimer?.cancel();
             _hasReceivedAnswer = true;
-            final sdp = data['sdp'] as String?;
+            final sdp = data['sdp'] is String ? data['sdp'] as String : null;
             if (sdp != null) {
               final description = RTCSessionDescription(sdp, 'answer');
               await _peerConnection!.setRemoteDescription(description);
@@ -463,9 +533,12 @@ class SosStreamingService {
           break;
 
         case 'candidate':
-          final candidateStr = data['candidate'] as String?;
-          final sdpMid = data['sdpMid'] as String?;
-          final sdpMLineIndex = data['sdpMLineIndex'] as int?;
+          final candidateStr =
+              data['candidate'] is String ? data['candidate'] as String : null;
+          final sdpMid =
+              data['sdpMid'] is String ? data['sdpMid'] as String : null;
+          final sdpMLineIndex =
+              data['sdpMLineIndex'] is int ? data['sdpMLineIndex'] as int : null;
 
           if (candidateStr != null) {
             final candidate = RTCIceCandidate(candidateStr, sdpMid, sdpMLineIndex);
@@ -516,7 +589,7 @@ class SosStreamingService {
     _retryTimer?.cancel();
     _retryCount = 0;
 
-    _broadcastSignal(sessionId, myUserId, type, data);
+    unawaited(_broadcastSignal(sessionId, myUserId, type, data));
 
     _retryTimer = Timer.periodic(_retryInterval, (timer) {
       _retryCount++;
@@ -535,7 +608,7 @@ class SosStreamingService {
         return;
       }
 
-      _broadcastSignal(sessionId, myUserId, type, data);
+      unawaited(_broadcastSignal(sessionId, myUserId, type, data));
     });
   }
 
@@ -552,22 +625,24 @@ class SosStreamingService {
 
   void _retransmitLocalCandidates(String sessionId, String myUserId) {
     for (final candidateMap in _myLocalCandidates) {
-      _broadcastSignal(sessionId, myUserId, 'candidate', candidateMap);
+      unawaited(_broadcastSignal(sessionId, myUserId, 'candidate', candidateMap));
     }
   }
 
-  void _broadcastSignal(
+  Future<void> _broadcastSignal(
     String sessionId,
     String myUserId,
     String type,
-    Map<String, dynamic> data,
-  ) {
-    if (_channel == null) return;
+    Map<String, dynamic> data, {
+    Duration? timeout,
+  }) async {
+    final channel = _channel;
+    if (channel == null) return;
     try {
-      _channel!.sendBroadcastMessage(
+      final future = channel.sendBroadcastMessage(
         event: 'sos_signal',
         payload: {
-          'session_id': sessionId,
+          'session_id': sessionId.trim(),
           'sender_id': myUserId,
           'signal_type': type,
           'type': type,
@@ -575,6 +650,11 @@ class SosStreamingService {
           'timestamp': DateTime.now().millisecondsSinceEpoch,
         },
       );
+      if (timeout != null) {
+        await future.timeout(timeout);
+      } else {
+        await future;
+      }
     } catch (e) {
       _logger.w('SosStreaming: Gagal broadcast signal $type: $e');
     }
@@ -610,7 +690,13 @@ class SosStreamingService {
   // ──────────────────────────────────────────────────────────────────────────
 
   Future<void> stopStream(String sessionId, String myUserId) async {
-    _broadcastSignal(sessionId, myUserId, 'stream_ended', {});
+    await _broadcastSignal(
+      sessionId.trim(),
+      myUserId,
+      'stream_ended',
+      {},
+      timeout: const Duration(milliseconds: 800),
+    );
     await cleanUp();
   }
 
@@ -624,6 +710,8 @@ class SosStreamingService {
     _activeSessionId = null;
     _expectedOwnerUserId = null;
     _allowedGuardianIds.clear();
+    _recheckedGuardianIds.clear();
+    _inFlightGuardianChecks.clear();
     _verifyGuardianAuthorized = null;
     _pendingCandidates.clear();
     _myLocalCandidates.clear();

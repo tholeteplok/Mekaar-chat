@@ -24,6 +24,7 @@ import '../services/supabase_service.dart';
 import '../services/turn_credentials_service.dart';
 import '../services/video_playback_lifecycle_service.dart';
 import 'device_repository.dart';
+import '../../features/chat/providers/call_state_provider.dart';
 
 enum SuspendedPinGateDecision {
   requireMasterPin,
@@ -775,6 +776,9 @@ class AuthRepository {
 
   // Sign out
   Future<void> signOut() async {
+    // Akhiri panggilan aktif (kirim hangup + status DB) sebelum token/sesi dicabut.
+    await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
+
     // Hapus FCM token dari server SEBELUM signout
     // Menggunakan DeviceRepository agar hanya token device ini yang dihapus
     // (bukan semua device user), mendukung multi-device.

@@ -776,11 +776,19 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
     state = state.copyWith(status: SOSStatus.ending, clearMessage: true);
 
+    // Kirim stream_ended saat status sesi di DB masih 'active' agar lolos
+    // policy RLS realtime.messages (migrasi 198).
+    await _stopAudioOnlyBroadcast(
+      sessionId: session.id,
+      userId: session.userId,
+    );
+
     try {
       await _sosRepository.endSession(session.id, reason: reason);
     } catch (_) {
       state = state.copyWith(
         status: SOSStatus.active,
+        isAudioStreaming: false,
         message: 'SOS gagal diakhiri. Periksa koneksi, lalu coba lagi.',
       );
       return;
@@ -795,10 +803,6 @@ class SOSNotifier extends StateNotifier<SOSState> {
     _inactivityTimer?.cancel();
     _accelerometerSubscription?.cancel();
     _audioBroadcastPausedForVideo = false;
-    await _stopAudioOnlyBroadcast(
-      sessionId: session.id,
-      userId: session.userId,
-    );
 
     // Sanitasi RAM: zeroize kunci Ed25519 sesi SOS seketika
     if (_sosKeySlotId != null) {

@@ -20,7 +20,7 @@ import '../../../data/services/turn_credentials_service.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/wakelock_service.dart';
 import '../../../data/services/webrtc_signaling_service.dart';
-import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/auto_lock_provider.dart';
 import '../providers/call_state_provider.dart';
 import '../providers/chat_provider.dart';
@@ -84,6 +84,7 @@ class IncomingCallScreen extends ConsumerStatefulWidget {
 class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
   RealtimeChannel? _statusChannel;
   RealtimeChannel? _signalingChannel;
+  StreamSubscription<AuthState>? _authSub;
   Timer? _ringingBroadcastTimer;
   bool _isResponding = false;
   bool _isVaultUnlockedLocally = false;
@@ -110,10 +111,32 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     try {
       unawaited(WakelockService.enable());
     } catch (_) {}
+    _watchAuthStateForDeviceRevocation();
     _watchCallCancelledByCaller();
     _broadcastDeviceRinging();
     _markCallRingingInDb();
     TurnCredentialsService.prewarm();
+  }
+
+  void _watchAuthStateForDeviceRevocation() {
+    try {
+      final client = ref.read(supabaseServiceProvider).client;
+      _authSub = client.auth.onAuthStateChange.listen((data) {
+        if (data.event == AuthChangeEvent.signedOut || data.session == null) {
+          unawaited(_handleAuthSignedOut());
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _handleAuthSignedOut() async {
+    if (!mounted || _isResponding) return;
+    _isResponding = true;
+    NotificationService.cancelIncomingCallNotification(callId: widget.callId);
+    await _releaseSignalingChannel();
+    if (mounted) {
+      Navigator.of(context).maybePop();
+    }
   }
 
   /// Memperbarui status panggilan di Supabase dari 'calling' -> 'ringing'
@@ -453,7 +476,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     _signalingChannel = null;
     if (ch != null) {
       try {
-        await Supabase.instance.client.removeChannel(ch);
+        await ref.read(supabaseServiceProvider).client.removeChannel(ch);
       } catch (_) {
         try {
           await ch.unsubscribe();
@@ -464,12 +487,14 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
 
   @override
   void dispose() {
+    _authSub?.cancel();
+    _authSub = null;
     _ringingBroadcastTimer?.cancel();
     _ringingBroadcastTimer = null;
     for (final ch in [_statusChannel, _signalingChannel]) {
       if (ch != null) {
         try {
-          Supabase.instance.client.removeChannel(ch);
+          ref.read(supabaseServiceProvider).client.removeChannel(ch);
         } catch (_) {
           try {
             ch.unsubscribe();

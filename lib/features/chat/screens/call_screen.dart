@@ -454,13 +454,18 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _isVideoCall ? audioOutputSpeaker : audioOutputEarpiece;
     _activeAudioOutputLabel = defaultAudioOutputLabel(_activeAudioOutputKind);
 
-    // Register active call ID in Riverpod
-    final initialId = _currentCallId ?? widget.roomId;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        ref.read(activeCallIdProvider.notifier).state = initialId;
-      }
-    });
+    // Register active call ID in Riverpod (tanpa fallback roomId)
+    final initialId = _currentCallId;
+    if (initialId != null && initialId.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          ref.read(activeCallIdProvider.notifier).state = initialId;
+        }
+      });
+    }
+    ActiveCallHangupCoordinator.instance.registerHangupHandler(
+      _hangupBeforeSignOut,
+    );
 
     _loadAvatar();
     _watchAuthStateForDeviceRevocation();
@@ -478,6 +483,49 @@ class _CallScreenState extends ConsumerState<CallScreen>
         }
       });
     } catch (_) {}
+  }
+
+  Future<void> _hangupBeforeSignOut() async {
+    if (_isEnding || _isDisposed) return;
+    _isEnding = true;
+    _callingHandshakeTimer?.cancel();
+    _callTimeoutTimer?.cancel();
+    _statusPollingTimer?.cancel();
+    _durationTimer?.cancel();
+    _stopStatsPolling();
+    final signaling = _signaling;
+    final userId = _myUserId;
+    if (signaling != null && userId != null && userId.isNotEmpty) {
+      signaling.onHangup = null;
+      try {
+        await signaling
+            .sendHangupSignalBestEffort(userId)
+            .timeout(const Duration(milliseconds: 500));
+      } catch (_) {}
+    }
+    final callId = _currentCallId;
+    if (callId != null && callId.isNotEmpty) {
+      try {
+        if (_connectedAt != null || _isConnected) {
+          await ref
+              .read(callRepositoryProvider)
+              .endCall(callId, startedAt: _connectedAt)
+              .timeout(const Duration(milliseconds: 700));
+        } else {
+          final endStatus = widget.isCaller ? 'missed' : 'failed';
+          await ref
+              .read(callRepositoryProvider)
+              .updateCallStatus(callId, endStatus)
+              .timeout(const Duration(milliseconds: 700));
+        }
+      } catch (_) {}
+    }
+    NotificationService.cancelIncomingCallNotification(
+      callId: callId ?? widget.callId,
+    );
+    unawaited(PushNotificationService.stopOngoingCallNotification());
+    await _cleanUp();
+    _popOnce();
   }
 
   void _handleAuthSignedOut() {
@@ -1279,6 +1327,17 @@ class _CallScreenState extends ConsumerState<CallScreen>
       final failureMessage = error is TimeoutException
           ? 'Gagal mengaktifkan kamera/mikrofon'
           : 'Panggilan gagal disiapkan';
+      // Kirim hangup sebelum status DB menjadi terminal 'failed' (RLS 198).
+      final signaling = _signaling;
+      final userId = _myUserId;
+      if (signaling != null && userId != null && userId.isNotEmpty) {
+        signaling.onHangup = null;
+        try {
+          await signaling
+              .sendHangupSignalBestEffort(userId)
+              .timeout(const Duration(milliseconds: 500));
+        } catch (_) {}
+      }
       if (_currentCallId != null) {
         unawaited(
           ref
@@ -1286,12 +1345,6 @@ class _CallScreenState extends ConsumerState<CallScreen>
               .updateCallStatus(_currentCallId!, 'failed')
               .catchError((_) {}),
         );
-      }
-      final signaling = _signaling;
-      final userId = _myUserId;
-      if (signaling != null && userId != null && userId.isNotEmpty) {
-        signaling.onHangup = null;
-        unawaited(signaling.hangup(userId).catchError((_) {}));
       }
       _finishCall(failureMessage);
     }
@@ -2196,6 +2249,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
       return;
     }
     _isCleanedUp = true;
+    ActiveCallHangupCoordinator.instance.unregisterHangupHandler(
+      _hangupBeforeSignOut,
+    );
     _submitCallDiagnosticIfEligible();
     _callingHandshakeTimer?.cancel();
     _callTimeoutTimer?.cancel();
@@ -2540,7 +2596,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
                                 const SizedBox(width: 8),
                               ],
                               CallE2eeBadge(
-                                callId: _currentCallId ?? widget.roomId,
+                                callId: _currentCallId ?? '',
                                 myUserId: _myUserId ?? '',
                                 remoteUserId: widget.isCaller
                                     ? widget.receiverId

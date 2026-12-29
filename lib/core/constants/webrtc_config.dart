@@ -56,8 +56,16 @@ class WebRtcConfig {
   /// dapat memperbarui status saklar Anti-IP Leak secara reaktif.
   static final ValueNotifier<int> dynamicTurnVersion = ValueNotifier<int>(0);
 
-  /// Memeriksa apakah server TURN statis (`--dart-define=TURN_URL`) terkonfigurasi.
-  static bool get hasTurnServer => _turnUrl.isNotEmpty;
+  static bool _hasValidStaticTurnConfig() {
+    final lower = _turnUrl.trim().toLowerCase();
+    final hasScheme = lower.startsWith('turn:') || lower.startsWith('turns:');
+    return hasScheme &&
+        _turnUsername.trim().isNotEmpty &&
+        _turnCredential.trim().isNotEmpty;
+  }
+
+  /// Memeriksa apakah server TURN statis (`--dart-define=TURN_URL`) terkonfigurasi valid.
+  static bool get hasTurnServer => _hasValidStaticTurnConfig();
 
   static Map<String, dynamic>? get _activeDynamicTurnEntry {
     final entry = _dynamicTurnEntry;
@@ -159,7 +167,7 @@ class WebRtcConfig {
     if (_normalizePrivateTurnEntry(candidate, stripStun: true) != null) {
       return true;
     }
-    return _turnUrl.isNotEmpty;
+    return _hasValidStaticTurnConfig();
   }
 
   /// Menentukan kebijakan panggilan fail-closed untuk saklar Anti-IP Leak.
@@ -299,12 +307,6 @@ class WebRtcConfig {
 
     final effectiveDynamicTurn =
         dynamicTurn ?? (includeCachedDynamic ? _activeDynamicTurnEntry : null);
-    if (dynamicTurn != null &&
-        includeCachedDynamic &&
-        !identical(dynamicTurn, _dynamicTurnEntry)) {
-      setDynamicTurnEntry(dynamicTurn);
-    }
-
     final normalizedDynamicEntry = _normalizePrivateTurnEntry(
       effectiveDynamicTurn,
       stripStun: relayOnly,
@@ -313,12 +315,12 @@ class WebRtcConfig {
     if (normalizedDynamicEntry != null) {
       // Prioritas 1: TURN Cloudflare dinamis hasil cetak Edge Function (UDP lebih dulu).
       iceServers.add(normalizedDynamicEntry);
-    } else if (_turnUrl.isNotEmpty) {
+    } else if (_hasValidStaticTurnConfig()) {
       // Prioritas 2: TURN statis dari --dart-define (UDP default + fallback TCP).
       iceServers.add({
         'urls': buildStaticTurnUrls(_turnUrl),
-        'username': _turnUsername,
-        'credential': _turnCredential,
+        'username': _turnUsername.trim(),
+        'credential': _turnCredential.trim(),
       });
     } else if (relayOnly) {
       // Fail-closed: Anti-IP Leak dilarang jatuh ke openrelay maupun mode 'all'.

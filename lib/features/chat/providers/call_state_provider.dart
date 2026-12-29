@@ -9,6 +9,46 @@ import '../../../data/services/push_notification_service.dart';
 /// jika user sedang aktif dalam panggilan lain.
 final activeCallIdProvider = StateProvider<String?>((ref) => null);
 
+/// Koordinator terpusat agar alur logout/pencabutan sesi mengirim `hangup`
+/// dan memperbarui status DB SEBELUM JWT dicabut oleh `auth.signOut()`.
+class ActiveCallHangupCoordinator {
+  ActiveCallHangupCoordinator._();
+  static final ActiveCallHangupCoordinator instance =
+      ActiveCallHangupCoordinator._();
+
+  Future<void> Function()? _activeHangupHandler;
+
+  bool get hasActiveHandler => _activeHangupHandler != null;
+
+  void registerHangupHandler(Future<void> Function() handler) {
+    _activeHangupHandler = handler;
+  }
+
+  void unregisterHangupHandler(Future<void> Function() handler) {
+    if (identical(_activeHangupHandler, handler)) {
+      _activeHangupHandler = null;
+    }
+  }
+
+  Future<void> hangupActiveCallBeforeSignOut({
+    Duration timeout = const Duration(milliseconds: 1500),
+  }) async {
+    final handler = _activeHangupHandler;
+    if (handler == null) return;
+    _activeHangupHandler = null;
+    try {
+      await handler().timeout(timeout);
+    } catch (_) {
+      // Best-effort: jangan pernah menghalangi proses logout/pencabutan sesi.
+    }
+  }
+
+  @visibleForTesting
+  void resetForTest() {
+    _activeHangupHandler = null;
+  }
+}
+
 /// Penjaga tampil satu-kali bersama (T30-1 & T30-2) untuk `IncomingCallScreen`.
 /// Menjadi sumber kebenaran tunggal agar listener realtime (`CallInvitationListener`)
 /// dan rute notifikasi (`main.dart`) tidak menumpuk `IncomingCallScreen` ganda maupun
