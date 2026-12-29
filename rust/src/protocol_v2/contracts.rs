@@ -145,7 +145,15 @@ pub(crate) enum V2Payload {
         lng: f64,
         accuracy_m: f32,
         expires_at_ms: i64,
+        #[serde(default)]
+        updated_at_ms: i64,
+        #[serde(default = "default_true")]
+        is_active: bool,
     },
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -178,7 +186,10 @@ impl DeviceEpochRegistry {
                 .revoked_devices
                 .push((old_device_id, state.current_epoch));
         }
-        state.current_epoch += 1;
+        state.current_epoch = state
+            .current_epoch
+            .checked_add(1)
+            .expect("Overflow device_epoch");
         state.active_device_id = Some(device_id.to_string());
         state.current_epoch
     }

@@ -263,13 +263,42 @@ impl SignedPrekeyBundle {
     }
 
     /// Memverifikasi *cross-binding* `IK_Ed25519` atas bundle jangka panjang,
-    /// tanda tangan per-OTK (`olm_otk_signature`), serta menolak *rollback*
-    /// pasangan leksikografis `(device_epoch, serial)` (F-1 & Blind Spot #1).
+    /// tanda tangan per-OTK (`olm_otk_signature`), validitas kunci ML-KEM-768,
+    /// serta menolak *rollback* pasangan leksikografis `(device_epoch, serial)`.
     pub fn verify_bundle(
         &self,
         min_expected_epoch: u64,
         min_expected_serial: u64,
     ) -> Result<(), String> {
+        self.verify_bundle_for_user(None, min_expected_epoch, min_expected_serial)
+    }
+
+    pub fn verify_bundle_for_user(
+        &self,
+        expected_user_id: Option<&str>,
+        min_expected_epoch: u64,
+        min_expected_serial: u64,
+    ) -> Result<(), String> {
+        if self.bundle_version != 2 {
+            return Err(format!(
+                "Versi bundle tidak didukung: {} (wajib 2)",
+                self.bundle_version
+            ));
+        }
+        if self.user_id.trim().is_empty() || self.device_id.trim().is_empty() {
+            return Err("user_id atau device_id bundle kosong".to_string());
+        }
+        if let Some(expected) = expected_user_id {
+            if self.user_id != expected {
+                return Err(format!(
+                    "user_id bundle ({}) tidak cocok dengan peer yang diharapkan ({})",
+                    self.user_id, expected
+                ));
+            }
+        }
+        if self.device_epoch < 1 || self.serial < 1 {
+            return Err("device_epoch dan serial bundle wajib >= 1".to_string());
+        }
         if (self.device_epoch, self.serial) < (min_expected_epoch, min_expected_serial) {
             return Err(format!(
                 "Rollback bundle ditolak: (epoch={}, serial={}) < ({}, {})",
@@ -278,6 +307,15 @@ impl SignedPrekeyBundle {
         }
         if self.pq_pk.len() != MLKEM768_PK_LEN {
             return Err("Panjang ML-KEM-768 pubkey pada bundle tidak valid".to_string());
+        }
+        let pk_arr: [u8; MLKEM768_PK_LEN] = self
+            .pq_pk
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Konversi ML-KEM-768 pubkey bundle gagal".to_string())?;
+        let mlkem_pk = libcrux_ml_kem::mlkem768::MlKem768PublicKey::from(pk_arr);
+        if !libcrux_ml_kem::mlkem768::validate_public_key(&mlkem_pk) {
+            return Err("Public key ML-KEM-768 pada bundle tidak lolos validasi".to_string());
         }
         if self.signature.len() != 64 {
             return Err("Panjang tanda tangan bundle tidak valid".to_string());
@@ -324,6 +362,9 @@ impl SignedPrekeyBundle {
     }
 }
 
+pub(crate) const INNER_HEADER_BINDING_MAGIC: &[u8; 5] = b"MKV2\x01";
+pub(crate) const PQ_REKEY_SIG_DOMAIN_V2: &[u8] = b"mekaar-v2-pq-rekey-v2";
+
 pub(crate) fn compute_transcript_hash(
     initiator: &IdentityPubKeyPair,
     responder: &IdentityPubKeyPair,
@@ -342,37 +383,107 @@ pub(crate) fn compute_transcript_hash(
     hash
 }
 
+/// R-C5: Mengikat `outer_key` pada rahasia ML-KEM-768, DH klasik `IK_X25519` kedua pihak,
+/// serta `prev_outer_key` (nol pada epoch 1, kunci epoch sebelumnya pada epoch >= 2).
 pub(crate) fn derive_pq_outer_key(
     ss_mlkem: &[u8; 32],
+    olm_dh: &[u8; 32],
+    prev_outer_key: &[u8; 32],
     transcript_hash: &[u8; 32],
 ) -> Zeroizing<[u8; 32]> {
-    let hk = Hkdf::<Sha256>::new(Some(transcript_hash), ss_mlkem);
+    let mut ikm = Zeroizing::new([0u8; 96]);
+    ikm[0..32].copy_from_slice(ss_mlkem);
+    ikm[32..64].copy_from_slice(olm_dh);
+    ikm[64..96].copy_from_slice(prev_outer_key);
+    let hk = Hkdf::<Sha256>::new(Some(transcript_hash), ikm.as_ref());
     let mut okm = Zeroizing::new([0u8; 32]);
     hk.expand(PQ_OUTER_INFO, okm.as_mut())
         .expect("Panjang OKM 32-byte selalu valid untuk HKDF-SHA256");
     okm
 }
 
-pub(crate) fn sign_pq_rekey(
-    ed_signing_key: &SigningKey,
+pub(crate) fn compute_header_aad_digest(header: &V2EnvelopeHeader) -> [u8; 32] {
+    let aad = header.canonical_aad();
+    let digest = Sha256::digest(&aad);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest);
+    out
+}
+
+pub(crate) fn pack_inner_plaintext(header: &V2EnvelopeHeader, plaintext: &[u8]) -> Vec<u8> {
+    let digest = compute_header_aad_digest(header);
+    let mut out = Vec::with_capacity(INNER_HEADER_BINDING_MAGIC.len() + 32 + plaintext.len());
+    out.extend_from_slice(INNER_HEADER_BINDING_MAGIC);
+    out.extend_from_slice(&digest);
+    out.extend_from_slice(plaintext);
+    out
+}
+
+pub(crate) fn unpack_and_verify_inner_plaintext(
+    header: &V2EnvelopeHeader,
+    inner: &[u8],
+) -> Result<Vec<u8>, String> {
+    let prefix_len = INNER_HEADER_BINDING_MAGIC.len() + 32;
+    if inner.len() < prefix_len || &inner[0..INNER_HEADER_BINDING_MAGIC.len()] != INNER_HEADER_BINDING_MAGIC {
+        return Err("INNER_HEADER_BINDING_MISSING: Binding header-AAD di dalam Olm tidak valid".to_string());
+    }
+    let expected = compute_header_aad_digest(header);
+    let actual = &inner[INNER_HEADER_BINDING_MAGIC.len()..prefix_len];
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= expected[i] ^ actual[i];
+    }
+    if diff != 0 {
+        return Err("INNER_HEADER_BINDING_MISMATCH: Header luar amplop tidak cocok dengan isi Olm".to_string());
+    }
+    Ok(inner[prefix_len..].to_vec())
+}
+
+fn canonical_pq_rekey_bytes(
+    sender_id: &str,
+    peer_user_id: &str,
     next_epoch: u64,
     ephemeral_pk: &[u8],
 ) -> Vec<u8> {
-    let mut msg = Vec::with_capacity(PQ_REKEY_SIG_DOMAIN.len() + 8 + ephemeral_pk.len() + 4);
-    msg.extend_from_slice(PQ_REKEY_SIG_DOMAIN);
+    let mut msg = Vec::with_capacity(
+        PQ_REKEY_SIG_DOMAIN_V2.len() + sender_id.len() + peer_user_id.len() + 8 + ephemeral_pk.len() + 12,
+    );
+    msg.extend_from_slice(PQ_REKEY_SIG_DOMAIN_V2);
+    push_len_prefixed(&mut msg, sender_id.as_bytes());
+    push_len_prefixed(&mut msg, peer_user_id.as_bytes());
     msg.extend_from_slice(&next_epoch.to_be_bytes());
     push_len_prefixed(&mut msg, ephemeral_pk);
+    msg
+}
+
+pub(crate) fn sign_pq_rekey(
+    ed_signing_key: &SigningKey,
+    sender_id: &str,
+    peer_user_id: &str,
+    next_epoch: u64,
+    ephemeral_pk: &[u8],
+) -> Vec<u8> {
+    let msg = canonical_pq_rekey_bytes(sender_id, peer_user_id, next_epoch, ephemeral_pk);
     ed_signing_key.sign(&msg).to_bytes().to_vec()
 }
 
 pub(crate) fn verify_pq_rekey(
     peer_ed25519: &[u8; 32],
+    sender_id: &str,
+    receiver_id: &str,
     next_epoch: u64,
     ephemeral_pk: &[u8],
     signature_bytes: &[u8],
 ) -> Result<(), String> {
     if ephemeral_pk.len() != MLKEM768_PK_LEN {
         return Err("Panjang ephemeral ML-KEM-768 pubkey tidak valid".to_string());
+    }
+    let pk_arr: [u8; MLKEM768_PK_LEN] = ephemeral_pk
+        .try_into()
+        .map_err(|_| "Konversi ephemeral ML-KEM-768 pubkey gagal".to_string())?;
+    let mlkem_pk = libcrux_ml_kem::mlkem768::MlKem768PublicKey::from(pk_arr);
+    if !libcrux_ml_kem::mlkem768::validate_public_key(&mlkem_pk) {
+        return Err("Ephemeral ML-KEM-768 pubkey PQ rekey tidak lolos validasi".to_string());
     }
     if signature_bytes.len() != 64 {
         return Err("Panjang tanda tangan PQ rekey tidak valid".to_string());
@@ -383,10 +494,7 @@ pub(crate) fn verify_pq_rekey(
         .try_into()
         .map_err(|_| "Konversi tanda tangan PQ rekey gagal".to_string())?;
     let sig = Signature::from_bytes(&sig_arr);
-    let mut msg = Vec::with_capacity(PQ_REKEY_SIG_DOMAIN.len() + 8 + ephemeral_pk.len() + 4);
-    msg.extend_from_slice(PQ_REKEY_SIG_DOMAIN);
-    msg.extend_from_slice(&next_epoch.to_be_bytes());
-    push_len_prefixed(&mut msg, ephemeral_pk);
+    let msg = canonical_pq_rekey_bytes(sender_id, receiver_id, next_epoch, ephemeral_pk);
     vk.verify_strict(&msg, &sig)
         .map_err(|_| "Tanda tangan PQ rekey tidak valid".to_string())
 }

@@ -35,20 +35,58 @@ lazy_static! {
         Mutex::new(HashMap::new());
 }
 
+use zeroize::Zeroizing;
+
+fn lock_engine_registry(
+) -> std::sync::MutexGuard<'static, HashMap<u64, Arc<Mutex<V2EngineHandle>>>> {
+    ENGINE_REGISTRY.lock().unwrap_or_else(|e| {
+        ENGINE_REGISTRY.clear_poison();
+        e.into_inner()
+    })
+}
+
+fn lock_handle<'a>(
+    handle: &'a Arc<Mutex<V2EngineHandle>>,
+) -> std::sync::MutexGuard<'a, V2EngineHandle> {
+    handle.lock().unwrap_or_else(|e| {
+        handle.clear_poison();
+        e.into_inner()
+    })
+}
+
 fn get_handle(handle_id: u64) -> Result<Arc<Mutex<V2EngineHandle>>, String> {
-    let registry = ENGINE_REGISTRY
-        .lock()
-        .map_err(|e| format!("Gagal mengunci registry engine v2: {e}"))?;
+    let registry = lock_engine_registry();
     registry
         .get(&handle_id)
         .cloned()
         .ok_or_else(|| format!("Handle engine v2 {handle_id} tidak ditemukan"))
 }
 
+pub(crate) fn close_all_engines() -> usize {
+    let mut registry = lock_engine_registry();
+    let count = registry.len();
+    registry.clear();
+    count
+}
+
 fn bytes_to_32(bytes: &[u8], label: &str) -> Result<[u8; 32], String> {
     bytes
         .try_into()
         .map_err(|_| format!("Panjang {label} harus 32 byte, diterima {} byte", bytes.len()))
+}
+
+#[derive(serde::Deserialize)]
+struct V2InitOutboundContextRequest {
+    expected_peer_user_id: Option<String>,
+    bundle: SignedPrekeyBundle,
+}
+
+#[derive(serde::Deserialize)]
+struct V2DecryptContextRequest {
+    expected_room_id: Option<String>,
+    expected_sender_id: Option<String>,
+    peer_bundle_json: Option<String>,
+    envelope: V2WireEnvelope,
 }
 
 pub struct V2IdentityDto {
@@ -81,15 +119,13 @@ pub fn v2_init_engine(
     if user_id.trim().is_empty() {
         return Err("user_id tidak boleh kosong".to_string());
     }
-    let master_key = memory_guard::with_key(master_key_slot_id, |k| Ok(*k))?;
-    let store = Arc::new(CryptoStore::open(Path::new(&db_path), master_key)?);
+    let master_key = Zeroizing::new(memory_guard::with_key(master_key_slot_id, |k| Ok(*k))?);
+    let store = Arc::new(CryptoStore::open(Path::new(&db_path), *master_key)?);
     let engine = VodozemacPqEngine::open_or_create(user_id.clone(), store.clone())?;
     let group = GroupSenderKeyEngine::new(user_id.clone(), store.clone());
 
     let handle_id = NEXT_HANDLE_ID.fetch_add(1, Ordering::SeqCst);
-    let mut registry = ENGINE_REGISTRY
-        .lock()
-        .map_err(|e| format!("Gagal mengunci registry engine v2: {e}"))?;
+    let mut registry = lock_engine_registry();
     registry.insert(
         handle_id,
         Arc::new(Mutex::new(V2EngineHandle {
@@ -103,18 +139,13 @@ pub fn v2_init_engine(
 }
 
 pub fn v2_close_engine(handle_id: u64) -> bool {
-    if let Ok(mut registry) = ENGINE_REGISTRY.lock() {
-        registry.remove(&handle_id).is_some()
-    } else {
-        false
-    }
+    let mut registry = lock_engine_registry();
+    registry.remove(&handle_id).is_some()
 }
 
 pub fn v2_local_identity(handle_id: u64) -> Result<V2IdentityDto, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let id = guard.engine.local_identity()?;
     Ok(V2IdentityDto {
         x25519: id.x25519.to_vec(),
@@ -128,9 +159,7 @@ pub fn v2_export_signed_bundle_json(
     device_epoch: u64,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let bundle = guard.engine.export_signed_bundle(&device_id, device_epoch)?;
     serde_json::to_string(&bundle).map_err(|e| format!("Serialisasi bundle v2 gagal: {e}"))
 }
@@ -141,9 +170,7 @@ pub fn v2_refill_prekeys_json(
     target_count: u32,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let batch = guard
         .engine
         .refill_prekeys(&device_id, target_count as usize)?;
@@ -152,34 +179,26 @@ pub fn v2_refill_prekeys_json(
 
 pub fn v2_mark_prekeys_published(handle_id: u64) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.mark_prekeys_published()
 }
 
 pub fn v2_needs_fallback_rotation(handle_id: u64) -> Result<bool, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.needs_fallback_rotation()
 }
 
 pub fn v2_rotate_fallback_key_json(handle_id: u64, device_id: String) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let fb = guard.engine.rotate_fallback_key(&device_id)?;
     serde_json::to_string(&fb).map_err(|e| format!("Serialisasi fallback key v2 gagal: {e}"))
 }
 
 pub fn v2_reset_peer_session(handle_id: u64, peer_user_id: String) -> Result<bool, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.reset_peer_session(&peer_user_id)
 }
 
@@ -193,31 +212,35 @@ pub fn v2_compute_safety_number(
         ed25519: bytes_to_32(&peer_ed25519, "peer_ed25519")?,
     };
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.compute_safety_number_with(&peer_identity)
 }
 
 // ── 1:1 Olm + PQ ───────────────────────────────────────────────────────────
 
-/// Menginisialisasi sesi outbound dari bundle peer bertanda tangan.
-/// Mengembalikan `true` bila identitas lawan berubah dibanding sesi sebelumnya (F-8).
-/// Bila `allow_identity_change == false`, perubahan identitas ditolak dengan `PEER_IDENTITY_CHANGED`.
+/// Menginisialisasi sesi outbound dari bundle peer bertanda tangan (atau wrapper
+/// JSON `V2InitOutboundContextRequest` agar `expected_peer_user_id` terverifikasi
+/// tanpa mengubah tanda tangan FFI).
 pub fn v2_init_outbound_session(
     handle_id: u64,
     peer_bundle_json: String,
     allow_identity_change: bool,
 ) -> Result<bool, String> {
-    let bundle: SignedPrekeyBundle = serde_json::from_str(&peer_bundle_json)
-        .map_err(|e| format!("Deserialisasi SignedPrekeyBundle gagal: {e}"))?;
+    let (bundle, expected_peer_user_id) =
+        if let Ok(req) = serde_json::from_str::<V2InitOutboundContextRequest>(&peer_bundle_json) {
+            (req.bundle, req.expected_peer_user_id)
+        } else {
+            let b: SignedPrekeyBundle = serde_json::from_str(&peer_bundle_json)
+                .map_err(|e| format!("Deserialisasi SignedPrekeyBundle gagal: {e}"))?;
+            (b, None)
+        };
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
-    guard
-        .engine
-        .init_outbound_session(&bundle, allow_identity_change)
+    let guard = lock_handle(&handle);
+    guard.engine.init_outbound_session_for_peer(
+        &bundle,
+        expected_peer_user_id.as_deref(),
+        allow_identity_change,
+    )
 }
 
 pub fn v2_encrypt_message_json(
@@ -227,15 +250,16 @@ pub fn v2_encrypt_message_json(
     plaintext: Vec<u8>,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let env = guard
         .engine
         .encrypt_message(&peer_user_id, &room_id, &plaintext)?;
     serde_json::to_string(&env).map_err(|e| format!("Serialisasi amplop v2 gagal: {e}"))
 }
 
+/// Mendekripsi amplop 1:1 dari JSON `V2WireEnvelope` mentah atau wrapper
+/// `V2DecryptContextRequest` (mengikat `expected_room_id`, `expected_sender_id`,
+/// dan opsional `peer_bundle_json` tanpa mengubah tanda tangan FFI).
 pub fn v2_decrypt_envelope_json(
     handle_id: u64,
     message_id: String,
@@ -248,38 +272,60 @@ pub fn v2_decrypt_envelope_json(
         x25519: bytes_to_32(&peer_x25519, "peer_x25519")?,
         ed25519: bytes_to_32(&peer_ed25519, "peer_ed25519")?,
     };
-    let env: V2WireEnvelope = serde_json::from_str(&envelope_json)
-        .map_err(|e| format!("Deserialisasi V2WireEnvelope gagal: {e}"))?;
+    let (env, expected_room_id, expected_sender_id, peer_bundle) =
+        if let Ok(req) = serde_json::from_str::<V2DecryptContextRequest>(&envelope_json) {
+            let parsed_bundle = match req.peer_bundle_json.as_deref() {
+                Some(raw) if !raw.trim().is_empty() => Some(
+                    serde_json::from_str::<SignedPrekeyBundle>(raw)
+                        .map_err(|e| format!("Deserialisasi peer_bundle_json gagal: {e}"))?,
+                ),
+                _ => None,
+            };
+            (
+                req.envelope,
+                req.expected_room_id,
+                req.expected_sender_id,
+                parsed_bundle,
+            )
+        } else {
+            let raw_env: V2WireEnvelope = serde_json::from_str(&envelope_json)
+                .map_err(|e| format!("Deserialisasi V2WireEnvelope gagal: {e}"))?;
+            (raw_env, None, None, None)
+        };
+    if let Some(exp_sender) = expected_sender_id.as_deref() {
+        if exp_sender != peer_user_id {
+            return Err(format!(
+                "SENDER_ID_MISMATCH: expected_sender_id ({exp_sender}) != peer_user_id ({peer_user_id})"
+            ));
+        }
+    }
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
-    guard
-        .engine
-        .decrypt_envelope(&message_id, &peer_user_id, &peer_identity, &env)
+    let guard = lock_handle(&handle);
+    guard.engine.decrypt_envelope_with_context(
+        &message_id,
+        &peer_user_id,
+        &peer_identity,
+        expected_room_id.as_deref(),
+        peer_bundle.as_ref(),
+        &env,
+    )
 }
 
 pub fn v2_ack_message_persisted(handle_id: u64, message_id: String) -> Result<bool, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.ack_message_persisted(&message_id)
 }
 
 pub fn v2_list_pending_staged(handle_id: u64) -> Result<Vec<String>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.list_pending_staged_messages()
 }
 
 pub fn v2_initiate_pq_rekey(handle_id: u64, peer_user_id: String) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.initiate_pq_rekey(&peer_user_id)
 }
 
@@ -291,9 +337,7 @@ pub fn v2_seal_self_message(
     plaintext: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     seal_self_message(&guard.store, &guard.user_id, &room_id, &plaintext)
 }
 
@@ -303,9 +347,7 @@ pub fn v2_open_self_message(
     blob: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     open_self_message(&guard.store, &guard.user_id, &room_id, &blob)
 }
 
@@ -317,9 +359,7 @@ pub fn v2_group_ensure_sender_key_json(
     now_ms: i64,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let skdm = guard.group.ensure_our_sender_key(&group_id, now_ms)?;
     serde_json::to_string(&skdm).map_err(|e| format!("Serialisasi SKDM grup gagal: {e}"))
 }
@@ -332,9 +372,7 @@ pub fn v2_group_register_skdm_json(
     let skdm: SkdmPayload = serde_json::from_str(&skdm_json)
         .map_err(|e| format!("Deserialisasi SKDM grup gagal: {e}"))?;
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.group.register_sender_key_state(&skdm, now_ms)
 }
 
@@ -345,9 +383,7 @@ pub fn v2_group_encrypt_json(
     now_ms: i64,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let env = guard
         .group
         .encrypt_group_message(&group_id, &plaintext, now_ms)?;
@@ -363,9 +399,7 @@ pub fn v2_group_decrypt_json(
     let env: GroupMessageEnvelope = serde_json::from_str(&envelope_json)
         .map_err(|e| format!("Deserialisasi GroupMessageEnvelope gagal: {e}"))?;
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.group.decrypt_group_message(&message_id, &env, now_ms)
 }
 
@@ -376,9 +410,7 @@ pub fn v2_group_sync_members(
     now_ms: i64,
 ) -> Result<V2GroupSyncDto, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     let res = guard
         .group
         .sync_group_members(&group_id, &current_members, now_ms)?;
@@ -403,9 +435,7 @@ pub fn v2_group_mark_skdm_distributed(
     member_ids: Vec<String>,
 ) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard
         .group
         .mark_skdm_distributed(&group_id, key_id, &member_ids)
@@ -418,9 +448,7 @@ pub fn v2_group_pending_skdm_recipients(
     current_members: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard
         .group
         .pending_skdm_recipients(&group_id, key_id, &current_members)
@@ -428,9 +456,7 @@ pub fn v2_group_pending_skdm_recipients(
 
 pub fn v2_group_clear(handle_id: u64, group_id: String) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.group.clear_group(&group_id)
 }
 
@@ -441,7 +467,7 @@ pub fn v2_encrypt_file_mkst_v2(
     output_path: String,
     key_slot_id: u64,
 ) -> Result<V2MkstEncryptDto, String> {
-    let key = memory_guard::with_key(key_slot_id, |k| Ok(*k))?;
+    let key = Zeroizing::new(memory_guard::with_key(key_slot_id, |k| Ok(*k))?);
     let res = encrypt_file_mkst_v2(Path::new(&input_path), Path::new(&output_path), &key)?;
     Ok(V2MkstEncryptDto {
         ciphertext_hash: res.ciphertext_hash.to_vec(),
@@ -459,7 +485,7 @@ pub fn v2_decrypt_file_mkst_v2(
     expected_ciphertext_hash: Vec<u8>,
 ) -> Result<u64, String> {
     let hash_arr = bytes_to_32(&expected_ciphertext_hash, "expected_ciphertext_hash")?;
-    let key = memory_guard::with_key(key_slot_id, |k| Ok(*k))?;
+    let key = Zeroizing::new(memory_guard::with_key(key_slot_id, |k| Ok(*k))?);
     decrypt_file_mkst_v2(
         Path::new(&input_path),
         Path::new(&output_path),
@@ -476,9 +502,7 @@ pub fn v2_sign_sdp_fingerprint(
     dtls_fingerprint: String,
 ) -> Result<Vec<u8>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = handle
-        .lock()
-        .map_err(|e| format!("Gagal mengunci handle engine v2: {e}"))?;
+    let guard = lock_handle(&handle);
     guard.engine.sign_sdp_fingerprint(&call_id, &dtls_fingerprint)
 }
 

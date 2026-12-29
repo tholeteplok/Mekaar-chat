@@ -13,6 +13,13 @@ lazy_static! {
     static ref KEY_REGISTRY: Mutex<HashMap<u64, Zeroizing<[u8; 32]>>> = Mutex::new(HashMap::new());
 }
 
+fn lock_key_registry() -> std::sync::MutexGuard<'static, HashMap<u64, Zeroizing<[u8; 32]>>> {
+    KEY_REGISTRY.lock().unwrap_or_else(|e| {
+        KEY_REGISTRY.clear_poison();
+        e.into_inner()
+    })
+}
+
 /// Menyimpan raw key 32-byte (256-bit) ke dalam slot memori terisolasi di Rust.
 /// Menghasilkan slot_id numerik yang dapat digunakan oleh Dart tanpa membocorkan kunci ke heap Dart GC.
 pub fn store_secure_key(mut raw_key: Vec<u8>) -> Result<u64, String> {
@@ -29,9 +36,7 @@ pub fn store_secure_key(mut raw_key: Vec<u8>) -> Result<u64, String> {
     raw_key.zeroize(); // Segera zeroize salinan input vector
 
     let slot_id = NEXT_SLOT_ID.fetch_add(1, Ordering::SeqCst);
-    let mut registry = KEY_REGISTRY
-        .lock()
-        .map_err(|e| format!("Gagal mengunci registry kunci: {}", e))?;
+    let mut registry = lock_key_registry();
 
     registry.insert(slot_id, Zeroizing::new(key_arr));
     key_arr.zeroize();
@@ -43,9 +48,13 @@ pub fn store_secure_key(mut raw_key: Vec<u8>) -> Result<u64, String> {
 /// Byte mentah passcode dan salt langsung di-zeroize dari memori RAM.
 pub fn derive_vault_key(mut passcode: String, mut salt: Vec<u8>) -> Result<u64, String> {
     if passcode.is_empty() {
+        passcode.zeroize();
+        salt.zeroize();
         return Err("Passcode tidak boleh kosong".to_string());
     }
     if salt.len() < 8 {
+        passcode.zeroize();
+        salt.zeroize();
         return Err("Salt minimal wajib 8 byte".to_string());
     }
 
@@ -55,18 +64,15 @@ pub fn derive_vault_key(mut passcode: String, mut salt: Vec<u8>) -> Result<u64, 
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
 
     let mut derived_key = [0u8; 32];
-    argon2
-        .hash_password_into(passcode.as_bytes(), &salt, &mut derived_key)
-        .map_err(|e| format!("Gagal melakukan derivasi Argon2id: {}", e))?;
+    let res = argon2.hash_password_into(passcode.as_bytes(), &salt, &mut derived_key);
 
     // Zeroize inputs
     passcode.zeroize();
     salt.zeroize();
+    res.map_err(|e| format!("Gagal melakukan derivasi Argon2id: {}", e))?;
 
     let slot_id = NEXT_SLOT_ID.fetch_add(1, Ordering::SeqCst);
-    let mut registry = KEY_REGISTRY
-        .lock()
-        .map_err(|e| format!("Gagal mengunci registry kunci: {}", e))?;
+    let mut registry = lock_key_registry();
 
     registry.insert(slot_id, Zeroizing::new(derived_key));
     derived_key.zeroize();
@@ -150,32 +156,27 @@ pub fn derive_vault_key_hex_64m(
 
 /// Memeriksa apakah suatu slot kunci masih aktif di memori RAM
 pub fn has_secure_key(slot_id: u64) -> bool {
-    if let Ok(registry) = KEY_REGISTRY.lock() {
-        registry.contains_key(&slot_id)
-    } else {
-        false
-    }
+    let registry = lock_key_registry();
+    registry.contains_key(&slot_id)
 }
 
 /// Memusnahkan kunci di slot tertentu dari memori RAM seketika (Zeroize)
 pub fn zeroize_key(slot_id: u64) -> bool {
-    if let Ok(mut registry) = KEY_REGISTRY.lock() {
-        // .remove() mengembalikan nilai Zeroizing yang akan di-drop dan otomatis di-zero-fill
-        registry.remove(&slot_id).is_some()
-    } else {
-        false
-    }
+    let mut registry = lock_key_registry();
+    // .remove() mengembalikan nilai Zeroizing yang akan di-drop dan otomatis di-zero-fill
+    registry.remove(&slot_id).is_some()
 }
 
-/// Menghancurkan seluruh kunci rahasia di memori RAM (Panic Lockdown / Logout)
+/// Menghancurkan seluruh kunci rahasia & handle engine v2 di memori RAM (Panic Lockdown / Logout)
 pub fn zeroize_all_keys() -> u32 {
-    if let Ok(mut registry) = KEY_REGISTRY.lock() {
+    let count = {
+        let mut registry = lock_key_registry();
         let count = registry.len() as u32;
         registry.clear(); // Memanggil drop pada seluruh elemen Zeroizing
         count
-    } else {
-        0
-    }
+    };
+    let _ = crate::api::protocol_v2_api::close_all_engines();
+    count
 }
 
 /// Helper internal untuk modul Rust lain (misalnya stream cipher) mengakses referensi kunci secara aman
@@ -183,9 +184,7 @@ pub(crate) fn with_key<F, R>(slot_id: u64, f: F) -> Result<R, String>
 where
     F: FnOnce(&[u8; 32]) -> Result<R, String>,
 {
-    let registry = KEY_REGISTRY
-        .lock()
-        .map_err(|e| format!("Gagal mengakses registry kunci: {}", e))?;
+    let registry = lock_key_registry();
 
     if let Some(key) = registry.get(&slot_id) {
         f(&*key)

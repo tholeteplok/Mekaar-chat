@@ -32,6 +32,8 @@ const GROUP_SKIPPED_KEYS_TABLE: TableDefinition<&str, &[u8]> =
 const GROUP_MEMBERS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("v2_group_members");
 const GROUP_SKDM_DIST_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("v2_group_skdm_dist");
+const CONSUMED_PREKEYS_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("v2_consumed_prekeys");
 
 const ACCOUNTS_NAME: &str = "v2_accounts";
 const SESSIONS_NAME: &str = "v2_sessions";
@@ -42,11 +44,14 @@ const GROUP_SENDER_STATES_NAME: &str = "v2_group_sender_states";
 const GROUP_SKIPPED_KEYS_NAME: &str = "v2_group_skipped_keys";
 const GROUP_MEMBERS_NAME: &str = "v2_group_members";
 const GROUP_SKDM_DIST_NAME: &str = "v2_group_skdm_dist";
+const CONSUMED_PREKEYS_NAME: &str = "v2_consumed_prekeys";
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct StoredAccountSecrets {
     pub ed25519_seed: [u8; 32],
     pub pq_sk: Vec<u8>,
+    #[serde(default)]
+    pub previous_pq_sk: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +72,14 @@ pub(crate) struct StoredAccountState {
     pub fallback_used: bool,
     #[serde(default)]
     pub fallback_rotated_at_ms: i64,
+    #[serde(default)]
+    pub pending_fallback_publish: bool,
+    #[serde(default)]
+    pub previous_fallback_grace_until_ms: i64,
+    #[serde(default)]
+    pub pq_rotated_at_ms: i64,
+    #[serde(default)]
+    pub previous_pq_sk_expires_at_ms: i64,
 }
 
 fn default_epoch_one() -> u64 {
@@ -158,6 +171,52 @@ pub(crate) fn group_skdm_dist_key(group_id: &str, key_id: u32) -> String {
     format!("{group_id}:{key_id}")
 }
 
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+pub(crate) struct StagedPlaintextRecord {
+    pub envelope_hash: [u8; 32],
+    pub plaintext: Vec<u8>,
+}
+
+pub(crate) fn dm_staging_key(
+    account_id: &str,
+    peer_user_id: &str,
+    room_id: &str,
+    message_id: &str,
+) -> String {
+    format!("dm:{account_id}:{peer_user_id}:{room_id}:{message_id}")
+}
+
+pub(crate) fn group_staging_key(
+    account_id: &str,
+    group_id: &str,
+    sender_id: &str,
+    message_id: &str,
+) -> String {
+    format!("grp:{account_id}:{group_id}:{sender_id}:{message_id}")
+}
+
+pub(crate) fn staging_message_id(key: &str) -> &str {
+    if key.starts_with("dm:") || key.starts_with("grp:") {
+        let mut parts = key.splitn(5, ':');
+        let _prefix = parts.next();
+        let _acc = parts.next();
+        let _peer = parts.next();
+        let _room = parts.next();
+        if let Some(msg_id) = parts.next() {
+            return msg_id;
+        }
+    }
+    key
+}
+
+fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
 pub(crate) struct CryptoStore {
     db: Database,
     master_key: Zeroizing<[u8; 32]>,
@@ -207,6 +266,9 @@ impl CryptoStore {
         let _ = txn
             .open_table(GROUP_SKDM_DIST_TABLE)
             .map_err(|e| format!("Gagal membuka v2_group_skdm_dist: {e}"))?;
+        let _ = txn
+            .open_table(CONSUMED_PREKEYS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_consumed_prekeys: {e}"))?;
         txn.commit()
             .map_err(|e| format!("Gagal commit tabel redb: {e}"))
     }
@@ -402,6 +464,21 @@ impl CryptoStore {
         Ok(())
     }
 
+    pub fn has_consumed_prekey(&self, prekey_session_id: &str) -> Result<bool, String> {
+        let txn = self
+            .db
+            .begin_read()
+            .map_err(|e| format!("Gagal memulai read transaksi consumed prekey: {e}"))?;
+        let table = txn
+            .open_table(CONSUMED_PREKEYS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_consumed_prekeys: {e}"))?;
+        let exists = table
+            .get(prekey_session_id)
+            .map_err(|e| format!("Gagal membaca v2_consumed_prekeys: {e}"))?
+            .is_some();
+        Ok(exists)
+    }
+
     /// Gerbang 4: membaca plaintext dari staging bila pesan sudah didekripsi
     /// tetapi belum di-`ack_message_persisted` oleh Dart.
     pub fn get_staged_plaintext(&self, message_id: &str) -> Result<Option<Vec<u8>>, String> {
@@ -416,10 +493,50 @@ impl CryptoStore {
             .get(message_id)
             .map_err(|e| format!("Gagal membaca v2_staging: {e}"))?
         {
-            Some(guard) => Ok(Some(self.open_entry(STAGING_NAME, message_id, guard.value())?)),
+            Some(guard) => {
+                let raw = Zeroizing::new(self.open_entry(STAGING_NAME, message_id, guard.value())?);
+                if let Ok(rec) = serde_json::from_slice::<StagedPlaintextRecord>(&raw) {
+                    Ok(Some(rec.plaintext.clone()))
+                } else {
+                    Ok(Some(raw.to_vec()))
+                }
+            }
             None => Ok(None),
         };
         result
+    }
+
+    /// R-C4: Membaca plaintext staging ter-namespace dan memverifikasi kecocokan `envelope_hash`.
+    pub fn get_staged_plaintext_verified(
+        &self,
+        stage_key: &str,
+        expected_envelope_hash: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, String> {
+        let txn = self
+            .db
+            .begin_read()
+            .map_err(|e| format!("Gagal memulai read transaksi staging: {e}"))?;
+        let table = txn
+            .open_table(STAGING_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
+        let res = match table
+            .get(stage_key)
+            .map_err(|e| format!("Gagal membaca v2_staging: {e}"))?
+        {
+            Some(guard) => {
+                let rec: StagedPlaintextRecord =
+                    self.decode_json(STAGING_NAME, stage_key, guard.value())?;
+                if !ct_eq_32(&rec.envelope_hash, expected_envelope_hash) {
+                    return Err(
+                        "STAGING_ENVELOPE_MISMATCH: Hash amplop tidak cocok dengan staging tersimpan"
+                            .to_string(),
+                    );
+                }
+                Ok(Some(rec.plaintext.clone()))
+            }
+            None => Ok(None),
+        };
+        res
     }
 
     /// Gerbang 4: commit pembaruan ratchet (`v2_sessions` + opsional `v2_accounts`)
@@ -434,6 +551,30 @@ impl CryptoStore {
         message_id: &str,
         plaintext: &[u8],
     ) -> Result<(), String> {
+        self.commit_decrypt_and_stage_v2(
+            account_id,
+            account,
+            peer_user_id,
+            session,
+            message_id,
+            None,
+            plaintext,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_decrypt_and_stage_v2(
+        &self,
+        account_id: &str,
+        account: Option<&StoredAccountState>,
+        peer_user_id: &str,
+        session: Option<&StoredPeerSession>,
+        stage_key: &str,
+        envelope_hash: Option<[u8; 32]>,
+        plaintext: &[u8],
+        consumed_prekey_key: Option<&str>,
+    ) -> Result<(), String> {
         let acc_blob = match account {
             Some(a) => Some(self.encode_json(ACCOUNTS_NAME, account_id, a)?),
             None => None,
@@ -442,7 +583,20 @@ impl CryptoStore {
             Some(s) => Some(self.encode_json(SESSIONS_NAME, peer_user_id, s)?),
             None => None,
         };
-        let stage_blob = self.seal_entry(STAGING_NAME, message_id, plaintext)?;
+        let stage_blob = match envelope_hash {
+            Some(hash) => {
+                let rec = StagedPlaintextRecord {
+                    envelope_hash: hash,
+                    plaintext: plaintext.to_vec(),
+                };
+                self.encode_json(STAGING_NAME, stage_key, &rec)?
+            }
+            None => self.seal_entry(STAGING_NAME, stage_key, plaintext)?,
+        };
+        let consumed_blob = match consumed_prekey_key {
+            Some(pk_key) => Some((pk_key, self.seal_entry(CONSUMED_PREKEYS_NAME, pk_key, &[1u8])?)),
+            None => None,
+        };
 
         let txn = self
             .db
@@ -469,28 +623,65 @@ impl CryptoStore {
                 .open_table(STAGING_TABLE)
                 .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
             staging
-                .insert(message_id, stage_blob.as_slice())
+                .insert(stage_key, stage_blob.as_slice())
                 .map_err(|e| format!("Gagal menulis v2_staging: {e}"))?;
+            if let Some((pk_key, blob)) = &consumed_blob {
+                let mut consumed = txn
+                    .open_table(CONSUMED_PREKEYS_TABLE)
+                    .map_err(|e| format!("Gagal membuka v2_consumed_prekeys: {e}"))?;
+                consumed
+                    .insert(*pk_key, blob.as_slice())
+                    .map_err(|e| format!("Gagal menulis v2_consumed_prekeys: {e}"))?;
+            }
         }
         txn.commit()
             .map_err(|e| format!("Gagal commit transaksi staging: {e}"))
     }
 
     pub fn ack_message_persisted(&self, message_id: &str) -> Result<bool, String> {
+        let keys_to_remove: Vec<String> = {
+            let txn = self
+                .db
+                .begin_read()
+                .map_err(|e| format!("Gagal memulai baca ack staging: {e}"))?;
+            let table = txn
+                .open_table(STAGING_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
+            let mut out = Vec::new();
+            for item in table
+                .iter()
+                .map_err(|e| format!("Gagal iterasi v2_staging: {e}"))?
+            {
+                let (k, _) = item.map_err(|e| format!("Gagal baca key staging: {e}"))?;
+                let ks = k.value();
+                if ks == message_id || staging_message_id(ks) == message_id {
+                    out.push(ks.to_string());
+                }
+            }
+            out
+        };
+        if keys_to_remove.is_empty() {
+            return Ok(false);
+        }
         let txn = self
             .db
             .begin_write()
             .map_err(|e| format!("Gagal memulai transaksi ack staging: {e}"))?;
-        let removed = {
+        let mut removed = false;
+        {
             let mut staging = txn
                 .open_table(STAGING_TABLE)
                 .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
-            let is_some = staging
-                .remove(message_id)
-                .map_err(|e| format!("Gagal menghapus v2_staging: {e}"))?
-                .is_some();
-            is_some
-        };
+            for k in &keys_to_remove {
+                if staging
+                    .remove(k.as_str())
+                    .map_err(|e| format!("Gagal menghapus v2_staging: {e}"))?
+                    .is_some()
+                {
+                    removed = true;
+                }
+            }
+        }
         txn.commit()
             .map_err(|e| format!("Gagal commit ack staging: {e}"))?;
         Ok(removed)
@@ -504,16 +695,15 @@ impl CryptoStore {
         let table = txn
             .open_table(STAGING_TABLE)
             .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
-        let mut ids = Vec::new();
+        let mut ids = std::collections::BTreeSet::new();
         for item in table
             .iter()
             .map_err(|e| format!("Gagal iterasi v2_staging: {e}"))?
         {
             let (k, _) = item.map_err(|e| format!("Gagal baca key staging: {e}"))?;
-            ids.push(k.value().to_string());
+            ids.insert(staging_message_id(k.value()).to_string());
         }
-        ids.sort();
-        Ok(ids)
+        Ok(ids.into_iter().collect())
     }
 
     pub(crate) fn save_session(&self, peer_user_id: &str, session: &StoredPeerSession) -> Result<(), String> {

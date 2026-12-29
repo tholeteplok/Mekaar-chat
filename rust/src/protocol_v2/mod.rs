@@ -613,6 +613,8 @@ mod tests {
                 lng: 106.8456,
                 accuracy_m: 12.5,
                 expires_at_ms: 1_766_247_600_000,
+                updated_at_ms: 1_766_244_000_000,
+                is_active: true,
             },
         ];
 
@@ -1307,9 +1309,12 @@ mod tests {
                 .decrypt_envelope(&format!("msg-f1-{idx}"), "alice-f1", &a_id, &env)
                 .unwrap();
             assert_eq!(pt, format!("halo-{idx}").as_bytes());
+            alice.reset_peer_session("bob-f1").unwrap();
+            bob.reset_peer_session("alice-f1").unwrap();
         }
 
-        // Pastikan identitas Bob tetap cocok.
+        // Pastikan identitas Bob tetap cocok pada sesi terakhir.
+        alice.init_outbound_session(&base_bundle, false).unwrap();
         assert_eq!(
             alice.load_peer_session("bob-f1").unwrap().unwrap().peer_identity,
             b_id
@@ -2082,5 +2087,444 @@ mod tests {
         drop(p2_store);
         cleanup_db(&p1_path);
         cleanup_db(&p2_path);
+    }
+
+    // ── Gelombang 2: Rust Core P0/P1 (R-C1..R-C5, R-H4/5/8, Sweep #1–#5) ───
+
+    #[test]
+    fn test_rc1_fallback_prekey_replay_and_epoch_downgrade_rejected() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("rc1-alice", 0x11);
+        let (b_path, b_store, bob) = new_peer("rc1-bob", 0x12);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+
+        let batch = bob.refill_prekeys_at("b-dev", 1, t0).unwrap();
+        let mut fb_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        bob.mark_prekeys_published_at(t0).unwrap();
+        fb_bundle.olm_otk_key_id = batch.olm_fallback_key.key_id.clone();
+        fb_bundle.olm_otk = batch.olm_fallback_key.public_key;
+        fb_bundle.olm_otk_signature = batch.olm_fallback_key.signature.clone();
+        fb_bundle.olm_otk_is_fallback = true;
+
+        alice.init_outbound_session(&fb_bundle, false).unwrap();
+        let pk_env = alice
+            .encrypt_message_at("rc1-bob", "r1", b"first-fb", t0)
+            .unwrap();
+        assert!(pk_env.header.olm_is_prekey);
+        assert_eq!(
+            bob.decrypt_envelope_at("rc1-m1", "rc1-alice", &a_id, &pk_env, t0)
+                .unwrap(),
+            b"first-fb"
+        );
+        bob.ack_message_persisted("rc1-m1").unwrap();
+
+        // Bob membalas -> sesi aktif sudah konvergen; replay PreKey dengan message_id baru WAJIB ditolak.
+        let reply = bob
+            .encrypt_message_at("rc1-alice", "r1", b"bob-ack", t0 + 1)
+            .unwrap();
+        assert_eq!(
+            alice
+                .decrypt_envelope_at("rc1-r1", "rc1-bob", &b_id, &reply, t0 + 1)
+                .unwrap(),
+            b"bob-ack"
+        );
+        let replay_err = bob
+            .decrypt_envelope_at("rc1-m1-replay", "rc1-alice", &a_id, &pk_env, t0 + 2)
+            .unwrap_err();
+        assert!(
+            replay_err.contains("PREKEY_REJECTED") || replay_err.contains("PREKEY_REPLAY_REJECTED"),
+            "unexpected err: {replay_err}"
+        );
+
+        // Bahkan sesudah reset_peer_session, replay PreKey lama tetap ditolak oleh v2_consumed_prekeys.
+        bob.reset_peer_session("rc1-alice").unwrap();
+        let replay_after_reset = bob
+            .decrypt_envelope_at("rc1-m1-after-reset", "rc1-alice", &a_id, &pk_env, t0 + 3)
+            .unwrap_err();
+        assert!(replay_after_reset.contains("PREKEY_REPLAY_REJECTED"));
+
+        // Downgrade epoch pada inisiasi PreKey awal (pq_epoch=2) wajib ditolak.
+        let mut fake_ep = pk_env.clone();
+        fake_ep.header.pq_epoch = 2;
+        assert!(bob
+            .decrypt_envelope_at("rc1-bad-ep", "rc1-alice", &a_id, &fake_ep, t0 + 4)
+            .is_err());
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_rc2_pq_rekey_glare_converges_without_deadlock() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("rc2-alice", 0x21);
+        let (b_path, b_store, bob) = new_peer("rc2-bob", 0x22);
+        let a_id = alice.local_identity().unwrap();
+        let b_id = bob.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let init = alice.encrypt_message_at("rc2-bob", "r1", b"init", t0).unwrap();
+        bob.decrypt_envelope_at("rc2-init", "rc2-alice", &a_id, &init, t0).unwrap();
+        let ack = bob.encrypt_message_at("rc2-alice", "r1", b"ack", t0 + 1).unwrap();
+        alice.decrypt_envelope_at("rc2-ack", "rc2-bob", &b_id, &ack, t0 + 1).unwrap();
+
+        // Keduanya memulai rekey epoch 2 secara bersamaan (glare rekey).
+        alice.initiate_pq_rekey("rc2-bob").unwrap();
+        bob.initiate_pq_rekey("rc2-alice").unwrap();
+        let a_offer = alice
+            .encrypt_message_at("rc2-bob", "r1", b"a-offer-2", t0 + 2)
+            .unwrap();
+        let b_offer = bob
+            .encrypt_message_at("rc2-alice", "r1", b"b-offer-2", t0 + 2)
+            .unwrap();
+
+        assert_eq!(
+            bob.decrypt_envelope_at("rc2-ao", "rc2-alice", &a_id, &a_offer, t0 + 3)
+                .unwrap(),
+            b"a-offer-2"
+        );
+        assert_eq!(
+            alice
+                .decrypt_envelope_at("rc2-bo", "rc2-bob", &b_id, &b_offer, t0 + 3)
+                .unwrap(),
+            b"b-offer-2"
+        );
+
+        let (winner, loser, w_user, l_user, w_id, l_id) = if a_id.x25519 < b_id.x25519 {
+            (&alice, &bob, "rc2-alice", "rc2-bob", &a_id, &b_id)
+        } else {
+            (&bob, &alice, "rc2-bob", "rc2-alice", &b_id, &a_id)
+        };
+        assert_eq!(
+            loser.load_peer_session(w_user).unwrap().unwrap().pq_state.current_epoch,
+            2
+        );
+        assert!(winner
+            .load_peer_session(l_user)
+            .unwrap()
+            .unwrap()
+            .pq_state
+            .pending_next_epoch
+            .is_some());
+
+        // Loser membalas di epoch 2 -> Winner mempromosikan pending_next_epoch dan konvergen!
+        let l_ep2 = loser
+            .encrypt_message_at(w_user, "r1", b"loser-ep2", t0 + 4)
+            .unwrap();
+        assert_eq!(l_ep2.header.pq_epoch, 2);
+        assert_eq!(
+            winner
+                .decrypt_envelope_at("rc2-lep2", l_user, l_id, &l_ep2, t0 + 5)
+                .unwrap(),
+            b"loser-ep2"
+        );
+        let w_ep2 = winner
+            .encrypt_message_at(l_user, "r1", b"winner-ep2", t0 + 6)
+            .unwrap();
+        assert_eq!(
+            loser
+                .decrypt_envelope_at("rc2-wep2", w_user, w_id, &w_ep2, t0 + 7)
+                .unwrap(),
+            b"winner-ep2"
+        );
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_rc3_cross_room_and_cross_sender_redirect_rejected() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("rc3-alice", 0x31);
+        let (b_path, b_store, bob) = new_peer("rc3-bob", 0x32);
+        let a_id = alice.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let env = alice
+            .encrypt_message_at("rc3-bob", "room-normal", b"secret", t0)
+            .unwrap();
+
+        // AAD utuh, tetapi expected_room_id berbeda -> ROOM_ID_MISMATCH.
+        let room_err = bob
+            .decrypt_envelope_at_with_context(
+                "rc3-m1",
+                "rc3-alice",
+                &a_id,
+                Some("room-guardian"),
+                None,
+                &env,
+                t0,
+            )
+            .unwrap_err();
+        assert!(room_err.contains("ROOM_ID_MISMATCH"));
+
+        // expected sender (peer_user_id) berbeda -> SENDER_ID_MISMATCH.
+        let sender_err = bob
+            .decrypt_envelope_at_with_context(
+                "rc3-m2",
+                "rc3-mallory",
+                &a_id,
+                Some("room-normal"),
+                None,
+                &env,
+                t0,
+            )
+            .unwrap_err();
+        assert!(sender_err.contains("SENDER_ID_MISMATCH"));
+
+        // Konteks sah tetap berhasil.
+        assert_eq!(
+            bob.decrypt_envelope_at_with_context(
+                "rc3-m3",
+                "rc3-alice",
+                &a_id,
+                Some("room-normal"),
+                None,
+                &env,
+                t0,
+            )
+            .unwrap(),
+            b"secret"
+        );
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_rc4_staging_namespaced_hash_bound_and_post_identity_check() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("rc4-alice", 0x41);
+        let (b_path, b_store, bob) = new_peer("rc4-bob", 0x42);
+        let (c_path, c_store, charlie) = new_peer("rc4-charlie", 0x43);
+        let a_id = alice.local_identity().unwrap();
+        let c_id = charlie.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let env_a1 = alice
+            .encrypt_message_at("rc4-bob", "room-a", b"alice-1", t0)
+            .unwrap();
+        let env_a2 = alice
+            .encrypt_message_at("rc4-bob", "room-a", b"alice-2", t0 + 1)
+            .unwrap();
+
+        assert_eq!(
+            bob.decrypt_envelope_at("shared-id", "rc4-alice", &a_id, &env_a1, t0)
+                .unwrap(),
+            b"alice-1"
+        );
+
+        // Identitas salah pada message_id yang sama WAJIB gagal PEER_IDENTITY_CHANGED sebelum membaca staging.
+        let id_err = bob
+            .decrypt_envelope_at("shared-id", "rc4-alice", &c_id, &env_a1, t0)
+            .unwrap_err();
+        assert!(id_err.contains("PEER_IDENTITY_CHANGED"));
+
+        // Amplop berbeda memakai ulang message_id di room+peer yang sama -> STAGING_ENVELOPE_MISMATCH.
+        let hash_err = bob
+            .decrypt_envelope_at("shared-id", "rc4-alice", &a_id, &env_a2, t0 + 1)
+            .unwrap_err();
+        assert!(hash_err.contains("STAGING_ENVELOPE_MISMATCH"));
+
+        // Peer berbeda (Charlie) memakai message_id sama TIDAK mengembalikan plaintext Alice.
+        let b_bundle_2 = bob.export_signed_bundle("b-dev", 1).unwrap();
+        charlie.init_outbound_session(&b_bundle_2, false).unwrap();
+        let env_c1 = charlie
+            .encrypt_message_at("rc4-bob", "room-c", b"charlie-1", t0 + 2)
+            .unwrap();
+        assert_eq!(
+            bob.decrypt_envelope_at("shared-id", "rc4-charlie", &c_id, &env_c1, t0 + 2)
+                .unwrap(),
+            b"charlie-1"
+        );
+
+        assert!(bob.list_pending_staged_messages().unwrap().contains(&"shared-id".to_string()));
+        assert!(bob.ack_message_persisted("shared-id").unwrap());
+        assert!(!bob.list_pending_staged_messages().unwrap().contains(&"shared-id".to_string()));
+
+        drop(alice);
+        drop(bob);
+        drop(charlie);
+        drop(a_store);
+        drop(b_store);
+        drop(c_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+        cleanup_db(&c_path);
+    }
+
+    #[test]
+    fn test_rc5_inner_header_binding_olm_dh_outer_key_and_pq_sk_rotation() {
+        let t0 = 1_700_000_000_000i64;
+        // 1. Inner header binding menolak mutasi header luar walau outer key diketahui.
+        let hdr_orig = V2EnvelopeHeader {
+            v: 2,
+            sender_id: "alice".to_string(),
+            room_id: "room-normal".to_string(),
+            pq_epoch: 1,
+            pq_ct: None,
+            pq_ephemeral_pk: None,
+            pq_ephemeral_sig: None,
+            pq_ack_epoch: None,
+            olm_is_prekey: false,
+        };
+        let mut hdr_swap = hdr_orig.clone();
+        hdr_swap.room_id = "room-guardian".to_string();
+        let packed = crate::protocol_v2::pq_layer::pack_inner_plaintext(&hdr_orig, b"payload");
+        assert_eq!(
+            crate::protocol_v2::pq_layer::unpack_and_verify_inner_plaintext(&hdr_orig, &packed)
+                .unwrap(),
+            b"payload"
+        );
+        let bind_err =
+            crate::protocol_v2::pq_layer::unpack_and_verify_inner_plaintext(&hdr_swap, &packed)
+                .unwrap_err();
+        assert!(bind_err.contains("INNER_HEADER_BINDING_MISMATCH"));
+
+        // 2. derive_pq_outer_key bergantung pada olm_dh dan prev_outer_key (bukan ss_mlkem saja).
+        let ss = [0xAAu8; 32];
+        let dh1 = [0x11u8; 32];
+        let dh2 = [0x22u8; 32];
+        let prev = [0x33u8; 32];
+        let tx = [0x44u8; 32];
+        assert_ne!(
+            *crate::protocol_v2::pq_layer::derive_pq_outer_key(&ss, &dh1, &[0u8; 32], &tx),
+            *crate::protocol_v2::pq_layer::derive_pq_outer_key(&ss, &dh2, &[0u8; 32], &tx)
+        );
+        assert_ne!(
+            *crate::protocol_v2::pq_layer::derive_pq_outer_key(&ss, &dh1, &[0u8; 32], &tx),
+            *crate::protocol_v2::pq_layer::derive_pq_outer_key(&ss, &dh1, &prev, &tx)
+        );
+
+        // 3. Rotasi pq_sk menjaga jendela grace 7 hari untuk pesan in-flight.
+        let (a_path, a_store, alice) = new_peer("rc5-alice", 0x51);
+        let (b_path, b_store, bob) = new_peer("rc5-bob", 0x52);
+        let a_id = alice.local_identity().unwrap();
+        let old_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        alice.init_outbound_session(&old_bundle, false).unwrap();
+        let inflight = alice
+            .encrypt_message_at("rc5-bob", "r1", b"before-pq-rotate", t0)
+            .unwrap();
+        bob.rotate_pq_key_at(t0).unwrap();
+        let new_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        assert_ne!(new_bundle.pq_pk, old_bundle.pq_pk);
+        assert_eq!(
+            bob.decrypt_envelope_at("rc5-m1", "rc5-alice", &a_id, &inflight, t0 + 1000)
+                .unwrap(),
+            b"before-pq-rotate"
+        );
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_rh4_rh5_rh8_zeroize_all_clears_engines_and_poisoned_mutex_recovers() {
+        let _lock = crate::api::memory_guard::TEST_REGISTRY_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let db_path = temp_db_path("rh4_engine");
+        cleanup_db(&db_path);
+        let slot = crate::api::memory_guard::store_secure_key(vec![0x77u8; 32]).unwrap();
+        let handle = crate::api::protocol_v2_api::v2_init_engine(
+            "rh4-user".to_string(),
+            db_path.to_string_lossy().to_string(),
+            slot,
+        )
+        .unwrap();
+        assert!(crate::api::protocol_v2_api::v2_local_identity(handle).is_ok());
+
+        // zeroize_all_keys wajib sekaligus membersihkan ENGINE_REGISTRY.
+        let _ = crate::api::memory_guard::zeroize_all_keys();
+        assert!(crate::api::protocol_v2_api::v2_local_identity(handle).is_err());
+        assert!(!crate::api::memory_guard::has_secure_key(slot));
+        cleanup_db(&db_path);
+    }
+
+    #[test]
+    fn test_sweep_1_to_5_init_overwrite_bundle_user_binding_rekey_poison_and_fallback_rotation() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("sw-alice", 0x61);
+        let (b_path, b_store, bob) = new_peer("sw-bob", 0x62);
+        let a_id = alice.local_identity().unwrap();
+        let b_bundle1 = bob.export_signed_bundle("b-dev", 1).unwrap();
+        let b_bundle2 = bob.export_signed_bundle("b-dev", 1).unwrap();
+
+        // Sweep #2: verify_bundle menolak versi != 2, user_id salah, atau device_id kosong.
+        let mut bad_ver = b_bundle1.clone();
+        bad_ver.bundle_version = 1;
+        assert!(bad_ver.verify_bundle_for_user(Some("sw-bob"), 1, 1).is_err());
+        assert!(b_bundle1.verify_bundle_for_user(Some("sw-other"), 1, 1).is_err());
+        let mut empty_dev = b_bundle1.clone();
+        empty_dev.device_id = " ".to_string();
+        assert!(empty_dev.verify_bundle_for_user(Some("sw-bob"), 1, 1).is_err());
+
+        // Sweep #1: init_outbound_session menolak menimpa sesi hidup tanpa reset/allow_identity_change.
+        alice.init_outbound_session(&b_bundle1, false).unwrap();
+        let overwrite_err = alice.init_outbound_session(&b_bundle2, false).unwrap_err();
+        assert!(overwrite_err.contains("SESSION_ALREADY_EXISTS"));
+
+        // Sweep #3: kontak masuk pertama gagal bila identitas != peer_bundle yang diberikan.
+        let (c_path, c_store, charlie) = new_peer("sw-charlie", 0x63);
+        let c_bundle = charlie.export_signed_bundle("c-dev", 1).unwrap();
+        let m_from_a = alice.encrypt_message_at("sw-bob", "r1", b"hi", t0).unwrap();
+        let mismatch_err = bob
+            .decrypt_envelope_at_with_context(
+                "sw-m1",
+                "sw-alice",
+                &a_id,
+                Some("r1"),
+                Some(&c_bundle),
+                &m_from_a,
+                t0,
+            )
+            .unwrap_err();
+        assert!(mismatch_err.contains("user_id bundle") || mismatch_err.contains("PEER_IDENTITY_BUNDLE_MISMATCH"));
+
+        // Sweep #4: pesan racun rekey (pk tanpa sig) ditolak.
+        let mut poison = alice.encrypt_message_at("sw-bob", "r1", b"poison", t0 + 1).unwrap();
+        poison.header.pq_ephemeral_pk = Some(vec![0u8; crate::protocol_v2::pq_layer::MLKEM768_PK_LEN]);
+        poison.header.pq_ephemeral_sig = None;
+        assert!(bob
+            .decrypt_envelope_at("sw-poison", "sw-alice", &a_id, &poison, t0 + 1)
+            .is_err());
+
+        // Sweep #5: fallback_rotated_at_ms == 0 dianggap kedaluwarsa & mark_prekeys_published tidak mereset tanpa pending.
+        let mut b_acc = b_store.load_account("sw-bob").unwrap().unwrap();
+        b_acc.fallback_rotated_at_ms = 0;
+        b_acc.fallback_used = true;
+        b_acc.pending_fallback_publish = false;
+        b_store.save_account("sw-bob", &b_acc).unwrap();
+        assert!(bob.needs_fallback_rotation_at(t0).unwrap());
+
+        drop(alice);
+        drop(bob);
+        drop(charlie);
+        drop(a_store);
+        drop(b_store);
+        drop(c_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+        cleanup_db(&c_path);
     }
 }

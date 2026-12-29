@@ -171,8 +171,8 @@ fn encrypt_file_mkst_v2_inner(
     let mut padded_plaintext_size: u64 = 0;
     let mut chunk_count: u64 = 0;
 
-    let mut current_buf = vec![0u8; MKST_V2_CHUNK_SIZE];
-    let mut next_buf = vec![0u8; MKST_V2_CHUNK_SIZE];
+    let mut current_buf = zeroize::Zeroizing::new(vec![0u8; MKST_V2_CHUNK_SIZE]);
+    let mut next_buf = zeroize::Zeroizing::new(vec![0u8; MKST_V2_CHUNK_SIZE]);
     let mut current_len = read_chunk_full(&mut reader, &mut current_buf)?;
 
     loop {
@@ -222,10 +222,22 @@ fn encrypt_file_mkst_v2_inner(
         hasher.update(meta);
         hasher.update(&ciphertext);
 
-        orig_size += real_len as u64;
-        padded_plaintext_size += padded_pt_len as u64;
-        wire_size += (CHUNK_META_LEN + ciphertext.len()) as u64;
-        chunk_count += 1;
+        orig_size = orig_size
+            .checked_add(real_len as u64)
+            .ok_or_else(|| "Overflow orig_size MKST v2".to_string())?;
+        padded_plaintext_size = padded_plaintext_size
+            .checked_add(padded_pt_len as u64)
+            .ok_or_else(|| "Overflow padded_plaintext_size MKST v2".to_string())?;
+        wire_size = wire_size
+            .checked_add(
+                (CHUNK_META_LEN as u64)
+                    .checked_add(ciphertext.len() as u64)
+                    .ok_or_else(|| "Overflow chunk wire_size MKST v2".to_string())?,
+            )
+            .ok_or_else(|| "Overflow wire_size MKST v2".to_string())?;
+        chunk_count = chunk_count
+            .checked_add(1)
+            .ok_or_else(|| "Overflow chunk_count MKST v2".to_string())?;
 
         if is_last == 1 {
             break;
@@ -300,6 +312,7 @@ fn decrypt_file_mkst_v2_inner(
     let mut total_written: u64 = 0;
     let mut saw_last = false;
     let mut meta = [0u8; CHUNK_META_LEN];
+    let mut ct_buf = vec![0u8; MKST_V2_CHUNK_SIZE + AEAD_TAG_LEN];
 
     loop {
         let meta_read = read_chunk_full(&mut reader, &mut meta)?;
@@ -343,24 +356,25 @@ fn decrypt_file_mkst_v2_inner(
             return Err("Chunk non-terakhir MKST v2 wajib berukuran penuh 64 KiB".to_string());
         }
 
-        let mut ct_buf = vec![0u8; padded_ct_len];
-        let ct_read = read_chunk_full(&mut reader, &mut ct_buf)?;
+        let ct_read = read_chunk_full(&mut reader, &mut ct_buf[..padded_ct_len])?;
         if ct_read != padded_ct_len {
             return Err("Payload chunk MKST v2 terpotong".to_string());
         }
-        hasher.update(&ct_buf);
+        hasher.update(&ct_buf[..padded_ct_len]);
 
         let nonce = build_chunk_nonce(&nonce_prefix, chunk_index);
         let aad = build_chunk_aad(chunk_index, is_last, real_len as u32, padded_pt_len as u32);
-        let plaintext = cipher
-            .decrypt(
-                &nonce,
-                Payload {
-                    msg: &ct_buf,
-                    aad: &aad,
-                },
-            )
-            .map_err(|_| format!("Autentikasi AEAD gagal pada chunk MKST v2 ke-{chunk_index}"))?;
+        let plaintext = zeroize::Zeroizing::new(
+            cipher
+                .decrypt(
+                    &nonce,
+                    Payload {
+                        msg: &ct_buf[..padded_ct_len],
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| format!("Autentikasi AEAD gagal pada chunk MKST v2 ke-{chunk_index}"))?,
+        );
 
         if plaintext.len() != padded_pt_len {
             return Err("Panjang plaintext hasil dekripsi tidak cocok".to_string());
@@ -373,8 +387,12 @@ fn decrypt_file_mkst_v2_inner(
             .write_all(&plaintext[..real_len])
             .map_err(|e| format!("Gagal menulis plaintext output MKST v2: {e}"))?;
 
-        total_written += real_len as u64;
-        chunk_index += 1;
+        total_written = total_written
+            .checked_add(real_len as u64)
+            .ok_or_else(|| "Overflow total_written MKST v2".to_string())?;
+        chunk_index = chunk_index
+            .checked_add(1)
+            .ok_or_else(|| "Overflow chunk_index dekripsi MKST v2".to_string())?;
         if is_last == 1 {
             saw_last = true;
         }
