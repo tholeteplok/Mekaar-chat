@@ -70,6 +70,10 @@ class WebRtcSignalingService {
   /// Sumber tunggal topik kanal signaling panggilan.
   static String callChannelTopic(String callId) => 'room_call:$callId';
 
+  /// Menentukan apakah kandidat ICE merupakan kandidat relay (`typ relay`).
+  static bool isRelayIceCandidate(String candidateLine) =>
+      RegExp(r'\btyp\s+relay\b', caseSensitive: false).hasMatch(candidateLine);
+
   static const int defaultVideoCaptureWidth = 1280;
   static const int defaultVideoCaptureHeight = 720;
   static const int defaultVideoCaptureFrameRate = 30;
@@ -199,6 +203,8 @@ class WebRtcSignalingService {
   final int _maxIceRestartAttempts;
   String? _activeChannelTopic;
   String? _activeUserId;
+  String? _expectedPeerUserId;
+  bool _strictPeerVerification = false;
   bool _isCaller = false;
   bool _everConnected = false;
   bool _isIceRestartInProgress = false;
@@ -285,12 +291,17 @@ class WebRtcSignalingService {
     required String myUserId,
     required bool isCaller,
     String? channelTopic,
+    String? expectedPeerUserId,
     bool everConnected = true,
   }) {
     _peerConnection = peerConnection;
     _activeUserId = myUserId;
     _isCaller = isCaller;
     _activeChannelTopic = channelTopic ?? callChannelTopic('test');
+    if (expectedPeerUserId != null && expectedPeerUserId.trim().isNotEmpty) {
+      _expectedPeerUserId = expectedPeerUserId.trim();
+      _strictPeerVerification = true;
+    }
     _everConnected = everConnected;
     _hasCreatedOffer = isCaller && everConnected;
     _hasReceivedAnswer = isCaller && everConnected;
@@ -799,24 +810,43 @@ class WebRtcSignalingService {
     }
   }
 
+  RealtimeChannel _createPrivateChannel(String topic) => _client.channel(
+    topic,
+    opts: const RealtimeChannelConfig(private: true),
+  );
+
   Future<void> startSignaling({
     required String roomId,
     required String callId,
     required String myUserId,
+    required String expectedPeerUserId,
     required bool isCaller,
     required bool isVideo,
   }) async {
     try {
+      final normalizedCallId = callId.trim();
+      final normalizedPeerId = expectedPeerUserId.trim();
+      if (normalizedCallId.isEmpty || normalizedPeerId.isEmpty) {
+        final err = WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.signalingStartFailed,
+          isFatal: true,
+          message: 'Identitas lawan panggilan tidak valid',
+        );
+        _emitError(err);
+        throw err;
+      }
       debugPrint(
-        '📡 [WebRTC ICE] Mulai signaling callId=$callId '
+        '📡 [WebRTC ICE] Mulai signaling callId=$normalizedCallId '
         '(turnSource=${WebRtcConfig.describeTurnSource(_configuration)}, '
         'hasStaticTurn=${WebRtcConfig.hasTurnServer}, '
         'hasDynamicTurn=${WebRtcConfig.hasDynamicTurn}, '
         'relayPolicy=${_configuration['iceTransportPolicy'] ?? 'all'})',
       );
       _activeUserId = myUserId;
+      _expectedPeerUserId = normalizedPeerId;
+      _strictPeerVerification = true;
       _isCaller = isCaller;
-      final channelTopic = callChannelTopic(callId);
+      final channelTopic = callChannelTopic(normalizedCallId);
       _activeChannelTopic = channelTopic;
       final pcFactory = createPeerConnectionOverride ?? createPeerConnection;
       _peerConnection = await pcFactory(_configuration);
@@ -825,6 +855,12 @@ class WebRtcSignalingService {
       _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
         if (candidate.candidate != null) {
           final candStr = candidate.candidate ?? '';
+          if (isRelayOnly && !isRelayIceCandidate(candStr)) {
+            debugPrint(
+              '🛡️ [WebRTC ICE] Anti-IP Leak: kandidat non-relay dibuang.',
+            );
+            return;
+          }
           String candType = 'unknown';
           if (candStr.contains('typ host')) {
             candType = 'host (lokal)';
@@ -859,7 +895,7 @@ class WebRtcSignalingService {
       };
 
       // Topik dispesifikkan ke ID panggilan unik melalui sumber tunggal callChannelTopic
-      _channel = _client.channel(channelTopic);
+      _channel = _createPrivateChannel(channelTopic);
 
       _channel!.onBroadcast(
         event: 'signal',
@@ -973,7 +1009,7 @@ class WebRtcSignalingService {
         if (_isCleaningUp || _isCleanedUp) return;
 
         // Re-create channel dengan topic yang sama
-        _channel = _client.channel(channelTopic);
+        _channel = _createPrivateChannel(channelTopic);
 
         // Re-register broadcast handler pada channel baru
         _channel!.onBroadcast(
@@ -1144,8 +1180,17 @@ class WebRtcSignalingService {
   ) async {
     try {
       final sender = payload['sender'] as String?;
-      if (sender == null || sender == myUserId) {
+      if (sender == null || sender.trim().isEmpty || sender == myUserId) {
         return;
+      }
+      if (_strictPeerVerification ||
+          (_expectedPeerUserId != null && _expectedPeerUserId!.isNotEmpty)) {
+        if (sender != _expectedPeerUserId) {
+          debugPrint(
+            '🛡️ [WEBRTC_SIGNAL] Menolak sinyal dari pengirim tidak dikenal: $sender',
+          );
+          return;
+        }
       }
 
       final type = extractSignalType(payload);
@@ -1519,7 +1564,7 @@ class WebRtcSignalingService {
     }
     if (_isCleaningUp || _isCleanedUp) return;
     if (_channel == null) {
-      _channel = _client.channel(topic);
+      _channel = _createPrivateChannel(topic);
       _channel!.onBroadcast(
         event: 'signal',
         callback: (payload) async {
@@ -1669,6 +1714,15 @@ class WebRtcSignalingService {
     }
   }
 
+  /// Mengirim sinyal `hangup` tanpa membersihkan resource (dipanggil sebelum
+  /// status `calls` di DB berubah menjadi terminal agar tetap lolos RLS 198).
+  Future<void> sendHangupSignalBestEffort(String myUserId) async {
+    if (_isCleaningUp || _isCleanedUp) return;
+    try {
+      await _sendSignal(myUserId, 'hangup', {});
+    } catch (_) {}
+  }
+
   Future<void> hangup(String myUserId) async {
     _retryTimer?.cancel();
     await _sendSignal(myUserId, 'hangup', {});
@@ -1696,6 +1750,8 @@ class WebRtcSignalingService {
     _lastNetworkSignature = null;
     _isChannelDisconnected = false;
     _hasNotifiedHoldForCurrentRestart = false;
+    _expectedPeerUserId = null;
+    _strictPeerVerification = false;
 
     _pendingCandidates.clear();
     _myLocalCandidates.clear();

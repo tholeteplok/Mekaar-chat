@@ -1,5 +1,29 @@
 import 'package:flutter/foundation.dart';
 
+/// Keputusan kebijakan mode Anti-IP Leak (`relayOnly`) sebelum membangun `RTCPeerConnection`.
+enum RelayCallDecision {
+  /// Pengguna tidak meminta mode relay-only; panggilan langsung diizinkan.
+  directAllowed,
+
+  /// Pengguna meminta mode relay-only dan TURN privat valid tersedia.
+  relayEnforced,
+
+  /// Pengguna meminta mode relay-only tetapi tidak ada TURN privat yang valid.
+  /// Panggilan WAJIB dibatalkan (fail-closed) tanpa turun ke `iceTransportPolicy: 'all'`.
+  abortNoPrivateTurn,
+}
+
+/// Dilempar saat `buildIceConfiguration(relayOnly: true)` dipanggil tanpa TURN privat valid.
+class RelayTurnUnavailableException implements Exception {
+  final String message;
+  const RelayTurnUnavailableException([
+    this.message = 'Panggilan dibatalkan: server relay tidak tersedia.',
+  ]);
+
+  @override
+  String toString() => 'RelayTurnUnavailableException: $message';
+}
+
 /// WebRtcConfig — Sumber tunggal konfigurasi ICE & TURN untuk WebRTC.
 /// Digunakan oleh seluruh layanan WebRTC di aplikasi (Panggilan 1:1 dan Emergency).
 class WebRtcConfig {
@@ -13,6 +37,12 @@ class WebRtcConfig {
 
   @visibleForTesting
   static int Function()? clockOverride;
+
+  /// Override khusus pengujian untuk mensimulasikan build rilis (`false`) atau
+  /// debug (`true`). Pada build rilis AOT, `kDebugMode` adalah `const false`
+  /// sehingga cabang `openrelay.metered.ca` ter-tree-shake sepenuhnya.
+  @visibleForTesting
+  static bool? allowOpenRelayFallbackOverride;
 
   static int _nowEpoch() =>
       clockOverride?.call() ?? (DateTime.now().millisecondsSinceEpoch ~/ 1000);
@@ -77,11 +107,78 @@ class WebRtcConfig {
     }
   }
 
-  /// Menentukan apakah kebijakan `relay`-only aman diaktifkan saat runtime
-  /// (hanya aktif jika TURN privat statis atau dinamis tersedia, agar tidak
-  /// memaksa relay publik fallback pada preferensi lama yang tersimpan).
-  static bool resolveEffectiveRelayOnly({required bool userRequestedRelay}) =>
-      userRequestedRelay && hasAnyTurnServer;
+  /// Menormalisasi entri TURN privat dinamis dan memastikan memiliki minimal
+  /// satu URL `turn:`/`turns:` valid beserta `username` dan `credential`.
+  static Map<String, dynamic>? _normalizePrivateTurnEntry(
+    Map<String, dynamic>? rawEntry, {
+    required bool stripStun,
+  }) {
+    if (rawEntry == null) return null;
+    final username = rawEntry['username'];
+    final credential = rawEntry['credential'];
+    if (username is! String || username.trim().isEmpty) return null;
+    if (credential is! String || credential.trim().isEmpty) return null;
+
+    final rawUrls = rawEntry['urls'];
+    final List<String> extractedUrls;
+    if (rawUrls is List) {
+      extractedUrls = rawUrls
+          .map((e) => e?.toString() ?? '')
+          .toList(growable: false);
+    } else if (rawUrls is String) {
+      extractedUrls = <String>[rawUrls];
+    } else {
+      return null;
+    }
+
+    final prioritized = prioritizeUdpTurnUrls(
+      extractedUrls,
+      stripStun: stripStun,
+    );
+    final hasTurnUrl = prioritized.any((u) {
+      final lower = u.toLowerCase();
+      return lower.startsWith('turn:') || lower.startsWith('turns:');
+    });
+    if (!hasTurnUrl) return null;
+
+    return Map<String, dynamic>.from(rawEntry)..['urls'] = prioritized;
+  }
+
+  /// Memeriksa apakah terdapat server TURN privat (statis atau dinamis valid)
+  /// yang siap dipakai untuk `relayOnly`.
+  ///
+  /// Bila [includeCachedDynamic] bernilai `false`, hanya [dynamicTurn] yang
+  /// diberikan secara eksplisit atau TURN statis yang diperhitungkan (mencegah
+  /// race condition saat kredensial TURN tiba terlambat sesudah timeout).
+  static bool hasUsablePrivateTurn({
+    Map<String, dynamic>? dynamicTurn,
+    bool includeCachedDynamic = true,
+  }) {
+    final candidate =
+        dynamicTurn ?? (includeCachedDynamic ? _activeDynamicTurnEntry : null);
+    if (_normalizePrivateTurnEntry(candidate, stripStun: true) != null) {
+      return true;
+    }
+    return _turnUrl.isNotEmpty;
+  }
+
+  /// Menentukan kebijakan panggilan fail-closed untuk saklar Anti-IP Leak.
+  static RelayCallDecision evaluateRelayCallPolicy({
+    required bool userRequestedRelay,
+    Map<String, dynamic>? dynamicTurn,
+    bool includeCachedDynamic = true,
+  }) {
+    if (!userRequestedRelay) {
+      return RelayCallDecision.directAllowed;
+    }
+    if (hasUsablePrivateTurn(
+      dynamicTurn: dynamicTurn,
+      includeCachedDynamic: includeCachedDynamic,
+    )) {
+      return RelayCallDecision.relayEnforced;
+    }
+    return RelayCallDecision.abortNoPrivateTurn;
+  }
 
   /// Memperluas URL TURN statis menjadi varian UDP + TCP bila belum menyertakan
   /// parameter `transport=`, agar panggilan relay tetap dapat tersambung ketika
@@ -99,7 +196,7 @@ class WebRtcConfig {
   }
 
   /// Mengidentifikasi sumber server TURN aktif pada konfigurasi ICE final:
-  /// `'cloudflare'`, `'static'`, `'openrelay'`, atau `'none'`.
+  /// `'cloudflare'`, `'static'`, `'openrelay'` (debug only), atau `'none'`.
   static String describeTurnSource(Map<String, dynamic> configuration) {
     final rawServers = configuration['iceServers'];
     if (rawServers is! List) {
@@ -129,7 +226,7 @@ class WebRtcConfig {
     if (turnUrls.any((u) => u.contains('turn.cloudflare.com'))) {
       return 'cloudflare';
     }
-    if (turnUrls.any((u) => u.contains('openrelay.metered.ca'))) {
+    if (kDebugMode && turnUrls.any((u) => u.contains('openrelay.metered.ca'))) {
       return 'openrelay';
     }
     return 'static';
@@ -184,44 +281,34 @@ class WebRtcConfig {
   }
 
   /// Membangun konfigurasi ICE servers terpusat.
-  /// Prioritas: Cloudflare dynamic TURN > TURN statis (`--dart-define`) > fallback openrelay.
-  /// Jika [relayOnly] bernilai true, hanya jalur TURN relay yang diizinkan
-  /// guna mencegah kebocoran alamat IP publik/lokal ke peer (Anti-IP Leak).
+  /// Prioritas: Cloudflare dynamic TURN > TURN statis (`--dart-define`) >
+  /// fallback `openrelay` (KHUSUS `kDebugMode` dan bukan `relayOnly`).
+  ///
+  /// Jika [relayOnly] bernilai `true`:
+  /// - Hanya jalur TURN relay privat yang diizinkan (STUN & `openrelay` dilarang).
+  /// - Jika tidak ada TURN privat yang valid, melempar [RelayTurnUnavailableException]
+  ///   (fail-closed).
   static Map<String, dynamic> buildIceConfiguration({
     bool relayOnly = false,
     Map<String, dynamic>? dynamicTurn,
+    bool includeCachedDynamic = true,
   }) {
     final iceServers = <Map<String, dynamic>>[
       if (!relayOnly) {'urls': List<String>.from(defaultStunUrls)},
     ];
 
-    final effectiveDynamicTurn = dynamicTurn ?? _activeDynamicTurnEntry;
-    if (dynamicTurn != null && !identical(dynamicTurn, _dynamicTurnEntry)) {
+    final effectiveDynamicTurn =
+        dynamicTurn ?? (includeCachedDynamic ? _activeDynamicTurnEntry : null);
+    if (dynamicTurn != null &&
+        includeCachedDynamic &&
+        !identical(dynamicTurn, _dynamicTurnEntry)) {
       setDynamicTurnEntry(dynamicTurn);
     }
 
-    Map<String, dynamic>? normalizedDynamicEntry;
-    if (effectiveDynamicTurn != null) {
-      final rawUrls = effectiveDynamicTurn['urls'];
-      final List<String> extractedUrls;
-      if (rawUrls is List) {
-        extractedUrls = rawUrls
-            .map((e) => e?.toString() ?? '')
-            .toList(growable: false);
-      } else if (rawUrls is String) {
-        extractedUrls = <String>[rawUrls];
-      } else {
-        extractedUrls = const <String>[];
-      }
-      final prioritized = prioritizeUdpTurnUrls(
-        extractedUrls,
-        stripStun: relayOnly,
-      );
-      if (prioritized.isNotEmpty) {
-        normalizedDynamicEntry = Map<String, dynamic>.from(effectiveDynamicTurn)
-          ..['urls'] = prioritized;
-      }
-    }
+    final normalizedDynamicEntry = _normalizePrivateTurnEntry(
+      effectiveDynamicTurn,
+      stripStun: relayOnly,
+    );
 
     if (normalizedDynamicEntry != null) {
       // Prioritas 1: TURN Cloudflare dinamis hasil cetak Edge Function (UDP lebih dulu).
@@ -233,9 +320,12 @@ class WebRtcConfig {
         'username': _turnUsername,
         'credential': _turnCredential,
       });
-    } else {
-      // Prioritas 3: Fallback relay publik sementara bila TURN privat belum tersedia
-      // agar panggilan lintas jaringan seluler (CGNAT / Symmetric NAT) tetap tersambung.
+    } else if (relayOnly) {
+      // Fail-closed: Anti-IP Leak dilarang jatuh ke openrelay maupun mode 'all'.
+      throw const RelayTurnUnavailableException();
+    } else if (kDebugMode && (allowOpenRelayFallbackOverride ?? true)) {
+      // Prioritas 3 (DEV/DEBUG ONLY): fallback relay publik sementara.
+      // Ter-tree-shake sepenuhnya pada build rilis (kDebugMode == const false).
       iceServers.addAll(const [
         {
           'urls': 'turn:openrelay.metered.ca:80',
@@ -266,5 +356,12 @@ class WebRtcConfig {
     }
 
     return config;
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    clockOverride = null;
+    allowOpenRelayFallbackOverride = null;
+    clearDynamicTurnEntry();
   }
 }

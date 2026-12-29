@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -43,6 +44,56 @@ class SosStreamingService {
   bool _hasReceivedAnswer = false;
   bool _isCleaningUp = false;
   bool _isCleanedUp = false;
+
+  String? _activeSessionId;
+  String? _expectedOwnerUserId;
+  Set<String> _allowedGuardianIds = <String>{};
+  String? _activeViewerUserId;
+  Future<bool> Function(String guardianUserId)? _verifyGuardianAuthorized;
+
+  @visibleForTesting
+  Future<RTCPeerConnection> Function(Map<String, dynamic> configuration)?
+  createPeerConnectionOverride;
+
+  @visibleForTesting
+  String? get activeViewerUserId => _activeViewerUserId;
+
+  @visibleForTesting
+  void configureBroadcastForTest({
+    required RTCPeerConnection peerConnection,
+    required String sessionId,
+    Set<String>? allowedGuardianIds,
+    Future<bool> Function(String guardianUserId)? verifyGuardianAuthorized,
+  }) {
+    _isBroadcaster = true;
+    _peerConnection = peerConnection;
+    _activeSessionId = sessionId;
+    _allowedGuardianIds = Set<String>.from(allowedGuardianIds ?? const <String>{});
+    _activeViewerUserId = null;
+    _verifyGuardianAuthorized = verifyGuardianAuthorized;
+    _isCleanedUp = false;
+    _isCleaningUp = false;
+  }
+
+  @visibleForTesting
+  void configureViewerForTest({
+    required RTCPeerConnection peerConnection,
+    required String sessionId,
+    required String expectedOwnerUserId,
+  }) {
+    _isBroadcaster = false;
+    _peerConnection = peerConnection;
+    _activeSessionId = sessionId;
+    _expectedOwnerUserId = expectedOwnerUserId.trim();
+    _isCleanedUp = false;
+    _isCleaningUp = false;
+  }
+
+  @visibleForTesting
+  Future<void> handleSignalForTest(
+    Map<String, dynamic> payload,
+    String myUserId,
+  ) => _handleSignal(payload, myUserId);
 
   Timer? _retryTimer;
   int _retryCount = 0;
@@ -112,6 +163,8 @@ class SosStreamingService {
   Future<void> startBroadcast({
     required String sessionId,
     required String myUserId,
+    Set<String>? allowedGuardianIds,
+    Future<bool> Function(String guardianUserId)? verifyGuardianAuthorized,
   }) async {
     _isBroadcaster = true;
     _isCleanedUp = false;
@@ -119,13 +172,23 @@ class SosStreamingService {
     _remoteDescriptionSet = false;
     _hasCreatedOffer = false;
     _hasReceivedAnswer = false;
+    _activeSessionId = sessionId.trim();
+    _expectedOwnerUserId = null;
+    _allowedGuardianIds = Set<String>.from(allowedGuardianIds ?? const <String>{});
+    _activeViewerUserId = null;
+    _verifyGuardianAuthorized = verifyGuardianAuthorized ??
+        (guardianUserId) => _defaultVerifyGuardianAuthorized(
+          ownerId: myUserId,
+          guardianId: guardianUserId,
+        );
     _pendingCandidates.clear();
     _myLocalCandidates.clear();
 
     onStreamStateChange?.call(SosStreamState.initializing);
 
     try {
-      _peerConnection = await createPeerConnection(_configuration);
+      final pcFactory = createPeerConnectionOverride ?? createPeerConnection;
+      _peerConnection = await pcFactory(_configuration);
       _setupPeerConnectionListeners(sessionId, myUserId);
 
       // Tambahkan track media lokal ke peer connection
@@ -173,20 +236,34 @@ class SosStreamingService {
   Future<void> joinStream({
     required String sessionId,
     required String myUserId,
+    required String expectedOwnerUserId,
   }) async {
+    final normalizedSessionId = sessionId.trim();
+    final normalizedOwnerId = expectedOwnerUserId.trim();
+    if (normalizedSessionId.isEmpty || normalizedOwnerId.isEmpty) {
+      onError?.call(StateError('Identitas sesi atau pemilik SOS tidak valid'));
+      onStreamStateChange?.call(SosStreamState.error);
+      return;
+    }
     _isBroadcaster = false;
     _isCleanedUp = false;
     _isCleaningUp = false;
     _remoteDescriptionSet = false;
     _hasCreatedOffer = false;
     _hasReceivedAnswer = false;
+    _activeSessionId = normalizedSessionId;
+    _expectedOwnerUserId = normalizedOwnerId;
+    _allowedGuardianIds = <String>{};
+    _activeViewerUserId = null;
+    _verifyGuardianAuthorized = null;
     _pendingCandidates.clear();
     _myLocalCandidates.clear();
 
     onStreamStateChange?.call(SosStreamState.connecting);
 
     try {
-      _peerConnection = await createPeerConnection(_configuration);
+      final pcFactory = createPeerConnectionOverride ?? createPeerConnection;
+      _peerConnection = await pcFactory(_configuration);
       _setupPeerConnectionListeners(sessionId, myUserId);
 
       final channelTopic = 'sos_stream:$sessionId';
@@ -254,14 +331,85 @@ class SosStreamingService {
     };
   }
 
-  void _handleSignal(Map<String, dynamic> payload, String myUserId) async {
+  Future<bool> _defaultVerifyGuardianAuthorized({
+    required String ownerId,
+    required String guardianId,
+  }) async {
+    try {
+      final nowUtc = DateTime.now().toUtc();
+      final nowIso = nowUtc.toIso8601String();
+      final row = await _client
+          .from('guardians')
+          .select('status, expires_at, permissions')
+          .eq('owner_id', ownerId)
+          .eq('guardian_id', guardianId)
+          .eq('status', 'active')
+          .or('expires_at.is.null,expires_at.gt.$nowIso')
+          .maybeSingle();
+      if (row == null) return false;
+      final rawExpiry = row['expires_at'] as String?;
+      if (rawExpiry != null) {
+        final expiresAt = DateTime.tryParse(rawExpiry);
+        if (expiresAt == null || !expiresAt.toUtc().isAfter(nowUtc)) {
+          return false;
+        }
+      }
+      final perms = row['permissions'];
+      return perms is Map &&
+          (perms['video'] == true || perms['mic'] == true);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> _handleSignal(Map<String, dynamic> payload, String myUserId) async {
     final senderId = payload['sender_id'] as String?;
-    if (senderId == myUserId) return; // Abaikan pesan sendiri
+    if (senderId == null || senderId.trim().isEmpty || senderId == myUserId) {
+      return; // Abaikan pengirim kosong/tidak valid/pesan sendiri
+    }
+
+    final sessionId = payload['session_id'] as String?;
+    if (sessionId == null ||
+        sessionId.isEmpty ||
+        _activeSessionId == null ||
+        sessionId != _activeSessionId) {
+      _logger.w('SosStreaming: Menolak sinyal dengan session_id tidak cocok.');
+      return;
+    }
 
     final type = (payload['signal_type'] as String?) ??
         (payload['type'] != 'broadcast' ? payload['type'] as String? : null);
-    final data = payload['data'] as Map<String, dynamic>? ?? {};
-    final sessionId = payload['session_id'] as String? ?? '';
+    final rawData = payload['data'];
+    final data = rawData is Map
+        ? Map<String, dynamic>.from(rawData)
+        : <String, dynamic>{};
+
+    if (!_isBroadcaster) {
+      if (_expectedOwnerUserId == null || senderId != _expectedOwnerUserId) {
+        _logger.w('SosStreaming: Viewer menolak sinyal dari non-pemilik: $senderId');
+        return;
+      }
+    } else {
+      if (_activeViewerUserId != null && senderId != _activeViewerUserId) {
+        _logger.w('SosStreaming: Broadcaster menolak sinyal dari non-viewer aktif: $senderId');
+        return;
+      }
+      if (type == 'guardian_joined') {
+        if (!_allowedGuardianIds.contains(senderId)) {
+          final verifier = _verifyGuardianAuthorized;
+          final authorized = verifier != null && await verifier(senderId);
+          if (!authorized) {
+            _logger.w('SosStreaming: Menolak guardian_joined tak berizin: $senderId');
+            return;
+          }
+          _allowedGuardianIds.add(senderId);
+        }
+        _activeViewerUserId = senderId;
+      } else if (_activeViewerUserId == null || senderId != _activeViewerUserId) {
+        _logger.w('SosStreaming: Broadcaster menolak sinyal $type sebelum viewer sah terkunci: $senderId');
+        return;
+      }
+    }
 
     _logger.i('SosStreaming received signal: $type from $senderId');
 
@@ -330,6 +478,7 @@ class SosStreamingService {
           break;
 
         case 'stream_ended':
+          _activeViewerUserId = null;
           onViewerLeft?.call();
           onStreamStateChange?.call(SosStreamState.ended);
           await cleanUp();
@@ -471,6 +620,11 @@ class SosStreamingService {
 
     _retryTimer?.cancel();
     _retryTimer = null;
+    _activeViewerUserId = null;
+    _activeSessionId = null;
+    _expectedOwnerUserId = null;
+    _allowedGuardianIds.clear();
+    _verifyGuardianAuthorized = null;
     _pendingCandidates.clear();
     _myLocalCandidates.clear();
 

@@ -282,6 +282,49 @@ class SOSRepository {
     }
   }
 
+  // Get active guardian IDs for the current user who have media (video or mic) permission
+  Future<Set<String>> getMyActiveMediaGuardians() async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) return <String>{};
+
+    try {
+      final nowUtc = DateTime.now().toUtc();
+      final nowIso = nowUtc.toIso8601String();
+      final response = await _supabaseService.client
+          .from('guardians')
+          .select('guardian_id, status, expires_at, permissions')
+          .eq('owner_id', userId)
+          .eq('status', 'active')
+          .or('expires_at.is.null,expires_at.gt.$nowIso');
+
+      final result = <String>{};
+      for (final e in response as List) {
+        final rawExpiry = e['expires_at'] as String?;
+        final expiresAt =
+            rawExpiry != null ? DateTime.tryParse(rawExpiry) : null;
+        if (!isGuardianRelationActiveAt(
+          status: e['status'] as String?,
+          expiresAt: expiresAt,
+          now: nowUtc,
+        )) {
+          continue;
+        }
+        final perms = e['permissions'];
+        final hasMedia = perms is Map &&
+            (perms['video'] == true || perms['mic'] == true);
+        if (hasMedia) {
+          final gid = e['guardian_id'] as String?;
+          if (gid != null && gid.isNotEmpty) {
+            result.add(gid);
+          }
+        }
+      }
+      return result;
+    } catch (_) {
+      return <String>{};
+    }
+  }
+
   Future<void> updateSessionMessage(String sessionId, String message) async {
     try {
       await _supabaseService.client

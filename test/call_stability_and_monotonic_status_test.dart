@@ -6,7 +6,7 @@ import 'package:mekaar_chat/features/chat/screens/call_screen.dart';
 
 void main() {
   group('Temuan #14 & #15 — WebRTC TURN Fallback, Guard Relay & Call Collision', () {
-    test('buildIceConfiguration menyertakan fallback TURN openrelay saat TURN_URL kosong dan tidak memaksa relayOnly tanpa TURN privat', () {
+    test('buildIceConfiguration menyertakan fallback TURN openrelay saat TURN_URL kosong (debug) dan fail-closed untuk relayOnly tanpa TURN privat', () {
       expect(WebRtcConfig.hasTurnServer, isFalse);
 
       final defaultConfig = WebRtcConfig.buildIceConfiguration();
@@ -22,17 +22,26 @@ void main() {
       );
       expect(defaultConfig.containsKey('iceTransportPolicy'), isFalse);
 
-      final relayRequestedConfig = WebRtcConfig.buildIceConfiguration(
-        relayOnly: true,
-      );
-      expect(relayRequestedConfig['iceTransportPolicy'], equals('relay'));
       expect(
-        WebRtcConfig.resolveEffectiveRelayOnly(userRequestedRelay: true),
-        isFalse,
+        () => WebRtcConfig.buildIceConfiguration(
+          relayOnly: true,
+          includeCachedDynamic: false,
+        ),
+        throwsA(isA<RelayTurnUnavailableException>()),
       );
       expect(
-        WebRtcConfig.resolveEffectiveRelayOnly(userRequestedRelay: false),
-        isFalse,
+        WebRtcConfig.evaluateRelayCallPolicy(
+          userRequestedRelay: true,
+          includeCachedDynamic: false,
+        ),
+        equals(RelayCallDecision.abortNoPrivateTurn),
+      );
+      expect(
+        WebRtcConfig.evaluateRelayCallPolicy(
+          userRequestedRelay: false,
+          includeCachedDynamic: false,
+        ),
+        equals(RelayCallDecision.directAllowed),
       );
     });
 

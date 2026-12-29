@@ -124,9 +124,13 @@ class _VideoEmergencyScreenState extends ConsumerState<VideoEmergencyScreen> {
         final userId = SupabaseService().currentUserId;
 
         if (sessionId != null && userId != null) {
+          final allowedGuardians = await ref
+              .read(sosRepositoryProvider)
+              .getMyActiveMediaGuardians();
           await streamingService.startBroadcast(
             sessionId: sessionId,
             myUserId: userId,
+            allowedGuardianIds: allowedGuardians,
           );
         }
       }

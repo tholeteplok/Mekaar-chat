@@ -327,6 +327,7 @@ void main() {
           roomId: 'room-1',
           callId: 'retry-fail',
           myUserId: 'caller-1',
+          expectedPeerUserId: 'callee-1',
           isCaller: true,
           isVideo: true,
         ),
@@ -502,6 +503,7 @@ void main() {
         roomId: 'room-ws',
         callId: 'ws-drop',
         myUserId: 'caller-1',
+        expectedPeerUserId: 'callee-1',
         isCaller: true,
         isVideo: true,
       );

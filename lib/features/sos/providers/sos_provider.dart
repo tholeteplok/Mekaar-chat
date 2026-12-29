@@ -630,7 +630,12 @@ class SOSNotifier extends StateNotifier<SOSState> {
         return false;
       }
       _audioBroadcastService = service;
-      await service.startBroadcast(sessionId: sessionId, myUserId: userId);
+      final allowedGuardians = await _sosRepository.getMyActiveMediaGuardians();
+      await service.startBroadcast(
+        sessionId: sessionId,
+        myUserId: userId,
+        allowedGuardianIds: allowedGuardians,
+      );
       return true;
     } catch (e) {
       _logger.w('Gagal memulai siaran audio-only WebRTC SOS: $e');

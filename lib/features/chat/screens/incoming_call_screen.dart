@@ -130,7 +130,10 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       final client = ref.read(supabaseServiceProvider).client;
       final myUserId = ref.read(authProvider).user?.id ?? '';
       final channelTopic = WebRtcSignalingService.callChannelTopic(widget.callId);
-      _signalingChannel = client.channel(channelTopic);
+      _signalingChannel = client.channel(
+        channelTopic,
+        opts: const RealtimeChannelConfig(private: true),
+      );
 
       void sendRingingSignal() {
         if (!mounted || _isResponding) return;
@@ -343,6 +346,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       return;
     }
     unawaited(NotificationService.cancelIncomingCallNotification(callId: widget.callId));
+    await _releaseSignalingChannel();
 
     if (!mounted) return;
     final myUserId = ref.read(authProvider).user?.id ?? '';
@@ -442,9 +446,26 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     _declineCall();
   }
 
+  Future<void> _releaseSignalingChannel() async {
+    _ringingBroadcastTimer?.cancel();
+    _ringingBroadcastTimer = null;
+    final ch = _signalingChannel;
+    _signalingChannel = null;
+    if (ch != null) {
+      try {
+        await Supabase.instance.client.removeChannel(ch);
+      } catch (_) {
+        try {
+          await ch.unsubscribe();
+        } catch (_) {}
+      }
+    }
+  }
+
   @override
   void dispose() {
     _ringingBroadcastTimer?.cancel();
+    _ringingBroadcastTimer = null;
     for (final ch in [_statusChannel, _signalingChannel]) {
       if (ch != null) {
         try {

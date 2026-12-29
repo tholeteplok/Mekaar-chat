@@ -224,7 +224,7 @@ void main() {
     );
 
     test(
-      'relayOnly jatuh ke fallback bila dynamicTurn hanya berisi URL stun',
+      'relayOnly menolak (fail-closed) bila dynamicTurn hanya berisi URL stun',
       () {
         final stunOnly = <String, dynamic>{
           'urls': <String>['stun:stun.cloudflare.com:3478'],
@@ -232,15 +232,13 @@ void main() {
           'credential': 'cf_c',
         };
 
-        final config = WebRtcConfig.buildIceConfiguration(
-          relayOnly: true,
-          dynamicTurn: stunOnly,
-        );
-        final urls = _flattenUrls(config);
-        expect(urls.any((u) => u.startsWith('stun:')), isFalse);
         expect(
-          urls.any((u) => u.startsWith('turn:openrelay.metered.ca')),
-          isTrue,
+          () => WebRtcConfig.buildIceConfiguration(
+            relayOnly: true,
+            dynamicTurn: stunOnly,
+            includeCachedDynamic: false,
+          ),
+          throwsA(isA<RelayTurnUnavailableException>()),
         );
       },
     );

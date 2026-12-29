@@ -17,7 +17,7 @@ void main() {
   });
 
   group('TurnCredentialsService & WebRtcConfig (Cloudflare TURN)', () {
-    test('buildIceConfiguration memprioritaskan Cloudflare TURN dan mengaktifkan resolveEffectiveRelayOnly', () async {
+    test('buildIceConfiguration memprioritaskan Cloudflare TURN dan mengaktifkan relayEnforced', () async {
       const nowEpoch = 1765000000;
       TurnCredentialsService.clockOverride = () => nowEpoch;
       WebRtcConfig.clockOverride = () => nowEpoch;
@@ -41,8 +41,8 @@ void main() {
       expect(WebRtcConfig.hasDynamicTurn, isTrue);
       expect(WebRtcConfig.hasAnyTurnServer, isTrue);
       expect(
-        WebRtcConfig.resolveEffectiveRelayOnly(userRequestedRelay: true),
-        isTrue,
+        WebRtcConfig.evaluateRelayCallPolicy(userRequestedRelay: true),
+        equals(RelayCallDecision.relayEnforced),
       );
 
       final config = WebRtcConfig.buildIceConfiguration(
@@ -135,24 +135,13 @@ void main() {
       expect(WebRtcConfig.hasDynamicTurn, isFalse);
       expect(WebRtcConfig.hasAnyTurnServer, isFalse);
       expect(
-        WebRtcConfig.resolveEffectiveRelayOnly(userRequestedRelay: true),
-        isFalse,
+        WebRtcConfig.evaluateRelayCallPolicy(userRequestedRelay: true),
+        equals(RelayCallDecision.abortNoPrivateTurn),
       );
 
-      final fallbackConfig = WebRtcConfig.buildIceConfiguration(
-        relayOnly: WebRtcConfig.resolveEffectiveRelayOnly(
-          userRequestedRelay: true,
-        ),
-      );
-      expect(fallbackConfig.containsKey('iceTransportPolicy'), isFalse);
-      final servers = fallbackConfig['iceServers'] as List<Map<String, dynamic>>;
-      final allUrls = servers
-          .expand((s) => s['urls'] is List ? (s['urls'] as List) : [s['urls']])
-          .map((e) => e.toString())
-          .toList();
       expect(
-        allUrls.any((u) => u.startsWith('turn:openrelay.metered.ca')),
-        isTrue,
+        () => WebRtcConfig.buildIceConfiguration(relayOnly: true),
+        throwsA(isA<RelayTurnUnavailableException>()),
       );
     });
 

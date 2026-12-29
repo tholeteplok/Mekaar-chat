@@ -212,6 +212,7 @@ class _SOSViewerScreenState extends ConsumerState<SOSViewerScreen> {
         await service.joinStream(
           sessionId: widget.sessionId,
           myUserId: myUserId,
+          expectedOwnerUserId: ownerId,
         );
       }
     } catch (_) {}

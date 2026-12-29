@@ -23,6 +23,7 @@ import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/repositories/call_repository.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/push_notification_service.dart';
+import '../../../data/services/supabase_service.dart';
 import '../../../core/constants/webrtc_config.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import '../../../data/services/webrtc_signaling_service.dart';
@@ -40,7 +41,7 @@ import '../utils/call_ice_recovery_policy.dart';
 import '../utils/call_diagnostics_collector.dart';
 import '../utils/call_audio_output_helper.dart';
 import '../widgets/call_e2ee_badge.dart';
-import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../../core/widgets/avatar.dart';
 import '../../../core/constants/icons.dart';
 
@@ -356,6 +357,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
   bool _showDataSaverSuggestion = false;
   bool _hasRecordedDegradationPreference = false;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  StreamSubscription<AuthState>? _authSub;
   Timer? _statsPollTimer;
   int _statsPollGeneration = 0;
   final CallConnectionQualityEvaluator _qualityEvaluator =
@@ -461,8 +463,33 @@ class _CallScreenState extends ConsumerState<CallScreen>
     });
 
     _loadAvatar();
+    _watchAuthStateForDeviceRevocation();
     _initializeCall();
     _syncScreenAndProximityPolicy();
+  }
+
+  /// Menutup overlay panggilan secara bersih bila sesi dicabut/logout di tengah panggilan.
+  void _watchAuthStateForDeviceRevocation() {
+    if (!SupabaseService.isInitialized) return;
+    try {
+      _authSub = SupabaseService().client.auth.onAuthStateChange.listen((data) {
+        if (data.event == AuthChangeEvent.signedOut || data.session == null) {
+          _handleAuthSignedOut();
+        }
+      });
+    } catch (_) {}
+  }
+
+  void _handleAuthSignedOut() {
+    if (_isEnding || _isDisposed) return;
+    _isEnding = true;
+    _callingHandshakeTimer?.cancel();
+    _callTimeoutTimer?.cancel();
+    _statusPollingTimer?.cancel();
+    _durationTimer?.cancel();
+    _stopStatsPolling();
+    _cleanUp();
+    _popOnce();
   }
 
   void _syncScreenAndProximityPolicy({bool waitForNoProximityOnDisable = false}) {
@@ -1050,20 +1077,37 @@ class _CallScreenState extends ConsumerState<CallScreen>
         return;
       }
 
-      // Anti-IP Leak: jika saklar relay aktif dan TURN privat tersedia,
-      // paksa seluruh trafik via TURN Relay (iceTransportPolicy: relay).
-      final isRelayOnly = WebRtcConfig.resolveEffectiveRelayOnly(
+      // Anti-IP Leak (fail-closed): jika saklar relay aktif dan TURN privat
+      // tidak tersedia, batalkan panggilan dengan pesan jujur — dilarang turun
+      // ke `iceTransportPolicy: 'all'` maupun fallback openrelay.
+      final relayDecision = WebRtcConfig.evaluateRelayCallPolicy(
         userRequestedRelay: userRequestedRelay,
+        dynamicTurn: dynamicTurn,
+        includeCachedDynamic: false,
       );
-      if (userRequestedRelay && !isRelayOnly && mounted) {
-        MekaarSnackbar.warning(
-          context,
-          'Mode relay tidak tersedia.',
-        );
+      if (relayDecision == RelayCallDecision.abortNoPrivateTurn) {
+        _diagnosticFailureStage = 'ice';
+        const abortMessage =
+            'Panggilan dibatalkan: server relay tidak tersedia.';
+        if (_currentCallId != null) {
+          unawaited(
+            ref
+                .read(callRepositoryProvider)
+                .updateCallStatus(_currentCallId!, 'failed')
+                .catchError((_) {}),
+          );
+        }
+        if (mounted) {
+          MekaarSnackbar.error(context, abortMessage);
+        }
+        _finishCall(abortMessage);
+        return;
       }
+      final isRelayOnly = relayDecision == RelayCallDecision.relayEnforced;
       final rtcConfiguration = WebRtcConfig.buildIceConfiguration(
         relayOnly: isRelayOnly,
         dynamicTurn: dynamicTurn,
+        includeCachedDynamic: false,
       );
       _diagnosticsCollector.recordSessionContext(
         turnSource: WebRtcConfig.describeTurnSource(rtcConfiguration),
@@ -1107,15 +1151,22 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
       // Penerima harus berlangganan kanal sinyal SEBELUM izin/initMedia selesai
       // agar sinyal offer dari penelepon tidak pernah terlewat (#14 Butir A).
+      final expectedPeerUserId =
+          widget.isCaller ? widget.receiverId : widget.callerId;
       if (!widget.isCaller) {
-        if (_currentCallId != null) {
-          _watchCallStatus();
+        final calleeCallId = _currentCallId;
+        if (calleeCallId == null || calleeCallId.isEmpty) {
+          _diagnosticFailureStage = 'signaling';
+          _finishCall('Gagal terhubung ke panggilan');
+          return;
         }
+        _watchCallStatus();
         _startCallTimeoutTimer();
         await signaling.startSignaling(
           roomId: widget.roomId,
-          callId: _currentCallId ?? widget.roomId,
+          callId: calleeCallId,
           myUserId: userId,
+          expectedPeerUserId: expectedPeerUserId,
           isCaller: false,
           isVideo: _isVideoCall,
         );
@@ -1190,15 +1241,20 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
 
       if (widget.isCaller) {
-        if (_currentCallId != null) {
-          _watchCallStatus();
+        final callerCallId = _currentCallId;
+        if (callerCallId == null || callerCallId.isEmpty) {
+          _diagnosticFailureStage = 'signaling';
+          _finishCall('Gagal terhubung ke panggilan');
+          return;
         }
+        _watchCallStatus();
         _startCallTimeoutTimer();
 
         await signaling.startSignaling(
           roomId: widget.roomId,
-          callId: _currentCallId ?? widget.roomId,
+          callId: callerCallId,
           myUserId: userId,
+          expectedPeerUserId: expectedPeerUserId,
           isCaller: true,
           isVideo: _isVideoCall,
         );
@@ -1916,6 +1972,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _callTimeoutTimer?.cancel();
     _durationTimer?.cancel();
     _stopStatsPolling();
+    final signaling = _signaling;
+    final userId = _myUserId;
+    // Kirim sinyal hangup best-effort SEBELUM status DB berubah menjadi terminal
+    // agar tetap lolos policy RLS realtime.messages (migrasi 198).
+    if (signaling != null && userId != null && userId.isNotEmpty) {
+      signaling.onHangup = null;
+      try {
+        await signaling
+            .sendHangupSignalBestEffort(userId)
+            .timeout(const Duration(milliseconds: 500));
+      } catch (_) {}
+    }
+
     if (_currentCallId != null) {
       try {
         if (_connectedAt != null || _isConnected) {
@@ -1943,18 +2012,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       });
     }
 
-    final signaling = _signaling;
-    final userId = _myUserId;
-    if (signaling != null && userId != null && userId.isNotEmpty) {
-      signaling.onHangup = null;
-      try {
-        await signaling.hangup(userId);
-      } catch (_) {
-        _cleanUp();
-      }
-    } else {
-      _cleanUp();
-    }
+    await _cleanUp();
     _invalidateRoomCallHistory();
     _popOnce();
   }
@@ -2262,6 +2320,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _statsPollGeneration++;
     _connectivitySub?.cancel();
     _connectivitySub = null;
+    _authSub?.cancel();
+    _authSub = null;
     _cleanUp();
     _callDurationSeconds.dispose();
     if (_localRendererInitialized) {
