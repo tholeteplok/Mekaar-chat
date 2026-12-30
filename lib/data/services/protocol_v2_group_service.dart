@@ -366,28 +366,45 @@ class ProtocolV2GroupService {
   Future<List<int>> decryptAndPersistGroupMessage({
     required BigInt handleId,
     required String groupId,
+    required String expectedSenderId,
     required String messageId,
     required String envelopeJson,
     required Future<void> Function(List<int> plaintext) persistLocal,
     DateTime? now,
-  }) =>
-      _coordinator.runGroupSerialized(
-        groupId: groupId,
-        action: () async {
-          final plaintext = await _bridge.decryptGroupJson(
-            handleId: handleId,
-            messageId: messageId,
-            envelopeJson: envelopeJson,
-            nowMs: _nowMs(now),
-          );
-          await persistLocal(plaintext);
-          await _bridge.ackMessagePersisted(
-            handleId: handleId,
-            messageId: messageId,
-          );
-          return plaintext;
-        },
+  }) {
+    if (groupId.trim().isEmpty || expectedSenderId.trim().isEmpty) {
+      throw ArgumentError(
+        'CONTEXT_REQUIRED: groupId dan expectedSenderId wajib diisi.',
       );
+    }
+    final contextEnvelopeJson = jsonEncode({
+      'expected_group_id': groupId,
+      'expected_sender_id': expectedSenderId,
+      'envelope': jsonDecode(envelopeJson),
+    });
+    final ackPayload = ProtocolV2Service.buildGroupAckPayload(
+      groupId: groupId,
+      senderId: expectedSenderId,
+      messageId: messageId,
+    );
+    return _coordinator.runGroupSerialized(
+      groupId: groupId,
+      action: () async {
+        final plaintext = await _bridge.decryptGroupJson(
+          handleId: handleId,
+          messageId: messageId,
+          envelopeJson: contextEnvelopeJson,
+          nowMs: _nowMs(now),
+        );
+        await persistLocal(plaintext);
+        await _bridge.ackMessagePersisted(
+          handleId: handleId,
+          messageId: ackPayload,
+        );
+        return plaintext;
+      },
+    );
+  }
 
   Future<void> clearGroup({
     required BigInt handleId,

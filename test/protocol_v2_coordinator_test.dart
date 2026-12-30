@@ -127,8 +127,10 @@ class _FakeBridge implements ProtocolV2NativeBridge {
     required BigInt handleId,
     required String messageId,
   }) async {
-    events.add('ack:$messageId');
-    return staged.remove(messageId);
+    final decoded = jsonDecode(messageId) as Map<String, dynamic>;
+    final rawId = decoded['message_id'] as String;
+    events.add('ack:$rawId');
+    return staged.remove(rawId);
   }
 
   @override
@@ -212,6 +214,12 @@ class _FakeTransport implements ProtocolV2RemoteTransport {
       (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
 
   @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async =>
+      null;
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
 
   @override
@@ -238,6 +246,8 @@ void main() {
       peerX25519: List<int>.filled(32, 1),
       peerEd25519: List<int>.filled(32, 2),
       envelopeJson: '{}',
+      expectedRoomId: 'room-normal',
+      expectedSenderId: 'peer-bob',
       persistLocal: (_) async {},
     );
     final f2 = coordinator.decryptAndPersistDirect(
@@ -246,6 +256,8 @@ void main() {
       peerX25519: List<int>.filled(32, 1),
       peerEd25519: List<int>.filled(32, 2),
       envelopeJson: '{}',
+      expectedRoomId: 'room-guardian',
+      expectedSenderId: 'peer-bob',
       persistLocal: (_) async {},
     );
 
@@ -277,6 +289,8 @@ void main() {
         peerX25519: List<int>.filled(32, 1),
         peerEd25519: List<int>.filled(32, 2),
         envelopeJson: '{}',
+        expectedRoomId: 'room-normal',
+        expectedSenderId: 'peer-bob',
         persistLocal: (_) async => throw Exception('SQLCipher I/O failure'),
       ),
       throwsException,
@@ -298,6 +312,8 @@ void main() {
       peerX25519: List<int>.filled(32, 1),
       peerEd25519: List<int>.filled(32, 2),
       envelopeJson: '{}',
+      expectedRoomId: 'room-normal',
+      expectedSenderId: 'peer-bob',
       persistLocal: (_) async {},
     );
     expect(bridge.staged, isEmpty);

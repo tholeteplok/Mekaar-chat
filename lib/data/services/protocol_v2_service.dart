@@ -438,6 +438,9 @@ abstract class ProtocolV2RemoteTransport {
   Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
     String targetProfileId,
   );
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  );
   Future<bool> hasPeerBundle(String targetProfileId);
   Future<bool> upgradeRoomEncryptionV2(String roomId);
 }
@@ -549,6 +552,21 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
   }
 
   @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async {
+    final res = await _client
+        .from('v2_identity_bundles')
+        .select(
+          'profile_id, device_id, device_epoch, bundle_version, bundle_serial, identity_x25519, identity_ed25519, pq_pk, bundle_signature',
+        )
+        .eq('profile_id', targetProfileId)
+        .maybeSingle();
+    if (res == null) return null;
+    return Map<String, dynamic>.from(res);
+  }
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async {
     final res = await _client
         .from('v2_identity_bundles')
@@ -631,6 +649,7 @@ class ProtocolV2Service {
   })? _lastBootstrapArgs;
   final Map<String, ({List<int> x25519, List<int> ed25519})>
       _peerIdentityCache = {};
+  final Map<String, String> _peerSignedBundleCache = {};
 
   /// Status bootstrap reaktif untuk banner kegagalan & tombol "Coba Lagi".
   final ValueNotifier<ProtocolV2BootstrapState> bootstrapStateNotifier =
@@ -766,6 +785,73 @@ class ProtocolV2Service {
     };
   }
 
+  /// Mengonversi baris `public.v2_identity_bundles` (Base64) menjadi JSON
+  /// `SignedIdentityBundle` untuk verifikasi identitas kontak pertama di Rust
+  /// tanpa mengklaim/menghabiskan one-time prekey.
+  @visibleForTesting
+  static Map<String, dynamic> normalizeIdentityBundleForRust(
+    Map<String, dynamic> row,
+  ) {
+    if (row['identity'] is Map) {
+      return row;
+    }
+    return {
+      'user_id': row['profile_id'],
+      'device_id': row['device_id'] ?? '',
+      'device_epoch': (row['device_epoch'] as num?)?.toInt() ?? 1,
+      'bundle_version': (row['bundle_version'] as num?)?.toInt() ?? 2,
+      'serial': (row['bundle_serial'] as num?)?.toInt() ?? 1,
+      'identity': {
+        'x25519': base64Decode(row['identity_x25519'] as String),
+        'ed25519': base64Decode(row['identity_ed25519'] as String),
+      },
+      'pq_pk': base64Decode(row['pq_pk'] as String),
+      'signature': base64Decode(row['bundle_signature'] as String),
+    };
+  }
+
+  /// Membentuk payload ack staging 1:1 ter-namespace untuk `v2_ack_message_persisted`.
+  static String buildDirectAckPayload({
+    required String peerUserId,
+    required String roomId,
+    required String messageId,
+  }) {
+    if (peerUserId.trim().isEmpty ||
+        roomId.trim().isEmpty ||
+        messageId.trim().isEmpty) {
+      throw ArgumentError(
+        'ACK_NAMESPACE_REQUIRED: peerUserId, roomId, dan messageId DM wajib diisi.',
+      );
+    }
+    return jsonEncode({
+      'namespace': 'dm',
+      'peer_user_id': peerUserId,
+      'room_id': roomId,
+      'message_id': messageId,
+    });
+  }
+
+  /// Membentuk payload ack staging grup ter-namespace untuk `v2_ack_message_persisted`.
+  static String buildGroupAckPayload({
+    required String groupId,
+    required String senderId,
+    required String messageId,
+  }) {
+    if (groupId.trim().isEmpty ||
+        senderId.trim().isEmpty ||
+        messageId.trim().isEmpty) {
+      throw ArgumentError(
+        'ACK_NAMESPACE_REQUIRED: groupId, senderId, dan messageId grup wajib diisi.',
+      );
+    }
+    return jsonEncode({
+      'namespace': 'group',
+      'group_id': groupId,
+      'sender_id': senderId,
+      'message_id': messageId,
+    });
+  }
+
   @visibleForTesting
   bool? protocolV2EnabledOverride;
 
@@ -875,6 +961,7 @@ class ProtocolV2Service {
       await _keyTrustService.clearForOwner(cleanUid);
     } catch (_) {}
     _peerIdentityCache.clear();
+    _peerSignedBundleCache.clear();
     _lastDeviceId = null;
     _lastDeviceEpoch = null;
     _lastBootstrapUserId = null;
@@ -901,6 +988,7 @@ class ProtocolV2Service {
     _handleId = null;
     _activeUserId = null;
     _peerIdentityCache.clear();
+    _peerSignedBundleCache.clear();
     frozenVerifiedPeersNotifier.value = const <String>{};
     fallbackPrekeyPeersNotifier.value = const <String>{};
     pendingApprovalPeersNotifier.value = const <String>{};
@@ -1232,6 +1320,7 @@ class ProtocolV2Service {
   Future<bool> ensurePeerSession({
     required String peerUserId,
     bool forceAcceptVerifiedChange = false,
+    bool allowSessionOverwrite = false,
   }) async {
     final h = _requireHandle;
     final Map<String, dynamic> claimed;
@@ -1266,27 +1355,59 @@ class ProtocolV2Service {
             'Kunci keamanan terverifikasi berubah; pengiriman dibekukan sampai ditinjau.',
       );
     }
+    // Pisahkan konsen ganti identitas dari konsen timpa sesi aktif:
+    // allowIdentityChange hanya bernilai true pada persetujuan eksplisit atau
+    // kontak TOFU unverified yang kuncinya berubah.
+    final allowIdentityChange = forceAcceptVerifiedChange ||
+        (eval != null &&
+            eval.status == PeerKeyTrustStatus.changedFromUnverified);
     final wrappedBundleJson = jsonEncode({
       'expected_peer_user_id': peerUserId,
+      'allow_session_overwrite': allowSessionOverwrite,
       'bundle': normalized,
     });
     final identityChanged = await _bridge.initOutboundSession(
       handleId: h,
       peerBundleJson: wrappedBundleJson,
-      allowIdentityChange: true,
+      allowIdentityChange: allowIdentityChange,
     );
     _peerIdentityCache[peerUserId] = (x25519: xBytes, ed25519: edBytes);
+    _peerSignedBundleCache[peerUserId] = jsonEncode(normalized);
     _setPeerFrozen(peerUserId, false);
     _setPeerFallbackUsed(peerUserId, normalized['olm_otk_is_fallback'] == true);
     return identityChanged;
   }
 
-  /// Mengambil & meng-cache pasangan kunci identitas publik v2 lawan.
-  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
-    String peerUserId,
-  ) async {
+  /// Mengambil & meng-cache pasangan kunci identitas publik v2 lawan beserta
+  /// JSON bundle bertanda tangan (`SignedIdentityBundle`) untuk verifikasi
+  /// kontak pertama di Rust tanpa mengonsumsi one-time prekey.
+  Future<({List<int> x25519, List<int> ed25519, String? bundleJson})?>
+      fetchPeerIdentityWithBundle(String peerUserId) async {
     final cached = _peerIdentityCache[peerUserId];
-    if (cached != null) return cached;
+    if (cached != null) {
+      return (
+        x25519: cached.x25519,
+        ed25519: cached.ed25519,
+        bundleJson: _peerSignedBundleCache[peerUserId],
+      );
+    }
+    final rawRow = await _transport.fetchPeerSignedIdentityBundle(peerUserId);
+    if (rawRow != null) {
+      final normalized = normalizeIdentityBundleForRust(rawRow);
+      final identity = normalized['identity'] as Map<String, dynamic>;
+      final xBytes = (identity['x25519'] as List).cast<int>();
+      final edBytes = (identity['ed25519'] as List).cast<int>();
+      final bundleJson = jsonEncode(normalized);
+      final fetched = (x25519: xBytes, ed25519: edBytes);
+      _peerIdentityCache[peerUserId] = fetched;
+      _peerSignedBundleCache[peerUserId] = bundleJson;
+      await _evaluatePeerV2IdentityTrust(
+        peerUserId,
+        x25519: xBytes,
+        ed25519: edBytes,
+      );
+      return (x25519: xBytes, ed25519: edBytes, bundleJson: bundleJson);
+    }
     final fetched = await _transport.fetchPeerIdentity(peerUserId);
     if (fetched != null) {
       _peerIdentityCache[peerUserId] = fetched;
@@ -1295,16 +1416,39 @@ class ProtocolV2Service {
         x25519: fetched.x25519,
         ed25519: fetched.ed25519,
       );
+      return (
+        x25519: fetched.x25519,
+        ed25519: fetched.ed25519,
+        bundleJson: _peerSignedBundleCache[peerUserId],
+      );
     }
-    return fetched;
+    return null;
+  }
+
+  /// Mengambil & meng-cache pasangan kunci identitas publik v2 lawan.
+  Future<({List<int> x25519, List<int> ed25519})?> fetchPeerIdentity(
+    String peerUserId,
+  ) async {
+    final res = await fetchPeerIdentityWithBundle(peerUserId);
+    if (res == null) return null;
+    return (x25519: res.x25519, ed25519: res.ed25519);
+  }
+
+  /// Membatalkan cache identitas & bundle v2 lawan lalu mengambil ulang dari server.
+  Future<({List<int> x25519, List<int> ed25519, String? bundleJson})?>
+      refreshPeerIdentityWithBundle(String peerUserId) async {
+    _peerIdentityCache.remove(peerUserId);
+    _peerSignedBundleCache.remove(peerUserId);
+    return fetchPeerIdentityWithBundle(peerUserId);
   }
 
   /// Membatalkan cache identitas v2 lawan dan mengambil ulang dari server (F-8).
   Future<({List<int> x25519, List<int> ed25519})?> refreshPeerIdentity(
     String peerUserId,
   ) async {
-    _peerIdentityCache.remove(peerUserId);
-    return fetchPeerIdentity(peerUserId);
+    final res = await refreshPeerIdentityWithBundle(peerUserId);
+    if (res == null) return null;
+    return (x25519: res.x25519, ed25519: res.ed25519);
   }
 
   /// Bootstrap aman non-throwing untuk lifecycle login / startup aplikasi.
@@ -1511,10 +1655,20 @@ class ProtocolV2Service {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
-    String? expectedRoomId,
-    String? expectedSenderId,
+    required String expectedRoomId,
+    required String expectedSenderId,
     String? peerBundleJson,
   }) async {
+    if (expectedRoomId.trim().isEmpty || expectedSenderId.trim().isEmpty) {
+      throw ArgumentError(
+        'CONTEXT_REQUIRED: expectedRoomId dan expectedSenderId wajib diisi.',
+      );
+    }
+    if (expectedSenderId != peerUserId) {
+      throw StateError(
+        'SENDER_ID_MISMATCH: expectedSenderId ($expectedSenderId) != peerUserId ($peerUserId)',
+      );
+    }
     final eval = await _evaluatePeerV2IdentityTrust(
       peerUserId,
       x25519: peerX25519,
@@ -1525,16 +1679,17 @@ class ProtocolV2Service {
         eval.shouldShowBanner) {
       _setPeerFrozen(peerUserId, true);
     }
-    final payloadJson = (expectedRoomId != null ||
-            expectedSenderId != null ||
-            peerBundleJson != null)
-        ? jsonEncode({
-            'expected_room_id': expectedRoomId,
-            'expected_sender_id': expectedSenderId ?? peerUserId,
-            if (peerBundleJson != null) 'peer_bundle_json': peerBundleJson,
-            'envelope': jsonDecode(envelopeJson),
-          })
-        : envelopeJson;
+    final resolvedBundleJson =
+        (peerBundleJson != null && peerBundleJson.trim().isNotEmpty)
+            ? peerBundleJson
+            : _peerSignedBundleCache[peerUserId];
+    final payloadJson = jsonEncode({
+      'expected_room_id': expectedRoomId,
+      'expected_sender_id': expectedSenderId,
+      if (resolvedBundleJson != null && resolvedBundleJson.trim().isNotEmpty)
+        'peer_bundle_json': resolvedBundleJson,
+      'envelope': jsonDecode(envelopeJson),
+    });
     try {
       return await _bridge.decryptEnvelopeJson(
         handleId: _requireHandle,
@@ -1555,10 +1710,18 @@ class ProtocolV2Service {
     }
   }
 
-  Future<bool> ackMessagePersisted(String messageId) =>
+  Future<bool> ackMessagePersisted({
+    required String messageId,
+    required String peerUserId,
+    required String roomId,
+  }) =>
       _bridge.ackMessagePersisted(
         handleId: _requireHandle,
-        messageId: messageId,
+        messageId: buildDirectAckPayload(
+          peerUserId: peerUserId,
+          roomId: roomId,
+          messageId: messageId,
+        ),
       );
 
   Future<List<String>> listPendingStaged() =>

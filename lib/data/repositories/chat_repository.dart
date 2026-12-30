@@ -404,6 +404,14 @@ class ChatRepository {
   /// Hook pengujian untuk mengamati pemicu retry pesan grup tertunda.
   @visibleForTesting
   void Function(String roomId)? retryGroupTriggerOverrideForTest;
+
+  /// Hook pengujian untuk menyuntikkan [ProtocolV2Service] deterministik.
+  @visibleForTesting
+  ProtocolV2Service? protocolV2ServiceOverrideForTest;
+
+  /// Hook pengujian untuk menyuntikkan [ProtocolV2DecryptionCoordinator] deterministik.
+  @visibleForTesting
+  ProtocolV2DecryptionCoordinator? protocolV2CoordinatorOverrideForTest;
   /// Memicu pemeriksaan rekey pasif saat keanggotaan grup v1 menyusut dengan throttle 30 detik.
   Future<void> _checkGroupShrinkIfDue(
     String roomId,
@@ -737,7 +745,9 @@ class ChatRepository {
         shouldHidePermanently = r.shouldHide;
       }
     } else if (content.startsWith(ProtocolV2Service.selfMessagePrefix)) {
-      if (!ProtocolV2Service.instance.isEngineReady) {
+      final v2Service =
+          protocolV2ServiceOverrideForTest ?? ProtocolV2Service.instance;
+      if (!v2Service.isEngineReady) {
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
@@ -746,7 +756,7 @@ class ChatRepository {
         );
       }
       final b64 = content.substring(ProtocolV2Service.selfMessagePrefix.length);
-      final plainBytes = await ProtocolV2Service.instance.openSelfMessage(
+      final plainBytes = await v2Service.openSelfMessage(
         roomId: roomId,
         blob: base64Decode(b64),
       );
@@ -761,6 +771,19 @@ class ChatRepository {
       }
     } else if (msg.encryptionVersion >= 2 ||
         ProtocolV2Service.isV2WireEnvelope(content)) {
+      final v2Service =
+          protocolV2ServiceOverrideForTest ?? ProtocolV2Service.instance;
+      final v2Coordinator = protocolV2CoordinatorOverrideForTest ??
+          ProtocolV2DecryptionCoordinator.instance;
+      if (msg.roomId.isNotEmpty && msg.roomId != roomId) {
+        recordDirectDecrypt(success: false, isPermanentFailure: true);
+        return DirectMessageDecryptResult(
+          content: E2eeService.undecryptableSentinel,
+          isUndecryptable: true,
+          isPermanentDecryptFailure: true,
+          isControl: msg.isControlEvent,
+        );
+      }
       if (myId != null && msg.senderId == myId && msg.isControlEvent) {
         unawaited(
           GroupKeyDistributionService.instance
@@ -778,7 +801,7 @@ class ChatRepository {
           shouldHidePermanently: true,
         );
       }
-      if (!ProtocolV2Service.instance.isEngineReady) {
+      if (!v2Service.isEngineReady) {
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
@@ -799,7 +822,9 @@ class ChatRepository {
           return DirectMessageDecryptResult(content: cachedOwn!);
         }
         try {
-          final localOwn = await LocalMessageDatabase.instance.getMessage(msg.id);
+          final localOwn = loadLocalMessageOverrideForTest != null
+              ? await loadLocalMessageOverrideForTest!(msg.id)
+              : await LocalMessageDatabase.instance.getMessage(msg.id);
           if (localOwn != null &&
               isDecryptedCacheUsableForMessage(
                 incoming: msg,
@@ -817,10 +842,10 @@ class ChatRepository {
           isUndecryptable: true,
         );
       }
-      ({List<int> x25519, List<int> ed25519})? peerIdentity;
+      ({List<int> x25519, List<int> ed25519, String? bundleJson})? peerIdentity;
       try {
         peerIdentity =
-            await ProtocolV2Service.instance.fetchPeerIdentity(msg.senderId);
+            await v2Service.fetchPeerIdentityWithBundle(msg.senderId);
       } catch (_) {
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
@@ -839,10 +864,9 @@ class ChatRepository {
       }
       try {
         Future<List<int>> runDecrypt(
-          ({List<int> x25519, List<int> ed25519}) id,
+          ({List<int> x25519, List<int> ed25519, String? bundleJson}) id,
         ) {
-          return ProtocolV2DecryptionCoordinator.instance
-              .decryptAndPersistDirect(
+          return v2Coordinator.decryptAndPersistDirect(
             messageId: msg.id,
             peerUserId: msg.senderId,
             peerX25519: id.x25519,
@@ -850,6 +874,7 @@ class ChatRepository {
             envelopeJson: content,
             expectedRoomId: roomId,
             expectedSenderId: msg.senderId,
+            peerBundleJson: id.bundleJson,
             tryLoadCachedPlaintext: () async {
               final cached = _decryptedContentCache[msg.id];
               if (isDecryptedCacheUsableForMessage(
@@ -861,8 +886,9 @@ class ChatRepository {
                 return utf8.encode(cached!);
               }
               try {
-                final localMsg =
-                    await LocalMessageDatabase.instance.getMessage(msg.id);
+                final localMsg = loadLocalMessageOverrideForTest != null
+                    ? await loadLocalMessageOverrideForTest!(msg.id)
+                    : await LocalMessageDatabase.instance.getMessage(msg.id);
                 if (localMsg != null &&
                     isDecryptedCacheUsableForMessage(
                       incoming: msg,
@@ -920,9 +946,12 @@ class ChatRepository {
                 return;
               }
               // W-2: Pesan pengguna v2 wajib tersimpan lokal SEBELUM ack dipanggil.
-              await LocalMessageDatabase.instance.saveMessage(
-                msg.copyWith(content: decoded),
-              );
+              final savedMsg = msg.copyWith(content: decoded);
+              if (saveLocalMessageOverrideForTest != null) {
+                await saveLocalMessageOverrideForTest!(savedMsg);
+              } else {
+                await LocalMessageDatabase.instance.saveMessage(savedMsg);
+              }
             },
           );
         }
@@ -936,15 +965,18 @@ class ChatRepository {
               firstErr is! ProtocolV2IdentityFreezeException &&
               firstErr is! _TransientV2ControlException &&
               (firstErrStr.contains('PEER_IDENTITY_CHANGED') ||
+                  firstErrStr.contains('PEER_BUNDLE_REQUIRED') ||
+                  firstErrStr.contains('PEER_IDENTITY_BUNDLE_MISMATCH') ||
                   firstErrStr.contains('PreKey') ||
                   firstErrStr.contains('PREKEY'));
           if (!shouldRefreshIdentity) rethrow;
           final refreshed =
-              await ProtocolV2Service.instance.refreshPeerIdentity(msg.senderId);
-          if (refreshed == null ||
-              ProtocolV2Service.instance.isPeerFrozen(msg.senderId) ||
+              await v2Service.refreshPeerIdentityWithBundle(msg.senderId);
+          final unchanged = refreshed == null ||
               (listEquals(refreshed.x25519, peerIdentity.x25519) &&
-                  listEquals(refreshed.ed25519, peerIdentity.ed25519))) {
+                  listEquals(refreshed.ed25519, peerIdentity.ed25519) &&
+                  refreshed.bundleJson == peerIdentity.bundleJson);
+          if (unchanged || v2Service.isPeerFrozen(msg.senderId)) {
             rethrow;
           }
           plainBytes = await runDecrypt(refreshed);
@@ -979,7 +1011,7 @@ class ChatRepository {
         final errStr = e.toString();
         final isTransient = errStr.contains('PEER_IDENTITY_CHANGED') ||
             e is ProtocolV2IdentityFreezeException ||
-            !ProtocolV2Service.instance.isEngineReady;
+            !v2Service.isEngineReady;
         if (msg.isControlEvent && !isTransient) {
           unawaited(
             GroupKeyDistributionService.instance

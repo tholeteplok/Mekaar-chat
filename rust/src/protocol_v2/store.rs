@@ -75,6 +75,8 @@ pub(crate) struct StoredAccountState {
     #[serde(default)]
     pub pending_fallback_publish: bool,
     #[serde(default)]
+    pub pending_fallback_key_id: Option<String>,
+    #[serde(default)]
     pub previous_fallback_grace_until_ms: i64,
     #[serde(default)]
     pub pq_rotated_at_ms: i64,
@@ -177,13 +179,22 @@ pub(crate) struct StagedPlaintextRecord {
     pub plaintext: Vec<u8>,
 }
 
+fn encode_stage_seg(s: &str) -> String {
+    s.replace('%', "%25").replace(':', "%3A")
+}
+
 pub(crate) fn dm_staging_key(
     account_id: &str,
     peer_user_id: &str,
     room_id: &str,
     message_id: &str,
 ) -> String {
-    format!("dm:{account_id}:{peer_user_id}:{room_id}:{message_id}")
+    format!(
+        "dm:{}:{}:{}:{message_id}",
+        encode_stage_seg(account_id),
+        encode_stage_seg(peer_user_id),
+        encode_stage_seg(room_id)
+    )
 }
 
 pub(crate) fn group_staging_key(
@@ -192,7 +203,12 @@ pub(crate) fn group_staging_key(
     sender_id: &str,
     message_id: &str,
 ) -> String {
-    format!("grp:{account_id}:{group_id}:{sender_id}:{message_id}")
+    format!(
+        "grp:{}:{}:{}:{message_id}",
+        encode_stage_seg(account_id),
+        encode_stage_seg(group_id),
+        encode_stage_seg(sender_id)
+    )
 }
 
 pub(crate) fn staging_message_id(key: &str) -> &str {
@@ -638,53 +654,44 @@ impl CryptoStore {
             .map_err(|e| format!("Gagal commit transaksi staging: {e}"))
     }
 
-    pub fn ack_message_persisted(&self, message_id: &str) -> Result<bool, String> {
-        let keys_to_remove: Vec<String> = {
-            let txn = self
-                .db
-                .begin_read()
-                .map_err(|e| format!("Gagal memulai baca ack staging: {e}"))?;
-            let table = txn
-                .open_table(STAGING_TABLE)
-                .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
-            let mut out = Vec::new();
-            for item in table
-                .iter()
-                .map_err(|e| format!("Gagal iterasi v2_staging: {e}"))?
-            {
-                let (k, _) = item.map_err(|e| format!("Gagal baca key staging: {e}"))?;
-                let ks = k.value();
-                if ks == message_id || staging_message_id(ks) == message_id {
-                    out.push(ks.to_string());
-                }
-            }
-            out
-        };
-        if keys_to_remove.is_empty() {
-            return Ok(false);
-        }
+    pub fn ack_staged_key(&self, stage_key: &str) -> Result<bool, String> {
         let txn = self
             .db
             .begin_write()
             .map_err(|e| format!("Gagal memulai transaksi ack staging: {e}"))?;
-        let mut removed = false;
-        {
+        let removed = {
             let mut staging = txn
                 .open_table(STAGING_TABLE)
                 .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
-            for k in &keys_to_remove {
-                if staging
-                    .remove(k.as_str())
-                    .map_err(|e| format!("Gagal menghapus v2_staging: {e}"))?
-                    .is_some()
-                {
-                    removed = true;
-                }
-            }
-        }
+            let was_present = staging
+                .remove(stage_key)
+                .map_err(|e| format!("Gagal menghapus v2_staging: {e}"))?
+                .is_some();
+            was_present
+        };
         txn.commit()
             .map_err(|e| format!("Gagal commit ack staging: {e}"))?;
         Ok(removed)
+    }
+
+    pub fn list_staged_keys(&self) -> Result<Vec<String>, String> {
+        let txn = self
+            .db
+            .begin_read()
+            .map_err(|e| format!("Gagal memulai baca daftar key staging: {e}"))?;
+        let table = txn
+            .open_table(STAGING_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
+        let mut keys = Vec::new();
+        for item in table
+            .iter()
+            .map_err(|e| format!("Gagal iterasi v2_staging: {e}"))?
+        {
+            let (k, _) = item.map_err(|e| format!("Gagal baca key staging: {e}"))?;
+            keys.push(k.value().to_string());
+        }
+        keys.sort();
+        Ok(keys)
     }
 
     pub fn list_staged_message_ids(&self) -> Result<Vec<String>, String> {
@@ -935,13 +942,15 @@ impl CryptoStore {
 
     /// Transaksi atomik dekripsi grup + *Two-Phase Staging*:
     /// memperbarui state pengirim, menyimpan `new_skipped`, menghapus `consumed_skipped_key`
-    /// (bila ada), dan menulis plaintext ke `v2_staging[message_id]` dalam 1 transaksi `redb`.
+    /// (bila ada), dan menulis plaintext terikat hash amplop ke `v2_staging[stage_key]`
+    /// dalam 1 transaksi `redb`.
     pub(crate) fn commit_group_decrypt_and_stage(
         &self,
         updated_state: Option<&StoredSenderState>,
         new_skipped: &[StoredSkippedMessageKey],
         consumed_skipped_key: Option<&str>,
-        message_id: &str,
+        stage_key: &str,
+        envelope_hash: [u8; 32],
         plaintext: &[u8],
     ) -> Result<(), String> {
         let state_entry = match updated_state {
@@ -958,7 +967,11 @@ impl CryptoStore {
             let b = self.encode_json(GROUP_SKIPPED_KEYS_NAME, &k, sk)?;
             skipped_entries.push((k, b));
         }
-        let stage_blob = self.seal_entry(STAGING_NAME, message_id, plaintext)?;
+        let rec = StagedPlaintextRecord {
+            envelope_hash,
+            plaintext: plaintext.to_vec(),
+        };
+        let stage_blob = self.encode_json(STAGING_NAME, stage_key, &rec)?;
 
         let txn = self
             .db
@@ -992,7 +1005,7 @@ impl CryptoStore {
                 .open_table(STAGING_TABLE)
                 .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
             staging
-                .insert(message_id, stage_blob.as_slice())
+                .insert(stage_key, stage_blob.as_slice())
                 .map_err(|e| format!("Gagal menulis v2_staging grup: {e}"))?;
         }
         txn.commit()

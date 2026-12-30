@@ -124,8 +124,10 @@ class _FakeBridge implements ProtocolV2NativeBridge {
     required BigInt handleId,
     required String messageId,
   }) async {
-    events.add('ack:$messageId');
-    return staged.remove(messageId);
+    final decoded = jsonDecode(messageId) as Map<String, dynamic>;
+    final rawId = decoded['message_id'] as String;
+    events.add('ack:$rawId');
+    return staged.remove(rawId);
   }
 
   @override
@@ -206,6 +208,12 @@ class _FakeTransport implements ProtocolV2RemoteTransport {
     String targetProfileId,
   ) async =>
       (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
+
+  @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async =>
+      null;
 
   @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
@@ -449,6 +457,8 @@ void main() {
         peerX25519: List<int>.filled(32, 1),
         peerEd25519: List<int>.filled(32, 2),
         envelopeJson: '{"v":2}',
+        expectedRoomId: 'room-1',
+        expectedSenderId: 'user-b',
         persistLocal: (_) async {
           bridge.events.add('persist:m-ok');
         },
@@ -466,6 +476,8 @@ void main() {
           peerX25519: List<int>.filled(32, 1),
           peerEd25519: List<int>.filled(32, 2),
           envelopeJson: '{"v":2}',
+          expectedRoomId: 'room-1',
+          expectedSenderId: 'user-b',
           persistLocal: (_) async {
             bridge.events.add('persist-fail:m-fail');
             throw StateError('disk penuh');

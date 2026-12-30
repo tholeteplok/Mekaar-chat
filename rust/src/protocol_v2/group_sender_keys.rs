@@ -22,13 +22,13 @@ use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use hkdf::Hkdf;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 use crate::protocol_v2::store::{
-    group_skipped_key_id, CryptoStore, StoredOurSenderKey, StoredOurSenderKeySecrets,
-    StoredSenderChainSecret, StoredSenderState, StoredSkippedMessageKey,
-    StoredSkippedMessageKeySecret,
+    group_skipped_key_id, group_staging_key, CryptoStore, StoredOurSenderKey,
+    StoredOurSenderKeySecrets, StoredSenderChainSecret, StoredSenderState,
+    StoredSkippedMessageKey, StoredSkippedMessageKeySecret,
 };
 
 pub(crate) const GROUP_MAX_SKIPPED_KEYS: usize = 1000;
@@ -301,18 +301,70 @@ impl GroupSenderKeyEngine {
         })
     }
 
+    fn compute_group_envelope_hash(env: &GroupMessageEnvelope) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(b"mekaar-grp-stage-v1");
+        hasher.update([env.v]);
+        let aad = env.canonical_aad();
+        hasher.update((aad.len() as u32).to_be_bytes());
+        hasher.update(aad.as_bytes());
+        hasher.update((env.ct.len() as u32).to_be_bytes());
+        hasher.update(env.ct.as_bytes());
+        hasher.update((env.sig.len() as u32).to_be_bytes());
+        hasher.update(env.sig.as_bytes());
+        let digest = hasher.finalize();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&digest);
+        out
+    }
+
     pub fn decrypt_group_message(
         &self,
         message_id: &str,
         env: &GroupMessageEnvelope,
         now_ms: i64,
     ) -> Result<Vec<u8>, String> {
-        // 1. Idempoten Two-Phase Staging: bila sudah di-stage sebelum DB Dart commit, kembalikan langsung.
-        if let Some(staged) = self.store.get_staged_plaintext(message_id)? {
-            return Ok(staged);
+        self.decrypt_group_message_with_context(message_id, None, None, env, now_ms)
+    }
+
+    pub fn decrypt_group_message_with_context(
+        &self,
+        message_id: &str,
+        expected_group_id: Option<&str>,
+        expected_sender_id: Option<&str>,
+        env: &GroupMessageEnvelope,
+        now_ms: i64,
+    ) -> Result<Vec<u8>, String> {
+        if env.v != 1 {
+            return Err(format!("Versi amplop grup tidak didukung: {}", env.v));
+        }
+        if env.gid.trim().is_empty() || env.sid.trim().is_empty() {
+            return Err("GROUP_ID_MISMATCH: gid atau sid amplop grup kosong".to_string());
+        }
+        if let Some(exp_gid) = expected_group_id {
+            if exp_gid.trim().is_empty() {
+                return Err("CONTEXT_REQUIRED: expected_group_id kosong".to_string());
+            }
+            if env.gid != exp_gid {
+                return Err(format!(
+                    "GROUP_ID_MISMATCH: env.gid ({}) != expected_group_id ({exp_gid})",
+                    env.gid
+                ));
+            }
+        }
+        if let Some(exp_sid) = expected_sender_id {
+            if exp_sid.trim().is_empty() {
+                return Err("CONTEXT_REQUIRED: expected_sender_id kosong".to_string());
+            }
+            if env.sid != exp_sid {
+                return Err(format!(
+                    "SENDER_ID_MISMATCH: env.sid ({}) != expected_sender_id ({exp_sid})",
+                    env.sid
+                ));
+            }
         }
 
-        // 2. Muat state sender key pengirim (wajib sudah menerima SKDM).
+        // 1. Muat state sender key pengirim (wajib sudah menerima SKDM).
         let state = self
             .store
             .load_group_sender_state(&env.gid, &env.sid, env.kid)?
@@ -323,7 +375,8 @@ impl GroupSenderKeyEngine {
                 )
             })?;
 
-        // 3. Verifikasi tanda tangan digital Ed25519 SEBELUM mutasi ratchet apa pun.
+        // 2. Verifikasi tanda tangan digital Ed25519 SEBELUM membaca cache staging
+        //    maupun mutasi ratchet apa pun.
         let sig_bytes = BASE64
             .decode(&env.sig)
             .map_err(|e| format!("Signature grup bukan Base64 valid: {e}"))?;
@@ -336,6 +389,16 @@ impl GroupSenderKeyEngine {
         verifying_key
             .verify_strict(env.signature_payload().as_bytes(), &signature)
             .map_err(|_| "Verifikasi tanda tangan pesan grup gagal".to_string())?;
+
+        // 3. Idempoten Two-Phase Staging ter-namespace & terikat hash amplop.
+        let stage_key = group_staging_key(&self.local_user_id, &env.gid, &env.sid, message_id);
+        let env_hash = Self::compute_group_envelope_hash(env);
+        if let Some(staged) = self
+            .store
+            .get_staged_plaintext_verified(&stage_key, &env_hash)?
+        {
+            return Ok(staged);
+        }
 
         // 4. Decode nonce & ciphertext.
         let nonce_bytes = BASE64
@@ -378,7 +441,8 @@ impl GroupSenderKeyEngine {
                 None,
                 &[],
                 Some(&skipped_id),
-                message_id,
+                &stage_key,
+                env_hash,
                 &plaintext,
             )?;
             return Ok(plaintext);
@@ -446,14 +510,21 @@ impl GroupSenderKeyEngine {
             Some(&updated_state),
             &new_skipped,
             None,
-            message_id,
+            &stage_key,
+            env_hash,
             &plaintext,
         )?;
         Ok(plaintext)
     }
 
-    pub fn ack_message_persisted(&self, message_id: &str) -> Result<bool, String> {
-        self.store.ack_message_persisted(message_id)
+    pub fn ack_message_persisted(
+        &self,
+        group_id: &str,
+        sender_id: &str,
+        message_id: &str,
+    ) -> Result<bool, String> {
+        let stage_key = group_staging_key(&self.local_user_id, group_id, sender_id, message_id);
+        self.store.ack_staged_key(&stage_key)
     }
 
     /// Sinkronisasi keanggotaan grup: mendeteksi *membership shrink* (anggota keluar/di-kick)

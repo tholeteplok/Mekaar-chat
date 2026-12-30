@@ -176,7 +176,131 @@ pub(crate) fn verify_olm_fallback_otk(
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct SignedIdentityBundle {
+    pub user_id: String,
+    pub device_id: String,
+    #[serde(default = "default_device_epoch")]
+    pub device_epoch: u64,
+    pub bundle_version: u32,
+    pub serial: u64,
+    pub identity: IdentityPubKeyPair,
+    pub pq_pk: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+impl SignedIdentityBundle {
+    pub fn verify_identity_for_user(
+        &self,
+        expected_user_id: Option<&str>,
+        min_expected_epoch: u64,
+        min_expected_serial: u64,
+    ) -> Result<(), String> {
+        if self.bundle_version != 2 {
+            return Err(format!(
+                "Versi bundle tidak didukung: {} (wajib 2)",
+                self.bundle_version
+            ));
+        }
+        if self.user_id.trim().is_empty() || self.device_id.trim().is_empty() {
+            return Err("user_id atau device_id bundle kosong".to_string());
+        }
+        if let Some(expected) = expected_user_id {
+            if expected.trim().is_empty() {
+                return Err("CONTEXT_REQUIRED: expected_user_id kosong".to_string());
+            }
+            if self.user_id != expected {
+                return Err(format!(
+                    "user_id bundle ({}) tidak cocok dengan peer yang diharapkan ({})",
+                    self.user_id, expected
+                ));
+            }
+        }
+        if self.device_epoch < 1 || self.serial < 1 {
+            return Err("device_epoch dan serial bundle wajib >= 1".to_string());
+        }
+        if (self.device_epoch, self.serial) < (min_expected_epoch, min_expected_serial) {
+            return Err(format!(
+                "Rollback bundle ditolak: (epoch={}, serial={}) < ({}, {})",
+                self.device_epoch, self.serial, min_expected_epoch, min_expected_serial
+            ));
+        }
+        if self.pq_pk.len() != MLKEM768_PK_LEN {
+            return Err("Panjang ML-KEM-768 pubkey pada bundle tidak valid".to_string());
+        }
+        let pk_arr: [u8; MLKEM768_PK_LEN] = self
+            .pq_pk
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Konversi ML-KEM-768 pubkey bundle gagal".to_string())?;
+        let mlkem_pk = libcrux_ml_kem::mlkem768::MlKem768PublicKey::from(pk_arr);
+        if !libcrux_ml_kem::mlkem768::validate_public_key(&mlkem_pk) {
+            return Err("Public key ML-KEM-768 pada bundle tidak lolos validasi".to_string());
+        }
+        if self.signature.len() != 64 {
+            return Err("Panjang tanda tangan bundle tidak valid".to_string());
+        }
+        let verifying_key = VerifyingKey::from_bytes(&self.identity.ed25519)
+            .map_err(|e| format!("Kunci Ed25519 bundle tidak valid: {e}"))?;
+        let sig_bytes: [u8; 64] = self
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Konversi tanda tangan bundle gagal".to_string())?;
+        let signature = Signature::from_bytes(&sig_bytes);
+        let msg = SignedPrekeyBundle::canonical_sign_bytes(
+            &self.user_id,
+            &self.device_id,
+            self.device_epoch,
+            self.bundle_version,
+            self.serial,
+            &self.identity,
+            &self.pq_pk,
+        );
+        verifying_key
+            .verify_strict(&msg, &signature)
+            .map_err(|_| "Tanda tangan cross-binding bundle tidak valid".to_string())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum PeerVerificationBundle {
+    Full(SignedPrekeyBundle),
+    IdentityOnly(SignedIdentityBundle),
+}
+
+impl PeerVerificationBundle {
+    pub fn verify_for_user(
+        &self,
+        expected_user_id: &str,
+    ) -> Result<(&IdentityPubKeyPair, u64, u64), String> {
+        match self {
+            PeerVerificationBundle::Full(b) => {
+                b.verify_bundle_for_user(Some(expected_user_id), 1, 1)?;
+                Ok((&b.identity, b.device_epoch, b.serial))
+            }
+            PeerVerificationBundle::IdentityOnly(b) => {
+                b.verify_identity_for_user(Some(expected_user_id), 1, 1)?;
+                Ok((&b.identity, b.device_epoch, b.serial))
+            }
+        }
+    }
+}
+
 impl SignedPrekeyBundle {
+    pub fn to_identity_bundle(&self) -> SignedIdentityBundle {
+        SignedIdentityBundle {
+            user_id: self.user_id.clone(),
+            device_id: self.device_id.clone(),
+            device_epoch: self.device_epoch,
+            bundle_version: self.bundle_version,
+            serial: self.serial,
+            identity: self.identity.clone(),
+            pq_pk: self.pq_pk.clone(),
+            signature: self.signature.clone(),
+        }
+    }
+
     /// Bytes kanonis tanda tangan identitas bundle jangka panjang (F-1).
     /// Sengaja TIDAK memasukkan `olm_otk` agar pool OTK sekali pakai dapat
     /// diklaim atomik tanpa mematahkan `bundle_signature`. Setiap OTK
@@ -279,67 +403,11 @@ impl SignedPrekeyBundle {
         min_expected_epoch: u64,
         min_expected_serial: u64,
     ) -> Result<(), String> {
-        if self.bundle_version != 2 {
-            return Err(format!(
-                "Versi bundle tidak didukung: {} (wajib 2)",
-                self.bundle_version
-            ));
-        }
-        if self.user_id.trim().is_empty() || self.device_id.trim().is_empty() {
-            return Err("user_id atau device_id bundle kosong".to_string());
-        }
-        if let Some(expected) = expected_user_id {
-            if self.user_id != expected {
-                return Err(format!(
-                    "user_id bundle ({}) tidak cocok dengan peer yang diharapkan ({})",
-                    self.user_id, expected
-                ));
-            }
-        }
-        if self.device_epoch < 1 || self.serial < 1 {
-            return Err("device_epoch dan serial bundle wajib >= 1".to_string());
-        }
-        if (self.device_epoch, self.serial) < (min_expected_epoch, min_expected_serial) {
-            return Err(format!(
-                "Rollback bundle ditolak: (epoch={}, serial={}) < ({}, {})",
-                self.device_epoch, self.serial, min_expected_epoch, min_expected_serial
-            ));
-        }
-        if self.pq_pk.len() != MLKEM768_PK_LEN {
-            return Err("Panjang ML-KEM-768 pubkey pada bundle tidak valid".to_string());
-        }
-        let pk_arr: [u8; MLKEM768_PK_LEN] = self
-            .pq_pk
-            .as_slice()
-            .try_into()
-            .map_err(|_| "Konversi ML-KEM-768 pubkey bundle gagal".to_string())?;
-        let mlkem_pk = libcrux_ml_kem::mlkem768::MlKem768PublicKey::from(pk_arr);
-        if !libcrux_ml_kem::mlkem768::validate_public_key(&mlkem_pk) {
-            return Err("Public key ML-KEM-768 pada bundle tidak lolos validasi".to_string());
-        }
-        if self.signature.len() != 64 {
-            return Err("Panjang tanda tangan bundle tidak valid".to_string());
-        }
-        let verifying_key = VerifyingKey::from_bytes(&self.identity.ed25519)
-            .map_err(|e| format!("Kunci Ed25519 bundle tidak valid: {e}"))?;
-        let sig_bytes: [u8; 64] = self
-            .signature
-            .as_slice()
-            .try_into()
-            .map_err(|_| "Konversi tanda tangan bundle gagal".to_string())?;
-        let signature = Signature::from_bytes(&sig_bytes);
-        let msg = Self::canonical_sign_bytes(
-            &self.user_id,
-            &self.device_id,
-            self.device_epoch,
-            self.bundle_version,
-            self.serial,
-            &self.identity,
-            &self.pq_pk,
-        );
-        verifying_key
-            .verify_strict(&msg, &signature)
-            .map_err(|_| "Tanda tangan cross-binding bundle tidak valid".to_string())?;
+        self.to_identity_bundle().verify_identity_for_user(
+            expected_user_id,
+            min_expected_epoch,
+            min_expected_serial,
+        )?;
         if self.olm_otk_is_fallback {
             verify_olm_fallback_otk(
                 &self.identity.ed25519,

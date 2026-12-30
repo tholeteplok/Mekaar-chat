@@ -27,8 +27,9 @@ use crate::protocol_v2::{
         compute_safety_number, compute_transcript_hash, derive_pq_outer_key, open_outer,
         pack_inner_plaintext, seal_outer, sign_olm_fallback_otk, sign_olm_otk, sign_pq_rekey,
         sign_sdp_fingerprint, unpack_and_verify_inner_plaintext, verify_pq_rekey,
-        verify_sdp_fingerprint, IdentityPubKeyPair, PendingPqRekey, PqEpochState,
-        SignedPrekeyBundle, V2EnvelopeHeader, V2WireEnvelope, MLKEM768_CT_LEN, MLKEM768_PK_LEN,
+        verify_sdp_fingerprint, IdentityPubKeyPair, PeerVerificationBundle, PendingPqRekey,
+        PqEpochState, SignedPrekeyBundle, V2EnvelopeHeader, V2WireEnvelope, MLKEM768_CT_LEN,
+        MLKEM768_PK_LEN,
     },
     store::{
         dm_staging_key, CryptoStore, RetiredGlareSession, StoredAccountSecrets,
@@ -79,7 +80,12 @@ pub(crate) trait ProtocolEngine {
         peer_identity: &IdentityPubKeyPair,
         env: &V2WireEnvelope,
     ) -> Result<Vec<u8>, String>;
-    fn ack_message_persisted(&self, message_id: &str) -> Result<bool, String>;
+    fn ack_message_persisted(
+        &self,
+        peer_user_id: &str,
+        room_id: &str,
+        message_id: &str,
+    ) -> Result<bool, String>;
     fn initiate_pq_rekey(&self, peer_user_id: &str) -> Result<(), String>;
 }
 
@@ -196,10 +202,47 @@ impl VodozemacPqEngine {
         Ok(meta)
     }
 
+    fn has_fresh_unpublished_fallback(
+        account: &Account,
+        active_fallback: Option<&StoredFallbackPrekeyMeta>,
+        pending_fallback_publish: bool,
+        pending_fallback_key_id: Option<&str>,
+    ) -> bool {
+        if !pending_fallback_publish {
+            return false;
+        }
+        let Some((fb_id, fb_pub)) = account.fallback_key().into_iter().next() else {
+            return false;
+        };
+        let expected_key_id = format!("fb:{}", fb_id.to_base64());
+        let Some(active) = active_fallback else {
+            return false;
+        };
+        if active.key_id != expected_key_id || active.public_key != fb_pub.to_bytes() {
+            return false;
+        }
+        if let Some(pending_id) = pending_fallback_key_id {
+            return pending_id == expected_key_id;
+        }
+        true
+    }
+
     pub fn open_or_create(user_id: impl Into<String>, store: Arc<CryptoStore>) -> Result<Self, String> {
+        Self::open_or_create_at(user_id, store, Self::now_unix_ms())
+    }
+
+    pub fn open_or_create_at(
+        user_id: impl Into<String>,
+        store: Arc<CryptoStore>,
+        now_ms: i64,
+    ) -> Result<Self, String> {
         let user_id = user_id.into();
-        if store.load_account(&user_id)?.is_none() {
-            let now_ms = Self::now_unix_ms();
+        if let Some(mut existing) = store.load_account(&user_id)? {
+            if existing.pq_rotated_at_ms <= 0 {
+                existing.pq_rotated_at_ms = now_ms;
+                store.save_account(&user_id, &existing)?;
+            }
+        } else {
             let mut account = Account::new();
             account.generate_one_time_keys(10);
             let mut active_fallback = None;
@@ -212,6 +255,7 @@ impl VodozemacPqEngine {
             let kp = mlkem768::generate_key_pair(kg_rand);
             kg_rand.zeroize();
 
+            let pending_fb_id = active_fallback.as_ref().map(|f| f.key_id.clone());
             let state = StoredAccountState {
                 account_pickle: account.pickle(),
                 secrets: StoredAccountSecrets {
@@ -225,6 +269,7 @@ impl VodozemacPqEngine {
                 fallback_used: false,
                 fallback_rotated_at_ms: now_ms,
                 pending_fallback_publish: true,
+                pending_fallback_key_id: pending_fb_id,
                 previous_fallback_grace_until_ms: 0,
                 pq_rotated_at_ms: now_ms,
                 previous_pq_sk_expires_at_ms: 0,
@@ -274,9 +319,9 @@ impl VodozemacPqEngine {
             now_ms,
         );
 
-        if acc_state.pq_rotated_at_ms > 0
-            && now_ms.saturating_sub(acc_state.pq_rotated_at_ms) >= PQ_IDENTITY_ROTATION_AGE_MS
-        {
+        if acc_state.pq_rotated_at_ms <= 0 {
+            acc_state.pq_rotated_at_ms = now_ms;
+        } else if now_ms.saturating_sub(acc_state.pq_rotated_at_ms) >= PQ_IDENTITY_ROTATION_AGE_MS {
             acc_state.account_pickle = account.pickle();
             Self::rotate_pq_key_state(&mut acc_state, now_ms);
             account = Account::from_pickle(acc_state.account_pickle);
@@ -306,12 +351,28 @@ impl VodozemacPqEngine {
         let should_rotate_fb = acc_state.fallback_used
             || acc_state.fallback_rotated_at_ms <= 0
             || now_ms.saturating_sub(acc_state.fallback_rotated_at_ms) >= FALLBACK_MAX_AGE_MS;
-        if should_rotate_fb && !acc_state.pending_fallback_publish {
+        let fb_meta = if should_rotate_fb
+            && !Self::has_fresh_unpublished_fallback(
+                &account,
+                acc_state.active_fallback.as_ref(),
+                acc_state.pending_fallback_publish,
+                acc_state.pending_fallback_key_id.as_deref(),
+            )
+        {
             account.generate_fallback_key();
             acc_state.active_fallback = None;
+            let meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
             acc_state.pending_fallback_publish = true;
-        }
-        let fb_meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
+            acc_state.pending_fallback_key_id = Some(meta.key_id.clone());
+            meta
+        } else if acc_state.active_fallback.is_none() {
+            let meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
+            acc_state.pending_fallback_publish = true;
+            acc_state.pending_fallback_key_id = Some(meta.key_id.clone());
+            meta
+        } else {
+            Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?
+        };
         let fb_sig = sign_olm_fallback_otk(
             &ed_sk,
             &self.user_id,
@@ -365,12 +426,21 @@ impl VodozemacPqEngine {
             &mut acc_state.previous_pq_sk_expires_at_ms,
             now_ms,
         );
-        if !acc_state.pending_fallback_publish || account.fallback_key().is_empty() {
+        let fb_meta = if !Self::has_fresh_unpublished_fallback(
+            &account,
+            acc_state.active_fallback.as_ref(),
+            acc_state.pending_fallback_publish,
+            acc_state.pending_fallback_key_id.as_deref(),
+        ) {
             account.generate_fallback_key();
             acc_state.active_fallback = None;
+            let meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
             acc_state.pending_fallback_publish = true;
-        }
-        let fb_meta = Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?;
+            acc_state.pending_fallback_key_id = Some(meta.key_id.clone());
+            meta
+        } else {
+            Self::ensure_active_fallback(&mut account, &mut acc_state.active_fallback)?
+        };
         let signature = sign_olm_fallback_otk(
             &ed_sk,
             &self.user_id,
@@ -395,7 +465,8 @@ impl VodozemacPqEngine {
 
     /// Menandai seluruh one-time key Olm yang belum dipublikasikan sebagai sudah
     /// terbit ke server — WAJIB dipanggil hanya sesudah RPC publish sukses (F-2).
-    /// Hanya mereset status rotasi fallback bila benar-benar ada fallback baru yang terbit.
+    /// Hanya mereset status rotasi fallback bila benar-benar ada fallback baru yang
+    /// terotasi dan masih cocok dengan `pending_fallback_key_id` yang belum terpakai.
     pub fn mark_prekeys_published(&self) -> Result<(), String> {
         self.mark_prekeys_published_at(Self::now_unix_ms())
     }
@@ -403,16 +474,23 @@ impl VodozemacPqEngine {
     pub fn mark_prekeys_published_at(&self, now_ms: i64) -> Result<(), String> {
         let mut acc_state = self.load_account_state()?;
         let mut account = Account::from_pickle(acc_state.account_pickle);
-        let had_unpublished_fallback =
-            acc_state.pending_fallback_publish || !account.fallback_key().is_empty();
+        let rotated_fallback_published = Self::has_fresh_unpublished_fallback(
+            &account,
+            acc_state.active_fallback.as_ref(),
+            acc_state.pending_fallback_publish,
+            acc_state.pending_fallback_key_id.as_deref(),
+        );
         account.mark_keys_as_published();
-        acc_state.account_pickle = account.pickle();
-        if had_unpublished_fallback {
+        if rotated_fallback_published {
             acc_state.fallback_used = false;
             acc_state.fallback_rotated_at_ms = now_ms;
             acc_state.previous_fallback_grace_until_ms =
                 now_ms.saturating_add(FALLBACK_MAX_AGE_MS);
             acc_state.pending_fallback_publish = false;
+            acc_state.pending_fallback_key_id = None;
+        } else {
+            acc_state.pending_fallback_publish = false;
+            acc_state.pending_fallback_key_id = None;
         }
         Self::maybe_expire_previous_keys(
             &mut account,
@@ -682,12 +760,38 @@ impl VodozemacPqEngine {
         peer_bundle: Option<&SignedPrekeyBundle>,
         env: &V2WireEnvelope,
     ) -> Result<Vec<u8>, String> {
-        self.decrypt_envelope_at_with_context(
+        let wrapped = peer_bundle.cloned().map(PeerVerificationBundle::Full);
+        self.decrypt_envelope_at_with_bundle(
             message_id,
             peer_user_id,
             peer_identity,
             expected_room_id,
+            wrapped.as_ref(),
+            false,
+            env,
+            Self::now_unix_ms(),
+        )
+    }
+
+    pub(crate) fn decrypt_envelope_with_strict_context(
+        &self,
+        message_id: &str,
+        peer_user_id: &str,
+        peer_identity: &IdentityPubKeyPair,
+        expected_room_id: &str,
+        peer_bundle: Option<&PeerVerificationBundle>,
+        env: &V2WireEnvelope,
+    ) -> Result<Vec<u8>, String> {
+        if expected_room_id.trim().is_empty() {
+            return Err("CONTEXT_REQUIRED: expected_room_id kosong".to_string());
+        }
+        self.decrypt_envelope_at_with_bundle(
+            message_id,
+            peer_user_id,
+            peer_identity,
+            Some(expected_room_id),
             peer_bundle,
+            true,
             env,
             Self::now_unix_ms(),
         )
@@ -701,12 +805,13 @@ impl VodozemacPqEngine {
         env: &V2WireEnvelope,
         now_ms: i64,
     ) -> Result<Vec<u8>, String> {
-        self.decrypt_envelope_at_with_context(
+        self.decrypt_envelope_at_with_bundle(
             message_id,
             peer_user_id,
             peer_identity,
             None,
             None,
+            false,
             env,
             now_ms,
         )
@@ -720,6 +825,53 @@ impl VodozemacPqEngine {
         peer_identity: &IdentityPubKeyPair,
         expected_room_id: Option<&str>,
         peer_bundle: Option<&SignedPrekeyBundle>,
+        env: &V2WireEnvelope,
+        now_ms: i64,
+    ) -> Result<Vec<u8>, String> {
+        let wrapped = peer_bundle.cloned().map(PeerVerificationBundle::Full);
+        self.decrypt_envelope_at_with_bundle(
+            message_id,
+            peer_user_id,
+            peer_identity,
+            expected_room_id,
+            wrapped.as_ref(),
+            false,
+            env,
+            now_ms,
+        )
+    }
+
+    fn mark_fallback_used_if_matched(
+        active_fallback: Option<&StoredFallbackPrekeyMeta>,
+        fallback_used: &mut bool,
+        pending_fallback_publish: &mut bool,
+        pending_fallback_key_id: &mut Option<String>,
+        prekey_otk_bytes: [u8; 32],
+    ) {
+        let Some(active_fb) = active_fallback else {
+            return;
+        };
+        if active_fb.public_key != prekey_otk_bytes {
+            return;
+        }
+        *fallback_used = true;
+        let matches_pending = pending_fallback_key_id.as_deref() == Some(active_fb.key_id.as_str())
+            || (*pending_fallback_publish && pending_fallback_key_id.is_none());
+        if matches_pending {
+            *pending_fallback_publish = false;
+            *pending_fallback_key_id = None;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn decrypt_envelope_at_with_bundle(
+        &self,
+        message_id: &str,
+        peer_user_id: &str,
+        peer_identity: &IdentityPubKeyPair,
+        expected_room_id: Option<&str>,
+        peer_bundle: Option<&PeerVerificationBundle>,
+        require_peer_bundle_on_first_contact: bool,
         env: &V2WireEnvelope,
         now_ms: i64,
     ) -> Result<Vec<u8>, String> {
@@ -738,6 +890,9 @@ impl VodozemacPqEngine {
             return Err("ROOM_ID_MISMATCH: header.room_id kosong".to_string());
         }
         if let Some(exp_room) = expected_room_id {
+            if exp_room.trim().is_empty() {
+                return Err("CONTEXT_REQUIRED: expected_room_id kosong".to_string());
+            }
             if env.header.room_id != exp_room {
                 return Err(format!(
                     "ROOM_ID_MISMATCH: header.room_id ({}) != expected_room_id ({exp_room})",
@@ -765,6 +920,7 @@ impl VodozemacPqEngine {
         };
 
         let existing_session = self.store.load_session(peer_user_id)?;
+        let mut verified_first_contact_meta: (u64, u64) = (1, 0);
         if let Some(sess) = existing_session.as_ref() {
             if &sess.peer_identity != peer_identity {
                 return Err(
@@ -773,13 +929,19 @@ impl VodozemacPqEngine {
                 );
             }
         } else if let Some(bundle) = peer_bundle {
-            bundle.verify_bundle_for_user(Some(peer_user_id), 1, 1)?;
-            if &bundle.identity != peer_identity {
+            let (bundle_id, b_epoch, b_serial) = bundle.verify_for_user(peer_user_id)?;
+            if bundle_id != peer_identity {
                 return Err(
                     "PEER_IDENTITY_BUNDLE_MISMATCH: Identitas peer masuk tidak cocok dengan bundle bertanda tangan"
                         .to_string(),
                 );
             }
+            verified_first_contact_meta = (b_epoch, b_serial);
+        } else if require_peer_bundle_on_first_contact {
+            return Err(
+                "PEER_BUNDLE_REQUIRED: Dekripsi PreKey kontak pertama wajib menyertakan peer_bundle_json bertanda tangan"
+                    .to_string(),
+            );
         }
 
         // Langkah 2 (R-C4): Idempotensi Two-Phase Staging ter-namespace & terikat hash amplop.
@@ -828,22 +990,25 @@ impl VodozemacPqEngine {
             let (session, raw_plaintext) =
                 Self::decrypt_prekey_message(&mut account, peer_identity.x25519, &prekey_msg)?;
             let plaintext = unpack_and_verify_inner_plaintext(&env.header, &raw_plaintext)?;
-            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
-                == Some(prekey_msg.one_time_key().to_bytes())
-            {
-                acc_state.fallback_used = true;
-            }
+            Self::mark_fallback_used_if_matched(
+                acc_state.active_fallback.as_ref(),
+                &mut acc_state.fallback_used,
+                &mut acc_state.pending_fallback_publish,
+                &mut acc_state.pending_fallback_key_id,
+                prekey_msg.one_time_key().to_bytes(),
+            );
             let mut new_sess = StoredPeerSession {
                 session_pickle: session.pickle(),
                 peer_identity: peer_identity.clone(),
                 initiator: peer_identity.clone(),
                 responder: local_id.clone(),
                 pq_state: PqEpochState::new_inbound(env.header.pq_epoch, *pq_key),
-                last_bundle_epoch: 1,
-                last_bundle_serial: 0,
+                last_bundle_epoch: verified_first_contact_meta.0,
+                last_bundle_serial: verified_first_contact_meta.1,
                 retired_glare_session: None,
             };
-            Self::handle_incoming_pq_rekey_if_any(
+            // Tawaran rekey cacat bersifat non-fatal: jangan bunuh pesan terautentikasi sah.
+            let _ = Self::handle_incoming_pq_rekey_if_any(
                 &mut new_sess,
                 peer_user_id,
                 &self.user_id,
@@ -851,7 +1016,7 @@ impl VodozemacPqEngine {
                 &local_id,
                 &olm_dh,
                 now_ms,
-            )?;
+            );
             acc_state.account_pickle = account.pickle();
             self.store.commit_decrypt_and_stage_v2(
                 &self.user_id,
@@ -905,7 +1070,8 @@ impl VodozemacPqEngine {
                             env,
                             now_ms,
                         );
-                        Self::handle_incoming_pq_rekey_if_any(
+                        // Tawaran rekey cacat bersifat non-fatal: jangan bunuh pesan terautentikasi sah.
+                        let _ = Self::handle_incoming_pq_rekey_if_any(
                             &mut sess_state,
                             peer_user_id,
                             &self.user_id,
@@ -913,7 +1079,7 @@ impl VodozemacPqEngine {
                             &local_id,
                             &olm_dh,
                             now_ms,
-                        )?;
+                        );
                         self.store.commit_decrypt_and_stage_v2(
                             &self.user_id,
                             None,
@@ -1002,11 +1168,13 @@ impl VodozemacPqEngine {
             let (inbound_sess, raw_pt) =
                 Self::decrypt_prekey_message(&mut account, peer_identity.x25519, &prekey_msg)?;
             let plaintext = unpack_and_verify_inner_plaintext(&env.header, &raw_pt)?;
-            if acc_state.active_fallback.as_ref().map(|f| f.public_key)
-                == Some(prekey_msg.one_time_key().to_bytes())
-            {
-                acc_state.fallback_used = true;
-            }
+            Self::mark_fallback_used_if_matched(
+                acc_state.active_fallback.as_ref(),
+                &mut acc_state.fallback_used,
+                &mut acc_state.pending_fallback_publish,
+                &mut acc_state.pending_fallback_key_id,
+                prekey_msg.one_time_key().to_bytes(),
+            );
             acc_state.account_pickle = account.pickle();
 
             // Tie-breaker deterministik: byte IK_X25519 lebih kecil menang.
@@ -1040,7 +1208,8 @@ impl VodozemacPqEngine {
                     last_bundle_serial: sess_state.last_bundle_serial,
                     retired_glare_session: None,
                 };
-                Self::handle_incoming_pq_rekey_if_any(
+                // Tawaran rekey cacat bersifat non-fatal: jangan bunuh pesan terautentikasi sah.
+                let _ = Self::handle_incoming_pq_rekey_if_any(
                     &mut converged,
                     peer_user_id,
                     &self.user_id,
@@ -1048,7 +1217,7 @@ impl VodozemacPqEngine {
                     &local_id,
                     &olm_dh,
                     now_ms,
-                )?;
+                );
                 self.store.commit_decrypt_and_stage_v2(
                     &self.user_id,
                     Some(&acc_state),
@@ -1116,7 +1285,8 @@ impl VodozemacPqEngine {
         Self::apply_active_session_pq_bookkeeping(&mut sess_state.pq_state, env, now_ms);
 
         // Proses tawaran rekey berikutnya SETELAH bookkeeping epoch lama/kini selesai.
-        Self::handle_incoming_pq_rekey_if_any(
+        // Tawaran rekey cacat bersifat non-fatal: jangan bunuh pesan terautentikasi sah.
+        let _ = Self::handle_incoming_pq_rekey_if_any(
             &mut sess_state,
             peer_user_id,
             &self.user_id,
@@ -1124,7 +1294,7 @@ impl VodozemacPqEngine {
             &local_id,
             &olm_dh,
             now_ms,
-        )?;
+        );
         self.store.commit_decrypt_and_stage_v2(
             &self.user_id,
             None,
@@ -1143,7 +1313,13 @@ impl VodozemacPqEngine {
         peer_bundle: &SignedPrekeyBundle,
         expected_peer_user_id: Option<&str>,
         allow_identity_change: bool,
+        allow_session_overwrite: bool,
     ) -> Result<bool, String> {
+        if let Some(exp) = expected_peer_user_id {
+            if exp.trim().is_empty() {
+                return Err("CONTEXT_REQUIRED: expected_peer_user_id kosong".to_string());
+            }
+        }
         let existing_sess = self.store.load_session(&peer_bundle.user_id)?;
         let (min_epoch, min_serial, existing_identity) = match &existing_sess {
             Some(s) => (
@@ -1164,9 +1340,9 @@ impl VodozemacPqEngine {
                 peer_bundle.user_id
             ));
         }
-        if existing_sess.is_some() && !identity_changed && !allow_identity_change {
+        if existing_sess.is_some() && !identity_changed && !allow_session_overwrite {
             return Err(
-                "SESSION_ALREADY_EXISTS: Sesi v2 aktif sudah ada untuk peer ini; reset eksplisit diperlukan"
+                "SESSION_ALREADY_EXISTS: Sesi v2 aktif sudah ada untuk peer ini; izin timpa sesi eksplisit diperlukan"
                     .to_string(),
             );
         }
@@ -1254,7 +1430,7 @@ impl ProtocolEngine for VodozemacPqEngine {
         peer_bundle: &SignedPrekeyBundle,
         allow_identity_change: bool,
     ) -> Result<bool, String> {
-        self.init_outbound_session_for_peer(peer_bundle, None, allow_identity_change)
+        self.init_outbound_session_for_peer(peer_bundle, None, allow_identity_change, false)
     }
 
     fn encrypt_message(
@@ -1282,8 +1458,14 @@ impl ProtocolEngine for VodozemacPqEngine {
         )
     }
 
-    fn ack_message_persisted(&self, message_id: &str) -> Result<bool, String> {
-        self.store.ack_message_persisted(message_id)
+    fn ack_message_persisted(
+        &self,
+        peer_user_id: &str,
+        room_id: &str,
+        message_id: &str,
+    ) -> Result<bool, String> {
+        let stage_key = dm_staging_key(&self.user_id, peer_user_id, room_id, message_id);
+        self.store.ack_staged_key(&stage_key)
     }
 
     fn initiate_pq_rekey(&self, peer_user_id: &str) -> Result<(), String> {

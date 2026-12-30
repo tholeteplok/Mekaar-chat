@@ -18,7 +18,10 @@ use crate::protocol_v2::group_sender_keys::{
     GroupMessageEnvelope, GroupSenderKeyEngine, SkdmPayload,
 };
 use crate::protocol_v2::media_v2::{decrypt_file_mkst_v2, encrypt_file_mkst_v2};
-use crate::protocol_v2::pq_layer::{IdentityPubKeyPair, SignedPrekeyBundle, V2WireEnvelope};
+use crate::protocol_v2::pq_layer::{
+    IdentityPubKeyPair, PeerVerificationBundle, SignedIdentityBundle, SignedPrekeyBundle,
+    V2WireEnvelope,
+};
 use crate::protocol_v2::store::CryptoStore;
 
 struct V2EngineHandle {
@@ -77,16 +80,41 @@ fn bytes_to_32(bytes: &[u8], label: &str) -> Result<[u8; 32], String> {
 
 #[derive(serde::Deserialize)]
 struct V2InitOutboundContextRequest {
-    expected_peer_user_id: Option<String>,
+    expected_peer_user_id: String,
+    #[serde(default)]
+    allow_session_overwrite: bool,
     bundle: SignedPrekeyBundle,
 }
 
 #[derive(serde::Deserialize)]
 struct V2DecryptContextRequest {
-    expected_room_id: Option<String>,
-    expected_sender_id: Option<String>,
+    expected_room_id: String,
+    expected_sender_id: String,
+    #[serde(default)]
     peer_bundle_json: Option<String>,
     envelope: V2WireEnvelope,
+}
+
+#[derive(serde::Deserialize)]
+struct V2GroupDecryptContextRequest {
+    expected_group_id: String,
+    expected_sender_id: String,
+    envelope: GroupMessageEnvelope,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "namespace", rename_all = "lowercase")]
+enum V2AckStagingRequest {
+    Dm {
+        peer_user_id: String,
+        room_id: String,
+        message_id: String,
+    },
+    Group {
+        group_id: String,
+        sender_id: String,
+        message_id: String,
+    },
 }
 
 pub struct V2IdentityDto {
@@ -218,28 +246,30 @@ pub fn v2_compute_safety_number(
 
 // ── 1:1 Olm + PQ ───────────────────────────────────────────────────────────
 
-/// Menginisialisasi sesi outbound dari bundle peer bertanda tangan (atau wrapper
-/// JSON `V2InitOutboundContextRequest` agar `expected_peer_user_id` terverifikasi
-/// tanpa mengubah tanda tangan FFI).
+/// Menginisialisasi sesi outbound dari wrapper JSON `V2InitOutboundContextRequest`
+/// (wajib membawa `expected_peer_user_id`; JSON `SignedPrekeyBundle` mentah ditolak).
+/// Memisahkan izin `allow_identity_change` dari `allow_session_overwrite` tanpa
+/// mengubah tanda tangan FFI.
 pub fn v2_init_outbound_session(
     handle_id: u64,
     peer_bundle_json: String,
     allow_identity_change: bool,
 ) -> Result<bool, String> {
-    let (bundle, expected_peer_user_id) =
-        if let Ok(req) = serde_json::from_str::<V2InitOutboundContextRequest>(&peer_bundle_json) {
-            (req.bundle, req.expected_peer_user_id)
-        } else {
-            let b: SignedPrekeyBundle = serde_json::from_str(&peer_bundle_json)
-                .map_err(|e| format!("Deserialisasi SignedPrekeyBundle gagal: {e}"))?;
-            (b, None)
-        };
+    let req: V2InitOutboundContextRequest = serde_json::from_str(&peer_bundle_json).map_err(|e| {
+        format!(
+            "CONTEXT_REQUIRED: v2_init_outbound_session wajib wrapper V2InitOutboundContextRequest ({e})"
+        )
+    })?;
+    if req.expected_peer_user_id.trim().is_empty() {
+        return Err("CONTEXT_REQUIRED: expected_peer_user_id tidak boleh kosong".to_string());
+    }
     let handle = get_handle(handle_id)?;
     let guard = lock_handle(&handle);
     guard.engine.init_outbound_session_for_peer(
-        &bundle,
-        expected_peer_user_id.as_deref(),
+        &req.bundle,
+        Some(req.expected_peer_user_id.as_str()),
         allow_identity_change,
+        req.allow_session_overwrite,
     )
 }
 
@@ -257,9 +287,9 @@ pub fn v2_encrypt_message_json(
     serde_json::to_string(&env).map_err(|e| format!("Serialisasi amplop v2 gagal: {e}"))
 }
 
-/// Mendekripsi amplop 1:1 dari JSON `V2WireEnvelope` mentah atau wrapper
-/// `V2DecryptContextRequest` (mengikat `expected_room_id`, `expected_sender_id`,
-/// dan opsional `peer_bundle_json` tanpa mengubah tanda tangan FFI).
+/// Mendekripsi amplop 1:1 wajib dari wrapper `V2DecryptContextRequest`
+/// (mengikat `expected_room_id`, `expected_sender_id`, dan `peer_bundle_json`
+/// pada kontak pertama; JSON `V2WireEnvelope` mentah ditolak tanpa mengubah FFI).
 pub fn v2_decrypt_envelope_json(
     handle_id: u64,
     message_id: String,
@@ -272,49 +302,93 @@ pub fn v2_decrypt_envelope_json(
         x25519: bytes_to_32(&peer_x25519, "peer_x25519")?,
         ed25519: bytes_to_32(&peer_ed25519, "peer_ed25519")?,
     };
-    let (env, expected_room_id, expected_sender_id, peer_bundle) =
-        if let Ok(req) = serde_json::from_str::<V2DecryptContextRequest>(&envelope_json) {
-            let parsed_bundle = match req.peer_bundle_json.as_deref() {
-                Some(raw) if !raw.trim().is_empty() => Some(
-                    serde_json::from_str::<SignedPrekeyBundle>(raw)
-                        .map_err(|e| format!("Deserialisasi peer_bundle_json gagal: {e}"))?,
-                ),
-                _ => None,
-            };
-            (
-                req.envelope,
-                req.expected_room_id,
-                req.expected_sender_id,
-                parsed_bundle,
-            )
-        } else {
-            let raw_env: V2WireEnvelope = serde_json::from_str(&envelope_json)
-                .map_err(|e| format!("Deserialisasi V2WireEnvelope gagal: {e}"))?;
-            (raw_env, None, None, None)
-        };
-    if let Some(exp_sender) = expected_sender_id.as_deref() {
-        if exp_sender != peer_user_id {
-            return Err(format!(
-                "SENDER_ID_MISMATCH: expected_sender_id ({exp_sender}) != peer_user_id ({peer_user_id})"
-            ));
-        }
+    let req: V2DecryptContextRequest = serde_json::from_str(&envelope_json).map_err(|e| {
+        format!(
+            "CONTEXT_REQUIRED: v2_decrypt_envelope_json wajib wrapper V2DecryptContextRequest ({e})"
+        )
+    })?;
+    if req.expected_room_id.trim().is_empty() || req.expected_sender_id.trim().is_empty() {
+        return Err(
+            "CONTEXT_REQUIRED: expected_room_id dan expected_sender_id tidak boleh kosong"
+                .to_string(),
+        );
     }
+    if req.expected_sender_id != peer_user_id {
+        return Err(format!(
+            "SENDER_ID_MISMATCH: expected_sender_id ({}) != peer_user_id ({peer_user_id})",
+            req.expected_sender_id
+        ));
+    }
+    let peer_bundle = match req.peer_bundle_json.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            if let Ok(full) = serde_json::from_str::<SignedPrekeyBundle>(raw) {
+                Some(PeerVerificationBundle::Full(full))
+            } else {
+                let identity_only: SignedIdentityBundle = serde_json::from_str(raw)
+                    .map_err(|e| format!("Deserialisasi peer_bundle_json gagal: {e}"))?;
+                Some(PeerVerificationBundle::IdentityOnly(identity_only))
+            }
+        }
+        _ => None,
+    };
     let handle = get_handle(handle_id)?;
     let guard = lock_handle(&handle);
-    guard.engine.decrypt_envelope_with_context(
+    guard.engine.decrypt_envelope_with_strict_context(
         &message_id,
         &peer_user_id,
         &peer_identity,
-        expected_room_id.as_deref(),
+        &req.expected_room_id,
         peer_bundle.as_ref(),
-        &env,
+        &req.envelope,
     )
 }
 
 pub fn v2_ack_message_persisted(handle_id: u64, message_id: String) -> Result<bool, String> {
+    let req: V2AckStagingRequest = serde_json::from_str(&message_id).map_err(|e| {
+        format!(
+            "ACK_NAMESPACE_REQUIRED: v2_ack_message_persisted wajib payload JSON V2AckStagingRequest ({e})"
+        )
+    })?;
     let handle = get_handle(handle_id)?;
     let guard = lock_handle(&handle);
-    guard.engine.ack_message_persisted(&message_id)
+    match req {
+        V2AckStagingRequest::Dm {
+            peer_user_id,
+            room_id,
+            message_id,
+        } => {
+            if peer_user_id.trim().is_empty()
+                || room_id.trim().is_empty()
+                || message_id.trim().is_empty()
+            {
+                return Err(
+                    "ACK_NAMESPACE_REQUIRED: peer_user_id, room_id, dan message_id DM tidak boleh kosong"
+                        .to_string(),
+                );
+            }
+            guard
+                .engine
+                .ack_message_persisted(&peer_user_id, &room_id, &message_id)
+        }
+        V2AckStagingRequest::Group {
+            group_id,
+            sender_id,
+            message_id,
+        } => {
+            if group_id.trim().is_empty()
+                || sender_id.trim().is_empty()
+                || message_id.trim().is_empty()
+            {
+                return Err(
+                    "ACK_NAMESPACE_REQUIRED: group_id, sender_id, dan message_id grup tidak boleh kosong"
+                        .to_string(),
+                );
+            }
+            guard
+                .group
+                .ack_message_persisted(&group_id, &sender_id, &message_id)
+        }
+    }
 }
 
 pub fn v2_list_pending_staged(handle_id: u64) -> Result<Vec<String>, String> {
@@ -396,11 +470,26 @@ pub fn v2_group_decrypt_json(
     envelope_json: String,
     now_ms: i64,
 ) -> Result<Vec<u8>, String> {
-    let env: GroupMessageEnvelope = serde_json::from_str(&envelope_json)
-        .map_err(|e| format!("Deserialisasi GroupMessageEnvelope gagal: {e}"))?;
+    let req: V2GroupDecryptContextRequest = serde_json::from_str(&envelope_json).map_err(|e| {
+        format!(
+            "CONTEXT_REQUIRED: v2_group_decrypt_json wajib wrapper V2GroupDecryptContextRequest ({e})"
+        )
+    })?;
+    if req.expected_group_id.trim().is_empty() || req.expected_sender_id.trim().is_empty() {
+        return Err(
+            "CONTEXT_REQUIRED: expected_group_id dan expected_sender_id tidak boleh kosong"
+                .to_string(),
+        );
+    }
     let handle = get_handle(handle_id)?;
     let guard = lock_handle(&handle);
-    guard.group.decrypt_group_message(&message_id, &env, now_ms)
+    guard.group.decrypt_group_message_with_context(
+        &message_id,
+        Some(&req.expected_group_id),
+        Some(&req.expected_sender_id),
+        &req.envelope,
+        now_ms,
+    )
 }
 
 pub fn v2_group_sync_members(
@@ -557,26 +646,54 @@ mod tests {
 
         // 1:1 roundtrip.
         let a_id = v2_local_identity(a_h).unwrap();
-        let b_bundle = v2_export_signed_bundle_json(b_h, "bob-dev".to_string(), 1).unwrap();
-        v2_init_outbound_session(a_h, b_bundle, true).unwrap();
-        let env = v2_encrypt_message_json(
+        let b_bundle_raw = v2_export_signed_bundle_json(b_h, "bob-dev".to_string(), 1).unwrap();
+        let b_bundle_val: serde_json::Value = serde_json::from_str(&b_bundle_raw).unwrap();
+        let a_bundle_raw = v2_export_signed_bundle_json(a_h, "alice-dev".to_string(), 1).unwrap();
+        let a_bundle_parsed: SignedPrekeyBundle = serde_json::from_str(&a_bundle_raw).unwrap();
+        let a_id_bundle_json =
+            serde_json::to_string(&a_bundle_parsed.to_identity_bundle()).unwrap();
+
+        let init_req = serde_json::json!({
+            "expected_peer_user_id": "ffi-bob",
+            "allow_session_overwrite": false,
+            "bundle": b_bundle_val,
+        })
+        .to_string();
+        v2_init_outbound_session(a_h, init_req, false).unwrap();
+
+        let env_raw = v2_encrypt_message_json(
             a_h,
             "ffi-bob".to_string(),
             "room-normal".to_string(),
             b"halo dari FFI".to_vec(),
         )
         .unwrap();
+        let env_val: serde_json::Value = serde_json::from_str(&env_raw).unwrap();
+        let dec_req = serde_json::json!({
+            "expected_room_id": "room-normal",
+            "expected_sender_id": "ffi-alice",
+            "peer_bundle_json": a_id_bundle_json,
+            "envelope": env_val,
+        })
+        .to_string();
         let pt = v2_decrypt_envelope_json(
             b_h,
             "ffi-msg-1".to_string(),
             "ffi-alice".to_string(),
             a_id.x25519,
             a_id.ed25519,
-            env,
+            dec_req,
         )
         .unwrap();
         assert_eq!(pt, b"halo dari FFI");
-        assert!(v2_ack_message_persisted(b_h, "ffi-msg-1".to_string()).unwrap());
+        let dm_ack = serde_json::json!({
+            "namespace": "dm",
+            "peer_user_id": "ffi-alice",
+            "room_id": "room-normal",
+            "message_id": "ffi-msg-1",
+        })
+        .to_string();
+        assert!(v2_ack_message_persisted(b_h, dm_ack).unwrap());
 
         // v2-self roundtrip.
         let blob = v2_seal_self_message(a_h, "saved".to_string(), b"catatan".to_vec()).unwrap();
@@ -587,11 +704,26 @@ mod tests {
         let now = 1_766_244_000_000i64;
         let skdm = v2_group_ensure_sender_key_json(a_h, "ffi-grp".to_string(), now).unwrap();
         assert!(v2_group_register_skdm_json(b_h, skdm, now).unwrap());
-        let g_env =
+        let g_env_raw =
             v2_group_encrypt_json(a_h, "ffi-grp".to_string(), b"halo grup".to_vec(), now + 1)
                 .unwrap();
-        let g_pt = v2_group_decrypt_json(b_h, "ffi-g-1".to_string(), g_env, now + 2).unwrap();
+        let g_env_val: serde_json::Value = serde_json::from_str(&g_env_raw).unwrap();
+        let g_dec_req = serde_json::json!({
+            "expected_group_id": "ffi-grp",
+            "expected_sender_id": "ffi-alice",
+            "envelope": g_env_val,
+        })
+        .to_string();
+        let g_pt = v2_group_decrypt_json(b_h, "ffi-g-1".to_string(), g_dec_req, now + 2).unwrap();
         assert_eq!(g_pt, b"halo grup");
+        let grp_ack = serde_json::json!({
+            "namespace": "group",
+            "group_id": "ffi-grp",
+            "sender_id": "ffi-alice",
+            "message_id": "ffi-g-1",
+        })
+        .to_string();
+        assert!(v2_ack_message_persisted(b_h, grp_ack).unwrap());
 
         assert!(v2_close_engine(a_h));
         assert!(v2_close_engine(b_h));
@@ -599,5 +731,281 @@ mod tests {
         memory_guard::zeroize_key(b_slot);
         let _ = std::fs::remove_file(&a_db);
         let _ = std::fs::remove_file(&b_db);
+    }
+
+    #[test]
+    fn test_wave2_ffi_rejects_raw_json_without_context_and_requires_first_contact_bundle() {
+        let _lock = memory_guard::TEST_REGISTRY_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pid = std::process::id();
+        let a_db = std::env::temp_dir().join(format!("mekaar_w2_ffi_a_{pid}.redb"));
+        let b_db = std::env::temp_dir().join(format!("mekaar_w2_ffi_b_{pid}.redb"));
+        let c_db = std::env::temp_dir().join(format!("mekaar_w2_ffi_c_{pid}.redb"));
+        let _ = std::fs::remove_file(&a_db);
+        let _ = std::fs::remove_file(&b_db);
+        let _ = std::fs::remove_file(&c_db);
+
+        let a_slot = memory_guard::store_secure_key(vec![0xD1u8; 32]).unwrap();
+        let b_slot = memory_guard::store_secure_key(vec![0xD2u8; 32]).unwrap();
+        let c_slot = memory_guard::store_secure_key(vec![0xD3u8; 32]).unwrap();
+
+        let a_h = v2_init_engine("w2-alice".to_string(), a_db.to_string_lossy().to_string(), a_slot).unwrap();
+        let b_h = v2_init_engine("w2-bob".to_string(), b_db.to_string_lossy().to_string(), b_slot).unwrap();
+        let c_h = v2_init_engine("w2-charlie".to_string(), c_db.to_string_lossy().to_string(), c_slot).unwrap();
+
+        let a_id = v2_local_identity(a_h).unwrap();
+        let b_bundle_raw = v2_export_signed_bundle_json(b_h, "b-dev".to_string(), 1).unwrap();
+        let b_bundle_val: serde_json::Value = serde_json::from_str(&b_bundle_raw).unwrap();
+        let a_bundle_raw = v2_export_signed_bundle_json(a_h, "a-dev".to_string(), 1).unwrap();
+        let a_bundle_parsed: SignedPrekeyBundle = serde_json::from_str(&a_bundle_raw).unwrap();
+        let a_id_bundle_json =
+            serde_json::to_string(&a_bundle_parsed.to_identity_bundle()).unwrap();
+        let c_bundle_raw = v2_export_signed_bundle_json(c_h, "c-dev".to_string(), 1).unwrap();
+        let c_bundle_parsed: SignedPrekeyBundle = serde_json::from_str(&c_bundle_raw).unwrap();
+        let c_id_bundle_json =
+            serde_json::to_string(&c_bundle_parsed.to_identity_bundle()).unwrap();
+
+        // 1. JSON mentah SignedPrekeyBundle ditolak oleh v2_init_outbound_session.
+        let raw_init_err = v2_init_outbound_session(a_h, b_bundle_raw.clone(), false).unwrap_err();
+        assert!(raw_init_err.contains("CONTEXT_REQUIRED"), "got: {raw_init_err}");
+
+        // Wrapper sah berhasil menginisiasi sesi.
+        let init_ok = serde_json::json!({
+            "expected_peer_user_id": "w2-bob",
+            "allow_session_overwrite": false,
+            "bundle": b_bundle_val,
+        })
+        .to_string();
+        assert!(!v2_init_outbound_session(a_h, init_ok, false).unwrap());
+
+        // Pisahkan konsen via FFI: allow_identity_change=true tetap tidak boleh timpa sesi tanpa allow_session_overwrite=true.
+        let b_bundle_raw_2 = v2_export_signed_bundle_json(b_h, "b-dev".to_string(), 1).unwrap();
+        let b_bundle_val_2: serde_json::Value = serde_json::from_str(&b_bundle_raw_2).unwrap();
+        let init_no_overwrite = serde_json::json!({
+            "expected_peer_user_id": "w2-bob",
+            "allow_session_overwrite": false,
+            "bundle": b_bundle_val_2.clone(),
+        })
+        .to_string();
+        let ow_err = v2_init_outbound_session(a_h, init_no_overwrite, true).unwrap_err();
+        assert!(ow_err.contains("SESSION_ALREADY_EXISTS"), "got: {ow_err}");
+
+        let init_with_overwrite = serde_json::json!({
+            "expected_peer_user_id": "w2-bob",
+            "allow_session_overwrite": true,
+            "bundle": b_bundle_val_2,
+        })
+        .to_string();
+        assert!(!v2_init_outbound_session(a_h, init_with_overwrite, false).unwrap());
+
+        // 2. JSON mentah V2WireEnvelope ditolak oleh v2_decrypt_envelope_json.
+        let env1_raw = v2_encrypt_message_json(
+            a_h,
+            "w2-bob".to_string(),
+            "room-normal".to_string(),
+            b"pesan-1".to_vec(),
+        )
+        .unwrap();
+        let env2_raw = v2_encrypt_message_json(
+            a_h,
+            "w2-bob".to_string(),
+            "room-normal".to_string(),
+            b"pesan-2".to_vec(),
+        )
+        .unwrap();
+        let env1_val: serde_json::Value = serde_json::from_str(&env1_raw).unwrap();
+        let env2_val: serde_json::Value = serde_json::from_str(&env2_raw).unwrap();
+
+        let raw_dec_err = v2_decrypt_envelope_json(
+            b_h,
+            "w2-m1".to_string(),
+            "w2-alice".to_string(),
+            a_id.x25519.clone(),
+            a_id.ed25519.clone(),
+            env1_raw,
+        )
+        .unwrap_err();
+        assert!(raw_dec_err.contains("CONTEXT_REQUIRED"), "got: {raw_dec_err}");
+
+        // 3. Redirect lintas ruang & lintas pengirim ditolak.
+        let cross_room = serde_json::json!({
+            "expected_room_id": "room-guardian",
+            "expected_sender_id": "w2-alice",
+            "peer_bundle_json": a_id_bundle_json,
+            "envelope": env1_val.clone(),
+        })
+        .to_string();
+        let room_err = v2_decrypt_envelope_json(
+            b_h,
+            "w2-m1".to_string(),
+            "w2-alice".to_string(),
+            a_id.x25519.clone(),
+            a_id.ed25519.clone(),
+            cross_room,
+        )
+        .unwrap_err();
+        assert!(room_err.contains("ROOM_ID_MISMATCH"), "got: {room_err}");
+
+        let cross_sender = serde_json::json!({
+            "expected_room_id": "room-normal",
+            "expected_sender_id": "w2-charlie",
+            "peer_bundle_json": a_id_bundle_json,
+            "envelope": env1_val.clone(),
+        })
+        .to_string();
+        let sender_err = v2_decrypt_envelope_json(
+            b_h,
+            "w2-m1".to_string(),
+            "w2-alice".to_string(),
+            a_id.x25519.clone(),
+            a_id.ed25519.clone(),
+            cross_sender,
+        )
+        .unwrap_err();
+        assert!(sender_err.contains("SENDER_ID_MISMATCH"), "got: {sender_err}");
+
+        // 4. Kontak pertama tanpa peer_bundle_json ditolak; dengan bundle salah user ditolak.
+        let missing_bundle = serde_json::json!({
+            "expected_room_id": "room-normal",
+            "expected_sender_id": "w2-alice",
+            "envelope": env1_val.clone(),
+        })
+        .to_string();
+        let mb_err = v2_decrypt_envelope_json(
+            b_h,
+            "w2-m1".to_string(),
+            "w2-alice".to_string(),
+            a_id.x25519.clone(),
+            a_id.ed25519.clone(),
+            missing_bundle,
+        )
+        .unwrap_err();
+        assert!(mb_err.contains("PEER_BUNDLE_REQUIRED"), "got: {mb_err}");
+
+        let wrong_bundle = serde_json::json!({
+            "expected_room_id": "room-normal",
+            "expected_sender_id": "w2-alice",
+            "peer_bundle_json": c_id_bundle_json,
+            "envelope": env1_val.clone(),
+        })
+        .to_string();
+        let wb_err = v2_decrypt_envelope_json(
+            b_h,
+            "w2-m1".to_string(),
+            "w2-alice".to_string(),
+            a_id.x25519.clone(),
+            a_id.ed25519.clone(),
+            wrong_bundle,
+        )
+        .unwrap_err();
+        assert!(
+            wb_err.contains("user_id bundle") || wb_err.contains("PEER_IDENTITY_BUNDLE_MISMATCH"),
+            "got: {wb_err}"
+        );
+
+        let mut forged_id = a_bundle_parsed.to_identity_bundle();
+        forged_id.signature[0] ^= 0x01;
+        let forged_bundle = serde_json::json!({
+            "expected_room_id": "room-normal",
+            "expected_sender_id": "w2-alice",
+            "peer_bundle_json": serde_json::to_string(&forged_id).unwrap(),
+            "envelope": env1_val.clone(),
+        })
+        .to_string();
+        assert!(v2_decrypt_envelope_json(
+            b_h,
+            "w2-m1".to_string(),
+            "w2-alice".to_string(),
+            a_id.x25519.clone(),
+            a_id.ed25519.clone(),
+            forged_bundle,
+        )
+        .is_err());
+
+        // Kontak pertama dengan SignedIdentityBundle sah berhasil tanpa OTK.
+        let valid_first = serde_json::json!({
+            "expected_room_id": "room-normal",
+            "expected_sender_id": "w2-alice",
+            "peer_bundle_json": a_id_bundle_json,
+            "envelope": env1_val,
+        })
+        .to_string();
+        assert_eq!(
+            v2_decrypt_envelope_json(
+                b_h,
+                "w2-m1".to_string(),
+                "w2-alice".to_string(),
+                a_id.x25519.clone(),
+                a_id.ed25519.clone(),
+                valid_first,
+            )
+            .unwrap(),
+            b"pesan-1"
+        );
+
+        // Pesan berikutnya sesudah sesi terbentuk berjalan walau peer_bundle_json tidak dikirim.
+        let valid_second = serde_json::json!({
+            "expected_room_id": "room-normal",
+            "expected_sender_id": "w2-alice",
+            "envelope": env2_val,
+        })
+        .to_string();
+        assert_eq!(
+            v2_decrypt_envelope_json(
+                b_h,
+                "w2-m2".to_string(),
+                "w2-alice".to_string(),
+                a_id.x25519,
+                a_id.ed25519,
+                valid_second,
+            )
+            .unwrap(),
+            b"pesan-2"
+        );
+
+        // 5. Ack mentah tanpa namespace ditolak.
+        let bare_ack_err = v2_ack_message_persisted(b_h, "w2-m1".to_string()).unwrap_err();
+        assert!(bare_ack_err.contains("ACK_NAMESPACE_REQUIRED"), "got: {bare_ack_err}");
+
+        // 6. Group decrypt mentah / lintas grup / lintas pengirim ditolak.
+        let now = 1_766_244_000_000i64;
+        let skdm = v2_group_ensure_sender_key_json(a_h, "grp-ok".to_string(), now).unwrap();
+        assert!(v2_group_register_skdm_json(b_h, skdm, now).unwrap());
+        let g_env_raw =
+            v2_group_encrypt_json(a_h, "grp-ok".to_string(), b"grp-hi".to_vec(), now + 1).unwrap();
+        let g_env_val: serde_json::Value = serde_json::from_str(&g_env_raw).unwrap();
+        let raw_g_err =
+            v2_group_decrypt_json(b_h, "w2-g1".to_string(), g_env_raw, now + 2).unwrap_err();
+        assert!(raw_g_err.contains("CONTEXT_REQUIRED"), "got: {raw_g_err}");
+
+        let wrong_grp = serde_json::json!({
+            "expected_group_id": "grp-other",
+            "expected_sender_id": "w2-alice",
+            "envelope": g_env_val.clone(),
+        })
+        .to_string();
+        let grp_err = v2_group_decrypt_json(b_h, "w2-g1".to_string(), wrong_grp, now + 2).unwrap_err();
+        assert!(grp_err.contains("GROUP_ID_MISMATCH"), "got: {grp_err}");
+
+        let wrong_grp_sender = serde_json::json!({
+            "expected_group_id": "grp-ok",
+            "expected_sender_id": "w2-charlie",
+            "envelope": g_env_val,
+        })
+        .to_string();
+        let gs_err =
+            v2_group_decrypt_json(b_h, "w2-g1".to_string(), wrong_grp_sender, now + 2).unwrap_err();
+        assert!(gs_err.contains("SENDER_ID_MISMATCH"), "got: {gs_err}");
+
+        assert!(v2_close_engine(a_h));
+        assert!(v2_close_engine(b_h));
+        assert!(v2_close_engine(c_h));
+        memory_guard::zeroize_key(a_slot);
+        memory_guard::zeroize_key(b_slot);
+        memory_guard::zeroize_key(c_slot);
+        let _ = std::fs::remove_file(&a_db);
+        let _ = std::fs::remove_file(&b_db);
+        let _ = std::fs::remove_file(&c_db);
     }
 }

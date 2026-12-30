@@ -156,6 +156,11 @@ class _FakeV2Transport implements ProtocolV2RemoteTransport {
   ) async =>
       (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
   @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async =>
+      null;
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
   @override
   Future<bool> upgradeRoomEncryptionV2(String roomId) async => true;
@@ -244,7 +249,8 @@ class _FakeGroupBridge implements ProtocolV2GroupNativeBridge {
     required BigInt handleId,
     required String messageId,
   }) async {
-    acked.add(messageId);
+    final decoded = jsonDecode(messageId) as Map<String, dynamic>;
+    acked.add(decoded['message_id'] as String);
     return true;
   }
 }
@@ -385,6 +391,7 @@ void main() {
       service.decryptAndPersistGroupMessage(
         handleId: BigInt.one,
         groupId: 'grp-3',
+        expectedSenderId: 'bob',
         messageId: 'gm-1',
         envelopeJson: '{}',
         persistLocal: (_) async => throw Exception('DB error'),
@@ -396,6 +403,7 @@ void main() {
     final pt = await service.decryptAndPersistGroupMessage(
       handleId: BigInt.one,
       groupId: 'grp-3',
+      expectedSenderId: 'bob',
       messageId: 'gm-1',
       envelopeJson: '{}',
       persistLocal: (_) async {},

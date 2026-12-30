@@ -270,6 +270,12 @@ class _Wave3Transport implements ProtocolV2RemoteTransport {
       );
 
   @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async =>
+      null;
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
 
   @override

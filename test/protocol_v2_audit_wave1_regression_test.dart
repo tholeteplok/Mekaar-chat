@@ -279,6 +279,12 @@ class _Wave1Transport implements ProtocolV2RemoteTransport {
   }
 
   @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async =>
+      null;
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
 
   @override
@@ -780,6 +786,8 @@ void main() {
         peerX25519: List<int>.filled(32, 1),
         peerEd25519: List<int>.filled(32, 2),
         envelopeJson: '{"v":2}',
+        expectedRoomId: 'room-1',
+        expectedSenderId: 'peer-bob',
         persistLocal: (_) async {},
       );
       await Future<void>.delayed(const Duration(milliseconds: 20));
@@ -813,6 +821,8 @@ void main() {
           peerX25519: List<int>.filled(32, 77),
           peerEd25519: List<int>.filled(32, 78),
           envelopeJson: '{"v":2}',
+          expectedRoomId: 'room-1',
+          expectedSenderId: 'peer-bob',
         ),
         throwsException,
       );

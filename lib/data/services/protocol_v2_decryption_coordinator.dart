@@ -50,12 +50,17 @@ class ProtocolV2DecryptionCoordinator {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
-    String? expectedRoomId,
-    String? expectedSenderId,
+    required String expectedRoomId,
+    required String expectedSenderId,
     String? peerBundleJson,
     required Future<void> Function(List<int> plaintext) persistLocal,
     Future<List<int>?> Function()? tryLoadCachedPlaintext,
   }) async {
+    if (expectedRoomId.trim().isEmpty || expectedSenderId.trim().isEmpty) {
+      throw ArgumentError(
+        'CONTEXT_REQUIRED: expectedRoomId dan expectedSenderId wajib diisi.',
+      );
+    }
     var didDecrypt = false;
     final plaintext = await _runSerialized('peer:$peerUserId', () async {
       if (tryLoadCachedPlaintext != null) {
@@ -71,13 +76,17 @@ class ProtocolV2DecryptionCoordinator {
         peerEd25519: peerEd25519,
         envelopeJson: envelopeJson,
         expectedRoomId: expectedRoomId,
-        expectedSenderId: expectedSenderId ?? peerUserId,
+        expectedSenderId: expectedSenderId,
         peerBundleJson: peerBundleJson,
       );
       // Bila persistLocal melempar error, ack TIDAK dipanggil agar
       // staging Rust tetap utuh untuk retry idempoten.
       await persistLocal(decrypted);
-      await _service.ackMessagePersisted(messageId);
+      await _service.ackMessagePersisted(
+        messageId: messageId,
+        peerUserId: peerUserId,
+        roomId: expectedRoomId,
+      );
       didDecrypt = true;
       return decrypted;
     });

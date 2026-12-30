@@ -418,9 +418,13 @@ mod tests {
         assert_eq!(retry, b"jangan sampai hilang saat crash");
 
         // Setelah ack, staging harus terhapus permanen.
-        assert!(bob_reopened.ack_message_persisted("msg-crash-1").unwrap());
-        assert!(!bob_reopened.ack_message_persisted("msg-crash-1").unwrap());
-        assert!(b_store_reopened.get_staged_plaintext("msg-crash-1").unwrap().is_none());
+        assert!(bob_reopened
+            .ack_message_persisted("alice-g4", "room-normal", "msg-crash-1")
+            .unwrap());
+        assert!(!bob_reopened
+            .ack_message_persisted("alice-g4", "room-normal", "msg-crash-1")
+            .unwrap());
+        assert!(b_store_reopened.list_staged_keys().unwrap().is_empty());
 
         drop(alice);
         drop(bob_reopened);
@@ -632,7 +636,9 @@ mod tests {
             let decoded = V2PayloadEnvelope::decode_json(&dec_bytes).unwrap();
             assert_eq!(decoded.v, 2);
             assert_eq!(decoded.payload, payload);
-            assert!(bob.ack_message_persisted(&msg_id).unwrap());
+            assert!(bob
+                .ack_message_persisted("g7-alice", "room-normal", &msg_id)
+                .unwrap());
         }
 
         drop(alice);
@@ -722,7 +728,9 @@ mod tests {
             let _ = bob
                 .decrypt_envelope(&msg_id, "bench-a", &a_id, &env)
                 .unwrap();
-            let _ = bob.ack_message_persisted(&msg_id).unwrap();
+            let _ = bob
+                .ack_message_persisted("bench-a", "room-bench", &msg_id)
+                .unwrap();
         }
         let olm_pq_rt_ms = t3.elapsed().as_secs_f64() * 1000.0 / iters as f64;
         drop(alice);
@@ -825,7 +833,8 @@ mod tests {
             bob.list_pending_staged_messages().unwrap(),
             vec!["staged-1b-1".to_string()]
         );
-        bob.ack_message_persisted("staged-1b-1").unwrap();
+        bob.ack_message_persisted("p1b-alice", "room-normal", "staged-1b-1")
+            .unwrap();
         assert!(bob.list_pending_staged_messages().unwrap().is_empty());
 
         drop(alice);
@@ -925,7 +934,7 @@ mod tests {
                 .decrypt_group_message(&msg_id, &envs[idx].1, now + 100)
                 .unwrap();
             assert_eq!(pt, envs[idx].0.as_bytes());
-            assert!(bob.ack_message_persisted(&msg_id).unwrap());
+            assert!(bob.ack_message_persisted("grp-1", "alice", &msg_id).unwrap());
         }
 
         // Replay setelah ack wajib ditolak.
@@ -950,7 +959,9 @@ mod tests {
             .decrypt_group_message("grp-msg-5", &bad_env5, now + 302)
             .unwrap();
         assert_eq!(pt5, msg5.as_bytes());
-        assert!(bob.ack_message_persisted("grp-msg-5").unwrap());
+        assert!(bob
+            .ack_message_persisted("grp-1", "alice", "grp-msg-5")
+            .unwrap());
 
         drop(alice);
         drop(bob);
@@ -993,12 +1004,13 @@ mod tests {
                 .decrypt_group_message("grp-crash-msg-1", &env, now + 3)
                 .unwrap();
             assert_eq!(pt2, b"penting sebelum crash");
-            assert!(bob_reopened.ack_message_persisted("grp-crash-msg-1").unwrap());
-            assert!(!bob_reopened.ack_message_persisted("grp-crash-msg-1").unwrap());
-            assert!(b_store_reopened
-                .get_staged_plaintext("grp-crash-msg-1")
-                .unwrap()
-                .is_none());
+            assert!(bob_reopened
+                .ack_message_persisted("grp-crash", "alice", "grp-crash-msg-1")
+                .unwrap());
+            assert!(!bob_reopened
+                .ack_message_persisted("grp-crash", "alice", "grp-crash-msg-1")
+                .unwrap());
+            assert!(b_store_reopened.list_staged_keys().unwrap().is_empty());
         }
 
         drop(alice);
@@ -1147,7 +1159,7 @@ mod tests {
                     .decrypt_group_message(&msg_id, &sent[i].2, now + 100)
                     .unwrap();
                 prop_assert_eq!(&pt, sent[i].1);
-                prop_assert!(bob.ack_message_persisted(&msg_id).unwrap());
+                prop_assert!(bob.ack_message_persisted("pt-grp", "alice", &msg_id).unwrap());
                 // Replay wajib ditolak setelah ack.
                 let dup_id = format!("{msg_id}-dup");
                 prop_assert!(bob
@@ -1222,14 +1234,14 @@ mod tests {
                     let p2 = bob.decrypt_envelope(&msg_id, "p-alice", &a_id, &env).unwrap();
                     prop_assert_eq!(&p1, &payload);
                     prop_assert_eq!(&p2, &payload);
-                    prop_assert!(bob.ack_message_persisted(&msg_id).unwrap());
+                    prop_assert!(bob.ack_message_persisted("p-alice", room, &msg_id).unwrap());
                 } else if idx > 0 {
                     // Bob baru boleh mengirim setelah menerima pesan pertama Alice.
                     if bob.load_peer_session("p-alice").unwrap().is_some() {
                         let env = bob.encrypt_message("p-alice", room, &payload).unwrap();
                         let p1 = alice.decrypt_envelope(&msg_id, "p-bob", &b_id, &env).unwrap();
                         prop_assert_eq!(&p1, &payload);
-                        prop_assert!(alice.ack_message_persisted(&msg_id).unwrap());
+                        prop_assert!(alice.ack_message_persisted("p-bob", room, &msg_id).unwrap());
                     }
                 }
             }
@@ -1465,7 +1477,9 @@ mod tests {
                 .decrypt_envelope(&format!("m-otk-{i}"), &sender_id, &a_id, &env)
                 .unwrap();
             assert_eq!(pt, format!("otk-{i}").as_bytes());
-            assert!(bob.ack_message_persisted(&format!("m-otk-{i}")).unwrap());
+            assert!(bob
+                .ack_message_persisted(&sender_id, "room-120", &format!("m-otk-{i}"))
+                .unwrap());
 
             drop(alice);
             drop(a_store);
@@ -1493,7 +1507,9 @@ mod tests {
                 .decrypt_envelope(&format!("m-fb-{i}"), &sender_id, &a_id, &env)
                 .unwrap();
             assert_eq!(pt, format!("fb-{i}").as_bytes());
-            assert!(bob.ack_message_persisted(&format!("m-fb-{i}")).unwrap());
+            assert!(bob
+                .ack_message_persisted(&sender_id, "room-120", &format!("m-fb-{i}"))
+                .unwrap());
 
             // Bob membalas pengirim fallback untuk memastikan sesi dua arah penuh.
             let reply_env = bob
@@ -2117,7 +2133,8 @@ mod tests {
                 .unwrap(),
             b"first-fb"
         );
-        bob.ack_message_persisted("rc1-m1").unwrap();
+        bob.ack_message_persisted("rc1-alice", "r1", "rc1-m1")
+            .unwrap();
 
         // Bob membalas -> sesi aktif sudah konvergen; replay PreKey dengan message_id baru WAJIB ditolak.
         let reply = bob
@@ -2354,9 +2371,25 @@ mod tests {
             b"charlie-1"
         );
 
-        assert!(bob.list_pending_staged_messages().unwrap().contains(&"shared-id".to_string()));
-        assert!(bob.ack_message_persisted("shared-id").unwrap());
-        assert!(!bob.list_pending_staged_messages().unwrap().contains(&"shared-id".to_string()));
+        assert!(bob
+            .list_pending_staged_messages()
+            .unwrap()
+            .contains(&"shared-id".to_string()));
+        // Ack Alice room-a TIDAK boleh menghapus staging Charlie room-c dengan message_id sama.
+        assert!(bob
+            .ack_message_persisted("rc4-alice", "room-a", "shared-id")
+            .unwrap());
+        assert!(bob
+            .list_pending_staged_messages()
+            .unwrap()
+            .contains(&"shared-id".to_string()));
+        assert!(bob
+            .ack_message_persisted("rc4-charlie", "room-c", "shared-id")
+            .unwrap());
+        assert!(!bob
+            .list_pending_staged_messages()
+            .unwrap()
+            .contains(&"shared-id".to_string()));
 
         drop(alice);
         drop(bob);
@@ -2509,13 +2542,524 @@ mod tests {
             .decrypt_envelope_at("sw-poison", "sw-alice", &a_id, &poison, t0 + 1)
             .is_err());
 
-        // Sweep #5: fallback_rotated_at_ms == 0 dianggap kedaluwarsa & mark_prekeys_published tidak mereset tanpa pending.
+        // Sweep #5: fallback_rotated_at_ms == 0 dianggap kedaluwarsa & mark_prekeys_published tidak mereset tanpa rotasi nyata.
         let mut b_acc = b_store.load_account("sw-bob").unwrap().unwrap();
         b_acc.fallback_rotated_at_ms = 0;
         b_acc.fallback_used = true;
         b_acc.pending_fallback_publish = false;
         b_store.save_account("sw-bob", &b_acc).unwrap();
+        bob.mark_prekeys_published_at(t0).unwrap();
         assert!(bob.needs_fallback_rotation_at(t0).unwrap());
+
+        drop(alice);
+        drop(bob);
+        drop(charlie);
+        drop(a_store);
+        drop(b_store);
+        drop(c_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+        cleanup_db(&c_path);
+    }
+
+    // ── Gelombang 2 Repair Regression Tests ────────────────────────────────
+
+    #[test]
+    fn test_wave2_separate_identity_change_and_session_overwrite_consents() {
+        let (a_path, a_store, alice) = new_peer("w2c-alice", 0x71);
+        let (b1_path, b1_store, bob_old) = new_peer("w2c-bob", 0x72);
+        let (b2_path, b2_store, bob_new) = new_peer("w2c-bob", 0x73);
+
+        let b1_bundle1 = bob_old.export_signed_bundle("b-dev-1", 1).unwrap();
+        let b1_bundle2 = bob_old.export_signed_bundle("b-dev-1", 1).unwrap();
+        let b2_bundle = bob_new.export_signed_bundle("b-dev-2", 2).unwrap();
+
+        // Inisiasi awal berhasil dengan kedua izin = false.
+        assert!(!alice
+            .init_outbound_session_for_peer(&b1_bundle1, Some("w2c-bob"), false, false)
+            .unwrap());
+
+        // Identitas sama: allow_identity_change=true TANPA allow_session_overwrite=true WAJIB ditolak.
+        let ow_err = alice
+            .init_outbound_session_for_peer(&b1_bundle2, Some("w2c-bob"), true, false)
+            .unwrap_err();
+        assert!(ow_err.contains("SESSION_ALREADY_EXISTS"), "got: {ow_err}");
+
+        // Identitas sama: allow_identity_change=false DENGAN allow_session_overwrite=true diizinkan.
+        assert!(!alice
+            .init_outbound_session_for_peer(&b1_bundle2, Some("w2c-bob"), false, true)
+            .unwrap());
+
+        // Identitas berbeda: allow_session_overwrite=true TANPA allow_identity_change=true WAJIB ditolak.
+        let id_err = alice
+            .init_outbound_session_for_peer(&b2_bundle, Some("w2c-bob"), false, true)
+            .unwrap_err();
+        assert!(id_err.contains("PEER_IDENTITY_CHANGED"), "got: {id_err}");
+
+        // Identitas berbeda: allow_identity_change=true TANPA allow_session_overwrite=true diizinkan & lapor changed=true.
+        assert!(alice
+            .init_outbound_session_for_peer(&b2_bundle, Some("w2c-bob"), true, false)
+            .unwrap());
+
+        drop(alice);
+        drop(bob_old);
+        drop(bob_new);
+        drop(a_store);
+        drop(b1_store);
+        drop(b2_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b1_path);
+        cleanup_db(&b2_path);
+    }
+
+    #[test]
+    fn test_wave2_ack_staging_per_namespace_isolated_dm_and_group() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("w2ns-alice", 0x74);
+        let (b_path, b_store, bob) = new_peer("w2ns-bob", 0x75);
+        let a_id = alice.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        let alice_grp = GroupSenderKeyEngine::new("w2ns-alice", a_store.clone());
+        let bob_grp = GroupSenderKeyEngine::new("w2ns-bob", b_store.clone());
+        let skdm = alice_grp.ensure_our_sender_key("grp-1", t0).unwrap();
+        assert!(bob_grp.register_sender_key_state(&skdm, t0).unwrap());
+
+        let env_norm = alice
+            .encrypt_message_at("w2ns-bob", "room-normal", b"dm-normal", t0)
+            .unwrap();
+        let env_guard = alice
+            .encrypt_message_at("w2ns-bob", "room-guardian", b"dm-guardian", t0 + 1)
+            .unwrap();
+        let env_grp = alice_grp
+            .encrypt_group_message("grp-1", b"group-msg", t0 + 2)
+            .unwrap();
+
+        let shared_id = "dup-42";
+        assert_eq!(
+            bob.decrypt_envelope_at(shared_id, "w2ns-alice", &a_id, &env_norm, t0)
+                .unwrap(),
+            b"dm-normal"
+        );
+        assert_eq!(
+            bob.decrypt_envelope_at(shared_id, "w2ns-alice", &a_id, &env_guard, t0 + 1)
+                .unwrap(),
+            b"dm-guardian"
+        );
+        assert_eq!(
+            bob_grp
+                .decrypt_group_message_with_context(
+                    shared_id,
+                    Some("grp-1"),
+                    Some("w2ns-alice"),
+                    &env_grp,
+                    t0 + 2,
+                )
+                .unwrap(),
+            b"group-msg"
+        );
+        assert_eq!(b_store.list_staged_keys().unwrap().len(), 3);
+
+        // Ack DM room-normal hanya menghapus DM room-normal.
+        assert!(bob
+            .ack_message_persisted("w2ns-alice", "room-normal", shared_id)
+            .unwrap());
+        assert_eq!(b_store.list_staged_keys().unwrap().len(), 2);
+        assert_eq!(
+            bob.decrypt_envelope_at(shared_id, "w2ns-alice", &a_id, &env_guard, t0 + 3)
+                .unwrap(),
+            b"dm-guardian"
+        );
+        assert_eq!(
+            bob_grp
+                .decrypt_group_message_with_context(
+                    shared_id,
+                    Some("grp-1"),
+                    Some("w2ns-alice"),
+                    &env_grp,
+                    t0 + 3,
+                )
+                .unwrap(),
+            b"group-msg"
+        );
+
+        // Ack Grup hanya menghapus Grup; DM room-guardian masih utuh.
+        assert!(bob_grp
+            .ack_message_persisted("grp-1", "w2ns-alice", shared_id)
+            .unwrap());
+        assert_eq!(b_store.list_staged_keys().unwrap().len(), 1);
+        assert_eq!(
+            bob.decrypt_envelope_at(shared_id, "w2ns-alice", &a_id, &env_guard, t0 + 4)
+                .unwrap(),
+            b"dm-guardian"
+        );
+
+        // Ack DM room-guardian mengosongkan staging.
+        assert!(bob
+            .ack_message_persisted("w2ns-alice", "room-guardian", shared_id)
+            .unwrap());
+        assert!(b_store.list_staged_keys().unwrap().is_empty());
+
+        drop(alice_grp);
+        drop(bob_grp);
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_wave2_legacy_account_pq_rotation_initialized_and_rotates_after_30_days() {
+        let day_ms = 24 * 60 * 60 * 1000i64;
+        let t0 = 1_700_000_000_000i64;
+
+        // Path A: open_or_create_at mem-backfill pq_rotated_at_ms == 0 pada akun lama.
+        let (a_path, a_store, alice) = new_peer("w2pq-a", 0x76);
+        let (sender_path, sender_store, sender) = new_peer("w2pq-sender", 0x77);
+        let sender_id = sender.local_identity().unwrap();
+        let old_bundle = alice.export_signed_bundle("a-dev", 1).unwrap();
+        sender.init_outbound_session(&old_bundle, false).unwrap();
+        let inflight_env = sender
+            .encrypt_message_at("w2pq-a", "r1", b"inflight-pre-rot", t0)
+            .unwrap();
+
+        let mut legacy_a = a_store.load_account("w2pq-a").unwrap().unwrap();
+        legacy_a.pq_rotated_at_ms = 0;
+        let old_pq_pk = legacy_a.pq_pk.clone();
+        a_store.save_account("w2pq-a", &legacy_a).unwrap();
+        drop(alice);
+
+        let alice_reopened =
+            VodozemacPqEngine::open_or_create_at("w2pq-a", a_store.clone(), t0).unwrap();
+        assert_eq!(
+            a_store.load_account("w2pq-a").unwrap().unwrap().pq_rotated_at_ms,
+            t0
+        );
+        // Hari ke-29: belum berotasi.
+        let b29 = alice_reopened
+            .refill_prekeys_at("a-dev", 5, t0 + 29 * day_ms)
+            .unwrap();
+        assert_eq!(b29.pq_pk, old_pq_pk);
+        // Hari ke-30: wajib berotasi dan tetap mendekripsi pesan in-flight selama grace.
+        let b30 = alice_reopened
+            .refill_prekeys_at("a-dev", 5, t0 + 30 * day_ms)
+            .unwrap();
+        assert_ne!(b30.pq_pk, old_pq_pk);
+        assert_eq!(
+            alice_reopened
+                .decrypt_envelope_at("w2pq-m1", "w2pq-sender", &sender_id, &inflight_env, t0 + 30 * day_ms)
+                .unwrap(),
+            b"inflight-pre-rot"
+        );
+
+        // Path B: engine yang sudah terbuka dengan pq_rotated_at_ms == 0 diinisialisasi di refill_prekeys_at.
+        let (b_path, b_store, bob) = new_peer("w2pq-b", 0x78);
+        let mut legacy_b = b_store.load_account("w2pq-b").unwrap().unwrap();
+        legacy_b.pq_rotated_at_ms = 0;
+        let old_bob_pq = legacy_b.pq_pk.clone();
+        b_store.save_account("w2pq-b", &legacy_b).unwrap();
+
+        let ref_init = bob.refill_prekeys_at("b-dev", 5, t0).unwrap();
+        assert_eq!(ref_init.pq_pk, old_bob_pq);
+        assert_eq!(
+            b_store.load_account("w2pq-b").unwrap().unwrap().pq_rotated_at_ms,
+            t0
+        );
+        let ref_30 = bob.refill_prekeys_at("b-dev", 5, t0 + 30 * day_ms).unwrap();
+        assert_ne!(ref_30.pq_pk, old_bob_pq);
+
+        drop(alice_reopened);
+        drop(sender);
+        drop(bob);
+        drop(a_store);
+        drop(sender_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&sender_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_wave2_fallback_does_not_reset_without_actual_rotation() {
+        let t0 = 1_700_000_000_000i64;
+        let (b_path, b_store, bob) = new_peer("w2fb-bob", 0x79);
+        let (a_path, a_store, alice) = new_peer("w2fb-alice", 0x7A);
+        let a_id = alice.local_identity().unwrap();
+
+        // (a) Fallback baru belum pernah di-publish; alice langsung memakai fallback sebelum publish!
+        let batch_init = bob.refill_prekeys_at("b-dev", 2, t0).unwrap();
+        let base_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        let mut fb_bundle = base_bundle.clone();
+        fb_bundle.olm_otk_key_id = batch_init.olm_fallback_key.key_id.clone();
+        fb_bundle.olm_otk = batch_init.olm_fallback_key.public_key;
+        fb_bundle.olm_otk_signature = batch_init.olm_fallback_key.signature.clone();
+        fb_bundle.olm_otk_is_fallback = true;
+
+        alice.init_outbound_session(&fb_bundle, false).unwrap();
+        let first_fb_msg = alice
+            .encrypt_message_at("w2fb-bob", "r1", b"pakai-fb-sebelum-publish", t0 + 1)
+            .unwrap();
+        assert_eq!(
+            bob.decrypt_envelope_at("w2fb-m1", "w2fb-alice", &a_id, &first_fb_msg, t0 + 1)
+                .unwrap(),
+            b"pakai-fb-sebelum-publish"
+        );
+        assert!(bob.needs_fallback_rotation_at(t0 + 2).unwrap());
+
+        // Publish OTK lama yang tidak merotasi fallback TIDAK boleh mereset fallback_used.
+        bob.mark_prekeys_published_at(t0 + 3).unwrap();
+        assert!(bob.needs_fallback_rotation_at(t0 + 3).unwrap());
+        assert!(b_store.load_account("w2fb-bob").unwrap().unwrap().fallback_used);
+
+        // (b) Bahkan bila account.fallback_key() non-empty tetapi pending_fallback_publish=false,
+        //     mark_prekeys_published_at tidak boleh mereset fallback_used/fallback_rotated_at_ms.
+        let mut raw_acc = b_store.load_account("w2fb-bob").unwrap().unwrap();
+        let mut olm_acc = Account::from_pickle(raw_acc.account_pickle);
+        olm_acc.generate_fallback_key();
+        raw_acc.account_pickle = olm_acc.pickle();
+        raw_acc.fallback_used = true;
+        raw_acc.fallback_rotated_at_ms = 0;
+        raw_acc.pending_fallback_publish = false;
+        raw_acc.pending_fallback_key_id = None;
+        b_store.save_account("w2fb-bob", &raw_acc).unwrap();
+
+        bob.mark_prekeys_published_at(t0 + 4).unwrap();
+        let after_stale = b_store.load_account("w2fb-bob").unwrap().unwrap();
+        assert!(after_stale.fallback_used);
+        assert_eq!(after_stale.fallback_rotated_at_ms, 0);
+        assert!(bob.needs_fallback_rotation_at(t0 + 4).unwrap());
+
+        // Rotasi nyata lewat refill_prekeys_at menghasilkan key_id baru -> publish mereset state.
+        let batch_rot = bob.refill_prekeys_at("b-dev", 2, t0 + 5).unwrap();
+        assert_ne!(batch_rot.olm_fallback_key.key_id, batch_init.olm_fallback_key.key_id);
+        bob.mark_prekeys_published_at(t0 + 6).unwrap();
+        assert!(!bob.needs_fallback_rotation_at(t0 + 6).unwrap());
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_wave2_malformed_pq_rekey_offer_ignored_without_killing_valid_message() {
+        let t0 = 1_700_000_000_000i64;
+        let (a_path, a_store, alice) = new_peer("w2rk-alice", 0x7B);
+        let (b_path, b_store, bob) = new_peer("w2rk-bob", 0x7C);
+        let a_id = alice.local_identity().unwrap();
+        let b_bundle = bob.export_signed_bundle("b-dev", 1).unwrap();
+        alice.init_outbound_session(&b_bundle, false).unwrap();
+
+        // Bangun sesi konvergen awal di epoch 1.
+        let init_env = alice.encrypt_message_at("w2rk-bob", "r1", b"init", t0).unwrap();
+        assert_eq!(
+            bob.decrypt_envelope_at("w2rk-init", "w2rk-alice", &a_id, &init_env, t0)
+                .unwrap(),
+            b"init"
+        );
+
+        let seal_authenticated_with_header = |pk: Option<Vec<u8>>,
+                                              sig: Option<Vec<u8>>,
+                                              body: &[u8]|
+         -> V2WireEnvelope {
+            let mut sess_state = a_store.load_session("w2rk-bob").unwrap().unwrap();
+            let mut session = Session::from_pickle(sess_state.session_pickle);
+            let header = V2EnvelopeHeader {
+                v: 2,
+                sender_id: "w2rk-alice".to_string(),
+                room_id: "r1".to_string(),
+                pq_epoch: sess_state.pq_state.current_epoch,
+                pq_ct: None,
+                pq_ephemeral_pk: pk,
+                pq_ephemeral_sig: sig,
+                pq_ack_epoch: None,
+                olm_is_prekey: !session.has_received_message(),
+            };
+            let inner = crate::protocol_v2::pq_layer::pack_inner_plaintext(&header, body);
+            let olm_msg = session.encrypt(&inner).unwrap();
+            let olm_bytes = serde_json::to_vec(&olm_msg).unwrap();
+            let env = seal_outer(&sess_state.pq_state.current_key, header, &olm_bytes).unwrap();
+            sess_state.session_pickle = session.pickle();
+            a_store.save_session("w2rk-bob", &sess_state).unwrap();
+            env
+        };
+
+        // (a) pk tanpa sig
+        let env_unpaired = seal_authenticated_with_header(
+            Some(vec![0x11u8; crate::protocol_v2::pq_layer::MLKEM768_PK_LEN]),
+            None,
+            b"sah-unpaired",
+        );
+        assert_eq!(
+            bob.decrypt_envelope_at("w2rk-u", "w2rk-alice", &a_id, &env_unpaired, t0 + 1)
+                .unwrap(),
+            b"sah-unpaired"
+        );
+
+        // (b) sig salah (64 byte nol)
+        let env_bad_sig = seal_authenticated_with_header(
+            Some(vec![0x22u8; crate::protocol_v2::pq_layer::MLKEM768_PK_LEN]),
+            Some(vec![0u8; 64]),
+            b"sah-badsig",
+        );
+        assert_eq!(
+            bob.decrypt_envelope_at("w2rk-bs", "w2rk-alice", &a_id, &env_bad_sig, t0 + 2)
+                .unwrap(),
+            b"sah-badsig"
+        );
+
+        // (c) pk ML-KEM tidak valid (panjang salah)
+        let env_bad_pk = seal_authenticated_with_header(
+            Some(vec![0x33u8; 10]),
+            Some(vec![0x44u8; 64]),
+            b"sah-badpk",
+        );
+        assert_eq!(
+            bob.decrypt_envelope_at("w2rk-bp", "w2rk-alice", &a_id, &env_bad_pk, t0 + 3)
+                .unwrap(),
+            b"sah-badpk"
+        );
+
+        // Epoch Bob tidak berubah / tidak rusak oleh tiga tawaran cacat di atas.
+        assert_eq!(
+            bob.load_peer_session("w2rk-alice")
+                .unwrap()
+                .unwrap()
+                .pq_state
+                .current_epoch,
+            1
+        );
+
+        // Rekey sah sesudahnya tetap naik mulus ke epoch 2.
+        alice.initiate_pq_rekey("w2rk-bob").unwrap();
+        let valid_rekey = alice
+            .encrypt_message_at("w2rk-bob", "r1", b"rekey-valid", t0 + 4)
+            .unwrap();
+        assert_eq!(
+            bob.decrypt_envelope_at("w2rk-ok", "w2rk-alice", &a_id, &valid_rekey, t0 + 4)
+                .unwrap(),
+            b"rekey-valid"
+        );
+        assert_eq!(
+            bob.load_peer_session("w2rk-alice")
+                .unwrap()
+                .unwrap()
+                .pq_state
+                .current_epoch,
+            2
+        );
+
+        drop(alice);
+        drop(bob);
+        drop(a_store);
+        drop(b_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+    }
+
+    #[test]
+    fn test_wave2_group_staging_namespaced_hash_bound_and_verified_before_cache() {
+        let now = 1_766_244_000_000i64;
+        let a_path = temp_db_path("w2gs_a");
+        let b_path = temp_db_path("w2gs_b");
+        let c_path = temp_db_path("w2gs_c");
+        cleanup_db(&a_path);
+        cleanup_db(&b_path);
+        cleanup_db(&c_path);
+
+        let a_store = Arc::new(CryptoStore::open(&a_path, [0x7Du8; 32]).unwrap());
+        let b_store = Arc::new(CryptoStore::open(&b_path, [0x7Eu8; 32]).unwrap());
+        let c_store = Arc::new(CryptoStore::open(&c_path, [0x7Fu8; 32]).unwrap());
+        let alice = GroupSenderKeyEngine::new("w2gs-alice", a_store.clone());
+        let bob = GroupSenderKeyEngine::new("w2gs-bob", b_store.clone());
+        let charlie = GroupSenderKeyEngine::new("w2gs-charlie", c_store.clone());
+
+        let skdm_a1 = alice.ensure_our_sender_key("grp-1", now).unwrap();
+        let skdm_a2 = alice.ensure_our_sender_key("grp-2", now).unwrap();
+        let skdm_c1 = charlie.ensure_our_sender_key("grp-1", now).unwrap();
+        assert!(bob.register_sender_key_state(&skdm_a1, now).unwrap());
+        assert!(bob.register_sender_key_state(&skdm_a2, now).unwrap());
+        assert!(bob.register_sender_key_state(&skdm_c1, now).unwrap());
+
+        let env_a1 = alice.encrypt_group_message("grp-1", b"a-grp1-1", now + 1).unwrap();
+        let env_a1_dup = alice.encrypt_group_message("grp-1", b"a-grp1-2", now + 2).unwrap();
+        let env_a2 = alice.encrypt_group_message("grp-2", b"a-grp2-1", now + 3).unwrap();
+        let env_c1 = charlie.encrypt_group_message("grp-1", b"c-grp1-1", now + 4).unwrap();
+
+        assert_eq!(
+            bob.decrypt_group_message_with_context(
+                "shared-g",
+                Some("grp-1"),
+                Some("w2gs-alice"),
+                &env_a1,
+                now + 5,
+            )
+            .unwrap(),
+            b"a-grp1-1"
+        );
+
+        // Signature palsu dengan message_id sama wajib gagal SEBELUM membaca cache staging.
+        let mut forged = env_a1.clone();
+        forged.sig = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==".to_string();
+        assert!(bob
+            .decrypt_group_message_with_context(
+                "shared-g",
+                Some("grp-1"),
+                Some("w2gs-alice"),
+                &forged,
+                now + 6,
+            )
+            .is_err());
+
+        // Amplop sah berbeda memakai message_id sama di (grp-1, alice) -> STAGING_ENVELOPE_MISMATCH.
+        let hash_err = bob
+            .decrypt_group_message_with_context(
+                "shared-g",
+                Some("grp-1"),
+                Some("w2gs-alice"),
+                &env_a1_dup,
+                now + 7,
+            )
+            .unwrap_err();
+        assert!(hash_err.contains("STAGING_ENVELOPE_MISMATCH"), "got: {hash_err}");
+
+        // Grup berbeda & pengirim berbeda memakai message_id sama terisolasi penuh.
+        assert_eq!(
+            bob.decrypt_group_message_with_context(
+                "shared-g",
+                Some("grp-2"),
+                Some("w2gs-alice"),
+                &env_a2,
+                now + 8,
+            )
+            .unwrap(),
+            b"a-grp2-1"
+        );
+        assert_eq!(
+            bob.decrypt_group_message_with_context(
+                "shared-g",
+                Some("grp-1"),
+                Some("w2gs-charlie"),
+                &env_c1,
+                now + 9,
+            )
+            .unwrap(),
+            b"c-grp1-1"
+        );
+        assert_eq!(b_store.list_staged_keys().unwrap().len(), 3);
+
+        // Ack (grp-1, alice) tidak menyentuh (grp-2, alice) maupun (grp-1, charlie).
+        assert!(bob.ack_message_persisted("grp-1", "w2gs-alice", "shared-g").unwrap());
+        assert_eq!(b_store.list_staged_keys().unwrap().len(), 2);
+        assert!(bob.ack_message_persisted("grp-2", "w2gs-alice", "shared-g").unwrap());
+        assert_eq!(b_store.list_staged_keys().unwrap().len(), 1);
+        assert!(bob.ack_message_persisted("grp-1", "w2gs-charlie", "shared-g").unwrap());
+        assert!(b_store.list_staged_keys().unwrap().is_empty());
 
         drop(alice);
         drop(bob);

@@ -247,6 +247,12 @@ class _TestTransport implements ProtocolV2RemoteTransport {
       null;
 
   @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async =>
+      null;
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
 
   @override

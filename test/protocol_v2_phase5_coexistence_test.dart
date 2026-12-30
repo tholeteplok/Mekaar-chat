@@ -209,6 +209,12 @@ class _CoexTransport implements ProtocolV2RemoteTransport {
       (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
 
   @override
+  Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  ) async =>
+      null;
+
+  @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;
 
   @override

@@ -33,8 +33,8 @@ class _FakeV2Service extends Fake implements ProtocolV2Service {
     required List<int> peerX25519,
     required List<int> peerEd25519,
     required String envelopeJson,
-    String? expectedRoomId,
-    String? expectedSenderId,
+    required String expectedRoomId,
+    required String expectedSenderId,
     String? peerBundleJson,
   }) async {
     decryptCalls++;
@@ -43,7 +43,11 @@ class _FakeV2Service extends Fake implements ProtocolV2Service {
   }
 
   @override
-  Future<bool> ackMessagePersisted(String messageId) async {
+  Future<bool> ackMessagePersisted({
+    required String messageId,
+    required String peerUserId,
+    required String roomId,
+  }) async {
     ackCalls++;
     return true;
   }
@@ -181,6 +185,8 @@ void main() {
               peerX25519: List<int>.filled(32, 1),
               peerEd25519: List<int>.filled(32, 2),
               envelopeJson: '{}',
+              expectedRoomId: 'room-1',
+              expectedSenderId: 'peer-1',
               tryLoadCachedPlaintext: () async => cache[msgId],
               persistLocal: (bytes) async {
                 cache[msgId] = bytes;
