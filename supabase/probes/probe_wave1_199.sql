@@ -216,14 +216,14 @@ BEGIN
     (v_room_group_v0, 'group',  'P199 Grp V0', v_caller, 0, 1),
     (v_room_group_v2, 'group',  'P199 Grp V2', v_caller, 2, 1);
 
-  INSERT INTO public.room_participants (room_id, profile_id, role, deleted_at, history_cleared_at) VALUES
-    (v_room_normal,   v_caller, 'member', NULL,  NULL),
-    (v_room_normal,   v_recv,   'member', NULL,  NULL),
-    (v_room_normal,   v_third,  'member', NOW(), NULL),
-    (v_room_group_v0, v_caller, 'owner',  NULL,  NOW() - INTERVAL '10 seconds'),
-    (v_room_group_v0, v_recv,   'member', NULL,  NULL),
-    (v_room_group_v2, v_caller, 'owner',  NULL,  NULL),
-    (v_room_group_v2, v_recv,   'member', NULL,  NULL);
+  INSERT INTO public.room_participants (room_id, profile_id, role, deleted_at, history_cleared_at, last_read_at) VALUES
+    (v_room_normal,   v_caller, 'member', NULL,  NULL, NULL),
+    (v_room_normal,   v_recv,   'member', NULL,  NULL, NULL),
+    (v_room_normal,   v_third,  'member', NOW(), NULL, NULL),
+    (v_room_group_v0, v_caller, 'owner',  NULL,  NOW() - INTERVAL '10 seconds', NULL),
+    (v_room_group_v0, v_recv,   'member', NULL,  NULL, NULL),
+    (v_room_group_v2, v_caller, 'owner',  NULL,  NULL, NULL),
+    (v_room_group_v2, v_recv,   'member', NULL,  NULL, NULL);
 
   -- ── 01. Calls INSERT memaksa timestamp server & NULL/0 ──────────────────────
   v_now_ref := NOW();
@@ -1016,8 +1016,9 @@ BEGIN
   INSERT INTO _probe_199_results VALUES (
     '12_inbox_equivalence_keys_values_and_order',
     CASE WHEN v_inbox_eq AND v_inbox_keys_ok THEN 'PASS' ELSE 'FAIL' END,
-    format('eq=%s rooms=%s order_ok=%s',
-           v_inbox_eq, jsonb_array_length(v_inbox_actual), v_inbox_keys_ok)
+    format('eq=%s rooms=%s order_ok=%s u0=%s u1=%s',
+           v_inbox_eq, jsonb_array_length(v_inbox_actual), v_inbox_keys_ok,
+           v_inbox_actual->0->>'unreadCount', v_inbox_actual->1->>'unreadCount')
   );
 END;
 $$;

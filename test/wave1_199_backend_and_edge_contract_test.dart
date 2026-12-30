@@ -465,6 +465,16 @@ void main() {
       final sc08Idx = probe.indexOf('-- ── 08. bump_group_epoch');
       expect(delThirdIdx, greaterThan(0));
       expect(delThirdIdx, lessThan(sc08Idx));
+
+      // 6. Fixture room_participants menyertakan last_read_at = NULL eksplisit
+      //    (menghindari default now() dari migrasi 01 yang membuat unreadCount=0)
+      expect(
+        probe,
+        contains(
+          'INSERT INTO public.room_participants (room_id, profile_id, role, deleted_at, history_cleared_at, last_read_at)',
+        ),
+      );
+      expect(probe, contains('u0=%s u1=%s'));
     });
   });
 }
