@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/opt_in_diagnostics_service.dart';
+import '../../../data/repositories/chat_repository.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/notification_service.dart';
@@ -576,6 +577,7 @@ class AutoLockController {
     _foregroundIdleTimer = null;
     container.read(unlockedVaultSlotsProvider.notifier).state = {};
     container.read(privateVaultUnlockedProvider.notifier).state = false;
+    ChatRepository.clearAllSessionCaches();
     VideoPlaybackLifecycleService.instance.notifyInterruption(
       VideoInterruptionReason.appLocked,
     );
@@ -615,6 +617,7 @@ class AutoLockController {
     _foregroundIdleTimer = null;
     ref.read(unlockedVaultSlotsProvider.notifier).state = {};
     ref.read(privateVaultUnlockedProvider.notifier).state = false;
+    ChatRepository.clearAllSessionCaches();
     VideoPlaybackLifecycleService.instance.notifyInterruption(
       VideoInterruptionReason.appLocked,
     );

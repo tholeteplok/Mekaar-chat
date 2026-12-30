@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import '../../../data/models/user_model.dart';
 import '../../../data/repositories/auth_repository.dart';
+import '../../../data/repositories/chat_repository.dart';
 import '../../../data/services/supabase_service.dart';
 
 // Dependency Providers
@@ -954,6 +955,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         await _authRepository.clearPinLockout();
         await _authRepository.saveUnlockMode('decoy');
         unawaited(PushNotificationService.syncSessionUnlockMode('decoy'));
+        ChatRepository.clearAllSessionCaches();
         state = state.copyWith(
           pinAttempts: 0,
           pinLockedUntil: null,
@@ -971,6 +973,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await _authRepository.clearPinLockout();
       await _authRepository.saveUnlockMode('master');
       unawaited(PushNotificationService.syncSessionUnlockMode('master'));
+      ChatRepository.clearAllSessionCaches();
 
       state = state.copyWith(
         pinAttempts: 0,

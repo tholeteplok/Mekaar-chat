@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
@@ -380,25 +381,50 @@ class LocalStorageUsageService {
     );
   }
 
-  /// Membersihkan seluruh cache `decrypted_*` via shredder (Item 4).
+  /// Membersihkan seluruh cache `decrypted_*` via shredder (Item 4) secara *fail-closed*:
+  /// - Bila shredder melempar error, tetap mencoba fallback `File.delete()`.
+  /// - Bila *list* direktori gagal atau berkas gagal dihapus/masih ada, tidak
+  ///   mencatat `lastCleanedAt` dan melempar `StateError('CACHE_WIPE_INCOMPLETE: ...')`.
   Future<int> clearMediaCache({
     String? accountId,
     DateTime? now,
   }) async {
     var deletedCount = 0;
+    final failedPaths = <String>[];
     try {
-      final dir = await _tempDirProvider();
-      if (await dir.exists()) {
-        await for (final entity in dir.list(followLinks: false)) {
-          if (!_isMediaCacheFile(entity)) continue;
-          if (await _shredOrDeleteFile(entity as File)) {
-            deletedCount++;
+      Directory? dir;
+      try {
+        dir = await _tempDirProvider();
+      } on MissingPluginException catch (_) {
+        dir = null;
+      } catch (e) {
+        failedPaths.add('dir:$e');
+      }
+      if (dir != null) {
+        try {
+          if (await dir.exists()) {
+            await for (final entity in dir.list(followLinks: false)) {
+              if (!_isMediaCacheFile(entity)) continue;
+              final file = entity as File;
+              if (await _shredOrDeleteFile(file)) {
+                deletedCount++;
+              } else {
+                failedPaths.add(file.path);
+              }
+            }
           }
+        } catch (e) {
+          failedPaths.add('dir:$e');
         }
       }
-    } catch (_) {}
+    } finally {
+      clearDecryptedMediaMemoryCache();
+    }
 
-    clearDecryptedMediaMemoryCache();
+    if (failedPaths.isNotEmpty) {
+      throw StateError('CACHE_WIPE_INCOMPLETE: ${failedPaths.join(', ')}');
+    }
+
     await _recordLastCleanedAt(accountId: accountId, at: now);
     return deletedCount;
   }

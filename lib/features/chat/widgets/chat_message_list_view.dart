@@ -13,6 +13,7 @@ import '../../../core/utils/group_resend_marker_resolver.dart';
 import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
+import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_state_view.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/scroll_to_bottom_button.dart';
@@ -1295,24 +1296,32 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                 context: context,
               );
               if (choice == null || !mounted) return;
-              if (choice == StopLiveLocationAction.stopAndDelete) {
-                await actions.deleteMessageForEveryone(
-                  msg.id,
-                  roomId: msg.roomId,
+              try {
+                if (choice == StopLiveLocationAction.stopAndDelete) {
+                  await actions.deleteMessageForEveryone(
+                    msg.id,
+                    roomId: msg.roomId,
+                  );
+                  return;
+                }
+                final parsed = LocationPayload.tryParse(
+                  msg.content,
+                  messageCreatedAt: msg.createdAt,
                 );
-                return;
-              }
-              final parsed = LocationPayload.tryParse(
-                msg.content,
-                messageCreatedAt: msg.createdAt,
-              );
-              if (parsed == null) {
-                await actions.stopLiveLocationShare();
-              } else {
-                await actions.endLiveLocationMessage(
-                  messageId: msg.id,
-                  latitude: parsed.latitude,
-                  longitude: parsed.longitude,
+                if (parsed == null) {
+                  await actions.stopLiveLocationShare();
+                } else {
+                  await actions.endLiveLocationMessage(
+                    messageId: msg.id,
+                    latitude: parsed.latitude,
+                    longitude: parsed.longitude,
+                  );
+                }
+              } catch (e) {
+                if (!mounted) return;
+                MekaarSnackbar.error(
+                  context,
+                  'Gagal menghentikan lokasi live: $e',
                 );
               }
             }

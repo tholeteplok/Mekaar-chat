@@ -1214,72 +1214,92 @@ class LocalVaultDatabase {
       }
     }
 
+    String? dbPath;
     try {
-      final dbPath = databasesDirPath ?? await getDatabasesPath();
-      final dbFileNames = <String>{
-        for (final space in VaultSpace.values)
-          scopedDbFileName(space, effectiveUserId),
-      };
-      for (final fileName in dbFileNames) {
-        final basePath = '$dbPath/$fileName';
-        for (final suffix in const ['', '-wal', '-shm', '-journal']) {
-          final file = File('$basePath$suffix');
-          try {
-            if (await file.exists()) {
-              await AegisShredderService.instance.shredFile(file.path);
-              if (await file.exists()) {
-                await file.delete();
-              }
-              if (await file.exists()) {
-                failedPaths.add(file.path);
-              } else {
-                deletedDbFiles++;
-              }
-            }
-          } catch (e) {
-            _logger.w('Gagal menghapus berkas DB brankas ${file.path}: $e');
-            failedPaths.add(file.path);
-          }
-        }
-      }
+      dbPath = databasesDirPath ?? await getDatabasesPath();
+    } on MissingPluginException catch (_) {
+      dbPath = null;
     } catch (e) {
       _logger.w('Gagal mengakses direktori DB brankas saat wipe ($safeUid): $e');
       failedPaths.add('databases:$safeUid');
     }
-
-    try {
-      final resolvedAppDocs =
-          appDocsDirPath ?? (await getApplicationDocumentsDirectory()).path;
-      final vaultRoot = Directory('$resolvedAppDocs/vault_files/$safeUid');
-      if (await vaultRoot.exists()) {
-        await for (final entity in vaultRoot.list(
-          recursive: true,
-          followLinks: false,
-        )) {
-          if (entity is File) {
+    if (dbPath != null) {
+      try {
+        final dbFileNames = <String>{
+          for (final space in VaultSpace.values)
+            scopedDbFileName(space, effectiveUserId),
+        };
+        for (final fileName in dbFileNames) {
+          final basePath = '$dbPath/$fileName';
+          for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+            final file = File('$basePath$suffix');
             try {
-              await AegisShredderService.instance.shredFile(entity.path);
-              if (!await entity.exists()) {
-                deletedVaultFiles++;
+              if (await file.exists()) {
+                await AegisShredderService.instance.shredFile(file.path);
+                if (await file.exists()) {
+                  await file.delete();
+                }
+                if (await file.exists()) {
+                  failedPaths.add(file.path);
+                } else {
+                  deletedDbFiles++;
+                }
               }
             } catch (e) {
-              _logger.w('Gagal shred berkas brankas ${entity.path}: $e');
-              failedPaths.add(entity.path);
+              _logger.w('Gagal menghapus berkas DB brankas ${file.path}: $e');
+              failedPaths.add(file.path);
             }
           }
         }
-        if (await vaultRoot.exists()) {
-          try {
-            await vaultRoot.delete(recursive: true);
-          } catch (e) {
-            _logger.w('Gagal menghapus direktori brankas ${vaultRoot.path}: $e');
-            failedPaths.add(vaultRoot.path);
-          }
-        }
+      } catch (e) {
+        _logger.w('Gagal mengakses direktori DB brankas saat wipe ($safeUid): $e');
+        failedPaths.add('databases:$safeUid');
       }
+    }
+
+    String? resolvedAppDocs;
+    try {
+      resolvedAppDocs =
+          appDocsDirPath ?? (await getApplicationDocumentsDirectory()).path;
+    } on MissingPluginException catch (_) {
+      resolvedAppDocs = null;
     } catch (e) {
       _logger.w('Gagal mengakses direktori berkas brankas ($safeUid): $e');
       failedPaths.add('vault_files:$safeUid');
+    }
+    if (resolvedAppDocs != null) {
+      try {
+        final vaultRoot = Directory('$resolvedAppDocs/vault_files/$safeUid');
+        if (await vaultRoot.exists()) {
+          await for (final entity in vaultRoot.list(
+            recursive: true,
+            followLinks: false,
+          )) {
+            if (entity is File) {
+              try {
+                await AegisShredderService.instance.shredFile(entity.path);
+                if (!await entity.exists()) {
+                  deletedVaultFiles++;
+                }
+              } catch (e) {
+                _logger.w('Gagal shred berkas brankas ${entity.path}: $e');
+                failedPaths.add(entity.path);
+              }
+            }
+          }
+          if (await vaultRoot.exists()) {
+            try {
+              await vaultRoot.delete(recursive: true);
+            } catch (e) {
+              _logger.w('Gagal menghapus direktori brankas ${vaultRoot.path}: $e');
+              failedPaths.add(vaultRoot.path);
+            }
+          }
+        }
+      } catch (e) {
+        _logger.w('Gagal mengakses direktori berkas brankas ($safeUid): $e');
+        failedPaths.add('vault_files:$safeUid');
+      }
     }
 
     try {

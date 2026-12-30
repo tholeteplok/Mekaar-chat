@@ -23,7 +23,7 @@ import '../../../data/services/database_key_service.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/local_vault_database.dart';
 import '../../../data/services/privacy_consent_service.dart';
-import '../../../data/services/protocol_v2_service.dart';
+import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/providers/chat_draft_provider.dart';
 import '../../../core/services/session_visibility_gate.dart';
@@ -459,8 +459,13 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             autoLock.markAppUnlocked(ref: ref);
             if (authState.user != null && authState.user!.id.isNotEmpty) {
               unawaited(
-                ProtocolV2Service.instance
-                    .tryBootstrapForCurrentUser(authState.user!.id),
+                MasterSessionBootstrap.bootstrapV2AndRecoverStaged(
+                  userId: authState.user!.id,
+                  isGuestMode: isDecoy,
+                  hiddenRoomIds: ref.read(hiddenRoomIdsProvider),
+                  chatRepository: ref.read(chatRepositoryProvider),
+                  isStillUnlocked: () => !autoLock.isLockScreenActive,
+                ),
               );
             }
           }

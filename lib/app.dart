@@ -254,6 +254,13 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
               }),
             );
           } else if (v2.isEngineReady) {
+            if (v2.needsNetworkPublishSync && uid != null && uid.isNotEmpty) {
+              unawaited(
+                v2
+                    .syncPendingPublishWhenOnline(uid)
+                    .catchError((_) => false),
+              );
+            }
             unawaited(
               ref.read(chatRepositoryProvider).recoverStagedV2Messages(
                     isGuestMode: isGuest,
@@ -389,6 +396,16 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
                   );
                 }
               } else {
+                final uid = ref.read(authProvider).user?.id;
+                if (v2.needsNetworkPublishSync &&
+                    uid != null &&
+                    uid.isNotEmpty) {
+                  unawaited(
+                    v2
+                        .syncPendingPublishWhenOnline(uid)
+                        .catchError((_) => false),
+                  );
+                }
                 unawaited(
                   ref.read(chatRepositoryProvider).recoverStagedV2Messages(
                         isGuestMode: isGuest,

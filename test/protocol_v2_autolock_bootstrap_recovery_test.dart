@@ -454,7 +454,16 @@ void main() {
           'lib/features/auth/screens/pin_screen.dart',
         ).readAsStringSync();
         expect(pinSrc, isNot(contains('if (!isDecoy &&')));
-        expect(pinSrc, contains('tryBootstrapForCurrentUser(authState.user!.id)'));
+        expect(
+          pinSrc,
+          contains('MasterSessionBootstrap.bootstrapV2AndRecoverStaged('),
+        );
+
+        final bootstrapSrc = File(
+          'lib/features/auth/services/master_session_bootstrap.dart',
+        ).readAsStringSync();
+        expect(bootstrapSrc, contains('tryBootstrapForCurrentUser('));
+        expect(bootstrapSrc, contains('recoverStagedV2Messages('));
       },
     );
   });

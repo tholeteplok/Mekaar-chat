@@ -76,12 +76,33 @@ class SafetyNumberSheet extends StatelessWidget {
     return result == true;
   }
 
-  /// Dialog pilihan jujur saat lawan bicara belum memakai Protokol v2 (D-8 A).
-  /// Mengembalikan `true` hanya bila pengguna secara sadar memilih kirim berlabel v1.
+  /// Dialog status/konfirmasi jujur untuk ruang terkunci Protokol v2 atau
+  /// lawan bicara yang belum memakai Protokol v2 (D-8 A).
+  ///
+  /// Bila [isRoomLockedV2] bernilai `true`, dialog **tidak** menawarkan tombol
+  /// maupun menjanjikan pengiriman berlabel v1 karena ruang terkunci v2 menolak
+  /// downgrade.
   static Future<bool> showDowngradeConfirmation(
     BuildContext context, {
     required String peerDisplayName,
+    bool isRoomLockedV2 = true,
   }) async {
+    if (isRoomLockedV2) {
+      await MekaarDialog.showConfirmation<bool>(
+        context: context,
+        title: 'Ruang Terkunci Protokol v2',
+        message:
+            'Pesan ke $peerDisplayName ditahan. Ruang ini terkunci pada Protokol v2 sehingga tidak dapat dikirim menggunakan v1.',
+        isDestructive: false,
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Mengerti'),
+          ),
+        ],
+      );
+      return false;
+    }
     final result = await MekaarDialog.showConfirmation<bool>(
       context: context,
       title: 'Lawan belum memakai Protokol v2',

@@ -194,9 +194,9 @@ Message applyAppendOnlyControlEventToMessage({
       if (targetId != target.id) return target;
       final editedAtMs = (event.payload['edited_at_ms'] as num?)?.toInt();
       final newBody = event.payload['new_body'] as String?;
-      if (editedAtMs == null || newBody == null) return target;
+      if (editedAtMs == null || editedAtMs <= 0 || newBody == null) return target;
       final existingMs = target.editedAt?.toUtc().millisecondsSinceEpoch ?? 0;
-      if (editedAtMs < existingMs) return target;
+      if (editedAtMs <= existingMs) return target;
       return target.copyWith(
         content: newBody,
         editedAt: DateTime.fromMillisecondsSinceEpoch(editedAtMs, isUtc: true),
@@ -265,7 +265,10 @@ Map<String, V2LiveLocationPoint> applyLiveLocationEvent({
     return next;
   }
   final prev = current[sessionId];
-  if (prev != null && updatedAtMs > 0 && prev.updatedAtMs > updatedAtMs) {
+  if (prev != null && prev.updatedAtMs > 0 && updatedAtMs <= 0) {
+    return next;
+  }
+  if (prev != null && updatedAtMs > 0 && updatedAtMs <= prev.updatedAtMs) {
     return next;
   }
   if (!isActive || expiresAtMs <= nowMs) {

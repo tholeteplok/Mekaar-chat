@@ -25,9 +25,11 @@ class DeviceRepository {
 
   /// Register atau update device saat app start / FCM token refresh.
   /// Dipanggil dari [PushNotificationService] sebagai pengganti `update_fcm_token`.
-  Future<void> registerDevice({String? fcmToken}) async {
+  Future<void> registerDevice({String? fcmToken, String? forUserId}) async {
     try {
-      final deviceId = await DeviceIdentityService.getDeviceId();
+      final effectiveUserId = forUserId ?? _client.auth.currentUser?.id;
+      final deviceId =
+          await DeviceIdentityService.getDeviceId(forUserId: effectiveUserId);
       final label = await DeviceIdentityService.getDeviceLabel();
       final platform = DeviceIdentityService.getPlatform();
 
@@ -132,7 +134,9 @@ class DeviceRepository {
 
   /// Revoke semua perangkat SELAIN perangkat saat ini.
   Future<void> revokeAllOtherDevices() async {
-    final currentDeviceId = await DeviceIdentityService.getDeviceId();
+    final currentDeviceId = await DeviceIdentityService.getDeviceId(
+      forUserId: _client.auth.currentUser?.id,
+    );
     final devices = await listMyDevices();
 
     for (final device in devices) {
@@ -150,7 +154,9 @@ class DeviceRepository {
   /// Menggantikan RPC `clear_fcm_token` yang menghapus semua.
   Future<void> clearFcmTokenForThisDevice() async {
     try {
-      final deviceId = await DeviceIdentityService.getDeviceId();
+      final deviceId = await DeviceIdentityService.getDeviceId(
+        forUserId: _client.auth.currentUser?.id,
+      );
       await _client.rpc(
         'clear_device_fcm_token',
         params: {'p_device_id': deviceId},
@@ -167,7 +173,9 @@ class DeviceRepository {
 
   /// Mendapatkan device_id perangkat saat ini (helper untuk UI).
   Future<String> getCurrentDeviceId() async {
-    return DeviceIdentityService.getDeviceId();
+    return DeviceIdentityService.getDeviceId(
+      forUserId: _client.auth.currentUser?.id,
+    );
   }
 }
 

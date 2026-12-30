@@ -1917,46 +1917,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               );
           if (e is ProtocolV2DowngradeBlockedException) {
             final peerName = _resolvedChatName ?? widget.chatName;
-            final peerId = _resolvedOtherUserId ?? widget.otherUserId;
-            final isRoomLockedV2 = e.message.contains('sudah Protokol v2') ||
-                e.message.contains('tidak boleh ditimpa') ||
-                e.message.contains('downgrade ke v1 diblokir');
-            if (!isRoomLockedV2) {
-              unawaited(
-                SafetyNumberSheet.showDowngradeConfirmation(
-                  context,
-                  peerDisplayName: peerName,
-                ).then((allowV1) {
-                  if (!mounted) return;
-                  if (allowV1) {
-                    MekaarSnackbar.info(
-                      context,
-                      'Kirim ulang pesan setelah status enkripsi lawan diperbarui.',
-                    );
-                  }
-                }),
-              );
-            } else {
-              unawaited(() async {
-                final hasPeerBundle = peerId != null && peerId.isNotEmpty
-                    ? await ProtocolV2Service.instance
-                        .hasPeerV2Bundle(peerId)
-                        .catchError((_) => true)
-                    : true;
-                if (!mounted) return;
-                if (!hasPeerBundle) {
-                  await SafetyNumberSheet.showDowngradeConfirmation(
-                    context,
-                    peerDisplayName: peerName,
-                  );
-                } else {
-                  MekaarSnackbar.error(
-                    context,
-                    'Pesan ditahan: ruang ini terkunci Protokol v2 dan tidak diturunkan ke v1.',
-                  );
-                }
-              }());
-            }
+            unawaited(
+              SafetyNumberSheet.showDowngradeConfirmation(
+                context,
+                peerDisplayName: peerName,
+                isRoomLockedV2: true,
+              ),
+            );
           } else if (e is ProtocolV2PendingApprovalException ||
               ProtocolV2Service.isPendingApprovalBundleError(e)) {
             MekaarSnackbar.info(context, ErrorResolver.resolve(e));
@@ -3348,13 +3315,21 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         );
                         if (choice == null || !mounted) return;
                         final actions = ref.read(chatActionsProvider);
-                        if (choice == StopLiveLocationAction.stopAndDelete) {
-                          await actions.deleteMessageForEveryone(
-                            activeLive.messageId,
-                            roomId: widget.chatId,
+                        try {
+                          if (choice == StopLiveLocationAction.stopAndDelete) {
+                            await actions.deleteMessageForEveryone(
+                              activeLive.messageId,
+                              roomId: widget.chatId,
+                            );
+                          } else {
+                            await actions.stopLiveLocationShare();
+                          }
+                        } catch (e) {
+                          if (!mounted) return;
+                          MekaarSnackbar.error(
+                            context,
+                            'Gagal menghentikan lokasi live: ${ErrorResolver.resolve(e)}',
                           );
-                        } else {
-                          await actions.stopLiveLocationShare();
                         }
                       },
                     );
@@ -3395,17 +3370,25 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               );
                               if (choice == null || !mounted) return;
                               final actions = ref.read(chatActionsProvider);
-                              if (choice ==
-                                  StopLiveLocationAction.stopAndDelete) {
-                                await actions.deleteMessageForEveryone(
-                                  msg.id,
-                                  roomId: widget.chatId,
-                                );
-                              } else {
-                                await actions.endLiveLocationMessage(
-                                  messageId: msg.id,
-                                  latitude: payload.latitude,
-                                  longitude: payload.longitude,
+                              try {
+                                if (choice ==
+                                    StopLiveLocationAction.stopAndDelete) {
+                                  await actions.deleteMessageForEveryone(
+                                    msg.id,
+                                    roomId: widget.chatId,
+                                  );
+                                } else {
+                                  await actions.endLiveLocationMessage(
+                                    messageId: msg.id,
+                                    latitude: payload.latitude,
+                                    longitude: payload.longitude,
+                                  );
+                                }
+                              } catch (e) {
+                                if (!mounted) return;
+                                MekaarSnackbar.error(
+                                  context,
+                                  'Gagal menghentikan lokasi live: ${ErrorResolver.resolve(e)}',
                                 );
                               }
                             }

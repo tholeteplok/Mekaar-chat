@@ -38,6 +38,14 @@ final chatRepositoryProvider = Provider<ChatRepository>((ref) {
       }
     },
   );
+  ref.listen<AuthUnlockMode>(
+    authProvider.select((s) => s.unlockMode),
+    (prevMode, nextMode) {
+      if (prevMode != nextMode) {
+        repo.clearSessionCaches();
+      }
+    },
+  );
   ref.onDispose(repo.clearSessionCaches);
   return repo;
 });
@@ -1399,25 +1407,22 @@ class ChatActionsNotifier {
 
     // Hentikan share saat waktu habis.
     _liveLocationTimer = Timer(Duration(minutes: durationMinutes), () {
-      stopLiveLocationShare();
+      unawaited(stopLiveLocationShare().catchError((_) {}));
     });
 
     return message.id;
   }
 
   /// Membatalkan langganan lokasi live secara eksplisit dan menandai pesan berakhir.
+  /// Bila [markEnded] aktif dan pembaruan server gagal (mis. flag Protokol v2 mati
+  /// atau jaringan terputus), state sesi dipulihkan dan error dilempar ulang agar
+  /// UI dapat menampilkan kegagalan secara jujur (tidak diam).
   Future<void> stopLiveLocationShare({bool markEnded = true}) async {
     final prevSession = _activeLiveSession;
-    _activeLiveSession = null;
-    try {
-      _ref.read(activeLiveLocationProvider.notifier).state = null;
-    } catch (_) {}
-
     await _liveLocationSub?.cancel();
     _liveLocationSub = null;
     _liveLocationTimer?.cancel();
     _liveLocationTimer = null;
-    unawaited(_clearPersistedLiveSession());
 
     if (markEnded && prevSession != null) {
       final nowUtc = DateTime.now().toUtc();
@@ -1431,11 +1436,24 @@ class ChatActionsNotifier {
             updatedAtUtc: nowUtc,
           ),
         );
-      } catch (_) {}
+      } catch (_) {
+        _activeLiveSession = prevSession;
+        try {
+          _ref.read(activeLiveLocationProvider.notifier).state = prevSession;
+        } catch (_) {}
+        rethrow;
+      }
     }
+
+    _activeLiveSession = null;
+    try {
+      _ref.read(activeLiveLocationProvider.notifier).state = null;
+    } catch (_) {}
+    unawaited(_clearPersistedLiveSession());
   }
 
   /// Menghentikan sesi lokasi live untuk [messageId] tertentu (termasuk pesan dari sesi lama).
+  /// Error pembaruan server (mis. ruang v2 saat flag mati) tidak ditelan.
   Future<void> endLiveLocationMessage({
     required String messageId,
     required double latitude,
@@ -1445,19 +1463,17 @@ class ChatActionsNotifier {
       await stopLiveLocationShare(markEnded: true);
       return;
     }
-    unawaited(_clearPersistedLiveSession());
     final nowUtc = DateTime.now().toUtc();
-    try {
-      await _chatRepository.updateMessageContent(
-        messageId,
-        LocationPayload.formatLive(
-          lat: latitude,
-          lng: longitude,
-          expiresAtUtc: nowUtc,
-          updatedAtUtc: nowUtc,
-        ),
-      );
-    } catch (_) {}
+    await _chatRepository.updateMessageContent(
+      messageId,
+      LocationPayload.formatLive(
+        lat: latitude,
+        lng: longitude,
+        expiresAtUtc: nowUtc,
+        updatedAtUtc: nowUtc,
+      ),
+    );
+    unawaited(_clearPersistedLiveSession());
   }
 
   Future<void> markRoomRead(String roomId) async {

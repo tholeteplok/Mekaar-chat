@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:logger/logger.dart';
 import 'package:path_provider/path_provider.dart';
@@ -799,7 +800,35 @@ class ProtocolV2Service {
   Future<void>? _inFlightBootstrap;
   String? _inFlightBootstrapUserId;
   Future<void>? _inFlightClose;
+  Future<void> _lifecycleTail = Future<void>.value();
+  Future<bool>? _inFlightPublishSync;
+  bool _needsNetworkPublishSync = false;
   int _bootstrapGeneration = 0;
+
+  @visibleForTesting
+  Future<void> Function(File file)? deleteFileOverride;
+
+  /// Menandakan engine lokal terbuka tetapi sinkronisasi prekey/bundle ke server
+  /// tertunda (mis. saat bootstrap offline) dan wajib dicoba lagi saat online.
+  bool get needsNetworkPublishSync => _needsNetworkPublishSync;
+
+  Future<T> _runLifecycleSerialized<T>(Future<T> Function() action) {
+    final previous = _lifecycleTail;
+    final completer = Completer<T>();
+    _lifecycleTail = () async {
+      try {
+        await previous;
+      } catch (_) {}
+      try {
+        final result = await action();
+        completer.complete(result);
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    }();
+    return completer.future;
+  }
+
   ({
     String userId,
     String dbPath,
@@ -1093,39 +1122,65 @@ class ProtocolV2Service {
     return key;
   }
 
-  /// D-H6: Menghapus file `.redb`, master key Keystore, dan state trust v2 milik akun.
+  /// D-H6: Menghapus file `.redb` (beserta sidecar `-wal`/`-shm`/`-journal`),
+  /// master key Keystore, dan state trust v2 milik akun secara *fail-closed*.
   Future<void> wipeLocalAccountData(String userId) async {
     final cleanUid = userId.trim();
     if (cleanUid.isEmpty) return;
     await closeSession();
     final safeUid = cleanUid.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final failures = <String>[];
+    Directory? supportDir;
     try {
-      final dir = await getApplicationSupportDirectory();
-      final dbFile = File('${dir.path}/protocol_v2_$safeUid.redb');
-      if (dbFile.existsSync()) {
-        await dbFile.delete();
-      }
-      final walFile = File('${dir.path}/protocol_v2_$safeUid.redb-wal');
-      if (walFile.existsSync()) {
-        await walFile.delete();
-      }
+      supportDir = await getApplicationSupportDirectory();
+    } on MissingPluginException catch (_) {
+      supportDir = null;
     } catch (e) {
-      _logger.w('Gagal menghapus file .redb Protokol v2 saat wipe akun: $e');
+      failures.add('dir: $e');
+      _logger.w('Gagal mengakses direktori .redb Protokol v2 saat wipe akun: $e');
+    }
+    if (supportDir != null) {
+      final basePath = '${supportDir.path}/protocol_v2_$safeUid.redb';
+      for (final suffix in const ['', '-wal', '-shm', '-journal']) {
+        final target = File('$basePath$suffix');
+        if (!target.existsSync()) continue;
+        try {
+          if (deleteFileOverride != null) {
+            await deleteFileOverride!(target);
+          } else {
+            await target.delete();
+          }
+          if (target.existsSync()) {
+            failures.add('file:${target.path} masih ada');
+          }
+        } catch (e) {
+          failures.add('file:${target.path}: $e');
+          _logger.w('Gagal menghapus ${target.path} saat wipe akun: $e');
+        }
+      }
     }
     try {
       await _secureStorage.delete(key: _masterKeyStorageKey(cleanUid));
     } catch (e) {
+      failures.add('master_key: $e');
       _logger.w('Gagal menghapus master key Protokol v2 saat wipe akun: $e');
     }
     try {
       await _keyTrustService.clearForOwner(cleanUid);
-    } catch (_) {}
+    } catch (e) {
+      failures.add('key_trust: $e');
+      _logger.w('Gagal menghapus key trust Protokol v2 saat wipe akun: $e');
+    }
     _peerIdentityCache.clear();
     _peerSignedBundleCache.clear();
     _lastDeviceId = null;
     _lastDeviceEpoch = null;
     _lastBootstrapUserId = null;
     _lastBootstrapArgs = null;
+    _needsNetworkPublishSync = false;
+    if (failures.isNotEmpty) {
+      throw StateError('WIPE_V2_INCOMPLETE: ${failures.join('; ')}');
+    }
   }
 
   void _setBootstrapState(int generation, ProtocolV2BootstrapState next) {
@@ -1147,6 +1202,7 @@ class ProtocolV2Service {
     final h = _handleId;
     _handleId = null;
     _activeUserId = null;
+    _needsNetworkPublishSync = false;
     _peerIdentityCache.clear();
     _peerSignedBundleCache.clear();
     frozenVerifiedPeersNotifier.value = const <String>{};
@@ -1170,71 +1226,64 @@ class ProtocolV2Service {
   Future<void> ensureInitialized({
     required String userId,
     required String dbPath,
-  }) async {
-    if (_inFlightClose != null) {
-      await _inFlightClose;
-    }
-    if (_handleId != null && _activeUserId == userId) return;
-    final existingInit = _inFlightInit;
-    if (existingInit != null) {
-      await existingInit;
+    int? expectedGeneration,
+  }) {
+    final job = _runLifecycleSerialized<void>(() async {
+      if (expectedGeneration != null &&
+          expectedGeneration != _bootstrapGeneration) {
+        return;
+      }
       if (_handleId != null && _activeUserId == userId) return;
-    }
-    final completer = Completer<void>();
-    _inFlightInit = completer.future;
-    try {
       if (_handleId != null) {
         await _closeEngineOnly();
       }
       final masterKey = await _loadOrCreateMasterKey(userId, dbPath: dbPath);
+      BigInt? newHandle;
       try {
-        _handleId = await _bridge.initEngine(
+        if (expectedGeneration != null &&
+            expectedGeneration != _bootstrapGeneration) {
+          return;
+        }
+        newHandle = await _bridge.initEngine(
           userId: userId,
           dbPath: dbPath,
           masterKey: masterKey,
         );
+        if (expectedGeneration != null &&
+            expectedGeneration != _bootstrapGeneration) {
+          final slotId = _bridge is FrbProtocolV2Bridge
+              ? _bridge.slotIdForHandle(newHandle)
+              : null;
+          try {
+            await _bridge.closeEngine(
+              handleId: newHandle,
+              masterKeySlotId: slotId,
+            );
+          } catch (e) {
+            _logger.w('Gagal menutup handle basi hasil race bootstrap: $e');
+          }
+          return;
+        }
+        _handleId = newHandle;
         _activeUserId = userId;
       } finally {
         // F-9A: zeroize salinan buffer master key di heap Dart segera setelah FFI.
         masterKey.fillRange(0, masterKey.length, 0);
       }
-      completer.complete();
-    } catch (e, st) {
-      completer.future.ignore();
-      completer.completeError(e, st);
-      rethrow;
-    } finally {
-      if (identical(_inFlightInit, completer.future)) {
+    });
+    _inFlightInit = job;
+    return job.whenComplete(() {
+      if (identical(_inFlightInit, job)) {
         _inFlightInit = null;
       }
-    }
+    });
   }
 
   Future<void> closeSession() {
-    final existingClose = _inFlightClose;
-    if (existingClose != null) return existingClose;
     final closeGen = ++_bootstrapGeneration;
     late final Future<void> closeFuture;
-    closeFuture = () async {
+    closeFuture = _runLifecycleSerialized<void>(() async {
       try {
-        final pendingBootstrap = _inFlightBootstrap;
-        if (pendingBootstrap != null) {
-          try {
-            await pendingBootstrap.timeout(
-              const Duration(seconds: 3),
-              onTimeout: () {},
-            );
-          } catch (_) {}
-        }
-        final pendingInit = _inFlightInit;
-        if (pendingInit != null) {
-          try {
-            await pendingInit.timeout(
-              const Duration(seconds: 3),
-              onTimeout: () {},
-            );
-          } catch (_) {}
-        }
         await _closeEngineOnly(
           resetBootstrapState: closeGen == _bootstrapGeneration,
         );
@@ -1243,7 +1292,7 @@ class ProtocolV2Service {
           _inFlightClose = null;
         }
       }
-    }();
+    });
     _inFlightClose = closeFuture;
     return closeFuture;
   }
@@ -1251,7 +1300,89 @@ class ProtocolV2Service {
   /// Mengecek jumlah prekey di server; melakukan refill otomatis bila `< minThreshold`,
   /// bundle belum ada, fallback hilang/kedaluwarsa, atau device/epoch/identitas
   /// di server tidak cocok dengan perangkat lokal (D-C2).
+  /// Menggunakan *single-flight* bersama [syncPendingPublishWhenOnline] agar tidak
+  /// terjadi duplikasi RPC publish saat konektivitas pulih.
   Future<bool> publishAndRefillPrekeys({
+    required String deviceId,
+    required int deviceEpoch,
+    int minThreshold = 20,
+    int targetCount = 50,
+  }) {
+    final existing = _inFlightPublishSync;
+    if (existing != null) return existing;
+    late final Future<bool> job;
+    job = () async {
+      try {
+        final gen = _bootstrapGeneration;
+        final published = await _publishAndRefillPrekeysUnchecked(
+          deviceId: deviceId,
+          deviceEpoch: deviceEpoch,
+          minThreshold: minThreshold,
+          targetCount: targetCount,
+        );
+        if (gen == _bootstrapGeneration) {
+          _needsNetworkPublishSync = false;
+        }
+        return published;
+      } finally {
+        if (identical(_inFlightPublishSync, job)) {
+          _inFlightPublishSync = null;
+        }
+      }
+    }();
+    _inFlightPublishSync = job;
+    return job;
+  }
+
+  /// Mencoba ulang sinkronisasi prekey/bundle ke server setelah bootstrap offline,
+  /// bersifat *single-flight* (pemanggil konkuren berbagi Future yang sama tanpa duplikat).
+  Future<bool> syncPendingPublishWhenOnline(String userId) {
+    if (!isEnabled ||
+        !isEngineReady ||
+        _activeUserId != userId ||
+        !_needsNetworkPublishSync) {
+      return Future.value(false);
+    }
+    final existing = _inFlightPublishSync;
+    if (existing != null) return existing;
+    late final Future<bool> job;
+    job = () async {
+      try {
+        final gen = _bootstrapGeneration;
+        final deviceId = _lastDeviceId ??
+            await DeviceIdentityService.getDeviceId(forUserId: userId);
+        _lastDeviceId = deviceId;
+        if (gen != _bootstrapGeneration ||
+            !isEngineReady ||
+            _activeUserId != userId) {
+          return false;
+        }
+        final deviceEpoch = await _transport.fetchActiveDeviceEpoch(deviceId);
+        _lastDeviceEpoch = deviceEpoch;
+        if (gen != _bootstrapGeneration ||
+            !isEngineReady ||
+            _activeUserId != userId) {
+          return false;
+        }
+        final published = await _publishAndRefillPrekeysUnchecked(
+          deviceId: deviceId,
+          deviceEpoch: deviceEpoch,
+        );
+        if (gen == _bootstrapGeneration) {
+          _needsNetworkPublishSync = false;
+        }
+        return published;
+      } finally {
+        if (identical(_inFlightPublishSync, job)) {
+          _inFlightPublishSync = null;
+        }
+      }
+    }();
+    _inFlightPublishSync = job;
+    return job;
+  }
+
+  Future<bool> _publishAndRefillPrekeysUnchecked({
     required String deviceId,
     required int deviceEpoch,
     int minThreshold = 20,
@@ -1384,7 +1515,7 @@ class ProtocolV2Service {
       if (!needed) return false;
       final devId = deviceId ??
           _lastDeviceId ??
-          await DeviceIdentityService.getDeviceId();
+          await DeviceIdentityService.getDeviceId(forUserId: _activeUserId);
       final epoch = deviceEpoch ??
           _lastDeviceEpoch ??
           await _transport.fetchActiveDeviceEpoch(devId);
@@ -1708,10 +1839,17 @@ class ProtocolV2Service {
         dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
       }
       // 1. Buka store lokal lebih dulu (berjalan offline!).
-      await ensureInitialized(userId: userId, dbPath: dbPath);
+      await ensureInitialized(
+        userId: userId,
+        dbPath: dbPath,
+        expectedGeneration: gen,
+      );
       if (gen != _bootstrapGeneration) return;
       final deviceId = await DeviceIdentityService.getDeviceId(forUserId: userId);
+      if (gen != _bootstrapGeneration) return;
       _lastDeviceId = deviceId;
+      // Tandai sinkronisasi jaringan tertunda sebelum fase jaringan dimulai.
+      _needsNetworkPublishSync = true;
       // 2. Sinkronisasi jaringan (best-effort untuk offline resume).
       final deviceEpoch = await _transport.fetchActiveDeviceEpoch(deviceId);
       if (gen != _bootstrapGeneration) return;
@@ -1722,9 +1860,15 @@ class ProtocolV2Service {
         deviceEpoch: deviceEpoch,
         generation: gen,
       );
+      if (gen == _bootstrapGeneration) {
+        _needsNetworkPublishSync = false;
+      }
     } catch (e) {
-      // Bila engine lokal sudah terbuka saat jaringan offline, jangan menandai mati.
+      if (gen != _bootstrapGeneration) return;
+      // Bila engine lokal sudah terbuka saat jaringan offline, jangan menandai mati
+      // dan biarkan `_needsNetworkPublishSync = true` agar dicoba lagi saat online.
       if (_handleId != null && _activeUserId == userId) {
+        _needsNetworkPublishSync = true;
         _setBootstrapState(gen, const ProtocolV2BootstrapState.ready());
         _logger.w('ProtocolV2Service bootstrap jaringan tertunda (offline-ready): $e');
       } else {
@@ -1779,7 +1923,7 @@ class ProtocolV2Service {
           _logger.w(
             'ProtocolV2Service.retryBootstrap: handle Rust hilang, mencoba tutup-buka ulang 1x...',
           );
-          await _closeEngineOnly();
+          await _runLifecycleSerialized<void>(() => _closeEngineOnly());
           if (gen != _bootstrapGeneration) return false;
           await bootstrapSession(
             userId: args.userId,
@@ -1793,6 +1937,7 @@ class ProtocolV2Service {
         return gen == _bootstrapGeneration &&
             bootstrapStateNotifier.value.isReady;
       } catch (e) {
+        if (gen != _bootstrapGeneration) return false;
         _setBootstrapState(gen, ProtocolV2BootstrapState.failed(e.toString()));
         _logger.w('ProtocolV2Service.retryBootstrap gagal: $e');
         return false;
@@ -2038,7 +2183,11 @@ class ProtocolV2Service {
     );
     _setBootstrapState(gen, const ProtocolV2BootstrapState.running());
     try {
-      await ensureInitialized(userId: userId, dbPath: dbPath);
+      await ensureInitialized(
+        userId: userId,
+        dbPath: dbPath,
+        expectedGeneration: gen,
+      );
       if (gen != _bootstrapGeneration) {
         return (
           enabled: true,

@@ -3,7 +3,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../data/models/user_device.dart';
 import '../../../data/repositories/device_repository.dart';
-import '../../../data/services/device_identity_service.dart';
 
 /// State untuk layar Perangkat Terhubung.
 class ConnectedDevicesState {
@@ -60,7 +59,7 @@ class ConnectedDevicesNotifier extends StateNotifier<ConnectedDevicesState> {
     state = state.copyWith(isLoading: true, error: null);
 
     try {
-      final currentId = await DeviceIdentityService.getDeviceId();
+      final currentId = await _repository.getCurrentDeviceId();
       // Bersihkan duplikat otomatis jika ada
       await _repository.cleanupDuplicateDevices();
       final devices = await _repository.listMyDevices();

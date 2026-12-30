@@ -35,7 +35,8 @@ class LocalMessageDatabase {
   static const String _groupSkippedKeysTableName = 'group_skipped_keys';
   static const String _groupSkdmQuarantineTableName = 'group_skdm_quarantine';
   static const String _roomFilterMetaTableName = 'room_filter_metadata';
-  static const int _dbVersion = 11;
+  static const String _pendingV2ControlTableName = 'pending_v2_control_events';
+  static const int _dbVersion = 12;
   static const int _sqlInChunkSize = 500;
   bool _ftsAvailable = true;
 
@@ -192,6 +193,7 @@ class LocalMessageDatabase {
           await _createFtsMapTable(db);
           await _createCallsTable(db);
           await _createGroupSenderKeyTables(db);
+          await _ensurePendingV2ControlEventsTable(db);
         },
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
@@ -271,6 +273,9 @@ class LocalMessageDatabase {
           }
           if (oldVersion < 11) {
             await _createGroupSkdmQuarantineTable(db);
+          }
+          if (oldVersion < 12) {
+            await _ensurePendingV2ControlEventsTable(db);
           }
         },
       );
@@ -2238,45 +2243,51 @@ class LocalMessageDatabase {
     return wipedRoomIds;
   }
 
-  /// Bersihkan seluruh database lokal (saat logout)
+  /// Bersihkan seluruh database lokal (saat logout / hapus akun).
+  /// Fail-closed: kegagalan hapus database nyata dilempar ke pemanggil.
   Future<void> clearAll() async {
     try {
       final db = await database;
       await db.transaction((txn) async {
+        Future<void> deleteTableIfExists(String tableName) async {
+          try {
+            await txn.delete(tableName);
+          } catch (e) {
+            if (!e.toString().contains('no such table')) {
+              rethrow;
+            }
+          }
+        }
+
         await txn.delete(_tableName);
         if (_ftsAvailable) {
-          try {
-            await txn.delete(_ftsTableName);
-            await txn.delete(_ftsMapTableName);
-          } catch (_) {}
+          await deleteTableIfExists(_ftsTableName);
+          await deleteTableIfExists(_ftsMapTableName);
         }
-        try {
-          await txn.delete(_searchMetaTableName);
-        } catch (_) {}
-        try {
-          await txn.delete(_callsTableName);
-        } catch (_) {}
-        try {
-          await txn.delete(_roomsCacheTableName);
-        } catch (_) {}
-        try {
-          await txn.delete(_draftsTableName);
-        } catch (_) {}
-        try {
-          await txn.delete(_groupSenderKeysTableName);
-          await txn.delete(_groupSenderStatesTableName);
-          await txn.delete(_groupSkippedKeysTableName);
-          await txn.delete('group_membership_tracker');
-          await txn.delete('group_skdm_distributed');
-        } catch (_) {}
-        try {
-          await txn.delete(_roomFilterMetaTableName);
-        } catch (_) {}
+        await deleteTableIfExists(_searchMetaTableName);
+        await deleteTableIfExists(_callsTableName);
+        await deleteTableIfExists(_roomsCacheTableName);
+        await deleteTableIfExists(_draftsTableName);
+        await deleteTableIfExists(_groupSenderKeysTableName);
+        await deleteTableIfExists(_groupSenderStatesTableName);
+        await deleteTableIfExists(_groupSkippedKeysTableName);
+        await deleteTableIfExists('group_membership_tracker');
+        await deleteTableIfExists('group_skdm_distributed');
+        await deleteTableIfExists(_roomFilterMetaTableName);
+        await deleteTableIfExists(_pendingV2ControlTableName);
       });
       _deletedRoomGenerations.clear();
       _roomFilterMetaMemory.clear();
     } catch (e) {
+      if (e is MissingPluginException ||
+          e.toString().contains('MissingPluginException')) {
+        _logger.d(
+          'LocalMessageDatabase.clearAll dilewati di lingkungan headless/test: $e',
+        );
+        return;
+      }
       _logger.w('Gagal mengosongkan LocalMessageDatabase: $e');
+      rethrow;
     }
   }
 
@@ -2796,5 +2807,94 @@ class LocalMessageDatabase {
       orderBy: 'created_at ASC',
     );
     return rows.map(_mapToMessage).toList();
+  }
+
+  Future<void> _ensurePendingV2ControlEventsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_pendingV2ControlTableName (
+        control_message_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        actor_user_id TEXT NOT NULL,
+        raw_json TEXT NOT NULL,
+        created_at_ms INTEGER NOT NULL
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX IF NOT EXISTS idx_pending_v2_ctrl_room_target
+      ON $_pendingV2ControlTableName (room_id, target_id)
+    ''');
+  }
+
+  /// Menyimpan event kontrol *append-only* v2 yang tiba sebelum pesan target
+  /// secara durable agar tidak hilang bila aplikasi crash sebelum target termuat.
+  /// Error tulis sengaja tidak ditelan supaya koordinator menahan `ack`.
+  Future<void> savePendingV2ControlEvent({
+    required String controlMessageId,
+    required String roomId,
+    required String targetId,
+    required String actorUserId,
+    required String rawJson,
+    int? createdAtMs,
+  }) async {
+    final db = await database;
+    await _ensurePendingV2ControlEventsTable(db);
+    await db.insert(
+      _pendingV2ControlTableName,
+      {
+        'control_message_id': controlMessageId,
+        'room_id': roomId,
+        'target_id': targetId,
+        'actor_user_id': actorUserId,
+        'raw_json': rawJson,
+        'created_at_ms':
+            createdAtMs ?? DateTime.now().toUtc().millisecondsSinceEpoch,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<
+      List<
+          ({
+            String controlMessageId,
+            String roomId,
+            String targetId,
+            String actorUserId,
+            String rawJson,
+          })>> getPendingV2ControlEventsForTarget({
+    required String roomId,
+    required String targetId,
+  }) async {
+    final db = await database;
+    await _ensurePendingV2ControlEventsTable(db);
+    final rows = await db.query(
+      _pendingV2ControlTableName,
+      where: 'room_id = ? AND target_id = ?',
+      whereArgs: [roomId, targetId],
+      orderBy: 'created_at_ms ASC',
+    );
+    return rows
+        .map(
+          (r) => (
+            controlMessageId: r['control_message_id']?.toString() ?? '',
+            roomId: r['room_id']?.toString() ?? '',
+            targetId: r['target_id']?.toString() ?? '',
+            actorUserId: r['actor_user_id']?.toString() ?? '',
+            rawJson: r['raw_json']?.toString() ?? '',
+          ),
+        )
+        .where((e) => e.controlMessageId.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  Future<void> deletePendingV2ControlEvent(String controlMessageId) async {
+    final db = await database;
+    await _ensurePendingV2ControlEventsTable(db);
+    await db.delete(
+      _pendingV2ControlTableName,
+      where: 'control_message_id = ?',
+      whereArgs: [controlMessageId],
+    );
   }
 }

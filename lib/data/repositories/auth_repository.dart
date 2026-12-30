@@ -43,6 +43,16 @@ enum LegacyOwnershipProof {
   unknown,
 }
 
+class LocalAccountWipeIncompleteException implements Exception {
+  final List<String> failedSteps;
+
+  const LocalAccountWipeIncompleteException(this.failedSteps);
+
+  @override
+  String toString() =>
+      'WIPE_INCOMPLETE: Penghapusan data lokal tidak tuntas (${failedSteps.join('; ')})';
+}
+
 class AuthRepository {
   final SupabaseService _supabaseService;
   final FlutterSecureStorage _secureStorage = MekaarSecureStorage.instance;
@@ -921,10 +931,36 @@ class AuthRepository {
     await _performCompleteLocalAccountWipe(effectiveUserId);
   }
 
+  @visibleForTesting
+  Future<void> performCompleteLocalAccountWipeForTest(
+    String? userId, {
+    Future<void> Function(String uid)? wipeV2Override,
+    Future<int> Function(String uid)? clearMediaCacheOverride,
+    Future<VaultWipeResult> Function(String uid)? wipeVaultOverride,
+    Future<void> Function()? clearMessageDbOverride,
+    Future<void> Function()? signOutOverride,
+  }) =>
+      _performCompleteLocalAccountWipe(
+        userId,
+        wipeV2Override: wipeV2Override,
+        clearMediaCacheOverride: clearMediaCacheOverride,
+        wipeVaultOverride: wipeVaultOverride,
+        clearMessageDbOverride: clearMessageDbOverride,
+        signOutOverride: signOutOverride,
+      );
+
   /// Pembersihan lokal tuntas pasca penghapusan akun sukses (HA-08).
   /// Tiap komponen diisolasi agar kegagalan satu subsistem tidak menghentikan
-  /// pemusnahan kunci/data subsistem lainnya.
-  Future<void> _performCompleteLocalAccountWipe(String? userId) async {
+  /// pemusnahan kunci/data subsistem lainnya maupun `signOut()`, namun seluruh
+  /// kegagalan dikumpulkan dan dilempar sebagai [LocalAccountWipeIncompleteException].
+  Future<void> _performCompleteLocalAccountWipe(
+    String? userId, {
+    Future<void> Function(String uid)? wipeV2Override,
+    Future<int> Function(String uid)? clearMediaCacheOverride,
+    Future<VaultWipeResult> Function(String uid)? wipeVaultOverride,
+    Future<void> Function()? clearMessageDbOverride,
+    Future<void> Function()? signOutOverride,
+  }) async {
     const secureKeysToDelete = <String>[
       'pin_hash',
       'duress_pin_hash',
@@ -937,11 +973,13 @@ class AuthRepository {
       'mekaar_vault_locked_until',
       '2fa_verified_session',
     ];
+    final failedSteps = <String>[];
     final cleanUserId = userId?.trim();
     if (cleanUserId == null || cleanUserId.isEmpty) {
       debugPrint(
         'DeleteAccount wipe WARN: userId kosong — melewatkan wipe kunci/brankas/cache unscoped (fail-closed T-7).',
       );
+      failedSteps.add('userId_kosong');
       E2eeService.instance.clearSession();
       GroupE2eeService.instance.clearSession();
       try {
@@ -950,12 +988,31 @@ class AuthRepository {
         ChatRepository.clearAllSessionCaches();
         await ProtocolV2Service.instance.closeSession();
         await DeviceIdentityService.rotateDeviceId();
-        await LocalMessageDatabase.instance.clearAll();
-      } catch (_) {}
-      return;
+        if (clearMessageDbOverride != null) {
+          await clearMessageDbOverride();
+        } else {
+          await LocalMessageDatabase.instance.clearAll();
+        }
+      } catch (e) {
+        failedSteps.add('cleanup_kosong:$e');
+      }
+      try {
+        if (signOutOverride != null) {
+          await signOutOverride();
+        } else if (SupabaseService.isInitialized) {
+          await _supabaseService.client.auth.signOut();
+        }
+      } catch (e) {
+        failedSteps.add('sign_out:$e');
+      }
+      throw LocalAccountWipeIncompleteException(failedSteps);
     }
 
-    await save2faVerified(false, userId: cleanUserId);
+    try {
+      await save2faVerified(false, userId: cleanUserId);
+    } catch (e) {
+      failedSteps.add('2fa_clear:$e');
+    }
     for (final scopedBase in const [
       'pin_hash',
       'duress_pin_hash',
@@ -969,7 +1026,9 @@ class AuthRepository {
         await _secureStorage
             .delete(key: _scopedKey(scopedBase, cleanUserId))
             .timeout(const Duration(seconds: 1));
-      } catch (_) {}
+      } catch (e) {
+        failedSteps.add('secure_scoped_$scopedBase:$e');
+      }
     }
 
     SharedPreferences? prefs;
@@ -980,8 +1039,9 @@ class AuthRepository {
         prefs: prefs,
         userId: cleanUserId,
       );
-    } catch (_) {
+    } catch (e) {
       ownsUnscoped = false;
+      failedSteps.add('prefs_ownership:$e');
     }
 
     if (ownsUnscoped) {
@@ -991,6 +1051,7 @@ class AuthRepository {
               .delete(key: key)
               .timeout(const Duration(seconds: 1));
         } catch (e) {
+          failedSteps.add('secure_legacy_$key:$e');
           debugPrint('DeleteAccount wipe secure key ($key) warning: $e');
         }
       }
@@ -999,6 +1060,7 @@ class AuthRepository {
     try {
       await E2eeService.instance.deleteLocalKeyForUser(cleanUserId);
     } catch (e) {
+      failedSteps.add('e2ee_v1_key:$e');
       debugPrint('DeleteAccount wipe X25519 key warning: $e');
       E2eeService.instance.clearSession();
     }
@@ -1006,19 +1068,26 @@ class AuthRepository {
     try {
       await GroupE2eeService.instance.deleteLocalIdentity(userId: cleanUserId);
     } catch (e) {
+      failedSteps.add('group_e2ee_identity:$e');
       debugPrint('DeleteAccount wipe Ed25519 seed warning: $e');
       GroupE2eeService.instance.clearSession();
     }
 
     try {
-      await ProtocolV2Service.instance.wipeLocalAccountData(cleanUserId);
+      if (wipeV2Override != null) {
+        await wipeV2Override(cleanUserId);
+      } else {
+        await ProtocolV2Service.instance.wipeLocalAccountData(cleanUserId);
+      }
     } catch (e) {
+      failedSteps.add('protocol_v2:$e');
       debugPrint('DeleteAccount wipe Protocol v2 warning: $e');
     }
 
     try {
       await E2eeKeyTrustService.instance.clearForOwner(cleanUserId);
     } catch (e) {
+      failedSteps.add('key_trust:$e');
       debugPrint('DeleteAccount wipe key trust warning: $e');
     }
 
@@ -1027,36 +1096,55 @@ class AuthRepository {
       TurnCredentialsService.clearCache();
       ChatRepository.clearAllSessionCaches();
       await DeviceIdentityService.rotateDeviceId();
-    } catch (_) {}
+    } catch (e) {
+      failedSteps.add('session_rotate:$e');
+    }
 
     try {
-      await LocalMessageDatabase.instance.clearAll();
+      if (clearMessageDbOverride != null) {
+        await clearMessageDbOverride();
+      } else {
+        await LocalMessageDatabase.instance.clearAll();
+      }
     } catch (e) {
+      failedSteps.add('message_db:$e');
       debugPrint('DeleteAccount wipe LocalMessageDatabase warning: $e');
     }
 
     try {
-      final wipeResult = await LocalVaultDatabase.instance.wipeAllSpaces(
-        userId: cleanUserId,
-      );
+      final wipeResult = wipeVaultOverride != null
+          ? await wipeVaultOverride(cleanUserId)
+          : await LocalVaultDatabase.instance.wipeAllSpaces(
+              userId: cleanUserId,
+            );
       if (!wipeResult.complete) {
+        failedSteps.add(
+          'vault_incomplete(failedPaths=${wipeResult.failedPaths},secretsWipeFailed=${wipeResult.secretsWipeFailed})',
+        );
         debugPrint(
           'DeleteAccount wipe Vault parsial: failedPaths=${wipeResult.failedPaths}, secretsWipeFailed=${wipeResult.secretsWipeFailed}',
         );
       }
     } catch (e) {
+      failedSteps.add('vault_db:$e');
       debugPrint('DeleteAccount wipe LocalVaultDatabase warning: $e');
     }
 
     try {
       await DatabaseKeyService.instance.wipeScopedSecretsForUser(cleanUserId);
     } catch (e) {
+      failedSteps.add('vault_secrets:$e');
       debugPrint('DeleteAccount wipeScopedSecretsForUser warning: $e');
     }
 
     try {
-      await LocalStorageUsageService().clearMediaCache(accountId: cleanUserId);
+      if (clearMediaCacheOverride != null) {
+        await clearMediaCacheOverride(cleanUserId);
+      } else {
+        await LocalStorageUsageService().clearMediaCache(accountId: cleanUserId);
+      }
     } catch (e) {
+      failedSteps.add('media_cache:$e');
       debugPrint('DeleteAccount wipe media cache warning: $e');
     }
 
@@ -1084,15 +1172,23 @@ class AuthRepository {
         }
       }
     } catch (e) {
+      failedSteps.add('shared_prefs:$e');
       debugPrint('DeleteAccount wipe SharedPreferences warning: $e');
     }
 
     try {
-      if (SupabaseService.isInitialized) {
+      if (signOutOverride != null) {
+        await signOutOverride();
+      } else if (SupabaseService.isInitialized) {
         await _supabaseService.client.auth.signOut();
       }
     } catch (e) {
+      failedSteps.add('sign_out:$e');
       debugPrint('DeleteAccount signOut warning: $e');
+    }
+
+    if (failedSteps.isNotEmpty) {
+      throw LocalAccountWipeIncompleteException(failedSteps);
     }
   }
 

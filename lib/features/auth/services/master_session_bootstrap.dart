@@ -1,9 +1,12 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../data/repositories/chat_repository.dart';
 import '../../../data/repositories/private_contact_repository.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/push_notification_service.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import '../../chat/providers/chat_draft_provider.dart';
@@ -25,6 +28,7 @@ class MasterSessionBootstrap {
     bool reloadLocalRooms = true,
     bool triggerPurge = false,
   }) async {
+    ChatRepository.clearAllSessionCaches();
     try {
       await LocalMessageDatabase.instance.switchMode(isDecoy: isDuress);
     } catch (_) {}
@@ -116,5 +120,48 @@ class MasterSessionBootstrap {
     ];
 
     await Future.wait(tasks);
+  }
+
+  /// Menjalankan bootstrap Protokol v2 lalu segera menguras antrean `v2_staging`
+  /// lintas namespace (`dm` dan `group`) selama sesi masih terbuka dan bukan decoy.
+  static Future<int> bootstrapV2AndRecoverStaged({
+    required String userId,
+    required bool isGuestMode,
+    required Set<String> hiddenRoomIds,
+    required ChatRepository chatRepository,
+    required bool Function() isStillUnlocked,
+    ProtocolV2Service? v2Service,
+    @visibleForTesting String? dbPathOverride,
+    @visibleForTesting
+    Future<Map<String, dynamic>?> Function(PendingStagedEntry entry)?
+        fetchRowOverride,
+    @visibleForTesting
+    Future<bool> Function(PendingStagedEntry entry, Map<String, dynamic>? row)?
+        onGroupStagedOverride,
+  }) async {
+    final cleanUid = userId.trim();
+    final v2 = v2Service ?? ProtocolV2Service.instance;
+    if (cleanUid.isEmpty || !v2.isEnabled || LocalMessageDatabase.instance.isDecoy) {
+      return 0;
+    }
+    await v2.tryBootstrapForCurrentUser(
+      cleanUid,
+      // ignore: invalid_use_of_visible_for_testing_member
+      dbPathOverride: dbPathOverride,
+    );
+    if (!isStillUnlocked() ||
+        LocalMessageDatabase.instance.isDecoy ||
+        !v2.isEngineReady) {
+      return 0;
+    }
+    return chatRepository.recoverStagedV2Messages(
+      isGuestMode: isGuestMode,
+      hiddenRoomIds: hiddenRoomIds,
+      fetchRowOverride: fetchRowOverride,
+      // ignore: invalid_use_of_visible_for_testing_member
+      onGroupStagedOverride: onGroupStagedOverride,
+      // ignore: invalid_use_of_visible_for_testing_member
+      currentUserIdOverride: cleanUid,
+    );
   }
 }

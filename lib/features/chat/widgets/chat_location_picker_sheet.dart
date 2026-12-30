@@ -15,6 +15,7 @@ import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_map_preview.dart';
+import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/services/location_service.dart';
 import '../../../data/services/nominatim_service.dart';
 import '../providers/chat_provider.dart';
@@ -176,15 +177,24 @@ class _ChatLocationPickerSheetState
     );
     if (choice == null || !mounted) return;
     final actions = ref.read(chatActionsProvider);
-    if (choice == StopLiveLocationAction.stopAndDelete && activeLive != null) {
-      await actions.deleteMessageForEveryone(
-        activeLive.messageId,
-        roomId: activeLive.roomId,
+    try {
+      if (choice == StopLiveLocationAction.stopAndDelete &&
+          activeLive != null) {
+        await actions.deleteMessageForEveryone(
+          activeLive.messageId,
+          roomId: activeLive.roomId,
+        );
+      } else {
+        await actions.stopLiveLocationShare();
+      }
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      MekaarSnackbar.error(
+        context,
+        'Gagal menghentikan lokasi live: $e',
       );
-    } else {
-      await actions.stopLiveLocationShare();
     }
-    if (mounted) Navigator.pop(context);
   }
 
   @override

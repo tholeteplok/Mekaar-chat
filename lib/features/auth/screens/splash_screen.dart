@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/colors.dart';
@@ -8,6 +9,8 @@ import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_wordmark.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../chat/providers/call_state_provider.dart';
+import '../../chat/providers/chat_provider.dart';
+import '../../chat/providers/private_vault_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
@@ -233,7 +236,20 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             triggerPurge: true,
           );
           if (!mounted) return;
-          ref.read(autoLockControllerProvider).markAppUnlocked(ref: ref);
+          final autoLock = ref.read(autoLockControllerProvider);
+          autoLock.markAppUnlocked(ref: ref);
+          final uid = authState.user?.id;
+          if (uid != null && uid.isNotEmpty) {
+            unawaited(
+              MasterSessionBootstrap.bootstrapV2AndRecoverStaged(
+                userId: uid,
+                isGuestMode: false,
+                hiddenRoomIds: ref.read(hiddenRoomIdsProvider),
+                chatRepository: ref.read(chatRepositoryProvider),
+                isStillUnlocked: () => !autoLock.isLockScreenActive,
+              ),
+            );
+          }
           if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
           } else {

@@ -1497,7 +1497,7 @@ class PushNotificationService {
       if (userId != null) {
         // 1. Registrasi device + FCM token ke tabel user_devices
         final repo = DeviceRepository(client);
-        await repo.registerDevice(fcmToken: token);
+        await repo.registerDevice(fcmToken: token, forUserId: userId);
 
         // 2. Direct fallback update ke profiles.fcm_token untuk memastikan
         // query Edge Function selalu menemukan token penerima

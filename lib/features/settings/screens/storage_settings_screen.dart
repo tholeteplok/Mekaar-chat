@@ -106,23 +106,40 @@ class _StorageSettingsScreenState
 
     final authState = ref.read(authProvider);
     final accountId = authState.user?.id ?? authState.profile?.id;
-    final deletedCount = await _service.clearMediaCache(accountId: accountId);
-    final lastCleaned = await _service.loadLastCleanedAt(accountId: accountId);
-    final updated = await _service.measureStorageOverview(
-      isDecoyDatabase: authState.isDecoyActive,
-      vaultSpace: authState.vaultSpace,
-      isDuressSession: false,
-    );
+    int? deletedCount;
+    Object? clearError;
+    try {
+      deletedCount = await _service.clearMediaCache(accountId: accountId);
+    } catch (e) {
+      clearError = e;
+    } finally {
+      final lastCleaned = await _service.loadLastCleanedAt(accountId: accountId);
+      final updated = await _service.measureStorageOverview(
+        isDecoyDatabase: authState.isDecoyActive,
+        vaultSpace: authState.vaultSpace,
+        isDuressSession: false,
+      );
+      if (mounted) {
+        setState(() {
+          _snapshot = updated;
+          _lastCleanedAt = lastCleaned;
+          _isClearing = false;
+        });
+      }
+    }
     if (!mounted) return;
-    setState(() {
-      _snapshot = updated;
-      _lastCleanedAt = lastCleaned;
-      _isClearing = false;
-    });
+    if (clearError != null) {
+      MekaarSnackbar.error(
+        context,
+        'Sebagian berkas cache media gagal dibersihkan. Coba lagi.',
+      );
+      return;
+    }
+    final count = deletedCount ?? 0;
     MekaarSnackbar.success(
       context,
-      deletedCount > 0
-          ? '$deletedCount berkas cache media dibersihkan.'
+      count > 0
+          ? '$count berkas cache media dibersihkan.'
           : 'Cache media sudah bersih.',
     );
   }

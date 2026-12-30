@@ -23,14 +23,23 @@ class DeviceIdentityService {
 
   /// Mendapatkan device_id permanen untuk sesi saat ini.
   /// Membaca dari SharedPreferences atau FlutterSecureStorage, atau men-generate UUID baru sekali saja.
+  ///
+  /// D-C5: Kunci warisan [_legacyStorageKey] tidak pernah diadopsi (selalu dihapus).
+  /// Jika [forUserId] diberikan sementara ID yang tersimpan belum memiliki pemilik
+  /// (migrasi/data lama tanpa owner), ID dirotasi agar akun baru tidak mewarisi ID lama.
   static Future<String> getDeviceId({String? forUserId}) async {
     final cleanUid = forUserId?.trim();
-    if (cleanUid != null && cleanUid.isNotEmpty) {
+    final hasUser = cleanUid != null && cleanUid.isNotEmpty;
+    if (hasUser) {
       final owner = await getOwnerUserId();
       if (owner != null && owner.isNotEmpty && owner != cleanUid) {
         return rotateDeviceId(newOwnerUserId: cleanUid);
       }
       if (owner == null || owner.isEmpty) {
+        final hasExisting = await _hasAnyNonLegacyStoredOrCachedDeviceId();
+        if (hasExisting) {
+          return rotateDeviceId(newOwnerUserId: cleanUid);
+        }
         await _persistOwnerUid(cleanUid);
       }
     }
@@ -39,22 +48,22 @@ class DeviceIdentityService {
     SharedPreferences? prefs;
     try {
       prefs = await SharedPreferences.getInstance();
-      final storedFromPrefs = prefs.getString(_storageKey) ??
-          prefs.getString(_legacyStorageKey);
+      await prefs.remove(_legacyStorageKey);
+      final storedFromPrefs = prefs.getString(_storageKey);
       if (storedFromPrefs != null && storedFromPrefs.isNotEmpty) {
         _cachedDeviceId = storedFromPrefs;
-        await prefs.setString(_storageKey, storedFromPrefs);
         try {
+          await _secureStorage.delete(key: _legacyStorageKey);
           await _secureStorage.write(key: _storageKey, value: storedFromPrefs);
         } catch (_) {}
         return storedFromPrefs;
       }
     } catch (_) {}
 
-    // Fallback: coba baca dari FlutterSecureStorage
+    // Fallback: coba baca dari FlutterSecureStorage (hanya kunci kanonik, bukan legacy)
     try {
-      final storedFromSecure = (await _secureStorage.read(key: _storageKey)) ??
-          (await _secureStorage.read(key: _legacyStorageKey));
+      await _secureStorage.delete(key: _legacyStorageKey);
+      final storedFromSecure = await _secureStorage.read(key: _storageKey);
       if (storedFromSecure != null && storedFromSecure.isNotEmpty) {
         _cachedDeviceId = storedFromSecure;
         if (prefs != null) {
@@ -74,12 +83,34 @@ class DeviceIdentityService {
     try {
       await _secureStorage.write(key: _storageKey, value: newId);
     } catch (_) {}
-    if (cleanUid != null && cleanUid.isNotEmpty) {
+    if (hasUser) {
       await _persistOwnerUid(cleanUid);
     }
 
     _cachedDeviceId = newId;
     return newId;
+  }
+
+  static Future<bool> _hasAnyNonLegacyStoredOrCachedDeviceId() async {
+    if (_cachedDeviceId != null && _cachedDeviceId!.isNotEmpty) return true;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final pVal = prefs.getString(_storageKey);
+      if (pVal != null && pVal.isNotEmpty) return true;
+      final legacy = prefs.getString(_legacyStorageKey);
+      if (legacy != null && legacy.isNotEmpty) {
+        await prefs.remove(_legacyStorageKey);
+      }
+    } catch (_) {}
+    try {
+      final sVal = await _secureStorage.read(key: _storageKey);
+      if (sVal != null && sVal.isNotEmpty) return true;
+      final legacy = await _secureStorage.read(key: _legacyStorageKey);
+      if (legacy != null && legacy.isNotEmpty) {
+        await _secureStorage.delete(key: _legacyStorageKey);
+      }
+    } catch (_) {}
+    return false;
   }
 
   /// Membaca UID pemilik terakhir `device_id` (D-C5).
