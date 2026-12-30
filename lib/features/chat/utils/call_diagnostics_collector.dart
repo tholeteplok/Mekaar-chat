@@ -217,6 +217,23 @@ class CallDiagnosticsSnapshot {
 /// Tidak pernah mengirim metadata ke server, tidak menulis ke disk, dan tidak
 /// menyimpan alamat IP, port, isi SDP penuh, atau identitas pengguna/ruang.
 class CallDiagnosticsCollector {
+  /// Mengklasifikasikan pasangan kandidat terpilih berdasarkan kandidat **lokal**.
+  /// Kandidat remote `relay` sendirian tidak membuktikan Anti-IP Leak lokal.
+  static String classifySelectedCandidateType(
+    CallSelectedPairDiagnostics? pair,
+  ) {
+    final local = pair?.localCandidateType?.trim().toLowerCase();
+    switch (local) {
+      case 'relay':
+      case 'host':
+      case 'srflx':
+      case 'prflx':
+        return local!;
+      default:
+        return 'unknown';
+    }
+  }
+
   final DateTime Function() _clock;
   final int _maxTransitions;
 
@@ -310,11 +327,17 @@ class CallDiagnosticsCollector {
     DateTime? timestamp,
   }) {
     _sessionStartedAt ??= _clock();
+    final restarted = totalAttempts > _iceRestartCount;
     if (totalAttempts >= 0) {
       _iceRestartCount = totalAttempts;
     }
     if (timestamp != null) {
       _lastIceRestartAt = timestamp;
+    }
+    if (restarted) {
+      // Bersihkan pair lama agar laporan tidak memakai bukti relay basi pasca-restart.
+      _rebuildMetadataSnapshot(clearSelectedPair: true);
+      return;
     }
     _rebuildMetadataSnapshot();
   }
@@ -728,7 +751,10 @@ class CallDiagnosticsCollector {
     final ipv6Regex = RegExp(
       r'(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{0,4}|::[0-9a-fA-F:]+',
     );
-    final urlHostRegex = RegExp(r'\b(?:stun|turn|turns|https?):\/\/?\S+');
+    final urlHostRegex = RegExp(
+      r'\b(?:stun|turn|turns|https?):(?://)?\S+',
+      caseSensitive: false,
+    );
 
     for (final line in raw.split('\n')) {
       final trimmed = line.trimLeft();
@@ -736,7 +762,10 @@ class CallDiagnosticsCollector {
           trimmed.startsWith('c=IN ') ||
           trimmed.startsWith('v=0') ||
           trimmed.startsWith('o=') ||
-          trimmed.startsWith('a=fingerprint:')) {
+          trimmed.startsWith('a=fingerprint:') ||
+          trimmed.startsWith('a=ice-ufrag:') ||
+          trimmed.startsWith('a=ice-pwd:') ||
+          trimmed.startsWith('a=msid:')) {
         continue;
       }
       var clean = line.replaceAll(urlHostRegex, '[redacted-url]');
@@ -747,7 +776,7 @@ class CallDiagnosticsCollector {
     return redactedLines.join('\n');
   }
 
-  void _rebuildMetadataSnapshot() {
+  void _rebuildMetadataSnapshot({bool clearSelectedPair = false}) {
     _latest = CallDiagnosticsSnapshot(
       videoOutboundCodec: _latest.videoOutboundCodec,
       videoInboundCodec: _latest.videoInboundCodec,
@@ -757,7 +786,7 @@ class CallDiagnosticsCollector {
       inboundVideo: _latest.inboundVideo,
       remoteInboundVideo: _latest.remoteInboundVideo,
       remoteInboundAudio: _latest.remoteInboundAudio,
-      selectedPair: _latest.selectedPair,
+      selectedPair: clearSelectedPair ? null : _latest.selectedPair,
       turnSource: _turnSource,
       turnFetchOutcome: _turnFetchOutcome,
       turnFetchMs: _turnFetchMs,

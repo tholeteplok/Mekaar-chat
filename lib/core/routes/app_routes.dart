@@ -519,6 +519,9 @@ class _ActiveCallLauncherPageState
               callType: args['callType'] as String? ?? 'voice',
               sessionKey:
                   '${callId ?? roomId}_${DateTime.now().microsecondsSinceEpoch}',
+              peerId: args['peerId'] as String?,
+              isVaultMasked: args['isVaultMasked'] as bool? ?? false,
+              ownerId: args['ownerId'] as String?,
             ),
           );
       final nav = Navigator.of(context);

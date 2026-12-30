@@ -695,6 +695,8 @@ class PushNotificationService {
     required String callerName,
     required String callType,
     int? connectedAtEpochMs,
+    String? peerId,
+    bool isVaulted = false,
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
@@ -704,6 +706,8 @@ class PushNotificationService {
         'callerName': callerName,
         'callType': callType,
         'connectedAtEpochMs': connectedAtEpochMs ?? 0,
+        if (peerId != null && peerId.isNotEmpty) 'peerId': peerId,
+        'isVaulted': isVaulted,
       });
     } catch (e) {
       if (e is! MissingPluginException &&
@@ -720,6 +724,8 @@ class PushNotificationService {
     required String callerName,
     required String callType,
     int? connectedAtEpochMs,
+    String? peerId,
+    bool isVaulted = false,
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
@@ -729,6 +735,8 @@ class PushNotificationService {
         'callerName': callerName,
         'callType': callType,
         'connectedAtEpochMs': connectedAtEpochMs ?? 0,
+        if (peerId != null && peerId.isNotEmpty) 'peerId': peerId,
+        'isVaulted': isVaulted,
       });
     } catch (e) {
       if (e is! MissingPluginException &&

@@ -274,6 +274,114 @@ class PendingStagedEntry {
 }
 
 /// Kontrak bridge native Rust agar logika orkestrasi Dart dapat diuji deterministik.
+/// Bundle identitas panggilan terverifikasi oleh Rust (`StrictSignedIdentityBundle`).
+class V2VerifiedCallBundle {
+  final String userId;
+  final String deviceId;
+  final int deviceEpoch;
+  final int bundleSerial;
+  final List<int> x25519;
+  final List<int> ed25519;
+
+  const V2VerifiedCallBundle({
+    required this.userId,
+    required this.deviceId,
+    required this.deviceEpoch,
+    required this.bundleSerial,
+    required this.x25519,
+    required this.ed25519,
+  });
+}
+
+/// Masukan kanonis envelope SDP panggilan v2 (`mekaar-v2-call-sdp-v2`).
+class CallSdpV2CanonicalInput {
+  final String senderId;
+  final String receiverId;
+  final String roomId;
+  final String callId;
+  final String callType;
+  final int role;
+  final int sdpSeq;
+  final int bundleEpoch;
+  final int bundleSerial;
+  final List<int> sdpSha256;
+  final List<List<int>> fingerprints;
+  final List<int> identityEd25519;
+
+  const CallSdpV2CanonicalInput({
+    required this.senderId,
+    required this.receiverId,
+    required this.roomId,
+    required this.callId,
+    required this.callType,
+    required this.role,
+    required this.sdpSeq,
+    required this.bundleEpoch,
+    required this.bundleSerial,
+    required this.sdpSha256,
+    required this.fingerprints,
+    required this.identityEd25519,
+  });
+}
+
+/// Hasil fetch bundle panggilan segar yang membedakan ketiadaan vs rusak vs gagal jaringan.
+enum PeerBundleLookupStatus {
+  found,
+  notFound,
+  malformed,
+  networkError,
+}
+
+class PeerBundleLookupResult {
+  final PeerBundleLookupStatus status;
+  final Map<String, dynamic>? row;
+  final String? error;
+
+  const PeerBundleLookupResult({
+    required this.status,
+    this.row,
+    this.error,
+  });
+}
+
+/// Hasil verifikasi bundle peer lengkap untuk keputusan mode panggilan Gelombang 4.
+class CallPeerBundleVerificationResult {
+  final PeerBundleLookupStatus bundleStatus;
+  final V2VerifiedCallBundle? verifiedBundle;
+  final PeerKeyEvaluation? trustEvaluation;
+  final bool isCallAuthPinned;
+  final bool trustStorageFailed;
+  final bool isFrozen;
+  final String? error;
+
+  const CallPeerBundleVerificationResult({
+    required this.bundleStatus,
+    this.verifiedBundle,
+    this.trustEvaluation,
+    this.isCallAuthPinned = false,
+    this.trustStorageFailed = false,
+    this.isFrozen = false,
+    this.error,
+  });
+}
+
+/// Identitas lokal panggilan v2 dari engine aktif yang dicocokkan ke bundle lokal.
+class LocalCallAuthIdentity {
+  final String userId;
+  final List<int> x25519;
+  final List<int> ed25519;
+  final int bundleEpoch;
+  final int bundleSerial;
+
+  const LocalCallAuthIdentity({
+    required this.userId,
+    required this.x25519,
+    required this.ed25519,
+    required this.bundleEpoch,
+    required this.bundleSerial,
+  });
+}
+
 abstract class ProtocolV2NativeBridge {
   Future<BigInt> initEngine({
     required String userId,
@@ -345,15 +453,21 @@ abstract class ProtocolV2NativeBridge {
     required String roomId,
     required List<int> blob,
   });
-  Future<List<int>> signSdpFingerprint({
-    required BigInt handleId,
-    required String callId,
-    required String dtlsFingerprint,
+  Future<({List<int> x25519, List<int> ed25519})> getLocalIdentity(
+    BigInt handleId,
+  );
+  Future<V2VerifiedCallBundle> verifySignedIdentityBundle({
+    required String bundleJson,
+    required String expectedUserId,
+    required int minExpectedEpoch,
+    required int minExpectedSerial,
   });
-  Future<bool> verifySdpFingerprint({
-    required List<int> peerEd25519,
-    required String callId,
-    required String dtlsFingerprint,
+  Future<List<int>> signCallSdpV2({
+    required BigInt handleId,
+    required CallSdpV2CanonicalInput payload,
+  });
+  Future<bool> verifyCallSdpV2({
+    required CallSdpV2CanonicalInput payload,
     required List<int> signature,
   });
 }
@@ -363,6 +477,7 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
 
   BigInt? slotIdForHandle(BigInt handleId) => _slotsByHandle[handleId];
 
+  @override
   Future<({List<int> x25519, List<int> ed25519})> getLocalIdentity(
     BigInt handleId,
   ) async {
@@ -552,28 +667,63 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
       );
 
   @override
-  Future<List<int>> signSdpFingerprint({
-    required BigInt handleId,
-    required String callId,
-    required String dtlsFingerprint,
-  }) =>
-      rust_v2.v2SignSdpFingerprint(
-        handleId: handleId,
-        callId: callId,
-        dtlsFingerprint: dtlsFingerprint,
+  Future<V2VerifiedCallBundle> verifySignedIdentityBundle({
+    required String bundleJson,
+    required String expectedUserId,
+    required int minExpectedEpoch,
+    required int minExpectedSerial,
+  }) async {
+    final dto = await rust_v2.v2VerifySignedIdentityBundle(
+      bundleJson: bundleJson,
+      expectedUserId: expectedUserId,
+      minExpectedEpoch: BigInt.from(minExpectedEpoch),
+      minExpectedSerial: BigInt.from(minExpectedSerial),
+    );
+    return V2VerifiedCallBundle(
+      userId: dto.userId,
+      deviceId: dto.deviceId,
+      deviceEpoch: dto.deviceEpoch.toInt(),
+      bundleSerial: dto.bundleSerial.toInt(),
+      x25519: dto.x25519.toList(),
+      ed25519: dto.ed25519.toList(),
+    );
+  }
+
+  rust_v2.V2CallSdpPayloadDto _toCallSdpDto(CallSdpV2CanonicalInput p) =>
+      rust_v2.V2CallSdpPayloadDto(
+        senderId: p.senderId,
+        receiverId: p.receiverId,
+        roomId: p.roomId,
+        callId: p.callId,
+        callType: p.callType,
+        role: p.role,
+        sdpSeq: BigInt.from(p.sdpSeq),
+        bundleEpoch: BigInt.from(p.bundleEpoch),
+        bundleSerial: BigInt.from(p.bundleSerial),
+        sdpSha256: Uint8List.fromList(p.sdpSha256),
+        fingerprints: p.fingerprints
+            .map((fp) => Uint8List.fromList(fp))
+            .toList(growable: false),
+        identityEd25519: Uint8List.fromList(p.identityEd25519),
       );
 
   @override
-  Future<bool> verifySdpFingerprint({
-    required List<int> peerEd25519,
-    required String callId,
-    required String dtlsFingerprint,
+  Future<List<int>> signCallSdpV2({
+    required BigInt handleId,
+    required CallSdpV2CanonicalInput payload,
+  }) =>
+      rust_v2.v2SignCallSdpV2(
+        handleId: handleId,
+        payload: _toCallSdpDto(payload),
+      );
+
+  @override
+  Future<bool> verifyCallSdpV2({
+    required CallSdpV2CanonicalInput payload,
     required List<int> signature,
   }) =>
-      rust_v2.v2VerifySdpFingerprint(
-        peerEd25519: peerEd25519,
-        callId: callId,
-        dtlsFingerprint: dtlsFingerprint,
+      rust_v2.v2VerifyCallSdpV2(
+        payload: _toCallSdpDto(payload),
         signature: signature,
       );
 }
@@ -600,6 +750,9 @@ abstract class ProtocolV2RemoteTransport {
     String targetProfileId,
   );
   Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
+    String targetProfileId,
+  );
+  Future<PeerBundleLookupResult> fetchFreshPeerSignedIdentityBundleStrict(
     String targetProfileId,
   );
   Future<bool> hasPeerBundle(String targetProfileId);
@@ -725,6 +878,35 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
         .maybeSingle();
     if (res == null) return null;
     return Map<String, dynamic>.from(res);
+  }
+
+  @override
+  Future<PeerBundleLookupResult> fetchFreshPeerSignedIdentityBundleStrict(
+    String targetProfileId,
+  ) async {
+    try {
+      final res = await _client
+          .from('v2_identity_bundles')
+          .select(
+            'profile_id, device_id, device_epoch, bundle_version, bundle_serial, identity_x25519, identity_ed25519, pq_pk, bundle_signature',
+          )
+          .eq('profile_id', targetProfileId)
+          .maybeSingle();
+      if (res == null) {
+        return const PeerBundleLookupResult(
+          status: PeerBundleLookupStatus.notFound,
+        );
+      }
+      return PeerBundleLookupResult(
+        status: PeerBundleLookupStatus.found,
+        row: Map<String, dynamic>.from(res),
+      );
+    } catch (e) {
+      return PeerBundleLookupResult(
+        status: PeerBundleLookupStatus.networkError,
+        error: e.toString(),
+      );
+    }
   }
 
   @override
@@ -2118,39 +2300,243 @@ class ProtocolV2Service {
   Future<bool> upgradeRoomToV2(String roomId) =>
       _transport.upgradeRoomEncryptionV2(roomId);
 
-  /// Quick Win D-10: menandatangani fingerprint DTLS SDP panggilan dengan `IK_Ed25519`.
-  /// Mengembalikan Base64 signature atau `null` bila SDP tidak memuat `a=fingerprint:sha-256`.
-  Future<String?> signCallSdp({
-    required String callId,
-    required String sdp,
+  /// Mengambil identitas publik lokal dari engine aktif melalui kontrak bridge abstrak.
+  Future<({List<int> x25519, List<int> ed25519})?> getLocalIdentity({
+    String? expectedUserId,
   }) async {
-    final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
-    if (fp == null) return null;
-    final sig = await _bridge.signSdpFingerprint(
-      handleId: _requireHandle,
-      callId: callId,
-      dtlsFingerprint: fp,
-    );
-    return base64Encode(sig);
+    final handle = _handleId;
+    if (handle == null) return null;
+    if (expectedUserId != null &&
+        expectedUserId.trim().isNotEmpty &&
+        _activeUserId != expectedUserId.trim()) {
+      return null;
+    }
+    try {
+      final id = await _bridge.getLocalIdentity(handle);
+      if (id.x25519.length != 32 || id.ed25519.length != 32) return null;
+      return id;
+    } catch (_) {
+      return null;
+    }
   }
 
-  /// Quick Win D-10: memverifikasi tanda tangan fingerprint DTLS SDP dari peer.
-  Future<bool> verifyCallSdp({
-    required List<int> peerEd25519,
-    required String callId,
-    required String sdp,
-    required String signatureB64,
+  /// Normalizer *strict* untuk bundle identitas panggilan v2 (nol default diam-diam).
+  static Map<String, dynamic> normalizeCallIdentityBundleStrict(
+    Map<String, dynamic> row,
+  ) {
+    String reqNonEmptyStr(String key) {
+      final v = row[key];
+      if (v is! String || v.trim().isEmpty) {
+        throw FormatException('Field $key hilang atau bukan string valid');
+      }
+      return v.trim();
+    }
+
+    int reqPositiveInt(String key, {int min = 1}) {
+      final v = row[key];
+      if (v is! int || v < min) {
+        throw FormatException('Field $key hilang atau bukan integer >= $min');
+      }
+      return v;
+    }
+
+    List<int> reqCanonicalB64(String key, int expectedLen) {
+      final raw = row[key];
+      if (raw is! String) {
+        throw FormatException('Field $key bukan string Base64');
+      }
+      final decoded = CallE2eeHelper.decodeCanonicalBase64(
+        raw,
+        expectedLength: expectedLen,
+      );
+      if (decoded == null) {
+        throw FormatException('Field $key bukan Base64 kanonis $expectedLen byte');
+      }
+      return decoded;
+    }
+
+    final profileId = reqNonEmptyStr('profile_id');
+    final deviceId = reqNonEmptyStr('device_id');
+    final deviceEpoch = reqPositiveInt('device_epoch', min: 1);
+    final bundleVersion = reqPositiveInt('bundle_version', min: 1);
+    if (bundleVersion != 2) {
+      throw FormatException('bundle_version wajib 2 (diterima $bundleVersion)');
+    }
+    final bundleSerial = reqPositiveInt('bundle_serial', min: 1);
+    final x25519 = reqCanonicalB64('identity_x25519', 32);
+    final ed25519 = reqCanonicalB64('identity_ed25519', 32);
+    final pqPk = reqCanonicalB64('pq_pk', 1184);
+    final signature = reqCanonicalB64('bundle_signature', 64);
+
+    return <String, dynamic>{
+      'user_id': profileId,
+      'device_id': deviceId,
+      'device_epoch': deviceEpoch,
+      'bundle_version': bundleVersion,
+      'serial': bundleSerial,
+      'identity': <String, dynamic>{
+        'x25519': x25519,
+        'ed25519': ed25519,
+      },
+      'pq_pk': pqPk,
+      'signature': signature,
+    };
+  }
+
+  /// Memverifikasi bundle identitas peer secara segar & strict untuk panggilan v2
+  /// (tanpa cache lama, tanpa klaim OTK, anti-rollback di storage trust).
+  Future<CallPeerBundleVerificationResult> verifyPeerBundleForCall({
+    required String ownerUserId,
+    required String peerUserId,
   }) async {
-    final fp = CallE2eeHelper.extractDtlsFingerprintFromSdp(sdp);
-    if (fp == null) return false;
-    final sigBytes = base64Decode(signatureB64);
-    return _bridge.verifySdpFingerprint(
-      peerEd25519: peerEd25519,
-      callId: callId,
-      dtlsFingerprint: fp,
-      signature: sigBytes,
+    PeerKeyTrustRecord? trustRecord;
+    try {
+      trustRecord = await _keyTrustService.readRecordStrict(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        namespace: KeyTrustNamespace.v2,
+      );
+    } catch (e) {
+      return CallPeerBundleVerificationResult(
+        bundleStatus: PeerBundleLookupStatus.networkError,
+        trustStorageFailed: true,
+        error: e.toString(),
+      );
+    }
+
+    final isPinned = trustRecord?.callAuthPinned ?? false;
+    final minEpoch = trustRecord?.maxVerifiedBundleEpoch ?? 1;
+    final minSerial = trustRecord?.maxVerifiedBundleSerial ?? 1;
+
+    final lookup = await _transport.fetchFreshPeerSignedIdentityBundleStrict(
+      peerUserId,
+    );
+    if (lookup.status != PeerBundleLookupStatus.found || lookup.row == null) {
+      return CallPeerBundleVerificationResult(
+        bundleStatus: lookup.status,
+        isCallAuthPinned: isPinned,
+        error: lookup.error,
+      );
+    }
+
+    final String strictJson;
+    try {
+      strictJson = jsonEncode(normalizeCallIdentityBundleStrict(lookup.row!));
+    } catch (e) {
+      return CallPeerBundleVerificationResult(
+        bundleStatus: PeerBundleLookupStatus.malformed,
+        isCallAuthPinned: isPinned,
+        error: e.toString(),
+      );
+    }
+
+    final V2VerifiedCallBundle verifiedBundle;
+    try {
+      verifiedBundle = await _bridge.verifySignedIdentityBundle(
+        bundleJson: strictJson,
+        expectedUserId: peerUserId,
+        minExpectedEpoch: minEpoch,
+        minExpectedSerial: minSerial,
+      );
+    } catch (e) {
+      return CallPeerBundleVerificationResult(
+        bundleStatus: PeerBundleLookupStatus.malformed,
+        isCallAuthPinned: isPinned,
+        error: e.toString(),
+      );
+    }
+
+    final x25519Fp = E2eeService.getPublicKeyFingerprint(
+      base64Encode(verifiedBundle.x25519),
+    );
+    final ed25519Fp = E2eeService.getPublicKeyFingerprint(
+      base64Encode(verifiedBundle.ed25519),
+    );
+
+    final PeerKeyEvaluation eval;
+    try {
+      eval = await _keyTrustService.evaluatePeerFingerprintStrict(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        currentFingerprint: x25519Fp,
+        currentEd25519Fingerprint: ed25519Fp,
+        namespace: KeyTrustNamespace.v2,
+      );
+    } catch (e) {
+      return CallPeerBundleVerificationResult(
+        bundleStatus: PeerBundleLookupStatus.found,
+        verifiedBundle: verifiedBundle,
+        isCallAuthPinned: isPinned,
+        trustStorageFailed: true,
+        error: e.toString(),
+      );
+    }
+
+    syncPeerIdentityFreezeState(peerUserId, eval);
+    final isFrozen = isPeerFrozen(peerUserId) ||
+        (eval.status == PeerKeyTrustStatus.changedFromVerified &&
+            eval.shouldShowBanner);
+
+    // Lantai anti-rollback HANYA diperbarui bila evaluasi trust lolos (tidak frozen / berubah dari verified).
+    if (!isFrozen && eval.status != PeerKeyTrustStatus.changedFromVerified) {
+      try {
+        await _keyTrustService.recordVerifiedBundleFloorStrict(
+          ownerUserId: ownerUserId,
+          peerUserId: peerUserId,
+          bundleEpoch: verifiedBundle.deviceEpoch,
+          bundleSerial: verifiedBundle.bundleSerial,
+          namespace: KeyTrustNamespace.v2,
+        );
+      } catch (e) {
+        return CallPeerBundleVerificationResult(
+          bundleStatus: PeerBundleLookupStatus.found,
+          verifiedBundle: verifiedBundle,
+          trustEvaluation: eval,
+          isCallAuthPinned: isPinned,
+          trustStorageFailed: true,
+          error: e.toString(),
+        );
+      }
+    }
+
+    return CallPeerBundleVerificationResult(
+      bundleStatus: PeerBundleLookupStatus.found,
+      verifiedBundle: verifiedBundle,
+      trustEvaluation: eval,
+      isCallAuthPinned: isPinned,
+      isFrozen: isFrozen,
     );
   }
+
+  /// Menyematkan pin wajib-terotentikasi sesudah bundle DAN SDP peer terverifikasi.
+  Future<void> pinPeerCallAuth({
+    required String ownerUserId,
+    required String peerUserId,
+  }) =>
+      _keyTrustService.pinCallAuthStrict(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        namespace: KeyTrustNamespace.v2,
+      );
+
+  /// Menandatangani payload kanonis SDP panggilan v2 (`mekaar-v2-call-sdp-v2`).
+  Future<List<int>> signCallSdpV2Envelope({
+    required CallSdpV2CanonicalInput payload,
+  }) =>
+      _bridge.signCallSdpV2(
+        handleId: _requireHandle,
+        payload: payload,
+      );
+
+  /// Memverifikasi tanda tangan Ed25519 strict atas payload kanonis SDP panggilan v2.
+  Future<bool> verifyCallSdpV2Envelope({
+    required CallSdpV2CanonicalInput payload,
+    required List<int> signature,
+  }) =>
+      _bridge.verifyCallSdpV2(
+        payload: payload,
+        signature: signature,
+      );
 
   /// Bootstrap koeksistensi sesi Protokol v2:
   /// - Bila feature flag nonaktif (`false`), langsung *no-op* tanpa dampak ke v1.

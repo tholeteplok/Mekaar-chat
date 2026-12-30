@@ -7,7 +7,7 @@ import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 /// Mengenkripsi berkas sumber ke berkas tujuan menggunakan XChaCha20-Poly1305 streaming chunks (64KB).
-/// Kunci diambil secara aman dari slot memori terisolasi (`key_slot_id`).
+/// Kunci diambil secara aman dari slot memori terisolasi (`key_slot_id`) dan dilepas sebelum I/O file.
 Future<BigInt> encryptFileStream({
   required String srcPath,
   required String dstPath,
@@ -19,6 +19,7 @@ Future<BigInt> encryptFileStream({
 );
 
 /// Mendekripsi berkas terenkripsi MEKAAR stream ke berkas tujuan asli.
+/// Kunci dilepas dari `KEY_REGISTRY` sebelum melakukan operasi I/O disk.
 Future<BigInt> decryptFileStream({
   required String srcPath,
   required String dstPath,

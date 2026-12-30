@@ -787,21 +787,93 @@ mod tests {
         let a_id = alice.local_identity().unwrap();
         let b_id = bob.local_identity().unwrap();
 
-        // Quick Win D-10: tanda tangan DTLS fingerprint SDP.
-        let call_id = "call-12345";
-        let fp = "sha-256 AB:CD:EF:01:23:45:67:89";
-        let sig = alice.sign_sdp_fingerprint(call_id, fp).unwrap();
+        // Wave 4: tanda tangan envelope SDP v2 kanonis (mekaar-v2-call-sdp-v2).
+        use crate::protocol_v2::pq_layer;
+        let base_payload = pq_layer::CallSdpV2Payload {
+            sender_id: "p1b-alice".to_string(),
+            receiver_id: "p1b-bob".to_string(),
+            room_id: "room-1".to_string(),
+            call_id: "call-12345".to_string(),
+            call_type: "video".to_string(),
+            role: 1,
+            sdp_seq: 0,
+            bundle_epoch: 1,
+            bundle_serial: 1,
+            sdp_sha256: [0x11u8; 32],
+            fingerprints: vec![[0x22u8; 32], [0x33u8; 32]],
+            identity_ed25519: a_id.ed25519,
+        };
+        let sig = alice.sign_call_sdp_v2(&base_payload).unwrap();
         assert_eq!(sig.len(), 64);
-        assert!(VodozemacPqEngine::verify_sdp_fingerprint(&a_id.ed25519, call_id, fp, &sig).is_ok());
-        assert!(
-            VodozemacPqEngine::verify_sdp_fingerprint(&a_id.ed25519, "call-other", fp, &sig)
-                .is_err()
-        );
-        assert!(
-            VodozemacPqEngine::verify_sdp_fingerprint(&a_id.ed25519, call_id, "sha-256 00", &sig)
-                .is_err()
-        );
-        assert!(VodozemacPqEngine::verify_sdp_fingerprint(&b_id.ed25519, call_id, fp, &sig).is_err());
+        assert!(VodozemacPqEngine::verify_call_sdp_v2(&base_payload, &sig).is_ok());
+
+        // Ubah satu field saja -> wajib ditolak.
+        macro_rules! assert_tamper_fails {
+            ($mutator:expr) => {{
+                let mut tampered = base_payload.clone();
+                $mutator(&mut tampered);
+                assert!(VodozemacPqEngine::verify_call_sdp_v2(&tampered, &sig).is_err());
+            }};
+        }
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.sender_id = "evil".to_string());
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.receiver_id = "evil".to_string());
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.room_id = "room-2".to_string());
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.call_id = "call-other".to_string());
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.call_type = "voice".to_string());
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.role = 2);
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.sdp_seq = 1);
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.bundle_epoch = 2);
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.bundle_serial = 2);
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.sdp_sha256[0] ^= 1);
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.fingerprints[1][0] ^= 1);
+        assert_tamper_fails!(|p: &mut pq_layer::CallSdpV2Payload| p.identity_ed25519 = b_id.ed25519);
+
+        // Unsorted / duplicate fingerprints ditolak.
+        let mut unsorted = base_payload.clone();
+        unsorted.fingerprints.reverse();
+        assert!(pq_layer::canonical_call_sdp_v2_bytes(&unsorted).is_err());
+
+        // StrictSignedIdentityBundle: tolak missing device_epoch / wrong user / rollback.
+        let full_bundle = alice.export_signed_bundle("dev-a", 2).unwrap();
+        let identity_json = serde_json::json!({
+            "user_id": full_bundle.user_id,
+            "device_id": full_bundle.device_id,
+            "device_epoch": full_bundle.device_epoch,
+            "bundle_version": full_bundle.bundle_version,
+            "serial": full_bundle.serial,
+            "identity": full_bundle.identity,
+            "pq_pk": full_bundle.pq_pk,
+            "signature": full_bundle.signature,
+        });
+        let verified = crate::api::protocol_v2_api::v2_verify_signed_identity_bundle(
+            identity_json.to_string(),
+            "p1b-alice".to_string(),
+            2,
+            1,
+        )
+        .unwrap();
+        assert_eq!(verified.device_epoch, 2);
+        assert_eq!(verified.device_id, "dev-a");
+
+        // Rollback ditolak.
+        assert!(crate::api::protocol_v2_api::v2_verify_signed_identity_bundle(
+            identity_json.to_string(),
+            "p1b-alice".to_string(),
+            3,
+            1,
+        )
+        .is_err());
+
+        // Missing device_epoch ditolak (tidak ada serde default).
+        let mut missing_epoch = identity_json.clone();
+        missing_epoch.as_object_mut().unwrap().remove("device_epoch");
+        assert!(crate::api::protocol_v2_api::v2_verify_signed_identity_bundle(
+            missing_epoch.to_string(),
+            "p1b-alice".to_string(),
+            1,
+            1,
+        )
+        .is_err());
 
         // Safety Number simetris 12 grup x 5 digit.
         let sn_ab = alice.compute_safety_number_with(&b_id).unwrap();

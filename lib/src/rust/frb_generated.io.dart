@@ -29,10 +29,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   bool dco_decode_bool(dynamic raw);
 
   @protected
+  V2CallSdpPayloadDto dco_decode_box_autoadd_v_2_call_sdp_payload_dto(
+    dynamic raw,
+  );
+
+  @protected
   PlatformInt64 dco_decode_i_64(dynamic raw);
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<Uint8List> dco_decode_list_list_prim_u_8_strict(dynamic raw);
 
   @protected
   List<int> dco_decode_list_prim_u_8_loose(dynamic raw);
@@ -59,6 +67,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void dco_decode_unit(dynamic raw);
 
   @protected
+  V2CallSdpPayloadDto dco_decode_v_2_call_sdp_payload_dto(dynamic raw);
+
+  @protected
   V2GroupSyncDto dco_decode_v_2_group_sync_dto(dynamic raw);
 
   @protected
@@ -68,16 +79,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   V2MkstEncryptDto dco_decode_v_2_mkst_encrypt_dto(dynamic raw);
 
   @protected
+  V2VerifiedBundleDto dco_decode_v_2_verified_bundle_dto(dynamic raw);
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer);
 
   @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
+  V2CallSdpPayloadDto sse_decode_box_autoadd_v_2_call_sdp_payload_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   PlatformInt64 sse_decode_i_64(SseDeserializer deserializer);
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<Uint8List> sse_decode_list_list_prim_u_8_strict(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<int> sse_decode_list_prim_u_8_loose(SseDeserializer deserializer);
@@ -104,6 +128,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_decode_unit(SseDeserializer deserializer);
 
   @protected
+  V2CallSdpPayloadDto sse_decode_v_2_call_sdp_payload_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   V2GroupSyncDto sse_decode_v_2_group_sync_dto(SseDeserializer deserializer);
 
   @protected
@@ -111,6 +140,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   V2MkstEncryptDto sse_decode_v_2_mkst_encrypt_dto(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  V2VerifiedBundleDto sse_decode_v_2_verified_bundle_dto(
     SseDeserializer deserializer,
   );
 
@@ -124,10 +158,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_v_2_call_sdp_payload_dto(
+    V2CallSdpPayloadDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer);
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_list_prim_u_8_strict(
+    List<Uint8List> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_prim_u_8_loose(List<int> self, SseSerializer serializer);
@@ -160,6 +206,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_unit(void self, SseSerializer serializer);
 
   @protected
+  void sse_encode_v_2_call_sdp_payload_dto(
+    V2CallSdpPayloadDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_v_2_group_sync_dto(
     V2GroupSyncDto self,
     SseSerializer serializer,
@@ -174,6 +226,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_v_2_mkst_encrypt_dto(
     V2MkstEncryptDto self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_v_2_verified_bundle_dto(
+    V2VerifiedBundleDto self,
     SseSerializer serializer,
   );
 

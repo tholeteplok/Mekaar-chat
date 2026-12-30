@@ -27,6 +27,7 @@ import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/providers/chat_draft_provider.dart';
 import '../../../core/services/session_visibility_gate.dart';
+import '../../chat/providers/call_state_provider.dart';
 import '../../../data/services/push_notification_service.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
@@ -399,12 +400,18 @@ class _PinScreenState extends ConsumerState<PinScreen> {
         _statusMessage = 'Memverifikasi PIN...';
       });
 
+      final wasDecoy = ref.read(authProvider).isDecoyActive;
       final stopwatch = Stopwatch()..start();
       final isValid = await notifier.validatePIN(_pin);
       if (isValid) {
         if (mounted) {
           final authState = ref.read(authProvider);
           final isDecoy = authState.isDecoyActive;
+
+          if (wasDecoy != isDecoy) {
+            await ActiveCallHangupCoordinator.instance
+                .hangupActiveCallBeforeSignOut();
+          }
 
           // Eksekusi paralel I/O lokal (mode DB, draf, rooms cache, preload & buka Vault, dan init vault key)
           await Future.wait([

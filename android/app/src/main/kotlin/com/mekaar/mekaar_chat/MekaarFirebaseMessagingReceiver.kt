@@ -108,6 +108,10 @@ class MekaarFirebaseMessagingReceiver : FlutterFirebaseMessagingReceiver() {
 
                 when (status) {
                     "calling", "ringing" -> {
+                        if (AegisNativeBridge.isCallActive(context)) {
+                            AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan kedua dilewati karena panggilan aktif.")
+                            return
+                        }
                         if (AegisNativeBridge.shouldSuppressPush(context, "call", roomId, callerId)) {
                             AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan dilewati sesuai kebijakan aktif.")
                             return

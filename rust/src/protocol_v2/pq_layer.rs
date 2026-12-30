@@ -19,7 +19,10 @@ pub(crate) const TRANSCRIPT_DOMAIN: &[u8] = b"mekaar-v2-transcript-v1";
 pub(crate) const PQ_OUTER_INFO: &[u8] = b"mekaar-v2-pq-outer";
 pub(crate) const PQ_REKEY_SIG_DOMAIN: &[u8] = b"mekaar-v2-pq-rekey-v1";
 pub(crate) const AAD_DOMAIN: &[u8] = b"mekaar-v2-aad-v1";
-pub(crate) const SDP_SIG_DOMAIN: &[u8] = b"mekaar-v2-sdp-dtls-v1";
+pub(crate) const CALL_SDP_V2_DOMAIN: &[u8] = b"mekaar-v2-call-sdp-v2";
+pub(crate) const CALL_SDP_V2_VERSION: u8 = 2;
+pub(crate) const CALL_SDP_MAX_FINGERPRINTS: usize = 16;
+pub(crate) const CALL_SDP_MAX_ID_CHARS: usize = 128;
 pub(crate) const SAFETY_NUMBER_DOMAIN: &[u8] = b"mekaar-v2-safety-number-v1";
 
 pub(crate) const MLKEM768_PK_LEN: usize = 1184;
@@ -174,6 +177,92 @@ pub(crate) fn verify_olm_fallback_otk(
         olm_otk,
         signature,
     )
+}
+
+/// Bundle identitas panggilan *strict* tanpa `serde(default)` sehingga field
+/// yang hilang atau bertipe salah selalu ditolak bersih.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StrictSignedIdentityBundle {
+    pub user_id: String,
+    pub device_id: String,
+    pub device_epoch: u64,
+    pub bundle_version: u32,
+    pub serial: u64,
+    pub identity: IdentityPubKeyPair,
+    pub pq_pk: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+impl StrictSignedIdentityBundle {
+    pub fn verify_strict(
+        &self,
+        expected_user_id: &str,
+        min_expected_epoch: u64,
+        min_expected_serial: u64,
+    ) -> Result<(), String> {
+        if expected_user_id.trim().is_empty() {
+            return Err("CONTEXT_REQUIRED: expected_user_id kosong".to_string());
+        }
+        if self.bundle_version != 2 {
+            return Err(format!(
+                "Versi bundle tidak didukung: {} (wajib 2)",
+                self.bundle_version
+            ));
+        }
+        if self.user_id.trim().is_empty() || self.device_id.trim().is_empty() {
+            return Err("user_id atau device_id bundle kosong".to_string());
+        }
+        if self.user_id != expected_user_id {
+            return Err(format!(
+                "user_id bundle ({}) tidak cocok dengan peer yang diharapkan ({})",
+                self.user_id, expected_user_id
+            ));
+        }
+        if self.device_epoch < 1 || self.serial < 1 {
+            return Err("device_epoch dan serial bundle wajib >= 1".to_string());
+        }
+        if (self.device_epoch, self.serial) < (min_expected_epoch, min_expected_serial) {
+            return Err(format!(
+                "Rollback bundle ditolak: (epoch={}, serial={}) < ({}, {})",
+                self.device_epoch, self.serial, min_expected_epoch, min_expected_serial
+            ));
+        }
+        if self.pq_pk.len() != MLKEM768_PK_LEN {
+            return Err("Panjang ML-KEM-768 pubkey pada bundle tidak valid".to_string());
+        }
+        let pk_arr: [u8; MLKEM768_PK_LEN] = self
+            .pq_pk
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Konversi ML-KEM-768 pubkey bundle gagal".to_string())?;
+        let mlkem_pk = libcrux_ml_kem::mlkem768::MlKem768PublicKey::from(pk_arr);
+        if !libcrux_ml_kem::mlkem768::validate_public_key(&mlkem_pk) {
+            return Err("Public key ML-KEM-768 pada bundle tidak lolos validasi".to_string());
+        }
+        if self.signature.len() != 64 {
+            return Err("Panjang tanda tangan bundle tidak valid".to_string());
+        }
+        let verifying_key = VerifyingKey::from_bytes(&self.identity.ed25519)
+            .map_err(|e| format!("Kunci Ed25519 bundle tidak valid: {e}"))?;
+        let sig_bytes: [u8; 64] = self
+            .signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| "Konversi tanda tangan bundle gagal".to_string())?;
+        let signature = Signature::from_bytes(&sig_bytes);
+        let msg = SignedPrekeyBundle::canonical_sign_bytes(
+            &self.user_id,
+            &self.device_id,
+            self.device_epoch,
+            self.bundle_version,
+            self.serial,
+            &self.identity,
+            &self.pq_pk,
+        );
+        verifying_key
+            .verify_strict(&msg, &signature)
+            .map_err(|_| "Tanda tangan bundle identitas tidak valid".to_string())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,45 +656,117 @@ pub(crate) fn verify_pq_rekey(
         .map_err(|_| "Tanda tangan PQ rekey tidak valid".to_string())
 }
 
-/// Quick Win D-10: menandatangani fingerprint DTLS SDP panggilan dengan `IK_Ed25519`.
-pub(crate) fn sign_sdp_fingerprint(
-    ed_signing_key: &SigningKey,
-    call_id: &str,
-    dtls_fingerprint: &str,
-) -> Vec<u8> {
-    let mut msg = Vec::with_capacity(
-        SDP_SIG_DOMAIN.len() + call_id.len() + dtls_fingerprint.len() + 8,
-    );
-    msg.extend_from_slice(SDP_SIG_DOMAIN);
-    push_len_prefixed(&mut msg, call_id.as_bytes());
-    push_len_prefixed(&mut msg, dtls_fingerprint.as_bytes());
-    ed_signing_key.sign(&msg).to_bytes().to_vec()
+/// Payload kanonis SDP panggilan terotentikasi Protokol v2 (`mekaar-v2-call-sdp-v2`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CallSdpV2Payload {
+    pub sender_id: String,
+    pub receiver_id: String,
+    pub room_id: String,
+    pub call_id: String,
+    pub call_type: String,
+    pub role: u8,
+    pub sdp_seq: u64,
+    pub bundle_epoch: u64,
+    pub bundle_serial: u64,
+    pub sdp_sha256: [u8; 32],
+    pub fingerprints: Vec<[u8; 32]>,
+    pub identity_ed25519: [u8; 32],
 }
 
-/// Quick Win D-10: memverifikasi tanda tangan fingerprint DTLS SDP panggilan secara *strict*.
-pub(crate) fn verify_sdp_fingerprint(
-    peer_ed25519: &[u8; 32],
-    call_id: &str,
-    dtls_fingerprint: &str,
+fn validate_call_sdp_id(field: &str, value: &str) -> Result<(), String> {
+    if value.trim().is_empty() {
+        return Err(format!("{field} wajib diisi"));
+    }
+    if value.chars().count() > CALL_SDP_MAX_ID_CHARS {
+        return Err(format!("{field} melebihi batas {CALL_SDP_MAX_ID_CHARS} karakter"));
+    }
+    Ok(())
+}
+
+/// Serialisasi bytes kanonis persis sesuai spesifikasi Gelombang 4:
+/// 1. domain ASCII `mekaar-v2-call-sdp-v2` tanpa length prefix
+/// 2. `v` sebagai `u8` = 2
+/// 3. `sender_id`, `receiver_id`, `room_id`, `call_id`, `call_type` (`u32` BE len + UTF-8)
+/// 4. `role` sebagai `u8` (offer=1, answer=2)
+/// 5. `sdp_seq`, `bundle_epoch`, `bundle_serial` sebagai `u64` BE
+/// 6. `sdp_sha256` sebagai 32 byte mentah
+/// 7. jumlah fingerprint sebagai `u16` BE, lalu tiap fingerprint 32 byte urut naik
+/// 8. `identity_ed25519` sebagai 32 byte mentah
+pub(crate) fn canonical_call_sdp_v2_bytes(payload: &CallSdpV2Payload) -> Result<Vec<u8>, String> {
+    validate_call_sdp_id("sender_id", &payload.sender_id)?;
+    validate_call_sdp_id("receiver_id", &payload.receiver_id)?;
+    validate_call_sdp_id("room_id", &payload.room_id)?;
+    validate_call_sdp_id("call_id", &payload.call_id)?;
+    if payload.call_type != "voice" && payload.call_type != "video" {
+        return Err("call_type wajib 'voice' atau 'video'".to_string());
+    }
+    if payload.role != 1 && payload.role != 2 {
+        return Err("role wajib 1 (offer) atau 2 (answer)".to_string());
+    }
+    if payload.bundle_epoch < 1 || payload.bundle_serial < 1 {
+        return Err("bundle_epoch dan bundle_serial wajib >= 1".to_string());
+    }
+    if payload.fingerprints.is_empty() || payload.fingerprints.len() > CALL_SDP_MAX_FINGERPRINTS {
+        return Err(format!(
+            "Jumlah fingerprint wajib 1..={CALL_SDP_MAX_FINGERPRINTS}"
+        ));
+    }
+    for pair in payload.fingerprints.windows(2) {
+        if pair[0] >= pair[1] {
+            return Err("Himpunan fingerprint wajib unik dan terurut naik".to_string());
+        }
+    }
+
+    let mut msg = Vec::with_capacity(256 + payload.fingerprints.len() * 32);
+    msg.extend_from_slice(CALL_SDP_V2_DOMAIN);
+    msg.push(CALL_SDP_V2_VERSION);
+    push_len_prefixed(&mut msg, payload.sender_id.as_bytes());
+    push_len_prefixed(&mut msg, payload.receiver_id.as_bytes());
+    push_len_prefixed(&mut msg, payload.room_id.as_bytes());
+    push_len_prefixed(&mut msg, payload.call_id.as_bytes());
+    push_len_prefixed(&mut msg, payload.call_type.as_bytes());
+    msg.push(payload.role);
+    msg.extend_from_slice(&payload.sdp_seq.to_be_bytes());
+    msg.extend_from_slice(&payload.bundle_epoch.to_be_bytes());
+    msg.extend_from_slice(&payload.bundle_serial.to_be_bytes());
+    msg.extend_from_slice(&payload.sdp_sha256);
+    msg.extend_from_slice(&(payload.fingerprints.len() as u16).to_be_bytes());
+    for fp in &payload.fingerprints {
+        msg.extend_from_slice(fp);
+    }
+    msg.extend_from_slice(&payload.identity_ed25519);
+    Ok(msg)
+}
+
+/// Menandatangani envelope SDP panggilan v2 dengan `IK_Ed25519` lokal.
+pub(crate) fn sign_call_sdp_v2(
+    ed_signing_key: &SigningKey,
+    payload: &CallSdpV2Payload,
+) -> Result<Vec<u8>, String> {
+    if ed_signing_key.verifying_key().to_bytes() != payload.identity_ed25519 {
+        return Err("identity_ed25519 tidak cocok dengan kunci lokal engine".to_string());
+    }
+    let msg = canonical_call_sdp_v2_bytes(payload)?;
+    Ok(ed_signing_key.sign(&msg).to_bytes().to_vec())
+}
+
+/// Memverifikasi tanda tangan envelope SDP panggilan v2 secara *strict* (Ed25519).
+pub(crate) fn verify_call_sdp_v2(
+    payload: &CallSdpV2Payload,
     signature_bytes: &[u8],
 ) -> Result<(), String> {
     if signature_bytes.len() != 64 {
-        return Err("Panjang tanda tangan SDP tidak valid".to_string());
+        return Err("Panjang tanda tangan SDP v2 tidak valid".to_string());
     }
-    let vk = VerifyingKey::from_bytes(peer_ed25519)
+    let msg = canonical_call_sdp_v2_bytes(payload)?;
+    let vk = VerifyingKey::from_bytes(&payload.identity_ed25519)
         .map_err(|e| format!("Kunci Ed25519 peer SDP tidak valid: {e}"))?;
     let sig_arr: [u8; 64] = signature_bytes
         .try_into()
         .map_err(|_| "Konversi tanda tangan SDP gagal".to_string())?;
     let sig = Signature::from_bytes(&sig_arr);
-    let mut msg = Vec::with_capacity(
-        SDP_SIG_DOMAIN.len() + call_id.len() + dtls_fingerprint.len() + 8,
-    );
-    msg.extend_from_slice(SDP_SIG_DOMAIN);
-    push_len_prefixed(&mut msg, call_id.as_bytes());
-    push_len_prefixed(&mut msg, dtls_fingerprint.as_bytes());
     vk.verify_strict(&msg, &sig)
-        .map_err(|_| "Tanda tangan SDP DTLS fingerprint tidak valid".to_string())
+        .map_err(|_| "Tanda tangan SDP v2 tidak valid".to_string())
 }
 
 /// Menghitung *Safety Number* simetris 60 digit (12 grup x 5 digit) dari pasangan

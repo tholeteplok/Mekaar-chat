@@ -5,6 +5,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/webrtc_config.dart';
 import '../../core/utils/call_e2ee_helper.dart';
+import '../../features/chat/utils/call_auth_controller.dart';
 import '../../features/chat/utils/call_codec_policy.dart';
 import '../../features/chat/utils/call_sender_quality_controller.dart';
 
@@ -164,8 +165,30 @@ class WebRtcSignalingService {
   final RTCDegradationPreference _videoDegradationPreference;
 
   final List<RTCIceCandidate> _pendingCandidates = <RTCIceCandidate>[];
+  final Set<String> _pendingCandidateKeys = <String>{};
   final List<Map<String, dynamic>> _myLocalCandidates =
       <Map<String, dynamic>>[];
+  final Set<String> _localCandidateKeys = <String>{};
+  static const int _maxQueuedCandidates = 64;
+  static const int _maxCandidateStringLength = 1024;
+  static const int _maxSdpMidLength = 64;
+  static const int _maxSdpMLineIndex = 31;
+
+  /// Koordinator otentikasi SDP Gelombang 4 (opsional; null = mode legacy).
+  CallAuthSessionCoordinator? authCoordinator;
+
+  /// Callback saat otentikasi SDP ditolak (fail-closed terminal).
+  void Function(String reason)? onAuthRejected;
+
+  /// Callback saat mode otentikasi berubah (mis. migrasi mulus kontak pertama).
+  void Function(CallAuthMode mode)? onAuthModeChanged;
+
+  /// Callback saat status verifikasi SDP/SAS terbarui.
+  VoidCallback? onAuthStateUpdated;
+
+  /// Callback opsional untuk menyegarkan konfigurasi TURN sebelum ICE restart.
+  /// Mengembalikan true bila konfigurasi baru berhasil diterapkan.
+  Future<bool> Function(RTCPeerConnection connection)? onRefreshTurnForRestart;
   bool _remoteDescriptionSet = false;
   bool _hasCreatedOffer = false;
   bool _hasReceivedAnswer = false;
@@ -217,6 +240,7 @@ class WebRtcSignalingService {
   RTCIceConnectionState? _lastIceConnectionState;
   String? _lastNetworkSignature;
   String? _lastRemoteOfferSdp;
+  String? _lastRemoteAnswerSdp;
   Timer? _iceDisconnectedGraceTimer;
   Timer? _iceRestartTimeoutTimer;
   Timer? _iceRestartRetryTimer;
@@ -510,6 +534,8 @@ class WebRtcSignalingService {
     int maxIceRestartAttempts = 3,
     Duration channelRetryDelay = const Duration(seconds: 2),
     int channelSubscribeMaxRetries = 2,
+    this.authCoordinator,
+    this.onRefreshTurnForRestart,
   }) : _configuration = configuration ?? WebRtcConfig.buildIceConfiguration(),
        _videoDegradationPreference =
            videoDegradationPreference ??
@@ -531,7 +557,20 @@ class WebRtcSignalingService {
     final mediaConstraints = buildMediaConstraints(videoEnabled: videoEnabled);
 
     try {
-      localStream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+      final acquiredStream =
+          await navigator.mediaDevices.getUserMedia(mediaConstraints);
+      if (_isCleaningUp || _isCleanedUp) {
+        for (final track in acquiredStream.getTracks()) {
+          try {
+            await track.stop();
+          } catch (_) {}
+        }
+        try {
+          await acquiredStream.dispose();
+        } catch (_) {}
+        return;
+      }
+      localStream = acquiredStream;
       if (onLocalStream != null && localStream != null) {
         onLocalStream!(localStream!);
       }
@@ -855,6 +894,15 @@ class WebRtcSignalingService {
       _peerConnection!.onIceCandidate = (RTCIceCandidate candidate) {
         if (candidate.candidate != null) {
           final candStr = candidate.candidate ?? '';
+          final candMid = candidate.sdpMid;
+          final candIdx = candidate.sdpMLineIndex;
+          if (!_isValidAndBoundedCandidate(
+            candidate: candStr,
+            sdpMid: candMid,
+            sdpMLineIndex: candIdx,
+          )) {
+            return;
+          }
           if (isRelayOnly && !isRelayIceCandidate(candStr)) {
             debugPrint(
               '🛡️ [WebRTC ICE] Anti-IP Leak: kandidat non-relay dibuang.',
@@ -874,10 +922,15 @@ class WebRtcSignalingService {
           }
           debugPrint('📡 [WebRTC ICE] Kandidat ditemukan: $candType');
 
+          final dedupKey = _candidateDedupKey(candStr, candMid, candIdx);
+          if (_myLocalCandidates.length >= _maxQueuedCandidates ||
+              !_localCandidateKeys.add(dedupKey)) {
+            return;
+          }
           final candData = {
-            'candidate': candidate.candidate,
-            'sdpMid': candidate.sdpMid,
-            'sdpMLineIndex': candidate.sdpMLineIndex,
+            'candidate': candStr,
+            'sdpMid': candMid,
+            'sdpMLineIndex': candIdx,
           };
           _myLocalCandidates.add(candData);
           _sendSignal(myUserId, 'candidate', candData);
@@ -1109,18 +1162,28 @@ class WebRtcSignalingService {
       // Bersihkan kandidat basi SEBELUM setLocalDescription agar kandidat ICE
       // awal (termasuk `typ relay` dari TURN) tidak terhapus sebelum ditransmisikan.
       _myLocalCandidates.clear();
+      _localCandidateKeys.clear();
 
       final offer = await connection.createOffer();
+      final offerData = await _buildSignedSdpPayload(
+        sdp: offer.sdp,
+        type: offer.type ?? 'offer',
+        role: 'offer',
+      );
+      if (offerData == null) {
+        _hasCreatedOffer = false;
+        return;
+      }
+
       await connection.setLocalDescription(offer);
       _recordLocalSdpFingerprint(offer.sdp);
-
-      final offerData = {'sdp': offer.sdp, 'type': offer.type};
 
       _cachedOffer = offerData;
 
       _startHandshakeRetry(myUserId, 'offer', offerData);
       _retransmitLocalCandidates(myUserId);
     } catch (error) {
+      _hasCreatedOffer = false;
       _emitError(
         WebRtcSignalingError(
           code: WebRtcSignalingErrorCode.offerCreationFailed,
@@ -1131,6 +1194,77 @@ class WebRtcSignalingService {
       );
     }
   }
+
+  Future<Map<String, dynamic>?> _buildSignedSdpPayload({
+    required String? sdp,
+    required String type,
+    required String role,
+  }) async {
+    final coordinator = authCoordinator;
+    if (coordinator == null ||
+        coordinator.mode == CallAuthMode.legacyUnauthenticated) {
+      return {'sdp': sdp, 'type': type};
+    }
+    if (coordinator.mode == CallAuthMode.blocked) {
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.offerCreationFailed,
+          isFatal: true,
+          message: 'Panggilan diblokir oleh kebijakan keamanan.',
+        ),
+      );
+      return null;
+    }
+    if (sdp == null || sdp.isEmpty) {
+      return null;
+    }
+    final signedPayload = await coordinator.signOutgoingSdp(
+      sdp: sdp,
+      role: role,
+    );
+    if (signedPayload == null) {
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.offerCreationFailed,
+          isFatal: true,
+          message: 'Gagal menandatangani SDP panggilan.',
+        ),
+      );
+      return null;
+    }
+    onAuthStateUpdated?.call();
+    return signedPayload;
+  }
+
+  bool _isValidAndBoundedCandidate({
+    required Object? candidate,
+    required Object? sdpMid,
+    required Object? sdpMLineIndex,
+  }) {
+    if (candidate is! String ||
+        candidate.isEmpty ||
+        candidate.length > _maxCandidateStringLength) {
+      return false;
+    }
+    if (sdpMid != null &&
+        (sdpMid is! String || sdpMid.length > _maxSdpMidLength)) {
+      return false;
+    }
+    if (sdpMLineIndex != null &&
+        (sdpMLineIndex is! int ||
+            sdpMLineIndex < 0 ||
+            sdpMLineIndex > _maxSdpMLineIndex)) {
+      return false;
+    }
+    return true;
+  }
+
+  String _candidateDedupKey(
+    String candidate,
+    String? sdpMid,
+    int? sdpMLineIndex,
+  ) =>
+      '$candidate|${sdpMid ?? ''}|${sdpMLineIndex ?? ''}';
 
   void _retransmitLocalCandidates(String myUserId) {
     for (final candData in _myLocalCandidates) {
@@ -1237,6 +1371,33 @@ class WebRtcSignalingService {
 
         case 'offer':
           if (!isCaller && data != null) {
+            final coordinator = authCoordinator;
+            SdpVerifyResult? authCheck;
+            if (coordinator != null) {
+              authCheck = await coordinator.verifyIncomingSdp(
+                signalSenderId: sender,
+                data: data,
+                expectedRole: 'offer',
+              );
+              if (authCheck.outcome == SdpVerifyOutcome.rejected) {
+                debugPrint(
+                  '🛡️ [WEBRTC_SIGNAL] Offer ditolak oleh verifikasi keamanan: ${authCheck.error}',
+                );
+                onAuthRejected?.call('Panggilan tidak dapat diverifikasi.');
+                break;
+              }
+              if (authCheck.outcome ==
+                  SdpVerifyOutcome.downgradeToLegacyAllowed) {
+                onAuthModeChanged?.call(coordinator.mode);
+              }
+              if (authCheck.outcome == SdpVerifyOutcome.verifiedDuplicate) {
+                if (_cachedAnswer != null) {
+                  await _sendSignal(myUserId, 'answer', _cachedAnswer!);
+                  _retransmitLocalCandidates(myUserId);
+                }
+                break;
+              }
+            }
             _retryTimer?.cancel();
             if (localStream == null) {
               _deferredOffer = data;
@@ -1246,19 +1407,60 @@ class WebRtcSignalingService {
               );
               break;
             }
-            await _processOfferData(connection, myUserId, data);
+            await _processOfferData(
+              connection,
+              myUserId,
+              data,
+              authResult: authCheck,
+            );
           }
           break;
 
         case 'answer':
           if (isCaller && data != null) {
+            final answerSdp = data['sdp'] as String?;
+            final coordinator = authCoordinator;
+            SdpVerifyResult? authCheck;
+            if (coordinator != null) {
+              authCheck = await coordinator.verifyIncomingSdp(
+                signalSenderId: sender,
+                data: data,
+                expectedRole: 'answer',
+              );
+              if (authCheck.outcome == SdpVerifyOutcome.rejected) {
+                debugPrint(
+                  '🛡️ [WEBRTC_SIGNAL] Answer ditolak oleh verifikasi keamanan: ${authCheck.error}',
+                );
+                onAuthRejected?.call('Panggilan tidak dapat diverifikasi.');
+                break;
+              }
+              if (authCheck.outcome ==
+                  SdpVerifyOutcome.downgradeToLegacyAllowed) {
+                onAuthModeChanged?.call(coordinator.mode);
+              }
+              if (authCheck.outcome == SdpVerifyOutcome.verifiedDuplicate) {
+                break;
+              }
+            } else if (_hasReceivedAnswer &&
+                answerSdp != null &&
+                answerSdp == _lastRemoteAnswerSdp) {
+              break;
+            }
             _retryTimer?.cancel();
-            _hasReceivedAnswer = true;
             await connection.setRemoteDescription(
               RTCSessionDescription(data['sdp'], data['type']),
             );
-            _recordRemoteSdpFingerprint(data['sdp'] as String?);
+            _hasReceivedAnswer = true;
+            _lastRemoteAnswerSdp = answerSdp;
+            _recordRemoteSdpFingerprint(answerSdp);
             _remoteDescriptionSet = true;
+            if (coordinator != null && authCheck != null && answerSdp != null) {
+              await coordinator.markRemoteSdpApplied(
+                sdp: answerSdp,
+                verifyResult: authCheck,
+              );
+              onAuthStateUpdated?.call();
+            }
             await _flushPendingCandidates();
           }
           break;
@@ -1271,12 +1473,28 @@ class WebRtcSignalingService {
 
         case 'candidate':
           if (data != null) {
-            final candidate = RTCIceCandidate(
-              data['candidate'],
-              data['sdpMid'],
-              data['sdpMLineIndex'],
-            );
+            final rawCand = data['candidate'];
+            final rawMid = data['sdpMid'];
+            final rawIdx = data['sdpMLineIndex'];
+            if (!_isValidAndBoundedCandidate(
+              candidate: rawCand,
+              sdpMid: rawMid,
+              sdpMLineIndex: rawIdx,
+            )) {
+              break;
+            }
+            final candStr = rawCand as String;
+            final midStr = rawMid as String?;
+            final idxInt = rawIdx as int?;
+            final dedupKey = _candidateDedupKey(candStr, midStr, idxInt);
+            final candidate = RTCIceCandidate(candStr, midStr, idxInt);
             if (_remoteDescriptionSet) {
+              if (_pendingCandidateKeys.contains(dedupKey)) {
+                break;
+              }
+              if (_pendingCandidateKeys.length < _maxQueuedCandidates) {
+                _pendingCandidateKeys.add(dedupKey);
+              }
               try {
                 await connection.addCandidate(candidate);
               } catch (error) {
@@ -1290,6 +1508,10 @@ class WebRtcSignalingService {
                 );
               }
             } else {
+              if (_pendingCandidates.length >= _maxQueuedCandidates ||
+                  !_pendingCandidateKeys.add(dedupKey)) {
+                break;
+              }
               _pendingCandidates.add(candidate);
             }
           }
@@ -1349,8 +1571,9 @@ class WebRtcSignalingService {
   Future<void> _processOfferData(
     RTCPeerConnection connection,
     String myUserId,
-    Map<String, dynamic> data,
-  ) async {
+    Map<String, dynamic> data, {
+    SdpVerifyResult? authResult,
+  }) async {
     final incomingSdp = data['sdp'] as String?;
     // Guard duplikat offer: hanya lewati bila SDP identik dengan offer terakhir
     // (offer baru untuk ICE restart harus diproses ulang dan dijawab answer baru).
@@ -1363,23 +1586,39 @@ class WebRtcSignalingService {
       return;
     }
 
-    _lastRemoteOfferSdp = incomingSdp;
     if (_everConnected) {
       _notifyQualityHoldOnce('remote_ice_restart');
     }
     _myLocalCandidates.clear();
+    _localCandidateKeys.clear();
     await connection.setRemoteDescription(
       RTCSessionDescription(data['sdp'], data['type']),
     );
+    _lastRemoteOfferSdp = incomingSdp;
     _recordRemoteSdpFingerprint(incomingSdp);
     _remoteDescriptionSet = true;
+    final coordinator = authCoordinator;
+    if (coordinator != null && authResult != null && incomingSdp != null) {
+      await coordinator.markRemoteSdpApplied(
+        sdp: incomingSdp,
+        verifyResult: authResult,
+      );
+      onAuthStateUpdated?.call();
+    }
     await _flushPendingCandidates();
 
     final answer = await connection.createAnswer();
+    final answerData = await _buildSignedSdpPayload(
+      sdp: answer.sdp,
+      type: answer.type ?? 'answer',
+      role: 'answer',
+    );
+    if (answerData == null) {
+      return;
+    }
     await connection.setLocalDescription(answer);
     _recordLocalSdpFingerprint(answer.sdp);
 
-    final answerData = {'sdp': answer.sdp, 'type': answer.type};
     _cachedAnswer = answerData;
 
     await _sendSignal(myUserId, 'answer', answerData);
@@ -1608,15 +1847,36 @@ class WebRtcSignalingService {
       if (connection == null || uid == null) return;
 
       if (_isCaller) {
+        final refreshFn = onRefreshTurnForRestart;
+        if (refreshFn != null) {
+          final refreshed = await refreshFn(connection);
+          if (!refreshed && isRelayOnly) {
+            _failIceRestart('Relay tidak tersedia');
+            return;
+          }
+        }
         _hasReceivedAnswer = false;
+        _lastRemoteAnswerSdp = null;
+        _remoteDescriptionSet = false;
+        _pendingCandidates.clear();
+        _pendingCandidateKeys.clear();
         _myLocalCandidates.clear();
+        _localCandidateKeys.clear();
         await connection.restartIce();
         final offer = await connection.createOffer({
           'mandatory': {'IceRestart': true},
         });
+        final offerData = await _buildSignedSdpPayload(
+          sdp: offer.sdp,
+          type: offer.type ?? 'offer',
+          role: 'offer',
+        );
+        if (offerData == null) {
+          _failIceRestart('Gagal menandatangani ulang panggilan');
+          return;
+        }
         await connection.setLocalDescription(offer);
         _recordLocalSdpFingerprint(offer.sdp);
-        final offerData = {'sdp': offer.sdp, 'type': offer.type};
         _cachedOffer = offerData;
         _startHandshakeRetry(uid, 'offer', offerData);
         _retransmitLocalCandidates(uid);
@@ -1752,9 +2012,14 @@ class WebRtcSignalingService {
     _hasNotifiedHoldForCurrentRestart = false;
     _expectedPeerUserId = null;
     _strictPeerVerification = false;
+    onAuthRejected = null;
+    onAuthModeChanged = null;
+    onAuthStateUpdated = null;
 
     _pendingCandidates.clear();
+    _pendingCandidateKeys.clear();
     _myLocalCandidates.clear();
+    _localCandidateKeys.clear();
     _cachedOffer = null;
     _cachedAnswer = null;
     _deferredOffer = null;
@@ -1762,6 +2027,7 @@ class WebRtcSignalingService {
     _remoteDescriptionSet = false;
     _hasCreatedOffer = false;
     _hasReceivedAnswer = false;
+    _lastRemoteAnswerSdp = null;
     _tracksAttached = false;
     _localHostCandidates = 0;
     _localSrflxCandidates = 0;
@@ -1813,6 +2079,16 @@ class WebRtcSignalingService {
     final connection = _peerConnection;
     _peerConnection = null;
     if (connection != null) {
+      try {
+        connection.onIceCandidate = null;
+        connection.onTrack = null;
+        connection.onAddStream = null;
+        connection.onConnectionState = null;
+        connection.onIceConnectionState = null;
+        connection.onIceGatheringState = null;
+        connection.onSignalingState = null;
+        connection.onRenegotiationNeeded = null;
+      } catch (_) {}
       try {
         await connection.close();
       } catch (_) {}

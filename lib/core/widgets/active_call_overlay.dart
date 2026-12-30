@@ -144,15 +144,17 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay> {
       return widget.child;
     }
 
+    final isLockScreen =
+        ref.watch(autoLockControllerProvider).isLockScreenActive;
+
     return ValueListenableBuilder<String?>(
       valueListenable: AppNavigator.currentRouteNameNotifier,
       builder: (context, routeName, _) {
         final isPinRoute =
             routeName == AppRoutes.pin || routeName == AppRoutes.splash;
-        final isLockScreen =
-            ref.read(autoLockControllerProvider).isLockScreenActive;
-        final hideMiniOverlay =
-            currentState.isMinimized && (isPinRoute || isLockScreen);
+        final isPrivacyLocked = isPinRoute || isLockScreen;
+        final hideMiniOverlay = currentState.isMinimized && isPrivacyLocked;
+        final hideFullOverlay = !currentState.isMinimized && isPrivacyLocked;
 
         final callWidget = CallScreen(
           key: _callScreenKey,
@@ -165,6 +167,8 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay> {
           callType: activeSession.callType,
           isMinimized: currentState.isMinimized,
           hideMiniOverlay: hideMiniOverlay,
+          ownerId: activeSession.ownerId,
+          isVaultMasked: activeSession.isVaultMasked,
           onMinimize: () =>
               ref.read(activeCallOverlayProvider.notifier).minimize(),
           onMaximize: () =>
@@ -180,14 +184,23 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay> {
               callWidget
             else
               Positioned.fill(
-                child: HeroControllerScope.none(
-                  child: Navigator(
-                    key: _callNavigatorKey,
-                    onGenerateRoute: (_) => PageRouteBuilder<void>(
-                      opaque: false,
-                      transitionDuration: Duration.zero,
-                      reverseTransitionDuration: Duration.zero,
-                      pageBuilder: (_, _, _) => callWidget,
+                child: Offstage(
+                  offstage: hideFullOverlay,
+                  child: IgnorePointer(
+                    ignoring: hideFullOverlay,
+                    child: ExcludeSemantics(
+                      excluding: hideFullOverlay,
+                      child: HeroControllerScope.none(
+                        child: Navigator(
+                          key: _callNavigatorKey,
+                          onGenerateRoute: (_) => PageRouteBuilder<void>(
+                            opaque: false,
+                            transitionDuration: Duration.zero,
+                            reverseTransitionDuration: Duration.zero,
+                            pageBuilder: (_, _, _) => callWidget,
+                          ),
+                        ),
+                      ),
                     ),
                   ),
                 ),

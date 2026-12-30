@@ -4,6 +4,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
+import '../providers/call_state_provider.dart';
+import '../utils/call_ownership_coordinator.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
@@ -418,6 +420,18 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       );
       return;
     }
+    final claim = CallOwnershipCoordinator.instance.tryClaim(
+      roomId: _effectiveRoomId,
+      isOutgoing: true,
+    );
+    if (claim.isSameTarget) {
+      ref.read(activeCallOverlayProvider.notifier).maximize();
+      return;
+    }
+    if (claim.isBusy) {
+      MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
+      return;
+    }
     Navigator.pushNamed(
       context,
       AppRoutes.call,
@@ -428,6 +442,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
         'receiverId': widget.otherUserId,
         'isCaller': true,
         'callType': callType,
+        'peerId': widget.otherUserId,
+        'ownerId': claim.token?.ownerId,
       },
     );
   }

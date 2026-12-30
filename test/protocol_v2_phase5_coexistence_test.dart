@@ -169,32 +169,50 @@ class _CoexBridge implements ProtocolV2NativeBridge {
       blob;
 
   @override
-  Future<List<int>> signSdpFingerprint({
-    required BigInt handleId,
-    required String callId,
-    required String dtlsFingerprint,
-  }) async {
-    lastSignedFp = dtlsFingerprint;
-    return utf8.encode('sig:$callId:$dtlsFingerprint');
-  }
+  Future<({List<int> x25519, List<int> ed25519})> getLocalIdentity(
+    BigInt handleId,
+  ) async =>
+      (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
 
   @override
-  Future<bool> verifySdpFingerprint({
-    required List<int> peerEd25519,
-    required String callId,
-    required String dtlsFingerprint,
+  Future<V2VerifiedCallBundle> verifySignedIdentityBundle({
+    required String bundleJson,
+    required String expectedUserId,
+    required int minExpectedEpoch,
+    required int minExpectedSerial,
+  }) async =>
+      V2VerifiedCallBundle(
+        userId: expectedUserId,
+        deviceId: 'dev-fake',
+        deviceEpoch: minExpectedEpoch < 1 ? 1 : minExpectedEpoch,
+        bundleSerial: minExpectedSerial < 1 ? 1 : minExpectedSerial,
+        x25519: List<int>.filled(32, 3),
+        ed25519: List<int>.filled(32, 4),
+      );
+
+  @override
+  Future<List<int>> signCallSdpV2({
+    required BigInt handleId,
+    required CallSdpV2CanonicalInput payload,
+  }) async =>
+      List<int>.filled(64, payload.sdpSha256.isEmpty ? 7 : payload.sdpSha256.first);
+
+  @override
+  Future<bool> verifyCallSdpV2({
+    required CallSdpV2CanonicalInput payload,
     required List<int> signature,
-  }) async {
-    final expected = utf8.encode('sig:$callId:$dtlsFingerprint');
-    if (signature.length != expected.length) return false;
-    for (var i = 0; i < signature.length; i++) {
-      if (signature[i] != expected[i]) return false;
-    }
-    return true;
-  }
+  }) async =>
+      signature.length == 64 &&
+      signature.first ==
+          (payload.sdpSha256.isEmpty ? 7 : payload.sdpSha256.first);
 }
 
 class _CoexTransport implements ProtocolV2RemoteTransport {
+  @override
+  Future<PeerBundleLookupResult> fetchFreshPeerSignedIdentityBundleStrict(
+    String targetProfileId,
+  ) async =>
+      const PeerBundleLookupResult(status: PeerBundleLookupStatus.notFound);
   int publishCalls = 0;
 
   @override
@@ -296,7 +314,8 @@ void main() {
     expect(transport.publishCalls, 1);
   });
 
-  test('Quick Win D-10 signCallSdp & verifyCallSdp memvalidasi DTLS fingerprint',
+  test(
+      'Gelombang 4 signCallSdpV2Envelope & verifyCallSdpV2Envelope memvalidasi payload kanonis',
       () async {
     final bridge = _CoexBridge();
     final service = ProtocolV2Service(
@@ -305,35 +324,44 @@ void main() {
     )..protocolV2EnabledOverride = true;
     await service.ensureInitialized(userId: 'u-1', dbPath: '/tmp/sdp.redb');
 
-    const sdp =
-        'v=0\r\na=fingerprint:sha-256 AA:BB:CC:DD:EE:FF:00:11\r\nm=audio 9\r\n';
-    const tamperedSdp =
-        'v=0\r\na=fingerprint:sha-256 11:22:33:44:55:66:77:88\r\nm=audio 9\r\n';
+    final payload = CallSdpV2CanonicalInput(
+      senderId: 'u-1',
+      receiverId: 'u-2',
+      roomId: 'room-1',
+      callId: 'call-1',
+      callType: 'video',
+      role: 1,
+      sdpSeq: 0,
+      bundleEpoch: 1,
+      bundleSerial: 1,
+      sdpSha256: List<int>.filled(32, 0xAA),
+      fingerprints: [List<int>.filled(32, 0xBB)],
+      identityEd25519: List<int>.filled(32, 2),
+    );
+    final tampered = CallSdpV2CanonicalInput(
+      senderId: 'u-1',
+      receiverId: 'u-2',
+      roomId: 'room-1',
+      callId: 'call-1',
+      callType: 'video',
+      role: 1,
+      sdpSeq: 0,
+      bundleEpoch: 1,
+      bundleSerial: 1,
+      sdpSha256: List<int>.filled(32, 0xCC),
+      fingerprints: [List<int>.filled(32, 0xBB)],
+      identityEd25519: List<int>.filled(32, 2),
+    );
 
-    final sig = await service.signCallSdp(callId: 'call-1', sdp: sdp);
-    expect(sig, isNotNull);
-    expect(bridge.lastSignedFp, 'sha-256:AA:BB:CC:DD:EE:FF:00:11');
+    final sig = await service.signCallSdpV2Envelope(payload: payload);
+    expect(sig.length, 64);
     expect(
-      await service.verifyCallSdp(
-        peerEd25519: List<int>.filled(32, 2),
-        callId: 'call-1',
-        sdp: sdp,
-        signatureB64: sig!,
-      ),
+      await service.verifyCallSdpV2Envelope(payload: payload, signature: sig),
       isTrue,
     );
     expect(
-      await service.verifyCallSdp(
-        peerEd25519: List<int>.filled(32, 2),
-        callId: 'call-1',
-        sdp: tamperedSdp,
-        signatureB64: sig,
-      ),
+      await service.verifyCallSdpV2Envelope(payload: tampered, signature: sig),
       isFalse,
-    );
-    expect(
-      await service.signCallSdp(callId: 'call-1', sdp: 'v=0\r\n'),
-      isNull,
     );
   });
 

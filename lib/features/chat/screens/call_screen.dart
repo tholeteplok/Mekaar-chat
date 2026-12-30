@@ -297,6 +297,8 @@ class CallScreen extends ConsumerStatefulWidget {
   final String callType;
   final bool isMinimized;
   final bool hideMiniOverlay;
+  final String? ownerId;
+  final bool isVaultMasked;
   final VoidCallback? onMinimize;
   final VoidCallback? onMaximize;
   final VoidCallback? onCallClosed;
@@ -312,6 +314,8 @@ class CallScreen extends ConsumerStatefulWidget {
     required this.callType,
     this.isMinimized = false,
     this.hideMiniOverlay = false,
+    this.ownerId,
+    this.isVaultMasked = false,
     this.onMinimize,
     this.onMaximize,
     this.onCallClosed,
@@ -1245,7 +1249,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
 
       await signaling
-          .initMedia(_isVideoCall)
+          .initMedia(_isVideoCall && _isVideoOn)
           .timeout(const Duration(seconds: 10));
       if (_isDisposed || _isEnding) {
         _cleanUp();
@@ -1366,8 +1370,6 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 context,
                 'Izin mikrofon diblokir. Aktifkan di Pengaturan > Izin Aplikasi.',
               );
-              // Otomatis buka settings jika sudah permanently denied
-              PermissionsHelper.openSettings();
             } else {
               MekaarSnackbar.error(
                 context,
@@ -1594,14 +1596,36 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _finishCall('Panggilan berakhir');
     };
 
+    signaling.onAuthRejected = (reason) {
+      if (!mounted || _isDisposed || _isEnding) return;
+      _diagnosticFailureStage = 'auth';
+      _finishCall('Panggilan tidak dapat diverifikasi.');
+    };
+
+    signaling.onAuthModeChanged = (_) {
+      if (mounted && !_isDisposed) setState(() {});
+    };
+
+    signaling.onAuthStateUpdated = () {
+      if (mounted && !_isDisposed) setState(() {});
+    };
+
     signaling.onIceRestartFailed = (reason) {
       if (!mounted || _isDisposed || _isEnding) return;
+      _diagnosticsCollector.recordIceRestart(
+        totalAttempts: _signaling?.totalIceRestartsTriggered ?? 0,
+        timestamp: _signaling?.lastIceRestartAt,
+      );
       _diagnosticFailureStage = 'ice';
       _finishCall(reason);
     };
 
     signaling.onIceRestartOrNetworkChanged = (reason) {
       if (!mounted || _isDisposed || _isEnding || !_isVideoCall) return;
+      _diagnosticsCollector.recordIceRestart(
+        totalAttempts: _signaling?.totalIceRestartsTriggered ?? 0,
+        timestamp: _signaling?.lastIceRestartAt,
+      );
       _qualityEvaluator.resetBaselineKeepWeakState();
       _receiverQualityAdvisor.resetBaseline();
       _mediaStallDetector.reset();
@@ -2178,12 +2202,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         : (!_isCurrentNetworkCellularOrUnknown ? 'wifi' : 'unknown');
     final pair = snap.selectedPair;
     final selectedCandidateType =
-        (pair?.localCandidateType == 'relay' ||
-                pair?.remoteCandidateType == 'relay')
-            ? 'relay'
-            : (pair?.localCandidateType ??
-                pair?.remoteCandidateType ??
-                'unknown');
+        CallDiagnosticsCollector.classifySelectedCandidateType(pair);
     final selectedProtocol =
         pair?.relayProtocol ?? pair?.protocol ?? 'unknown';
     final turnFetchResult =
@@ -2273,9 +2292,13 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
     }
 
-    // Reset activeCallIdProvider in Riverpod
+    // Reset activeCallIdProvider hanya bila masih dimiliki panggilan ini.
     try {
-      ref.read(activeCallIdProvider.notifier).state = null;
+      final activeId = ref.read(activeCallIdProvider);
+      final myCallId = _currentCallId ?? widget.callId;
+      if (activeId == null || myCallId == null || activeId == myCallId) {
+        ref.read(activeCallIdProvider.notifier).state = null;
+      }
     } catch (_) {}
 
     NotificationService.cancelIncomingCallNotification(
@@ -2404,16 +2427,16 @@ class _CallScreenState extends ConsumerState<CallScreen>
       },
     );
 
+    final protection = ref
+        .watch(roomScreenProtectionProvider(widget.roomId))
+        .valueOrNull;
+
     if (widget.isMinimized) {
       if (_shouldHideMiniOverlay()) {
         return const SizedBox.shrink();
       }
       return _buildMinimizedPipOverlay(context);
     }
-
-    final protection = ref
-        .watch(roomScreenProtectionProvider(widget.roomId))
-        .valueOrNull;
     final media = MediaQuery.of(context);
     final controlsVisible = _controlsVisibleFor(context);
     final showRemoteVideo =

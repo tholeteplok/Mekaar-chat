@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
@@ -12,14 +11,25 @@ import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../core/widgets/mekaar_toggle_controls.dart';
 
-/// Lencana interaktif E2EE (End-to-End Encryption) bergaya 4 emoji ala Telegram
-/// untuk memverifikasi keamanan dan integritas panggilan WebRTC.
+/// Status visual & semantik lencana keamanan panggilan Gelombang 4.
+enum CallE2eeBadgeMode {
+  preparing,
+  authenticatedVerified,
+  authenticatedUnverified,
+  legacyUnauthenticated,
+}
+
+/// Lencana interaktif E2EE berbasis **8 emoji** (56 bit) untuk memverifikasi
+/// keamanan panggilan WebRTC (Gelombang 4).
 class CallE2eeBadge extends StatelessWidget {
   final String callId;
   final String myUserId;
   final String remoteUserId;
   final String chatName;
   final String? sdpFingerprint;
+  final CallE2eeBadgeMode? modeOverride;
+  final List<String>? sasEmojisOverride;
+  final bool showKeyChangeWarning;
   final String? Function()? diagnosticsSummaryBuilder;
   final bool? isCallDataSaverEnabled;
   final ValueChanged<bool>? onToggleCallDataSaver;
@@ -31,71 +41,125 @@ class CallE2eeBadge extends StatelessWidget {
     required this.remoteUserId,
     required this.chatName,
     this.sdpFingerprint,
+    this.modeOverride,
+    this.sasEmojisOverride,
+    this.showKeyChangeWarning = false,
     this.diagnosticsSummaryBuilder,
     this.isCallDataSaverEnabled,
     this.onToggleCallDataSaver,
   });
 
+  static const String copyAuthenticatedVerified =
+      'Identitas terverifikasi. Emoji sama di kedua layar = kunci panggilan cocok.';
+  static const String copyAuthenticatedUnverified =
+      'Panggilan terenkripsi, identitas belum terverifikasi. Emoji sama di kedua layar = kunci panggilan cocok.';
+  static const String copyLegacyUnauthenticated =
+      'Panggilan terenkripsi, identitas belum terotentikasi. Emoji hanya membandingkan kunci DTLS.';
+  static const String copyPreparing = 'Menyiapkan enkripsi panggilan…';
+
+  static String descriptionForMode(CallE2eeBadgeMode mode) {
+    switch (mode) {
+      case CallE2eeBadgeMode.authenticatedVerified:
+        return copyAuthenticatedVerified;
+      case CallE2eeBadgeMode.authenticatedUnverified:
+        return copyAuthenticatedUnverified;
+      case CallE2eeBadgeMode.legacyUnauthenticated:
+        return copyLegacyUnauthenticated;
+      case CallE2eeBadgeMode.preparing:
+        return copyPreparing;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasBoundFingerprint =
         sdpFingerprint != null && sdpFingerprint!.trim().isNotEmpty;
-    final emojis = hasBoundFingerprint
-        ? CallE2eeHelper.getCallEmojis(
-            callId: callId,
-            userId1: myUserId,
-            userId2: remoteUserId,
-            sdpFingerprint: sdpFingerprint,
-          )
-        : const <String>[];
+    final hasOverrideEmojis =
+        sasEmojisOverride != null && sasEmojisOverride!.length == 8;
+    final isReady = hasOverrideEmojis || hasBoundFingerprint;
+
+    final effectiveMode = modeOverride ??
+        (isReady
+            ? CallE2eeBadgeMode.legacyUnauthenticated
+            : CallE2eeBadgeMode.preparing);
+
+    final emojis = !isReady || effectiveMode == CallE2eeBadgeMode.preparing
+        ? const <String>[]
+        : (hasOverrideEmojis
+            ? sasEmojisOverride!
+            : CallE2eeHelper.getCallEmojis(
+                callId: callId,
+                userId1: myUserId,
+                userId2: remoteUserId,
+                sdpFingerprint: sdpFingerprint,
+              ));
+
+    final showEmojis =
+        emojis.length == 8 && effectiveMode != CallE2eeBadgeMode.preparing;
+    final statusColor =
+        effectiveMode == CallE2eeBadgeMode.authenticatedVerified
+            ? MekaarColors.safeTeal
+            : MekaarColors.stealthWarning;
+    final description = descriptionForMode(effectiveMode);
+    final semanticsLabel = showEmojis
+        ? '$description ${emojis.join(' ')}'
+        : 'Menyiapkan enkripsi end-to-end panggilan';
 
     return Semantics(
-      label: hasBoundFingerprint
-          ? 'Verifikasi enkripsi end-to-end panggilan: ${emojis.join(' ')}'
-          : 'Menyiapkan enkripsi end-to-end panggilan',
+      label: semanticsLabel,
       button: true,
       excludeSemantics: true,
-      onTap: () => _showE2eeModal(context, emojis, hasBoundFingerprint),
+      onTap: () => _showE2eeModal(context, emojis, effectiveMode, statusColor),
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => _showE2eeModal(context, emojis, hasBoundFingerprint),
-          borderRadius: BorderRadius.circular(16),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: Colors.black.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
-                color: Colors.white.withValues(alpha: 0.15),
-                width: 1.0,
+          onTap: () =>
+              _showE2eeModal(context, emojis, effectiveMode, statusColor),
+          borderRadius: BorderRadius.circular(18),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
+            child: Center(
+              widthFactor: 1.0,
+              child: Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.35),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.15),
+                    width: 1.0,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      MekaarIcons.encrypted,
+                      size: 13,
+                      color: statusColor,
+                    ),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        showEmojis ? emojis.join(' ') : 'Menyiapkan...',
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: showEmojis
+                            ? const TextStyle(
+                                fontSize: 12.5,
+                                letterSpacing: 1.0,
+                              )
+                            : const TextStyle(
+                                fontSize: 11.5,
+                                color: Colors.white70,
+                                fontWeight: FontWeight.w500,
+                              ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  SolarIconsOutline.lock,
-                  size: 13,
-                  color: hasBoundFingerprint
-                      ? MekaarColors.safeTeal
-                      : MekaarColors.stealthWarning,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  hasBoundFingerprint ? emojis.join(' ') : 'Menyiapkan...',
-                  style: hasBoundFingerprint
-                      ? const TextStyle(
-                          fontSize: 13,
-                          letterSpacing: 1.5,
-                        )
-                      : const TextStyle(
-                          fontSize: 11.5,
-                          color: Colors.white70,
-                          fontWeight: FontWeight.w500,
-                        ),
-                ),
-              ],
             ),
           ),
         ),
@@ -106,8 +170,11 @@ class CallE2eeBadge extends StatelessWidget {
   void _showE2eeModal(
     BuildContext context,
     List<String> emojis,
-    bool hasBoundFingerprint,
+    CallE2eeBadgeMode mode,
+    Color statusColor,
   ) {
+    final showEmojis =
+        emojis.length == 8 && mode != CallE2eeBadgeMode.preparing;
     HapticService.trigger(MekaarHapticIntent.selection);
     MekaarBottomSheet.show(
       context: context,
@@ -121,23 +188,20 @@ class CallE2eeBadge extends StatelessWidget {
               Container(
                 padding: const EdgeInsets.all(16),
                 decoration: BoxDecoration(
-                  color: (hasBoundFingerprint
-                          ? MekaarColors.safeTeal
-                          : MekaarColors.stealthWarning)
-                      .withValues(alpha: 0.12),
+                  color: statusColor.withValues(alpha: 0.12),
                   shape: BoxShape.circle,
                 ),
                 child: Icon(
-                  SolarIconsBold.shieldCheck,
+                  MekaarIcons.shield,
                   size: 40,
-                  color: hasBoundFingerprint
-                      ? MekaarColors.safeTeal
-                      : MekaarColors.stealthWarning,
+                  color: statusColor,
                 ),
               ),
               const SizedBox(height: 16),
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                 decoration: BoxDecoration(
                   color: MekaarColors.surfaceOf(ctx),
                   borderRadius: BorderRadius.circular(16),
@@ -146,13 +210,18 @@ class CallE2eeBadge extends StatelessWidget {
                     width: 1,
                   ),
                 ),
-                child: hasBoundFingerprint
-                    ? Text(
-                        emojis.join('   '),
-                        style: const TextStyle(
-                          fontSize: 32,
-                          letterSpacing: 4,
-                        ),
+                child: showEmojis
+                    ? Wrap(
+                        alignment: WrapAlignment.center,
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          for (final emoji in emojis)
+                            Text(
+                              emoji,
+                              style: const TextStyle(fontSize: 28),
+                            ),
+                        ],
                       )
                     : Text(
                         'Menunggu pertukaran kunci DTLS...',
@@ -163,11 +232,20 @@ class CallE2eeBadge extends StatelessWidget {
                         ),
                       ),
               ),
+              if (showKeyChangeWarning) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Kunci identitas berubah dari catatan sebelumnya (belum terverifikasi).',
+                  textAlign: TextAlign.center,
+                  style: MekaarTypography.bodySM.copyWith(
+                    color: MekaarColors.stealthWarning,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
               const SizedBox(height: 16),
               Text(
-                hasBoundFingerprint
-                    ? 'Panggilan terenkripsi ujung-ke-ujung. Emoji sama di kedua layar = kunci cocok.'
-                    : 'Menyiapkan enkripsi panggilan…',
+                descriptionForMode(mode),
                 textAlign: TextAlign.center,
                 style: MekaarTypography.bodySM.copyWith(
                   color: MekaarColors.textSecondaryOf(ctx),
@@ -189,11 +267,10 @@ class CallE2eeBadge extends StatelessWidget {
                           ),
                           decoration: BoxDecoration(
                             color: MekaarColors.surfaceOf(innerCtx),
-                            borderRadius: BorderRadius.circular(
-                              MekaarRadius.md,
-                            ),
+                            borderRadius: BorderRadius.circular(14),
                             border: Border.all(
                               color: MekaarColors.dividerOf(innerCtx),
+                              width: 1,
                             ),
                           ),
                           child: Row(
@@ -201,9 +278,11 @@ class CallE2eeBadge extends StatelessWidget {
                               Icon(
                                 MekaarIcons.dataSaver,
                                 size: 20,
-                                color: MekaarColors.guardianTeal,
+                                color: currentEnabled
+                                    ? MekaarColors.safeTeal
+                                    : MekaarColors.textSecondaryOf(innerCtx),
                               ),
-                              const SizedBox(width: MekaarSpacing.sm),
+                              const SizedBox(width: 12),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -211,10 +290,9 @@ class CallE2eeBadge extends StatelessWidget {
                                     Text(
                                       'Hemat data panggilan ini',
                                       style: MekaarTypography.bodySM.copyWith(
+                                        color:
+                                            MekaarColors.textPrimaryOf(innerCtx),
                                         fontWeight: FontWeight.w600,
-                                        color: MekaarColors.textPrimaryOf(
-                                          innerCtx,
-                                        ),
                                       ),
                                     ),
                                     const SizedBox(height: 2),
@@ -229,13 +307,14 @@ class CallE2eeBadge extends StatelessWidget {
                                   ],
                                 ),
                               ),
+                              const SizedBox(width: 8),
                               MekaarSwitchControl(
-                                controlKey: const Key('call_sheet_data_saver_switch'),
-                                semanticLabel: 'Hemat data panggilan ini',
+                                key: const Key('call_sheet_data_saver_switch'),
+                                semanticLabel: 'Mode hemat data panggilan',
                                 value: currentEnabled,
-                                onChanged: (value) {
-                                  setLocalState(() => currentEnabled = value);
-                                  onToggleCallDataSaver!(value);
+                                onChanged: (next) {
+                                  setLocalState(() => currentEnabled = next);
+                                  onToggleCallDataSaver?.call(next);
                                 },
                               ),
                             ],
@@ -245,78 +324,57 @@ class CallE2eeBadge extends StatelessWidget {
                     );
                   },
                 ),
-                const SizedBox(height: MekaarSpacing.sm),
+                const SizedBox(height: 12),
               ],
               if (diagnosticsSummaryBuilder != null) ...[
                 SizedBox(
                   width: double.infinity,
                   child: OutlinedButton.icon(
                     key: const Key('call_copy_diagnostics_button'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: MekaarColors.textPrimaryOf(ctx),
-                      side: BorderSide(color: MekaarColors.dividerOf(ctx)),
-                      padding: const EdgeInsets.symmetric(
-                        vertical: MekaarSpacing.md,
-                        horizontal: MekaarSpacing.md,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(MekaarRadius.md),
-                      ),
-                    ),
                     onPressed: () async {
-                      final report = diagnosticsSummaryBuilder!();
-                      if (report == null || report.trim().isEmpty) {
-                        if (ctx.mounted) {
-                          MekaarSnackbar.info(
-                            ctx,
-                            'Statistik panggilan belum tersedia.',
-                          );
-                        }
-                        return;
-                      }
-                      await Clipboard.setData(ClipboardData(text: report));
-                      HapticService.trigger(MekaarHapticIntent.selection);
+                      final summary = diagnosticsSummaryBuilder?.call() ?? '';
+                      if (summary.isEmpty) return;
+                      await Clipboard.setData(ClipboardData(text: summary));
                       if (ctx.mounted) {
-                        MekaarSnackbar.success(
+                        MekaarSnackbar.info(
                           ctx,
                           'Diagnostik panggilan disalin (tanpa IP & media).',
                         );
                       }
                     },
                     icon: const Icon(MekaarIcons.copy, size: 18),
-                    label: Text(
-                      'Salin diagnostik panggilan',
-                      style: MekaarTypography.bodySM.copyWith(
-                        fontWeight: FontWeight.w600,
-                        color: MekaarColors.textPrimaryOf(ctx),
+                    label: const Text('Salin diagnostik panggilan'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: MekaarColors.textPrimaryOf(ctx),
+                      side: BorderSide(color: MekaarColors.dividerOf(ctx)),
+                      padding: const EdgeInsets.symmetric(vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
                       ),
                     ),
                   ),
                 ),
-                const SizedBox(height: MekaarSpacing.sm),
+                const SizedBox(height: 12),
               ],
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: MekaarColors.primary,
+                    backgroundColor: MekaarColors.brandPrimary,
                     foregroundColor: Colors.white,
                     padding: const EdgeInsets.symmetric(vertical: 14),
                     shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
                     ),
                   ),
-                  onPressed: () => Navigator.pop(ctx),
                   child: const Text(
                     'Mengerti',
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
+                    style: TextStyle(fontWeight: FontWeight.w600),
                   ),
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 8),
             ],
           ),
         );

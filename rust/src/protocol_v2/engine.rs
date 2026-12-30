@@ -25,9 +25,9 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::protocol_v2::{
     pq_layer::{
         compute_safety_number, compute_transcript_hash, derive_pq_outer_key, open_outer,
-        pack_inner_plaintext, seal_outer, sign_olm_fallback_otk, sign_olm_otk, sign_pq_rekey,
-        sign_sdp_fingerprint, unpack_and_verify_inner_plaintext, verify_pq_rekey,
-        verify_sdp_fingerprint, IdentityPubKeyPair, PeerVerificationBundle, PendingPqRekey,
+        pack_inner_plaintext, seal_outer, sign_call_sdp_v2, sign_olm_fallback_otk, sign_olm_otk,
+        sign_pq_rekey, unpack_and_verify_inner_plaintext, verify_call_sdp_v2, verify_pq_rekey,
+        CallSdpV2Payload, IdentityPubKeyPair, PeerVerificationBundle, PendingPqRekey,
         PqEpochState, SignedPrekeyBundle, V2EnvelopeHeader, V2WireEnvelope, MLKEM768_CT_LEN,
         MLKEM768_PK_LEN,
     },
@@ -503,23 +503,17 @@ impl VodozemacPqEngine {
         self.store.save_account(&self.user_id, &acc_state)
     }
 
-    pub fn sign_sdp_fingerprint(
-        &self,
-        call_id: &str,
-        dtls_fingerprint: &str,
-    ) -> Result<Vec<u8>, String> {
+    pub fn sign_call_sdp_v2(&self, payload: &CallSdpV2Payload) -> Result<Vec<u8>, String> {
         let acc_state = self.load_account_state()?;
         let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
-        Ok(sign_sdp_fingerprint(&ed_sk, call_id, dtls_fingerprint))
+        sign_call_sdp_v2(&ed_sk, payload)
     }
 
-    pub fn verify_sdp_fingerprint(
-        peer_ed25519: &[u8; 32],
-        call_id: &str,
-        dtls_fingerprint: &str,
+    pub fn verify_call_sdp_v2(
+        payload: &CallSdpV2Payload,
         signature_bytes: &[u8],
     ) -> Result<(), String> {
-        verify_sdp_fingerprint(peer_ed25519, call_id, dtls_fingerprint, signature_bytes)
+        verify_call_sdp_v2(payload, signature_bytes)
     }
 
     pub fn compute_safety_number_with(

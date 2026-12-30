@@ -394,11 +394,14 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     setState(() => _isResponding = true);
     HapticService.trigger(MekaarHapticIntent.destructive);
 
-    ref.read(activeCallIdProvider.notifier).state = null;
+    final activeId = ref.read(activeCallIdProvider);
+    if (activeId == null || activeId == widget.callId) {
+      ref.read(activeCallIdProvider.notifier).state = null;
+    }
 
     // Fire & forget background update
     unawaited(ref.read(callRepositoryProvider).updateCallStatus(widget.callId, 'declined'));
-    unawaited(NotificationService.cancelIncomingCallNotification());
+    unawaited(NotificationService.cancelIncomingCallNotification(callId: widget.callId));
 
     if (mounted) {
       Navigator.of(context).pop();
@@ -802,27 +805,56 @@ class _SlideUpCallButtonState extends State<_SlideUpCallButton>
     super.dispose();
   }
 
+  bool _isArmed = false;
+
+  @override
+  void didUpdateWidget(covariant _SlideUpCallButton oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.disabled && !widget.disabled) {
+      _resetSlideState();
+    }
+  }
+
+  void _resetSlideState() {
+    if (!mounted) return;
+    setState(() {
+      _dragOffsetY = 0.0;
+      _hasTriggered = false;
+      _isArmed = false;
+    });
+  }
+
   void _onVerticalDragUpdate(DragUpdateDetails details) {
     if (widget.disabled || _hasTriggered) return;
     setState(() {
       _dragOffsetY += details.delta.dy;
       if (_dragOffsetY > 0) _dragOffsetY = 0; // Hanya izinkan geser ke atas
       if (_dragOffsetY < -110) _dragOffsetY = -110; // Batasi geser maksimum
+      _isArmed = _dragOffsetY <= _triggerThreshold;
     });
-
-    if (_dragOffsetY <= _triggerThreshold && !_hasTriggered) {
-      _hasTriggered = true;
-      HapticService.trigger(MekaarHapticIntent.warning);
-      widget.onTrigger();
-    }
   }
 
   void _onVerticalDragEnd(DragEndDetails details) {
-    if (_hasTriggered) return;
+    if (widget.disabled || _hasTriggered) {
+      _resetSlideState();
+      return;
+    }
+    if (_isArmed) {
+      setState(() {
+        _hasTriggered = true;
+        _isArmed = false;
+        _dragOffsetY = 0.0;
+      });
+      HapticService.trigger(MekaarHapticIntent.warning);
+      widget.onTrigger();
+      return;
+    }
     // Spring back jika belum mencapai ambang batas
-    setState(() {
-      _dragOffsetY = 0.0;
-    });
+    _resetSlideState();
+  }
+
+  void _onVerticalDragCancel() {
+    _resetSlideState();
   }
 
   @override
@@ -867,6 +899,7 @@ class _SlideUpCallButtonState extends State<_SlideUpCallButton>
           child: GestureDetector(
             onVerticalDragUpdate: _onVerticalDragUpdate,
             onVerticalDragEnd: _onVerticalDragEnd,
+            onVerticalDragCancel: _onVerticalDragCancel,
             child: AnimatedContainer(
               duration: MekaarMotion.fast,
               curve: MekaarMotion.standard,

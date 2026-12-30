@@ -10,6 +10,8 @@ import 'package:solar_icons/solar_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/constants/colors.dart';
+import '../providers/call_state_provider.dart';
+import '../utils/call_ownership_coordinator.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/services/haptic_service.dart';
@@ -2594,6 +2596,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       );
       return;
     }
+    final claim = CallOwnershipCoordinator.instance.tryClaim(
+      roomId: widget.chatId,
+      isOutgoing: true,
+    );
+    if (claim.isSameTarget) {
+      ref.read(activeCallOverlayProvider.notifier).maximize();
+      return;
+    }
+    if (claim.isBusy) {
+      MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
+      return;
+    }
     _pushNamedWithoutActiveRoom(
       AppRoutes.call,
       arguments: {
@@ -2603,6 +2617,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         'receiverId': otherId,
         'isCaller': true,
         'callType': callType,
+        'peerId': otherId,
+        'ownerId': claim.token?.ownerId,
       },
     );
   }

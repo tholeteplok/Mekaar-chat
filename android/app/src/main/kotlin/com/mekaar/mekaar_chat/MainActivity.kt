@@ -128,6 +128,9 @@ class MainActivity : FlutterActivity() {
                     "syncAppLocked" -> {
                         val locked = call.argument<Boolean>("locked") ?: false
                         AegisNativeBridge.syncAppLocked(this@MainActivity, locked)
+                        if (locked) {
+                            MekaarOngoingCallService.rebuildForLockChange(this@MainActivity)
+                        }
                         result.success(true)
                     }
                     "syncLockedNotificationsEnabled" -> {
@@ -259,6 +262,8 @@ class MainActivity : FlutterActivity() {
                         val roomId = call.argument<String>("roomId")
                         val callerName = call.argument<String>("callerName")
                         val callType = call.argument<String>("callType")
+                        val peerId = call.argument<String>("peerId")
+                        val isVaulted = call.argument<Boolean>("isVaulted") ?: false
                         val connectedAtMs =
                             (call.argument<Number>("connectedAtEpochMs"))?.toLong() ?: 0L
                         MekaarOngoingCallService.startOrUpdate(
@@ -268,6 +273,8 @@ class MainActivity : FlutterActivity() {
                             callerName = callerName,
                             callType = callType,
                             connectedAtEpochMs = connectedAtMs,
+                            peerId = peerId,
+                            isVaulted = isVaulted,
                         )
                         result.success(true)
                     }

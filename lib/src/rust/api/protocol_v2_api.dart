@@ -6,8 +6,8 @@
 import '../frb_generated.dart';
 import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
-// These functions are ignored because they are not marked as `pub`: `bytes_to_32`, `get_handle`
-// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ENGINE_REGISTRY`, `V2EngineHandle`
+// These functions are ignored because they are not marked as `pub`: `bytes_to_32`, `call_sdp_dto_to_payload`, `close_all_engines`, `get_handle`, `lock_engine_registry`, `lock_handle`
+// These types are ignored because they are neither used by any `pub` functions nor (for structs and enums) marked `#[frb(unignore)]`: `ENGINE_REGISTRY`, `V2AckStagingRequest`, `V2DecryptContextRequest`, `V2EngineHandle`, `V2GroupDecryptContextRequest`, `V2InitOutboundContextRequest`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `deref`, `initialize`
 
 Future<BigInt> v2InitEngine({
@@ -84,9 +84,10 @@ Future<String> v2ComputeSafetyNumber({
   peerEd25519: peerEd25519,
 );
 
-/// Menginisialisasi sesi outbound dari bundle peer bertanda tangan.
-/// Mengembalikan `true` bila identitas lawan berubah dibanding sesi sebelumnya (F-8).
-/// Bila `allow_identity_change == false`, perubahan identitas ditolak dengan `PEER_IDENTITY_CHANGED`.
+/// Menginisialisasi sesi outbound dari wrapper JSON `V2InitOutboundContextRequest`
+/// (wajib membawa `expected_peer_user_id`; JSON `SignedPrekeyBundle` mentah ditolak).
+/// Memisahkan izin `allow_identity_change` dari `allow_session_overwrite` tanpa
+/// mengubah tanda tangan FFI.
 Future<bool> v2InitOutboundSession({
   required BigInt handleId,
   required String peerBundleJson,
@@ -109,6 +110,9 @@ Future<String> v2EncryptMessageJson({
   plaintext: plaintext,
 );
 
+/// Mendekripsi amplop 1:1 wajib dari wrapper `V2DecryptContextRequest`
+/// (mengikat `expected_room_id`, `expected_sender_id`, dan `peer_bundle_json`
+/// pada kontak pertama; JSON `V2WireEnvelope` mentah ditolak tanpa mengubah FFI).
 Future<Uint8List> v2DecryptEnvelopeJson({
   required BigInt handleId,
   required String messageId,
@@ -276,27 +280,96 @@ Future<BigInt> v2DecryptFileMkstV2({
   expectedCiphertextHash: expectedCiphertextHash,
 );
 
-Future<Uint8List> v2SignSdpFingerprint({
-  required BigInt handleId,
-  required String callId,
-  required String dtlsFingerprint,
-}) => RustLib.instance.api.crateApiProtocolV2ApiV2SignSdpFingerprint(
-  handleId: handleId,
-  callId: callId,
-  dtlsFingerprint: dtlsFingerprint,
+Future<V2VerifiedBundleDto> v2VerifySignedIdentityBundle({
+  required String bundleJson,
+  required String expectedUserId,
+  required BigInt minExpectedEpoch,
+  required BigInt minExpectedSerial,
+}) => RustLib.instance.api.crateApiProtocolV2ApiV2VerifySignedIdentityBundle(
+  bundleJson: bundleJson,
+  expectedUserId: expectedUserId,
+  minExpectedEpoch: minExpectedEpoch,
+  minExpectedSerial: minExpectedSerial,
 );
 
-Future<bool> v2VerifySdpFingerprint({
-  required List<int> peerEd25519,
-  required String callId,
-  required String dtlsFingerprint,
+Future<Uint8List> v2SignCallSdpV2({
+  required BigInt handleId,
+  required V2CallSdpPayloadDto payload,
+}) => RustLib.instance.api.crateApiProtocolV2ApiV2SignCallSdpV2(
+  handleId: handleId,
+  payload: payload,
+);
+
+Future<bool> v2VerifyCallSdpV2({
+  required V2CallSdpPayloadDto payload,
   required List<int> signature,
-}) => RustLib.instance.api.crateApiProtocolV2ApiV2VerifySdpFingerprint(
-  peerEd25519: peerEd25519,
-  callId: callId,
-  dtlsFingerprint: dtlsFingerprint,
+}) => RustLib.instance.api.crateApiProtocolV2ApiV2VerifyCallSdpV2(
+  payload: payload,
   signature: signature,
 );
+
+class V2CallSdpPayloadDto {
+  final String senderId;
+  final String receiverId;
+  final String roomId;
+  final String callId;
+  final String callType;
+  final int role;
+  final BigInt sdpSeq;
+  final BigInt bundleEpoch;
+  final BigInt bundleSerial;
+  final Uint8List sdpSha256;
+  final List<Uint8List> fingerprints;
+  final Uint8List identityEd25519;
+
+  const V2CallSdpPayloadDto({
+    required this.senderId,
+    required this.receiverId,
+    required this.roomId,
+    required this.callId,
+    required this.callType,
+    required this.role,
+    required this.sdpSeq,
+    required this.bundleEpoch,
+    required this.bundleSerial,
+    required this.sdpSha256,
+    required this.fingerprints,
+    required this.identityEd25519,
+  });
+
+  @override
+  int get hashCode =>
+      senderId.hashCode ^
+      receiverId.hashCode ^
+      roomId.hashCode ^
+      callId.hashCode ^
+      callType.hashCode ^
+      role.hashCode ^
+      sdpSeq.hashCode ^
+      bundleEpoch.hashCode ^
+      bundleSerial.hashCode ^
+      sdpSha256.hashCode ^
+      fingerprints.hashCode ^
+      identityEd25519.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is V2CallSdpPayloadDto &&
+          runtimeType == other.runtimeType &&
+          senderId == other.senderId &&
+          receiverId == other.receiverId &&
+          roomId == other.roomId &&
+          callId == other.callId &&
+          callType == other.callType &&
+          role == other.role &&
+          sdpSeq == other.sdpSeq &&
+          bundleEpoch == other.bundleEpoch &&
+          bundleSerial == other.bundleSerial &&
+          sdpSha256 == other.sdpSha256 &&
+          fingerprints == other.fingerprints &&
+          identityEd25519 == other.identityEd25519;
+}
 
 class V2GroupSyncDto {
   final bool rotated;
@@ -380,4 +453,43 @@ class V2MkstEncryptDto {
           paddedPlaintextSize == other.paddedPlaintextSize &&
           wireSize == other.wireSize &&
           chunkCount == other.chunkCount;
+}
+
+class V2VerifiedBundleDto {
+  final String userId;
+  final String deviceId;
+  final BigInt deviceEpoch;
+  final BigInt bundleSerial;
+  final Uint8List x25519;
+  final Uint8List ed25519;
+
+  const V2VerifiedBundleDto({
+    required this.userId,
+    required this.deviceId,
+    required this.deviceEpoch,
+    required this.bundleSerial,
+    required this.x25519,
+    required this.ed25519,
+  });
+
+  @override
+  int get hashCode =>
+      userId.hashCode ^
+      deviceId.hashCode ^
+      deviceEpoch.hashCode ^
+      bundleSerial.hashCode ^
+      x25519.hashCode ^
+      ed25519.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is V2VerifiedBundleDto &&
+          runtimeType == other.runtimeType &&
+          userId == other.userId &&
+          deviceId == other.deviceId &&
+          deviceEpoch == other.deviceEpoch &&
+          bundleSerial == other.bundleSerial &&
+          x25519 == other.x25519 &&
+          ed25519 == other.ed25519;
 }

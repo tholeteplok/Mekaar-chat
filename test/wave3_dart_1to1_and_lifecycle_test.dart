@@ -182,24 +182,50 @@ class _Wave3Bridge implements ProtocolV2NativeBridge {
       blob;
 
   @override
-  Future<List<int>> signSdpFingerprint({
-    required BigInt handleId,
-    required String callId,
-    required String dtlsFingerprint,
-  }) async =>
-      List<int>.filled(64, 7);
+  Future<({List<int> x25519, List<int> ed25519})> getLocalIdentity(
+    BigInt handleId,
+  ) async =>
+      (x25519: List<int>.filled(32, 1), ed25519: List<int>.filled(32, 2));
 
   @override
-  Future<bool> verifySdpFingerprint({
-    required List<int> peerEd25519,
-    required String callId,
-    required String dtlsFingerprint,
+  Future<V2VerifiedCallBundle> verifySignedIdentityBundle({
+    required String bundleJson,
+    required String expectedUserId,
+    required int minExpectedEpoch,
+    required int minExpectedSerial,
+  }) async =>
+      V2VerifiedCallBundle(
+        userId: expectedUserId,
+        deviceId: 'dev-fake',
+        deviceEpoch: minExpectedEpoch < 1 ? 1 : minExpectedEpoch,
+        bundleSerial: minExpectedSerial < 1 ? 1 : minExpectedSerial,
+        x25519: List<int>.filled(32, 3),
+        ed25519: List<int>.filled(32, 4),
+      );
+
+  @override
+  Future<List<int>> signCallSdpV2({
+    required BigInt handleId,
+    required CallSdpV2CanonicalInput payload,
+  }) async =>
+      List<int>.filled(64, payload.sdpSha256.isEmpty ? 7 : payload.sdpSha256.first);
+
+  @override
+  Future<bool> verifyCallSdpV2({
+    required CallSdpV2CanonicalInput payload,
     required List<int> signature,
   }) async =>
-      true;
+      signature.length == 64 &&
+      signature.first ==
+          (payload.sdpSha256.isEmpty ? 7 : payload.sdpSha256.first);
 }
 
 class _Wave3Transport implements ProtocolV2RemoteTransport {
+  @override
+  Future<PeerBundleLookupResult> fetchFreshPeerSignedIdentityBundleStrict(
+    String targetProfileId,
+  ) async =>
+      const PeerBundleLookupResult(status: PeerBundleLookupStatus.notFound);
   Map<String, dynamic> prekeyCounts = {
     'olm_otk_count': 25,
     'bundle_serial': 3,

@@ -583,31 +583,98 @@ pub fn v2_decrypt_file_mkst_v2(
     )
 }
 
-// ── Call D-10 Quick Win ────────────────────────────────────────────────────
+// ── Call Auth v2 (Gelombang 4) ──────────────────────────────────────────────
 
-pub fn v2_sign_sdp_fingerprint(
-    handle_id: u64,
-    call_id: String,
-    dtls_fingerprint: String,
-) -> Result<Vec<u8>, String> {
-    let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
-    guard.engine.sign_sdp_fingerprint(&call_id, &dtls_fingerprint)
+pub struct V2VerifiedBundleDto {
+    pub user_id: String,
+    pub device_id: String,
+    pub device_epoch: u64,
+    pub bundle_serial: u64,
+    pub x25519: Vec<u8>,
+    pub ed25519: Vec<u8>,
 }
 
-pub fn v2_verify_sdp_fingerprint(
-    peer_ed25519: Vec<u8>,
-    call_id: String,
-    dtls_fingerprint: String,
+pub struct V2CallSdpPayloadDto {
+    pub sender_id: String,
+    pub receiver_id: String,
+    pub room_id: String,
+    pub call_id: String,
+    pub call_type: String,
+    pub role: u8,
+    pub sdp_seq: u64,
+    pub bundle_epoch: u64,
+    pub bundle_serial: u64,
+    pub sdp_sha256: Vec<u8>,
+    pub fingerprints: Vec<Vec<u8>>,
+    pub identity_ed25519: Vec<u8>,
+}
+
+fn call_sdp_dto_to_payload(
+    dto: V2CallSdpPayloadDto,
+) -> Result<crate::protocol_v2::pq_layer::CallSdpV2Payload, String> {
+    let sdp_sha256 = bytes_to_32(&dto.sdp_sha256, "sdp_sha256")?;
+    let identity_ed25519 = bytes_to_32(&dto.identity_ed25519, "identity_ed25519")?;
+    if dto.fingerprints.is_empty()
+        || dto.fingerprints.len() > crate::protocol_v2::pq_layer::CALL_SDP_MAX_FINGERPRINTS
+    {
+        return Err("Jumlah fingerprint SDP v2 tidak valid".to_string());
+    }
+    let mut fps = Vec::with_capacity(dto.fingerprints.len());
+    for (idx, raw) in dto.fingerprints.iter().enumerate() {
+        fps.push(bytes_to_32(raw, &format!("fingerprints[{idx}]"))?);
+    }
+    Ok(crate::protocol_v2::pq_layer::CallSdpV2Payload {
+        sender_id: dto.sender_id,
+        receiver_id: dto.receiver_id,
+        room_id: dto.room_id,
+        call_id: dto.call_id,
+        call_type: dto.call_type,
+        role: dto.role,
+        sdp_seq: dto.sdp_seq,
+        bundle_epoch: dto.bundle_epoch,
+        bundle_serial: dto.bundle_serial,
+        sdp_sha256,
+        fingerprints: fps,
+        identity_ed25519,
+    })
+}
+
+pub fn v2_verify_signed_identity_bundle(
+    bundle_json: String,
+    expected_user_id: String,
+    min_expected_epoch: u64,
+    min_expected_serial: u64,
+) -> Result<V2VerifiedBundleDto, String> {
+    let bundle: crate::protocol_v2::pq_layer::StrictSignedIdentityBundle =
+        serde_json::from_str(&bundle_json)
+            .map_err(|e| format!("Bundle identitas JSON tidak valid: {e}"))?;
+    bundle.verify_strict(&expected_user_id, min_expected_epoch, min_expected_serial)?;
+    Ok(V2VerifiedBundleDto {
+        user_id: bundle.user_id,
+        device_id: bundle.device_id,
+        device_epoch: bundle.device_epoch,
+        bundle_serial: bundle.serial,
+        x25519: bundle.identity.x25519.to_vec(),
+        ed25519: bundle.identity.ed25519.to_vec(),
+    })
+}
+
+pub fn v2_sign_call_sdp_v2(
+    handle_id: u64,
+    payload: V2CallSdpPayloadDto,
+) -> Result<Vec<u8>, String> {
+    let inner = call_sdp_dto_to_payload(payload)?;
+    let handle = get_handle(handle_id)?;
+    let guard = lock_handle(&handle);
+    guard.engine.sign_call_sdp_v2(&inner)
+}
+
+pub fn v2_verify_call_sdp_v2(
+    payload: V2CallSdpPayloadDto,
     signature: Vec<u8>,
 ) -> Result<bool, String> {
-    let ed_arr = bytes_to_32(&peer_ed25519, "peer_ed25519")?;
-    match VodozemacPqEngine::verify_sdp_fingerprint(
-        &ed_arr,
-        &call_id,
-        &dtls_fingerprint,
-        &signature,
-    ) {
+    let inner = call_sdp_dto_to_payload(payload)?;
+    match VodozemacPqEngine::verify_call_sdp_v2(&inner, &signature) {
         Ok(()) => Ok(true),
         Err(_) => Ok(false),
     }

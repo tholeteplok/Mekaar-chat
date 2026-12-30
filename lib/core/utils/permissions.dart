@@ -114,6 +114,10 @@ class PermissionsHelper {
     return await Permission.microphone.isPermanentlyDenied;
   }
 
+  static Future<bool> isCameraPermanentlyDenied() async {
+    return await Permission.camera.isPermanentlyDenied;
+  }
+
   static Future<bool> isLocationPermanentlyDenied() async {
     return await Permission.location.isPermanentlyDenied;
   }

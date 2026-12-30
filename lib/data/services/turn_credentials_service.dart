@@ -42,6 +42,16 @@ class TurnCredentialsService {
   static Map<String, dynamic>? get cachedEntry =>
       _isCacheFresh ? _cachedEntry : null;
 
+  /// Epoch kedaluwarsa (detik) dari entri cache saat ini, atau `null`.
+  static int? get cachedExpiresAtEpoch =>
+      _isCacheFresh ? _cachedExpiresAtEpoch : null;
+
+  /// `true` bila [expiresAtEpoch] kosong atau sudah memasuki jendela basi 1 jam.
+  static bool isEpochStale(int? expiresAtEpoch) {
+    if (expiresAtEpoch == null || expiresAtEpoch <= 0) return true;
+    return _nowEpoch() >= expiresAtEpoch - staleMarginSeconds;
+  }
+
   static bool get hasInFlightFetch => _inFlightFetch != null;
 
   /// Memanaskan kredensial TURN di latar belakang secara idempoten (fire-and-forget).

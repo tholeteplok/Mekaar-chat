@@ -39,7 +39,7 @@ flutter_rust_bridge::frb_generated_boilerplate!(
     default_rust_auto_opaque = RustAutoOpaqueMoi,
 );
 pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_VERSION: &str = "2.13.0";
-pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -518470208;
+pub(crate) const FLUTTER_RUST_BRIDGE_CODEGEN_CONTENT_HASH: i32 = -1685440478;
 
 // Section: executor
 
@@ -1508,7 +1508,7 @@ fn wire__crate__api__protocol_v2_api__v2_seal_self_message_impl(
         },
     )
 }
-fn wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
+fn wire__crate__api__protocol_v2_api__v2_sign_call_sdp_v2_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1516,7 +1516,7 @@ fn wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
 ) {
     FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "v2_sign_sdp_fingerprint",
+            debug_name: "v2_sign_call_sdp_v2",
             port: Some(port_),
             mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
         },
@@ -1531,15 +1531,14 @@ fn wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
             let api_handle_id = <u64>::sse_decode(&mut deserializer);
-            let api_call_id = <String>::sse_decode(&mut deserializer);
-            let api_dtls_fingerprint = <String>::sse_decode(&mut deserializer);
+            let api_payload =
+                <crate::api::protocol_v2_api::V2CallSdpPayloadDto>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::protocol_v2_api::v2_sign_sdp_fingerprint(
+                    let output_ok = crate::api::protocol_v2_api::v2_sign_call_sdp_v2(
                         api_handle_id,
-                        api_call_id,
-                        api_dtls_fingerprint,
+                        api_payload,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1547,7 +1546,7 @@ fn wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
         },
     )
 }
-fn wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
+fn wire__crate__api__protocol_v2_api__v2_verify_call_sdp_v2_impl(
     port_: flutter_rust_bridge::for_generated::MessagePort,
     ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
     rust_vec_len_: i32,
@@ -1555,7 +1554,7 @@ fn wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
 ) {
     FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
         flutter_rust_bridge::for_generated::TaskInfo {
-            debug_name: "v2_verify_sdp_fingerprint",
+            debug_name: "v2_verify_call_sdp_v2",
             port: Some(port_),
             mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
         },
@@ -1569,18 +1568,56 @@ fn wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
             };
             let mut deserializer =
                 flutter_rust_bridge::for_generated::SseDeserializer::new(message);
-            let api_peer_ed25519 = <Vec<u8>>::sse_decode(&mut deserializer);
-            let api_call_id = <String>::sse_decode(&mut deserializer);
-            let api_dtls_fingerprint = <String>::sse_decode(&mut deserializer);
+            let api_payload =
+                <crate::api::protocol_v2_api::V2CallSdpPayloadDto>::sse_decode(&mut deserializer);
             let api_signature = <Vec<u8>>::sse_decode(&mut deserializer);
             deserializer.end();
             move |context| {
                 transform_result_sse::<_, String>((move || {
-                    let output_ok = crate::api::protocol_v2_api::v2_verify_sdp_fingerprint(
-                        api_peer_ed25519,
-                        api_call_id,
-                        api_dtls_fingerprint,
+                    let output_ok = crate::api::protocol_v2_api::v2_verify_call_sdp_v2(
+                        api_payload,
                         api_signature,
+                    )?;
+                    std::result::Result::Ok(output_ok)
+                })())
+            }
+        },
+    )
+}
+fn wire__crate__api__protocol_v2_api__v2_verify_signed_identity_bundle_impl(
+    port_: flutter_rust_bridge::for_generated::MessagePort,
+    ptr_: flutter_rust_bridge::for_generated::PlatformGeneralizedUint8ListPtr,
+    rust_vec_len_: i32,
+    data_len_: i32,
+) {
+    FLUTTER_RUST_BRIDGE_HANDLER.wrap_normal::<flutter_rust_bridge::for_generated::SseCodec, _, _>(
+        flutter_rust_bridge::for_generated::TaskInfo {
+            debug_name: "v2_verify_signed_identity_bundle",
+            port: Some(port_),
+            mode: flutter_rust_bridge::for_generated::FfiCallMode::Normal,
+        },
+        move || {
+            let message = unsafe {
+                flutter_rust_bridge::for_generated::Dart2RustMessageSse::from_wire(
+                    ptr_,
+                    rust_vec_len_,
+                    data_len_,
+                )
+            };
+            let mut deserializer =
+                flutter_rust_bridge::for_generated::SseDeserializer::new(message);
+            let api_bundle_json = <String>::sse_decode(&mut deserializer);
+            let api_expected_user_id = <String>::sse_decode(&mut deserializer);
+            let api_min_expected_epoch = <u64>::sse_decode(&mut deserializer);
+            let api_min_expected_serial = <u64>::sse_decode(&mut deserializer);
+            deserializer.end();
+            move |context| {
+                transform_result_sse::<_, String>((move || {
+                    let output_ok = crate::api::protocol_v2_api::v2_verify_signed_identity_bundle(
+                        api_bundle_json,
+                        api_expected_user_id,
+                        api_min_expected_epoch,
+                        api_min_expected_serial,
                     )?;
                     std::result::Result::Ok(output_ok)
                 })())
@@ -1730,6 +1767,18 @@ impl SseDecode for Vec<String> {
     }
 }
 
+impl SseDecode for Vec<Vec<u8>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut len_ = <i32>::sse_decode(deserializer);
+        let mut ans_ = Vec::with_capacity(len_ as usize);
+        for idx_ in 0..len_ {
+            ans_.push(<Vec<u8>>::sse_decode(deserializer));
+        }
+        return ans_;
+    }
+}
+
 impl SseDecode for Vec<u8> {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1791,6 +1840,38 @@ impl SseDecode for () {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {}
 }
 
+impl SseDecode for crate::api::protocol_v2_api::V2CallSdpPayloadDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_senderId = <String>::sse_decode(deserializer);
+        let mut var_receiverId = <String>::sse_decode(deserializer);
+        let mut var_roomId = <String>::sse_decode(deserializer);
+        let mut var_callId = <String>::sse_decode(deserializer);
+        let mut var_callType = <String>::sse_decode(deserializer);
+        let mut var_role = <u8>::sse_decode(deserializer);
+        let mut var_sdpSeq = <u64>::sse_decode(deserializer);
+        let mut var_bundleEpoch = <u64>::sse_decode(deserializer);
+        let mut var_bundleSerial = <u64>::sse_decode(deserializer);
+        let mut var_sdpSha256 = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_fingerprints = <Vec<Vec<u8>>>::sse_decode(deserializer);
+        let mut var_identityEd25519 = <Vec<u8>>::sse_decode(deserializer);
+        return crate::api::protocol_v2_api::V2CallSdpPayloadDto {
+            sender_id: var_senderId,
+            receiver_id: var_receiverId,
+            room_id: var_roomId,
+            call_id: var_callId,
+            call_type: var_callType,
+            role: var_role,
+            sdp_seq: var_sdpSeq,
+            bundle_epoch: var_bundleEpoch,
+            bundle_serial: var_bundleSerial,
+            sdp_sha256: var_sdpSha256,
+            fingerprints: var_fingerprints,
+            identity_ed25519: var_identityEd25519,
+        };
+    }
+}
+
 impl SseDecode for crate::api::protocol_v2_api::V2GroupSyncDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
@@ -1833,6 +1914,26 @@ impl SseDecode for crate::api::protocol_v2_api::V2MkstEncryptDto {
             padded_plaintext_size: var_paddedPlaintextSize,
             wire_size: var_wireSize,
             chunk_count: var_chunkCount,
+        };
+    }
+}
+
+impl SseDecode for crate::api::protocol_v2_api::V2VerifiedBundleDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        let mut var_userId = <String>::sse_decode(deserializer);
+        let mut var_deviceId = <String>::sse_decode(deserializer);
+        let mut var_deviceEpoch = <u64>::sse_decode(deserializer);
+        let mut var_bundleSerial = <u64>::sse_decode(deserializer);
+        let mut var_x25519 = <Vec<u8>>::sse_decode(deserializer);
+        let mut var_ed25519 = <Vec<u8>>::sse_decode(deserializer);
+        return crate::api::protocol_v2_api::V2VerifiedBundleDto {
+            user_id: var_userId,
+            device_id: var_deviceId,
+            device_epoch: var_deviceEpoch,
+            bundle_serial: var_bundleSerial,
+            x25519: var_x25519,
+            ed25519: var_ed25519,
         };
     }
 }
@@ -2071,28 +2172,34 @@ fn pde_ffi_dispatcher_primary_impl(
             rust_vec_len,
             data_len,
         ),
-        40 => wire__crate__api__protocol_v2_api__v2_sign_sdp_fingerprint_impl(
+        40 => wire__crate__api__protocol_v2_api__v2_sign_call_sdp_v2_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        41 => wire__crate__api__protocol_v2_api__v2_verify_sdp_fingerprint_impl(
+        41 => wire__crate__api__protocol_v2_api__v2_verify_call_sdp_v2_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        42 => wire__crate__api__safety_signature__verify_sos_packet_impl(
+        42 => wire__crate__api__protocol_v2_api__v2_verify_signed_identity_bundle_impl(
             port,
             ptr,
             rust_vec_len,
             data_len,
         ),
-        43 => {
+        43 => wire__crate__api__safety_signature__verify_sos_packet_impl(
+            port,
+            ptr,
+            rust_vec_len,
+            data_len,
+        ),
+        44 => {
             wire__crate__api__memory_guard__zeroize_all_keys_impl(port, ptr, rust_vec_len, data_len)
         }
-        44 => wire__crate__api__memory_guard__zeroize_key_impl(port, ptr, rust_vec_len, data_len),
+        45 => wire__crate__api__memory_guard__zeroize_key_impl(port, ptr, rust_vec_len, data_len),
         _ => unreachable!(),
     }
 }
@@ -2129,6 +2236,37 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::safety_signature::SosKeyPairR
     for crate::api::safety_signature::SosKeyPairResult
 {
     fn into_into_dart(self) -> crate::api::safety_signature::SosKeyPairResult {
+        self
+    }
+}
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::protocol_v2_api::V2CallSdpPayloadDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.sender_id.into_into_dart().into_dart(),
+            self.receiver_id.into_into_dart().into_dart(),
+            self.room_id.into_into_dart().into_dart(),
+            self.call_id.into_into_dart().into_dart(),
+            self.call_type.into_into_dart().into_dart(),
+            self.role.into_into_dart().into_dart(),
+            self.sdp_seq.into_into_dart().into_dart(),
+            self.bundle_epoch.into_into_dart().into_dart(),
+            self.bundle_serial.into_into_dart().into_dart(),
+            self.sdp_sha256.into_into_dart().into_dart(),
+            self.fingerprints.into_into_dart().into_dart(),
+            self.identity_ed25519.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::protocol_v2_api::V2CallSdpPayloadDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::protocol_v2_api::V2CallSdpPayloadDto>
+    for crate::api::protocol_v2_api::V2CallSdpPayloadDto
+{
+    fn into_into_dart(self) -> crate::api::protocol_v2_api::V2CallSdpPayloadDto {
         self
     }
 }
@@ -2200,6 +2338,31 @@ impl flutter_rust_bridge::IntoIntoDart<crate::api::protocol_v2_api::V2MkstEncryp
         self
     }
 }
+// Codec=Dco (DartCObject based), see doc to use other codecs
+impl flutter_rust_bridge::IntoDart for crate::api::protocol_v2_api::V2VerifiedBundleDto {
+    fn into_dart(self) -> flutter_rust_bridge::for_generated::DartAbi {
+        [
+            self.user_id.into_into_dart().into_dart(),
+            self.device_id.into_into_dart().into_dart(),
+            self.device_epoch.into_into_dart().into_dart(),
+            self.bundle_serial.into_into_dart().into_dart(),
+            self.x25519.into_into_dart().into_dart(),
+            self.ed25519.into_into_dart().into_dart(),
+        ]
+        .into_dart()
+    }
+}
+impl flutter_rust_bridge::for_generated::IntoDartExceptPrimitive
+    for crate::api::protocol_v2_api::V2VerifiedBundleDto
+{
+}
+impl flutter_rust_bridge::IntoIntoDart<crate::api::protocol_v2_api::V2VerifiedBundleDto>
+    for crate::api::protocol_v2_api::V2VerifiedBundleDto
+{
+    fn into_into_dart(self) -> crate::api::protocol_v2_api::V2VerifiedBundleDto {
+        self
+    }
+}
 
 impl SseEncode for String {
     // Codec=Sse (Serialization based), see doc to use other codecs
@@ -2228,6 +2391,16 @@ impl SseEncode for Vec<String> {
         <i32>::sse_encode(self.len() as _, serializer);
         for item in self {
             <String>::sse_encode(item, serializer);
+        }
+    }
+}
+
+impl SseEncode for Vec<Vec<u8>> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <i32>::sse_encode(self.len() as _, serializer);
+        for item in self {
+            <Vec<u8>>::sse_encode(item, serializer);
         }
     }
 }
@@ -2286,6 +2459,24 @@ impl SseEncode for () {
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {}
 }
 
+impl SseEncode for crate::api::protocol_v2_api::V2CallSdpPayloadDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.sender_id, serializer);
+        <String>::sse_encode(self.receiver_id, serializer);
+        <String>::sse_encode(self.room_id, serializer);
+        <String>::sse_encode(self.call_id, serializer);
+        <String>::sse_encode(self.call_type, serializer);
+        <u8>::sse_encode(self.role, serializer);
+        <u64>::sse_encode(self.sdp_seq, serializer);
+        <u64>::sse_encode(self.bundle_epoch, serializer);
+        <u64>::sse_encode(self.bundle_serial, serializer);
+        <Vec<u8>>::sse_encode(self.sdp_sha256, serializer);
+        <Vec<Vec<u8>>>::sse_encode(self.fingerprints, serializer);
+        <Vec<u8>>::sse_encode(self.identity_ed25519, serializer);
+    }
+}
+
 impl SseEncode for crate::api::protocol_v2_api::V2GroupSyncDto {
     // Codec=Sse (Serialization based), see doc to use other codecs
     fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
@@ -2312,6 +2503,18 @@ impl SseEncode for crate::api::protocol_v2_api::V2MkstEncryptDto {
         <u64>::sse_encode(self.padded_plaintext_size, serializer);
         <u64>::sse_encode(self.wire_size, serializer);
         <u64>::sse_encode(self.chunk_count, serializer);
+    }
+}
+
+impl SseEncode for crate::api::protocol_v2_api::V2VerifiedBundleDto {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <String>::sse_encode(self.user_id, serializer);
+        <String>::sse_encode(self.device_id, serializer);
+        <u64>::sse_encode(self.device_epoch, serializer);
+        <u64>::sse_encode(self.bundle_serial, serializer);
+        <Vec<u8>>::sse_encode(self.x25519, serializer);
+        <Vec<u8>>::sse_encode(self.ed25519, serializer);
     }
 }
 

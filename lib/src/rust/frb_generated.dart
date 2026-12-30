@@ -68,7 +68,7 @@ class RustLib extends BaseEntrypoint<RustLibApi, RustLibApiImpl, RustLibWire> {
   String get codegenVersion => '2.13.0';
 
   @override
-  int get rustContentHash => -518470208;
+  int get rustContentHash => -1685440478;
 
   static const kDefaultExternalLibraryLoaderConfig =
       ExternalLibraryLoaderConfig(
@@ -283,17 +283,22 @@ abstract class RustLibApi extends BaseApi {
     required List<int> plaintext,
   });
 
-  Future<Uint8List> crateApiProtocolV2ApiV2SignSdpFingerprint({
+  Future<Uint8List> crateApiProtocolV2ApiV2SignCallSdpV2({
     required BigInt handleId,
-    required String callId,
-    required String dtlsFingerprint,
+    required V2CallSdpPayloadDto payload,
   });
 
-  Future<bool> crateApiProtocolV2ApiV2VerifySdpFingerprint({
-    required List<int> peerEd25519,
-    required String callId,
-    required String dtlsFingerprint,
+  Future<bool> crateApiProtocolV2ApiV2VerifyCallSdpV2({
+    required V2CallSdpPayloadDto payload,
     required List<int> signature,
+  });
+
+  Future<V2VerifiedBundleDto>
+  crateApiProtocolV2ApiV2VerifySignedIdentityBundle({
+    required String bundleJson,
+    required String expectedUserId,
+    required BigInt minExpectedEpoch,
+    required BigInt minExpectedSerial,
   });
 
   Future<bool> crateApiSafetySignatureVerifySosPacket({
@@ -1717,18 +1722,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
       );
 
   @override
-  Future<Uint8List> crateApiProtocolV2ApiV2SignSdpFingerprint({
+  Future<Uint8List> crateApiProtocolV2ApiV2SignCallSdpV2({
     required BigInt handleId,
-    required String callId,
-    required String dtlsFingerprint,
+    required V2CallSdpPayloadDto payload,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
           sse_encode_u_64(handleId, serializer);
-          sse_encode_String(callId, serializer);
-          sse_encode_String(dtlsFingerprint, serializer);
+          sse_encode_box_autoadd_v_2_call_sdp_payload_dto(payload, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
@@ -1740,33 +1743,29 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_list_prim_u_8_strict,
           decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiProtocolV2ApiV2SignSdpFingerprintConstMeta,
-        argValues: [handleId, callId, dtlsFingerprint],
+        constMeta: kCrateApiProtocolV2ApiV2SignCallSdpV2ConstMeta,
+        argValues: [handleId, payload],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiProtocolV2ApiV2SignSdpFingerprintConstMeta =>
+  TaskConstMeta get kCrateApiProtocolV2ApiV2SignCallSdpV2ConstMeta =>
       const TaskConstMeta(
-        debugName: "v2_sign_sdp_fingerprint",
-        argNames: ["handleId", "callId", "dtlsFingerprint"],
+        debugName: "v2_sign_call_sdp_v2",
+        argNames: ["handleId", "payload"],
       );
 
   @override
-  Future<bool> crateApiProtocolV2ApiV2VerifySdpFingerprint({
-    required List<int> peerEd25519,
-    required String callId,
-    required String dtlsFingerprint,
+  Future<bool> crateApiProtocolV2ApiV2VerifyCallSdpV2({
+    required V2CallSdpPayloadDto payload,
     required List<int> signature,
   }) {
     return handler.executeNormal(
       NormalTask(
         callFfi: (port_) {
           final serializer = SseSerializer(generalizedFrbRustBinding);
-          sse_encode_list_prim_u_8_loose(peerEd25519, serializer);
-          sse_encode_String(callId, serializer);
-          sse_encode_String(dtlsFingerprint, serializer);
+          sse_encode_box_autoadd_v_2_call_sdp_payload_dto(payload, serializer);
           sse_encode_list_prim_u_8_loose(signature, serializer);
           pdeCallFfi(
             generalizedFrbRustBinding,
@@ -1779,17 +1778,68 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           decodeSuccessData: sse_decode_bool,
           decodeErrorData: sse_decode_String,
         ),
-        constMeta: kCrateApiProtocolV2ApiV2VerifySdpFingerprintConstMeta,
-        argValues: [peerEd25519, callId, dtlsFingerprint, signature],
+        constMeta: kCrateApiProtocolV2ApiV2VerifyCallSdpV2ConstMeta,
+        argValues: [payload, signature],
         apiImpl: this,
       ),
     );
   }
 
-  TaskConstMeta get kCrateApiProtocolV2ApiV2VerifySdpFingerprintConstMeta =>
+  TaskConstMeta get kCrateApiProtocolV2ApiV2VerifyCallSdpV2ConstMeta =>
       const TaskConstMeta(
-        debugName: "v2_verify_sdp_fingerprint",
-        argNames: ["peerEd25519", "callId", "dtlsFingerprint", "signature"],
+        debugName: "v2_verify_call_sdp_v2",
+        argNames: ["payload", "signature"],
+      );
+
+  @override
+  Future<V2VerifiedBundleDto>
+  crateApiProtocolV2ApiV2VerifySignedIdentityBundle({
+    required String bundleJson,
+    required String expectedUserId,
+    required BigInt minExpectedEpoch,
+    required BigInt minExpectedSerial,
+  }) {
+    return handler.executeNormal(
+      NormalTask(
+        callFfi: (port_) {
+          final serializer = SseSerializer(generalizedFrbRustBinding);
+          sse_encode_String(bundleJson, serializer);
+          sse_encode_String(expectedUserId, serializer);
+          sse_encode_u_64(minExpectedEpoch, serializer);
+          sse_encode_u_64(minExpectedSerial, serializer);
+          pdeCallFfi(
+            generalizedFrbRustBinding,
+            serializer,
+            funcId: 42,
+            port: port_,
+          );
+        },
+        codec: SseCodec(
+          decodeSuccessData: sse_decode_v_2_verified_bundle_dto,
+          decodeErrorData: sse_decode_String,
+        ),
+        constMeta: kCrateApiProtocolV2ApiV2VerifySignedIdentityBundleConstMeta,
+        argValues: [
+          bundleJson,
+          expectedUserId,
+          minExpectedEpoch,
+          minExpectedSerial,
+        ],
+        apiImpl: this,
+      ),
+    );
+  }
+
+  TaskConstMeta
+  get kCrateApiProtocolV2ApiV2VerifySignedIdentityBundleConstMeta =>
+      const TaskConstMeta(
+        debugName: "v2_verify_signed_identity_bundle",
+        argNames: [
+          "bundleJson",
+          "expectedUserId",
+          "minExpectedEpoch",
+          "minExpectedSerial",
+        ],
       );
 
   @override
@@ -1808,7 +1858,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 42,
+            funcId: 43,
             port: port_,
           );
         },
@@ -1838,7 +1888,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 43,
+            funcId: 44,
             port: port_,
           );
         },
@@ -1866,7 +1916,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
           pdeCallFfi(
             generalizedFrbRustBinding,
             serializer,
-            funcId: 44,
+            funcId: 45,
             port: port_,
           );
         },
@@ -1897,6 +1947,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  V2CallSdpPayloadDto dco_decode_box_autoadd_v_2_call_sdp_payload_dto(
+    dynamic raw,
+  ) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return dco_decode_v_2_call_sdp_payload_dto(raw);
+  }
+
+  @protected
   PlatformInt64 dco_decode_i_64(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dcoDecodeI64(raw);
@@ -1906,6 +1964,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   List<String> dco_decode_list_String(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return (raw as List<dynamic>).map(dco_decode_String).toList();
+  }
+
+  @protected
+  List<Uint8List> dco_decode_list_list_prim_u_8_strict(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return (raw as List<dynamic>).map(dco_decode_list_prim_u_8_strict).toList();
   }
 
   @protected
@@ -1963,6 +2027,28 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  V2CallSdpPayloadDto dco_decode_v_2_call_sdp_payload_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 12)
+      throw Exception('unexpected arr length: expect 12 but see ${arr.length}');
+    return V2CallSdpPayloadDto(
+      senderId: dco_decode_String(arr[0]),
+      receiverId: dco_decode_String(arr[1]),
+      roomId: dco_decode_String(arr[2]),
+      callId: dco_decode_String(arr[3]),
+      callType: dco_decode_String(arr[4]),
+      role: dco_decode_u_8(arr[5]),
+      sdpSeq: dco_decode_u_64(arr[6]),
+      bundleEpoch: dco_decode_u_64(arr[7]),
+      bundleSerial: dco_decode_u_64(arr[8]),
+      sdpSha256: dco_decode_list_prim_u_8_strict(arr[9]),
+      fingerprints: dco_decode_list_list_prim_u_8_strict(arr[10]),
+      identityEd25519: dco_decode_list_prim_u_8_strict(arr[11]),
+    );
+  }
+
+  @protected
   V2GroupSyncDto dco_decode_v_2_group_sync_dto(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
@@ -2004,6 +2090,22 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  V2VerifiedBundleDto dco_decode_v_2_verified_bundle_dto(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    final arr = raw as List<dynamic>;
+    if (arr.length != 6)
+      throw Exception('unexpected arr length: expect 6 but see ${arr.length}');
+    return V2VerifiedBundleDto(
+      userId: dco_decode_String(arr[0]),
+      deviceId: dco_decode_String(arr[1]),
+      deviceEpoch: dco_decode_u_64(arr[2]),
+      bundleSerial: dco_decode_u_64(arr[3]),
+      x25519: dco_decode_list_prim_u_8_strict(arr[4]),
+      ed25519: dco_decode_list_prim_u_8_strict(arr[5]),
+    );
+  }
+
+  @protected
   String sse_decode_String(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var inner = sse_decode_list_prim_u_8_strict(deserializer);
@@ -2014,6 +2116,14 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   bool sse_decode_bool(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getUint8() != 0;
+  }
+
+  @protected
+  V2CallSdpPayloadDto sse_decode_box_autoadd_v_2_call_sdp_payload_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_v_2_call_sdp_payload_dto(deserializer));
   }
 
   @protected
@@ -2030,6 +2140,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var ans_ = <String>[];
     for (var idx_ = 0; idx_ < len_; ++idx_) {
       ans_.add(sse_decode_String(deserializer));
+    }
+    return ans_;
+  }
+
+  @protected
+  List<Uint8List> sse_decode_list_list_prim_u_8_strict(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    var len_ = sse_decode_i_32(deserializer);
+    var ans_ = <Uint8List>[];
+    for (var idx_ = 0; idx_ < len_; ++idx_) {
+      ans_.add(sse_decode_list_prim_u_8_strict(deserializer));
     }
     return ans_;
   }
@@ -2096,6 +2220,39 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  V2CallSdpPayloadDto sse_decode_v_2_call_sdp_payload_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_senderId = sse_decode_String(deserializer);
+    var var_receiverId = sse_decode_String(deserializer);
+    var var_roomId = sse_decode_String(deserializer);
+    var var_callId = sse_decode_String(deserializer);
+    var var_callType = sse_decode_String(deserializer);
+    var var_role = sse_decode_u_8(deserializer);
+    var var_sdpSeq = sse_decode_u_64(deserializer);
+    var var_bundleEpoch = sse_decode_u_64(deserializer);
+    var var_bundleSerial = sse_decode_u_64(deserializer);
+    var var_sdpSha256 = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_fingerprints = sse_decode_list_list_prim_u_8_strict(deserializer);
+    var var_identityEd25519 = sse_decode_list_prim_u_8_strict(deserializer);
+    return V2CallSdpPayloadDto(
+      senderId: var_senderId,
+      receiverId: var_receiverId,
+      roomId: var_roomId,
+      callId: var_callId,
+      callType: var_callType,
+      role: var_role,
+      sdpSeq: var_sdpSeq,
+      bundleEpoch: var_bundleEpoch,
+      bundleSerial: var_bundleSerial,
+      sdpSha256: var_sdpSha256,
+      fingerprints: var_fingerprints,
+      identityEd25519: var_identityEd25519,
+    );
+  }
+
+  @protected
   V2GroupSyncDto sse_decode_v_2_group_sync_dto(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     var var_rotated = sse_decode_bool(deserializer);
@@ -2138,6 +2295,27 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  V2VerifiedBundleDto sse_decode_v_2_verified_bundle_dto(
+    SseDeserializer deserializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    var var_userId = sse_decode_String(deserializer);
+    var var_deviceId = sse_decode_String(deserializer);
+    var var_deviceEpoch = sse_decode_u_64(deserializer);
+    var var_bundleSerial = sse_decode_u_64(deserializer);
+    var var_x25519 = sse_decode_list_prim_u_8_strict(deserializer);
+    var var_ed25519 = sse_decode_list_prim_u_8_strict(deserializer);
+    return V2VerifiedBundleDto(
+      userId: var_userId,
+      deviceId: var_deviceId,
+      deviceEpoch: var_deviceEpoch,
+      bundleSerial: var_bundleSerial,
+      x25519: var_x25519,
+      ed25519: var_ed25519,
+    );
+  }
+
+  @protected
   int sse_decode_i_32(SseDeserializer deserializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     return deserializer.buffer.getInt32();
@@ -2156,6 +2334,15 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_v_2_call_sdp_payload_dto(
+    V2CallSdpPayloadDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_v_2_call_sdp_payload_dto(self, serializer);
+  }
+
+  @protected
   void sse_encode_i_64(PlatformInt64 self, SseSerializer serializer) {
     // Codec=Sse (Serialization based), see doc to use other codecs
     serializer.buffer.putPlatformInt64(self);
@@ -2167,6 +2354,18 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_i_32(self.length, serializer);
     for (final item in self) {
       sse_encode_String(item, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_list_list_prim_u_8_strict(
+    List<Uint8List> self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_i_32(self.length, serializer);
+    for (final item in self) {
+      sse_encode_list_prim_u_8_strict(item, serializer);
     }
   }
 
@@ -2236,6 +2435,26 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_v_2_call_sdp_payload_dto(
+    V2CallSdpPayloadDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.senderId, serializer);
+    sse_encode_String(self.receiverId, serializer);
+    sse_encode_String(self.roomId, serializer);
+    sse_encode_String(self.callId, serializer);
+    sse_encode_String(self.callType, serializer);
+    sse_encode_u_8(self.role, serializer);
+    sse_encode_u_64(self.sdpSeq, serializer);
+    sse_encode_u_64(self.bundleEpoch, serializer);
+    sse_encode_u_64(self.bundleSerial, serializer);
+    sse_encode_list_prim_u_8_strict(self.sdpSha256, serializer);
+    sse_encode_list_list_prim_u_8_strict(self.fingerprints, serializer);
+    sse_encode_list_prim_u_8_strict(self.identityEd25519, serializer);
+  }
+
+  @protected
   void sse_encode_v_2_group_sync_dto(
     V2GroupSyncDto self,
     SseSerializer serializer,
@@ -2268,6 +2487,20 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_u_64(self.paddedPlaintextSize, serializer);
     sse_encode_u_64(self.wireSize, serializer);
     sse_encode_u_64(self.chunkCount, serializer);
+  }
+
+  @protected
+  void sse_encode_v_2_verified_bundle_dto(
+    V2VerifiedBundleDto self,
+    SseSerializer serializer,
+  ) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_String(self.userId, serializer);
+    sse_encode_String(self.deviceId, serializer);
+    sse_encode_u_64(self.deviceEpoch, serializer);
+    sse_encode_u_64(self.bundleSerial, serializer);
+    sse_encode_list_prim_u_8_strict(self.x25519, serializer);
+    sse_encode_list_prim_u_8_strict(self.ed25519, serializer);
   }
 
   @protected

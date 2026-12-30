@@ -27,6 +27,36 @@ class MekaarOngoingCallService : Service() {
         const val EXTRA_CALLER_NAME = "callerName"
         const val EXTRA_CALL_TYPE = "callType"
         const val EXTRA_CONNECTED_AT_MS = "connectedAtEpochMs"
+        const val EXTRA_PEER_ID = "peerId"
+        const val EXTRA_IS_VAULTED = "isVaulted"
+
+        @Volatile private var lastCallId: String = ""
+        @Volatile private var lastRoomId: String = ""
+        @Volatile private var lastCallerName: String = "Mekaar"
+        @Volatile private var lastCallType: String = "voice"
+        @Volatile private var lastConnectedAtMs: Long = 0L
+        @Volatile private var lastPeerId: String = ""
+        @Volatile private var lastIsVaulted: Boolean = false
+        @Volatile private var hasActiveOngoing: Boolean = false
+
+        fun rebuildForLockChange(context: Context) {
+            if (!hasActiveOngoing) return
+            try {
+                val notification = MekaarCallNotificationManager.buildOngoingCallNotification(
+                    context = context,
+                    callId = lastCallId,
+                    roomId = lastRoomId,
+                    rawCallerName = lastCallerName,
+                    callType = lastCallType,
+                    connectedAtEpochMs = lastConnectedAtMs,
+                    useCallStyle = false,
+                    peerId = lastPeerId,
+                    isVaulted = lastIsVaulted,
+                )
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.notify(MekaarCallNotificationManager.ONGOING_CALL_NOTIFICATION_ID, notification)
+            } catch (_: Exception) {}
+        }
 
         fun startOrUpdate(
             context: Context,
@@ -35,7 +65,18 @@ class MekaarOngoingCallService : Service() {
             callerName: String?,
             callType: String?,
             connectedAtEpochMs: Long,
+            peerId: String? = null,
+            isVaulted: Boolean = false,
         ) {
+            lastCallId = callId ?: ""
+            lastRoomId = roomId ?: ""
+            lastCallerName = callerName ?: "Mekaar"
+            lastCallType = callType ?: "voice"
+            lastConnectedAtMs = connectedAtEpochMs
+            lastPeerId = peerId ?: ""
+            lastIsVaulted = isVaulted
+            hasActiveOngoing = true
+
             val intent = Intent(context, MekaarOngoingCallService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
                 putExtra(EXTRA_CALL_ID, callId ?: "")
@@ -43,6 +84,8 @@ class MekaarOngoingCallService : Service() {
                 putExtra(EXTRA_CALLER_NAME, callerName ?: "Mekaar")
                 putExtra(EXTRA_CALL_TYPE, callType ?: "voice")
                 putExtra(EXTRA_CONNECTED_AT_MS, connectedAtEpochMs)
+                putExtra(EXTRA_PEER_ID, peerId ?: "")
+                putExtra(EXTRA_IS_VAULTED, isVaulted)
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -65,6 +108,8 @@ class MekaarOngoingCallService : Service() {
                         callType = callType ?: "voice",
                         connectedAtEpochMs = connectedAtEpochMs,
                         useCallStyle = false,
+                        peerId = peerId ?: "",
+                        isVaulted = isVaulted,
                     )
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(MekaarCallNotificationManager.ONGOING_CALL_NOTIFICATION_ID, notification)
@@ -73,12 +118,22 @@ class MekaarOngoingCallService : Service() {
         }
 
         fun stop(context: Context) {
+            hasActiveOngoing = false
+            lastCallId = ""
+            lastRoomId = ""
+            lastCallerName = "Mekaar"
+            lastCallType = "voice"
+            lastConnectedAtMs = 0L
+            lastPeerId = ""
+            lastIsVaulted = false
             try {
                 context.stopService(Intent(context, MekaarOngoingCallService::class.java))
             } catch (_: Exception) {}
             MekaarCallNotificationManager.cancelOngoingCall(context)
         }
     }
+
+    private var keepFallbackNotification: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -93,6 +148,9 @@ class MekaarOngoingCallService : Service() {
         val callerName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "Mekaar"
         val callType = intent.getStringExtra(EXTRA_CALL_TYPE) ?: "voice"
         val connectedAtMs = intent.getLongExtra(EXTRA_CONNECTED_AT_MS, 0L)
+        val peerId = intent.getStringExtra(EXTRA_PEER_ID) ?: ""
+        val isVaulted = intent.getBooleanExtra(EXTRA_IS_VAULTED, false)
+        keepFallbackNotification = false
 
         val hasMicPermission = ContextCompat.checkSelfPermission(
             this,
@@ -101,6 +159,7 @@ class MekaarOngoingCallService : Service() {
 
         if (!hasMicPermission) {
             // Hindari SecurityException di Android 14+ bila izin mikrofon belum diberikan saat panggilan baru dimulai.
+            keepFallbackNotification = true
             try {
                 val notification = MekaarCallNotificationManager.buildOngoingCallNotification(
                     context = this,
@@ -110,6 +169,8 @@ class MekaarOngoingCallService : Service() {
                     callType = callType,
                     connectedAtEpochMs = connectedAtMs,
                     useCallStyle = false,
+                    peerId = peerId,
+                    isVaulted = isVaulted,
                 )
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(MekaarCallNotificationManager.ONGOING_CALL_NOTIFICATION_ID, notification)
@@ -126,6 +187,8 @@ class MekaarOngoingCallService : Service() {
             callType = callType,
             connectedAtEpochMs = connectedAtMs,
             useCallStyle = true,
+            peerId = peerId,
+            isVaulted = isVaulted,
         )
 
         try {
@@ -147,6 +210,7 @@ class MekaarOngoingCallService : Service() {
                 TAG,
                 "startForeground gagal (${e.javaClass.simpleName}), fallback notify biasa"
             )
+            keepFallbackNotification = true
             try {
                 val fallback = MekaarCallNotificationManager.buildOngoingCallNotification(
                     context = this,
@@ -188,7 +252,9 @@ class MekaarOngoingCallService : Service() {
                 stopForeground(true)
             }
         } catch (_: Exception) {}
-        MekaarCallNotificationManager.cancelOngoingCall(this)
+        if (!keepFallbackNotification) {
+            MekaarCallNotificationManager.cancelOngoingCall(this)
+        }
         super.onDestroy()
     }
 }

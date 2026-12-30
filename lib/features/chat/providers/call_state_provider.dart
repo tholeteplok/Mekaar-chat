@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/services/push_notification_service.dart';
+import '../utils/call_ownership_coordinator.dart';
 
 /// Provider untuk melacak ID panggilan yang sedang aktif di perangkat ini.
 /// Digunakan oleh CallInvitationListener untuk menolak panggilan masuk baru (busy)
@@ -101,6 +102,9 @@ class ActiveCallSession {
   final bool isCaller;
   final String callType;
   final String sessionKey;
+  final String? peerId;
+  final bool isVaultMasked;
+  final String? ownerId;
 
   const ActiveCallSession({
     required this.callId,
@@ -111,7 +115,24 @@ class ActiveCallSession {
     required this.isCaller,
     required this.callType,
     required this.sessionKey,
+    this.peerId,
+    this.isVaultMasked = false,
+    this.ownerId,
   });
+
+  ActiveCallSession copyWith({String? ownerId}) => ActiveCallSession(
+        callId: callId,
+        roomId: roomId,
+        chatName: chatName,
+        callerId: callerId,
+        receiverId: receiverId,
+        isCaller: isCaller,
+        callType: callType,
+        sessionKey: sessionKey,
+        peerId: peerId,
+        isVaultMasked: isVaultMasked,
+        ownerId: ownerId ?? this.ownerId,
+      );
 
   bool matchesTarget({String? callId, required String roomId}) {
     if (callId != null &&
@@ -159,25 +180,46 @@ class ActiveCallOverlayController
   ActiveCallOverlayController() : super(const ActiveCallOverlayState());
 
   void startSession(ActiveCallSession session) {
+    final current = state.session;
+    if (current != null &&
+        !current.matchesTarget(callId: session.callId, roomId: session.roomId)) {
+      return;
+    }
+    final claim = CallOwnershipCoordinator.instance.tryClaim(
+      roomId: session.roomId,
+      callId: session.callId,
+      isOutgoing: session.isCaller,
+    );
+    if (claim.isBusy) {
+      return;
+    }
+    final resolvedOwnerId = session.ownerId ?? claim.token?.ownerId;
+    final ownedSession = session.copyWith(ownerId: resolvedOwnerId);
+    final effectivePeerId = ownedSession.peerId ??
+        (ownedSession.isCaller ? ownedSession.receiverId : ownedSession.callerId);
     unawaited(PushNotificationService.syncCallActive(true));
     unawaited(
       PushNotificationService.startOngoingCallNotification(
-        callId: session.callId ?? '',
-        roomId: session.roomId,
-        callerName: session.chatName,
-        callType: session.callType,
+        callId: ownedSession.callId ?? '',
+        roomId: ownedSession.roomId,
+        callerName: ownedSession.isVaultMasked ? 'Mekaar' : ownedSession.chatName,
+        callType: ownedSession.callType,
+        peerId: effectivePeerId,
+        isVaulted: ownedSession.isVaultMasked,
       ),
     );
-    final current = state.session;
     if (current != null &&
-        current.matchesTarget(callId: session.callId, roomId: session.roomId)) {
+        current.matchesTarget(
+          callId: ownedSession.callId,
+          roomId: ownedSession.roomId,
+        )) {
       if (state.isMinimized) {
         state = state.copyWith(isMinimized: false);
       }
       return;
     }
     state = ActiveCallOverlayState(
-      session: session,
+      session: ownedSession,
       isMinimized: false,
     );
   }
@@ -197,7 +239,19 @@ class ActiveCallOverlayController
     state = state.copyWith(hangupRequestCount: state.hangupRequestCount + 1);
   }
 
-  void endSession() {
+  void endSession({String? expectedSessionKey, String? expectedOwnerId}) {
+    final current = state.session;
+    if (expectedSessionKey != null &&
+        current != null &&
+        current.sessionKey != expectedSessionKey) {
+      return;
+    }
+    if (expectedOwnerId != null &&
+        current != null &&
+        current.ownerId != expectedOwnerId) {
+      return;
+    }
+    CallOwnershipCoordinator.instance.release(current?.ownerId);
     unawaited(PushNotificationService.syncCallActive(false));
     unawaited(PushNotificationService.stopOngoingCallNotification());
     if (!state.hasActiveSession && !state.isMinimized) return;

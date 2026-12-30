@@ -393,12 +393,17 @@ object MekaarCallNotificationManager {
         callType: String,
         connectedAtEpochMs: Long,
         useCallStyle: Boolean,
+        peerId: String = "",
+        isVaulted: Boolean = false,
     ): android.app.Notification {
         createChannels(context)
 
         val isVideo = callType.equals("video", ignoreCase = true)
         val isAppLocked = AegisNativeBridge.isAppLocked(context)
-        val isVaultLocked = isAppLocked || AegisNativeBridge.isRoomVaultLocked(context, roomId, "")
+        val isVaultLocked =
+            isAppLocked ||
+                isVaulted ||
+                AegisNativeBridge.isRoomVaultLocked(context, roomId, peerId)
         val displayName = if (isVaultLocked) {
             "Mekaar"
         } else {

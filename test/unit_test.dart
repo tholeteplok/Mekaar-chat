@@ -577,7 +577,7 @@ void main() {
   });
 
   group('CallE2eeHelper Unit Tests', () {
-    test('produces exactly 4 emojis deterministically', () {
+    test('produces exactly 8 emojis deterministically', () {
       final emojis1 = CallE2eeHelper.getCallEmojis(
         callId: 'call-abc-123',
         userId1: 'user-alice',
@@ -589,7 +589,7 @@ void main() {
         userId2: 'user-bob',
       );
 
-      expect(emojis1.length, 4);
+      expect(emojis1.length, 8);
       expect(emojis1, equals(emojis2));
     });
 

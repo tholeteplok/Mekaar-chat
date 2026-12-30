@@ -3,6 +3,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
+import '../../chat/providers/call_state_provider.dart';
+import '../../chat/utils/call_ownership_coordinator.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
@@ -367,6 +369,18 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
         'guardian',
       );
       if (!mounted) return;
+      final claim = CallOwnershipCoordinator.instance.tryClaim(
+        roomId: roomId,
+        isOutgoing: true,
+      );
+      if (claim.isSameTarget) {
+        ref.read(activeCallOverlayProvider.notifier).maximize();
+        return;
+      }
+      if (claim.isBusy) {
+        MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
+        return;
+      }
       Navigator.pushNamed(
         context,
         AppRoutes.call,
@@ -377,6 +391,8 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
           'receiverId': peerId,
           'isCaller': true,
           'callType': 'voice',
+          'peerId': peerId,
+          'ownerId': claim.token?.ownerId,
         },
       );
     } catch (e) {

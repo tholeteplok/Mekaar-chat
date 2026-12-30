@@ -114,6 +114,7 @@ void main() {
           sdpFingerprint: mitmCombined,
         );
 
+        expect(emojisCaller.length, 8);
         expect(emojisCaller, equals(emojisCallee));
         expect(emojisCaller, isNot(equals(emojisMitm)));
       },
@@ -153,7 +154,7 @@ void main() {
     );
 
     testWidgets(
-      'CallE2eeBadge menampilkan "Menyiapkan..." sebelum fingerprint ada, dan 4 emoji setelah terikat DTLS',
+      'CallE2eeBadge menampilkan "Menyiapkan..." sebelum fingerprint ada, dan 8 emoji setelah terikat DTLS',
       (tester) async {
         await tester.pumpWidget(
           const MaterialApp(

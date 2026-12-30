@@ -539,34 +539,41 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       builder: (context, child) {
         final currentChild = child ?? const SizedBox();
 
-        return ActiveCallOverlay(
-          child: MekaarUpdateOverlay(
-            child: StreamBuilder<bool>(
-              stream: protectionController.captureState,
-              initialData: false,
-              builder: (context, captureSnapshot) {
-                return StreamBuilder<Map<String, RoomScreenProtection>>(
-                  stream: protectionController.states,
-                  builder: (context, _) {
-                    final isCaptureActive =
-                        (captureSnapshot.data ?? false) &&
-                        protectionController.hasProtectedSurface;
-                    final hideContent = isCaptureActive || _isAppSwitcherHidden;
-                    return Stack(
-                      children: [
-                        currentChild,
-                        ScreenCaptureProtectionOverlay(
-                          visible: hideContent,
-                          isAppSwitcherMode:
-                              !isCaptureActive && _isAppSwitcherHidden,
+        return StreamBuilder<bool>(
+          stream: protectionController.captureState,
+          initialData: false,
+          builder: (context, captureSnapshot) {
+            return StreamBuilder<Map<String, RoomScreenProtection>>(
+              stream: protectionController.states,
+              builder: (context, _) {
+                final isCaptureActive =
+                    (captureSnapshot.data ?? false) &&
+                    protectionController.hasProtectedSurface;
+                final hideContent = isCaptureActive || _isAppSwitcherHidden;
+                return Stack(
+                  children: [
+                    ActiveCallOverlay(
+                      child: MekaarUpdateOverlay(
+                        child: currentChild,
+                      ),
+                    ),
+                    if (hideContent)
+                      Positioned.fill(
+                        child: AbsorbPointer(
+                          child: ExcludeSemantics(
+                            child: ScreenCaptureProtectionOverlay(
+                              visible: true,
+                              isAppSwitcherMode:
+                                  !isCaptureActive && _isAppSwitcherHidden,
+                            ),
+                          ),
                         ),
-                      ],
-                    );
-                  },
+                      ),
+                  ],
                 );
               },
-            ),
-          ),
+            );
+          },
         );
       },
     ),

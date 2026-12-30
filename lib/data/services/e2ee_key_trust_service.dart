@@ -24,6 +24,9 @@ class PeerKeyTrustRecord {
   final String? acknowledgedChangedFingerprint;
   final String? ed25519Fingerprint;
   final String? acknowledgedChangedEd25519Fingerprint;
+  final bool callAuthPinned;
+  final int? maxVerifiedBundleEpoch;
+  final int? maxVerifiedBundleSerial;
 
   const PeerKeyTrustRecord({
     required this.fingerprint,
@@ -32,6 +35,9 @@ class PeerKeyTrustRecord {
     this.acknowledgedChangedFingerprint,
     this.ed25519Fingerprint,
     this.acknowledgedChangedEd25519Fingerprint,
+    this.callAuthPinned = false,
+    this.maxVerifiedBundleEpoch,
+    this.maxVerifiedBundleSerial,
   });
 
   factory PeerKeyTrustRecord.fromJson(Map<String, dynamic> json) {
@@ -46,6 +52,13 @@ class PeerKeyTrustRecord {
       ed25519Fingerprint: json['ed25519Fingerprint'] as String?,
       acknowledgedChangedEd25519Fingerprint:
           json['acknowledgedChangedEd25519Fingerprint'] as String?,
+      callAuthPinned: json['callAuthPinned'] as bool? ?? false,
+      maxVerifiedBundleEpoch: json['maxVerifiedBundleEpoch'] is int
+          ? json['maxVerifiedBundleEpoch'] as int
+          : null,
+      maxVerifiedBundleSerial: json['maxVerifiedBundleSerial'] is int
+          ? json['maxVerifiedBundleSerial'] as int
+          : null,
     );
   }
 
@@ -58,6 +71,11 @@ class PeerKeyTrustRecord {
         if (acknowledgedChangedEd25519Fingerprint != null)
           'acknowledgedChangedEd25519Fingerprint':
               acknowledgedChangedEd25519Fingerprint,
+        if (callAuthPinned) 'callAuthPinned': callAuthPinned,
+        if (maxVerifiedBundleEpoch != null)
+          'maxVerifiedBundleEpoch': maxVerifiedBundleEpoch,
+        if (maxVerifiedBundleSerial != null)
+          'maxVerifiedBundleSerial': maxVerifiedBundleSerial,
       };
 }
 
@@ -168,22 +186,29 @@ class E2eeKeyTrustService {
     } catch (_) {}
   }
 
-  /// D-H6: Menghapus seluruh catatan kepercayaan v1 & v2 milik [ownerUserId] saat wipe akun.
+  /// D-H6: Menghapus seluruh catatan kepercayaan v1 & v2 (termasuk pin panggilan
+  /// & lantai anti-rollback bundle) milik [ownerUserId] saat wipe akun.
+  /// Melempar [StateError] bila penghapusan gagal agar wipe tetap fail-closed.
   Future<void> clearForOwner(String ownerUserId) async {
     final cleanOwner = ownerUserId.trim();
     if (cleanOwner.isEmpty) return;
     final prefixV1 = 'e2ee_key_trust_${cleanOwner}_';
     final prefixV2 = 'e2ee_key_trust_v2_${cleanOwner}_';
+    Object? firstError;
     try {
       final all = await _secureStorage.readAll();
-      for (final key in all.keys) {
+      for (final key in all.keys.toList()) {
         if (key.startsWith(prefixV1) || key.startsWith(prefixV2)) {
           try {
             await _secureStorage.delete(key: key);
-          } catch (_) {}
+          } catch (e) {
+            firstError ??= e;
+          }
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      firstError ??= e;
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       for (final key in prefs.getKeys().toList()) {
@@ -191,7 +216,238 @@ class E2eeKeyTrustService {
           await prefs.remove(key);
         }
       }
-    } catch (_) {}
+    } catch (e) {
+      firstError ??= e;
+    }
+    if (firstError != null) {
+      throw StateError('TRUST_WIPE_FAILED: $firstError');
+    }
+  }
+
+  /// Membaca catatan kepercayaan secara strict (fail-closed: error storage dilempar).
+  Future<PeerKeyTrustRecord?> readRecordStrict({
+    required String ownerUserId,
+    required String peerUserId,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async {
+    final cleanOwner = ownerUserId.trim();
+    final cleanPeer = peerUserId.trim();
+    if (cleanOwner.isEmpty || cleanPeer.isEmpty) {
+      throw StateError('TRUST_STORAGE_ERROR: ownerUserId atau peerUserId kosong');
+    }
+    final key = _storageKey(cleanOwner, cleanPeer, namespace: namespace);
+    try {
+      final raw = await _secureStorage.read(key: key);
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        throw const FormatException('Catatan trust bukan objek JSON');
+      }
+      return PeerKeyTrustRecord.fromJson(decoded);
+    } catch (e) {
+      throw StateError('TRUST_STORAGE_ERROR: $e');
+    }
+  }
+
+  Future<void> _writeRecordStrict(
+    String ownerUserId,
+    String peerUserId,
+    PeerKeyTrustRecord record, {
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async {
+    final key = _storageKey(ownerUserId, peerUserId, namespace: namespace);
+    try {
+      await _secureStorage.write(
+        key: key,
+        value: jsonEncode(record.toJson()),
+      );
+    } catch (e) {
+      throw StateError('TRUST_STORAGE_ERROR: $e');
+    }
+  }
+
+  /// Evaluasi strict untuk jalur panggilan terotentikasi v2:
+  /// - Owner/peer/fingerprint kosong atau error storage => melempar [StateError].
+  /// - Perubahan Ed25519 dari status terverifikasi => `changedFromVerified`.
+  /// - Mempertahankan `callAuthPinned` & `(maxVerifiedBundleEpoch, maxVerifiedBundleSerial)`.
+  Future<PeerKeyEvaluation> evaluatePeerFingerprintStrict({
+    required String ownerUserId,
+    required String peerUserId,
+    required String currentFingerprint,
+    required String currentEd25519Fingerprint,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async {
+    final cleanOwner = ownerUserId.trim();
+    final cleanPeer = peerUserId.trim();
+    final normalizedFp = currentFingerprint.trim();
+    final normalizedEdFp = currentEd25519Fingerprint.trim();
+    if (cleanOwner.isEmpty ||
+        cleanPeer.isEmpty ||
+        normalizedFp.isEmpty ||
+        normalizedEdFp.isEmpty) {
+      throw StateError(
+        'TRUST_STORAGE_ERROR: parameter evaluasi trust panggilan kosong',
+      );
+    }
+
+    final stored = await readRecordStrict(
+      ownerUserId: cleanOwner,
+      peerUserId: cleanPeer,
+      namespace: namespace,
+    );
+    if (stored == null) {
+      await _writeRecordStrict(
+        cleanOwner,
+        cleanPeer,
+        PeerKeyTrustRecord(
+          fingerprint: normalizedFp,
+          isVerified: false,
+          ed25519Fingerprint: normalizedEdFp,
+        ),
+        namespace: namespace,
+      );
+      return PeerKeyEvaluation(
+        status: PeerKeyTrustStatus.unverified,
+        currentFingerprint: normalizedFp,
+        shouldShowBanner: false,
+        currentEd25519Fingerprint: normalizedEdFp,
+      );
+    }
+
+    final storedEd = stored.ed25519Fingerprint;
+    bool edChanged = false;
+    bool edBanner = false;
+    if (storedEd == null || storedEd.isEmpty) {
+      await _writeRecordStrict(
+        cleanOwner,
+        cleanPeer,
+        PeerKeyTrustRecord(
+          fingerprint: stored.fingerprint,
+          isVerified: stored.isVerified,
+          verifiedAtUtc: stored.verifiedAtUtc,
+          acknowledgedChangedFingerprint:
+              stored.acknowledgedChangedFingerprint,
+          ed25519Fingerprint: normalizedEdFp,
+          callAuthPinned: stored.callAuthPinned,
+          maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
+          maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
+        ),
+        namespace: namespace,
+      );
+    } else if (storedEd != normalizedEdFp) {
+      edChanged = true;
+      edBanner = stored.acknowledgedChangedEd25519Fingerprint != normalizedEdFp;
+    }
+
+    final x25519Changed = stored.fingerprint != normalizedFp;
+    if (!x25519Changed && !edChanged) {
+      return PeerKeyEvaluation(
+        status: stored.isVerified
+            ? PeerKeyTrustStatus.verified
+            : PeerKeyTrustStatus.unverified,
+        currentFingerprint: normalizedFp,
+        verifiedAtUtc: stored.verifiedAtUtc,
+        shouldShowBanner: false,
+        currentEd25519Fingerprint: normalizedEdFp,
+        ed25519Verified: stored.isVerified,
+      );
+    }
+
+    final status = stored.isVerified
+        ? PeerKeyTrustStatus.changedFromVerified
+        : PeerKeyTrustStatus.changedFromUnverified;
+    final x25519Banner =
+        x25519Changed && stored.acknowledgedChangedFingerprint != normalizedFp;
+    return PeerKeyEvaluation(
+      status: status,
+      currentFingerprint: normalizedFp,
+      previousFingerprint: x25519Changed ? stored.fingerprint : null,
+      verifiedAtUtc: stored.verifiedAtUtc,
+      shouldShowBanner: x25519Banner || edBanner,
+      currentEd25519Fingerprint: normalizedEdFp,
+      previousEd25519Fingerprint: edChanged ? storedEd : null,
+      hasEd25519Changed: edChanged,
+      ed25519Verified: stored.isVerified && !edChanged,
+    );
+  }
+
+  /// Memperbarui lantai anti-rollback `(maxVerifiedBundleEpoch, maxVerifiedBundleSerial)`
+  /// secara monoton hanya sesudah verifikasi bundle & evaluasi trust lolos.
+  Future<void> recordVerifiedBundleFloorStrict({
+    required String ownerUserId,
+    required String peerUserId,
+    required int bundleEpoch,
+    required int bundleSerial,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async {
+    if (bundleEpoch < 1 || bundleSerial < 1) {
+      throw StateError('TRUST_STORAGE_ERROR: epoch/serial bundle tidak valid');
+    }
+    final stored = await readRecordStrict(
+      ownerUserId: ownerUserId,
+      peerUserId: peerUserId,
+      namespace: namespace,
+    );
+    if (stored == null) {
+      throw StateError('TRUST_STORAGE_ERROR: catatan trust belum tersedia');
+    }
+    final curEpoch = stored.maxVerifiedBundleEpoch ?? 0;
+    final curSerial = stored.maxVerifiedBundleSerial ?? 0;
+    final isHigher = bundleEpoch > curEpoch ||
+        (bundleEpoch == curEpoch && bundleSerial > curSerial);
+    if (!isHigher) return;
+    await _writeRecordStrict(
+      ownerUserId,
+      peerUserId,
+      PeerKeyTrustRecord(
+        fingerprint: stored.fingerprint,
+        isVerified: stored.isVerified,
+        verifiedAtUtc: stored.verifiedAtUtc,
+        acknowledgedChangedFingerprint: stored.acknowledgedChangedFingerprint,
+        ed25519Fingerprint: stored.ed25519Fingerprint,
+        acknowledgedChangedEd25519Fingerprint:
+            stored.acknowledgedChangedEd25519Fingerprint,
+        callAuthPinned: stored.callAuthPinned,
+        maxVerifiedBundleEpoch: bundleEpoch,
+        maxVerifiedBundleSerial: bundleSerial,
+      ),
+      namespace: namespace,
+    );
+  }
+
+  /// Menyematkan pin wajib-terotentikasi (`callAuthPinned = true`) hanya sesudah
+  /// bundle DAN SDP peer sama-sama lolos verifikasi v2.
+  Future<void> pinCallAuthStrict({
+    required String ownerUserId,
+    required String peerUserId,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async {
+    final stored = await readRecordStrict(
+      ownerUserId: ownerUserId,
+      peerUserId: peerUserId,
+      namespace: namespace,
+    );
+    if (stored == null) {
+      throw StateError('TRUST_STORAGE_ERROR: catatan trust belum tersedia');
+    }
+    if (stored.callAuthPinned) return;
+    await _writeRecordStrict(
+      ownerUserId,
+      peerUserId,
+      PeerKeyTrustRecord(
+        fingerprint: stored.fingerprint,
+        isVerified: stored.isVerified,
+        verifiedAtUtc: stored.verifiedAtUtc,
+        acknowledgedChangedFingerprint: stored.acknowledgedChangedFingerprint,
+        ed25519Fingerprint: stored.ed25519Fingerprint,
+        acknowledgedChangedEd25519Fingerprint:
+            stored.acknowledgedChangedEd25519Fingerprint,
+        callAuthPinned: true,
+        maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
+        maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
+      ),
+      namespace: namespace,
+    );
   }
 
   /// Mengevaluasi sidik jari kunci publik lawan bicara saat ini (X25519 + opsional Ed25519).
