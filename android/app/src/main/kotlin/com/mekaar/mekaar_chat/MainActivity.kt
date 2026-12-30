@@ -128,9 +128,7 @@ class MainActivity : FlutterActivity() {
                     "syncAppLocked" -> {
                         val locked = call.argument<Boolean>("locked") ?: false
                         AegisNativeBridge.syncAppLocked(this@MainActivity, locked)
-                        if (locked) {
-                            MekaarOngoingCallService.rebuildForLockChange(this@MainActivity)
-                        }
+                        MekaarOngoingCallService.rebuildForLockChange(this@MainActivity)
                         result.success(true)
                     }
                     "syncLockedNotificationsEnabled" -> {

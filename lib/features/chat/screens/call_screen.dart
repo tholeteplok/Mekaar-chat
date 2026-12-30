@@ -15,7 +15,13 @@ import '../../../core/navigation/app_navigator.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/opt_in_diagnostics_service.dart';
+import '../../../core/utils/call_e2ee_helper.dart';
 import '../../../core/utils/permissions.dart';
+import '../../../data/services/e2ee_key_trust_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
+import '../utils/call_auth_controller.dart';
+import '../utils/call_display_identity_resolver.dart';
+import '../utils/call_ownership_coordinator.dart';
 import '../../../core/widgets/animations.dart';
 import '../../../core/widgets/call_audio_output_sheet.dart';
 import '../../../core/widgets/screen_protection_widgets.dart';
@@ -471,10 +477,91 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _hangupBeforeSignOut,
     );
 
-    _loadAvatar();
+    _loadAvatarIfSafe();
     _watchAuthStateForDeviceRevocation();
     _initializeCall();
     _syncScreenAndProximityPolicy();
+  }
+
+  CallAuthSessionCoordinator? _authCoordinator;
+  bool _isRelayOnlySession = false;
+  int? _activeTurnExpiresAtEpoch;
+  Future<bool> _refreshTurnConfigurationForRestart(
+    RTCPeerConnection connection,
+  ) async {
+    if (!TurnCredentialsService.isEpochStale(_activeTurnExpiresAtEpoch)) {
+      return true;
+    }
+    final freshTurn = await TurnCredentialsService.fetchIceServerEntry(
+      forceRefresh: true,
+      timeout: Duration(seconds: _isRelayOnlySession ? 6 : 3),
+    );
+    if (freshTurn == null) {
+      return !_isRelayOnlySession;
+    }
+    final freshConfig = WebRtcConfig.buildIceConfiguration(
+      relayOnly: _isRelayOnlySession,
+      dynamicTurn: freshTurn,
+      includeCachedDynamic: false,
+    );
+    try {
+      await connection.setConfiguration(freshConfig);
+      _activeTurnExpiresAtEpoch = TurnCredentialsService.cachedExpiresAtEpoch;
+      return true;
+    } catch (_) {
+      return !_isRelayOnlySession;
+    }
+  }
+
+  ResolvedCallDisplayIdentity _resolveDisplayIdentity() {
+    bool isGuest = false;
+    bool isLocked = false;
+    try {
+      isGuest = ref.read(authProvider).isGuestActive;
+    } catch (_) {}
+    try {
+      isLocked = ref.read(autoLockControllerProvider).isLockScreenActive;
+    } catch (_) {}
+    return CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.inCall,
+      rawDisplayName: widget.chatName,
+      rawAvatarUrl: _avatarUrl,
+      isGuestOrDecoy: isGuest,
+      isAppLocked: isLocked,
+      isVaultStatusKnown: _hasCachedCallVaulted,
+      isRoomOrPeerVaulted: _cachedIsCallVaulted || widget.isVaultMasked,
+      isVaultUnlockedForMaster: !widget.isVaultMasked && !_cachedIsCallVaulted,
+    );
+  }
+
+  void _loadAvatarIfSafe() {
+    if (!_resolveDisplayIdentity().canFetchAvatar) {
+      if (_avatarUrl != null && mounted) {
+        setState(() => _avatarUrl = null);
+      }
+      return;
+    }
+    unawaited(_loadAvatar());
+  }
+
+  Future<CallRoomEncryptionLookup> _lookupRoomEncryption(String roomId) async {
+    try {
+      final row = await ref
+          .read(supabaseServiceProvider)
+          .client
+          .from('chat_rooms')
+          .select('encryption_version')
+          .eq('id', roomId)
+          .maybeSingle();
+      if (row == null) return CallRoomEncryptionLookup.lookupFailed;
+      final ver = (row['encryption_version'] as num?)?.toInt();
+      if (ver == null) return CallRoomEncryptionLookup.lookupFailed;
+      return ver >= 2
+          ? CallRoomEncryptionLookup.provedV2OrHigher
+          : CallRoomEncryptionLookup.provedLegacyV1;
+    } catch (_) {
+      return CallRoomEncryptionLookup.lookupFailed;
+    }
   }
 
   /// Menutup overlay panggilan secara bersih bila sesi dicabut/logout di tengah panggilan.
@@ -1138,7 +1225,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         includeCachedDynamic: false,
       );
       if (relayDecision == RelayCallDecision.abortNoPrivateTurn) {
-        _diagnosticFailureStage = 'ice';
+        _diagnosticFailureStage = 'turn_fetch';
         const abortMessage =
             'Panggilan dibatalkan: server relay tidak tersedia.';
         if (_currentCallId != null) {
@@ -1156,6 +1243,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
         return;
       }
       final isRelayOnly = relayDecision == RelayCallDecision.relayEnforced;
+      _isRelayOnlySession = isRelayOnly;
+      _activeTurnExpiresAtEpoch = TurnCredentialsService.cachedExpiresAtEpoch;
       final rtcConfiguration = WebRtcConfig.buildIceConfiguration(
         relayOnly: isRelayOnly,
         dynamicTurn: dynamicTurn,
@@ -1193,18 +1282,58 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _senderQualityController.setDataSaverEnabled(_isCallDataSaverActive);
       _senderQualityController.configureInitialLevel(initialVideoLevel);
       final effectiveInitialLevel = _senderQualityController.currentLevel;
+      final expectedPeerUserId =
+          widget.isCaller ? widget.receiverId : widget.callerId;
+      if (SupabaseService.isInitialized) {
+        final bootstrap = await CallAuthBootstrap.evaluateForCall(
+          myUserId: userId,
+          peerUserId: expectedPeerUserId,
+          roomId: widget.roomId,
+          callId: _currentCallId ?? widget.callId ?? widget.roomId,
+          callType: _isVideoCall ? 'video' : 'voice',
+          v2Service: ProtocolV2Service.instance,
+          trustService: E2eeKeyTrustService.instance,
+          lookupRoomEncryption: _lookupRoomEncryption,
+        );
+        _authCoordinator = bootstrap.coordinator;
+        if (bootstrap.decision.mode == CallAuthMode.blocked) {
+          _diagnosticFailureStage = 'signaling';
+          if (_currentCallId != null) {
+            unawaited(
+              ref
+                  .read(callRepositoryProvider)
+                  .updateCallStatus(_currentCallId!, 'failed')
+                  .catchError((_) {}),
+            );
+          }
+          _finishCall(
+            bootstrap.decision.userMessage ??
+                'Panggilan tidak dapat diverifikasi.',
+          );
+          return;
+        }
+      } else {
+        _authCoordinator = CallAuthSessionCoordinator(
+          mode: CallAuthMode.legacyUnauthenticated,
+          myUserId: userId,
+          peerUserId: expectedPeerUserId,
+          roomId: widget.roomId,
+          callId: _currentCallId ?? widget.callId ?? widget.roomId,
+          callType: _isVideoCall ? 'video' : 'voice',
+        );
+      }
       final signaling = WebRtcSignalingService(
         Supabase.instance.client,
         configuration: rtcConfiguration,
         initialVideoQualityLevel: effectiveInitialLevel,
+        authCoordinator: _authCoordinator,
+        onRefreshTurnForRestart: _refreshTurnConfigurationForRestart,
       );
       _signaling = signaling;
       _configureSignaling(signaling);
 
       // Penerima harus berlangganan kanal sinyal SEBELUM izin/initMedia selesai
       // agar sinyal offer dari penelepon tidak pernah terlewat (#14 Butir A).
-      final expectedPeerUserId =
-          widget.isCaller ? widget.receiverId : widget.callerId;
       if (!widget.isCaller) {
         final calleeCallId = _currentCallId;
         if (calleeCallId == null || calleeCallId.isEmpty) {
@@ -1221,6 +1350,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
           expectedPeerUserId: expectedPeerUserId,
           isCaller: false,
           isVideo: _isVideoCall,
+          deferJoinedUntilMediaReady: true,
         );
         if (_isDisposed || _isEnding) {
           _cleanUp();
@@ -1255,6 +1385,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _cleanUp();
         return;
       }
+      if (!widget.isCaller) {
+        signaling.announceCalleeJoined(userId);
+      }
 
       await _initializeAudioOutputRoute();
       if (_isDisposed || _isEnding) {
@@ -1281,8 +1414,16 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 callType: widget.callType,
               );
           _currentCallId = callRow['id'] as String?;
-          if (_currentCallId != null && mounted) {
-            ref.read(activeCallIdProvider.notifier).state = _currentCallId!;
+          if (_currentCallId != null) {
+            if (widget.ownerId != null && widget.ownerId!.isNotEmpty) {
+              CallOwnershipCoordinator.instance.bindCallId(
+                widget.ownerId!,
+                _currentCallId!,
+              );
+            }
+            if (mounted) {
+              ref.read(activeCallIdProvider.notifier).state = _currentCallId!;
+            }
           }
         } catch (e, st) {
           _diagnosticFailureStage = 'signaling';
@@ -1537,13 +1678,20 @@ class _CallScreenState extends ConsumerState<CallScreen>
           }),
         );
         unawaited(
-          PushNotificationService.updateOngoingCallNotification(
-            callId: _currentCallId ?? widget.callId ?? '',
-            roomId: widget.roomId,
-            callerName: widget.chatName,
-            callType: widget.callType,
-            connectedAtEpochMs: _connectedAt!.millisecondsSinceEpoch,
-          ),
+          () {
+            final resolved = _resolveDisplayIdentity();
+            final otherUserId =
+                widget.isCaller ? widget.receiverId : widget.callerId;
+            return PushNotificationService.updateOngoingCallNotification(
+              callId: _currentCallId ?? widget.callId ?? '',
+              roomId: widget.roomId,
+              callerName: resolved.isMasked ? 'Mekaar' : resolved.displayName,
+              callType: widget.callType,
+              connectedAtEpochMs: _connectedAt!.millisecondsSinceEpoch,
+              peerId: otherUserId,
+              isVaulted: resolved.isMasked,
+            );
+          }(),
         );
         _sendCurrentMediaState();
         final myUid = _myUserId;
@@ -1598,7 +1746,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
     signaling.onAuthRejected = (reason) {
       if (!mounted || _isDisposed || _isEnding) return;
-      _diagnosticFailureStage = 'auth';
+      _diagnosticFailureStage = 'signaling';
       _finishCall('Panggilan tidak dapat diverifikasi.');
     };
 
@@ -2618,23 +2766,106 @@ class _CallScreenState extends ConsumerState<CallScreen>
                                 ),
                                 const SizedBox(width: 8),
                               ],
-                              CallE2eeBadge(
-                                callId: _currentCallId ?? '',
-                                myUserId: _myUserId ?? '',
-                                remoteUserId: widget.isCaller
-                                    ? widget.receiverId
-                                    : widget.callerId,
-                                chatName: widget.chatName,
-                                sdpFingerprint: _dtlsCombinedFingerprint,
-                                diagnosticsSummaryBuilder: () =>
-                                    _diagnosticsCollector
-                                        .toSanitizedReportText(),
-                                isCallDataSaverEnabled: _isVideoCall
-                                    ? _isCallDataSaverActive
-                                    : null,
-                                onToggleCallDataSaver: _isVideoCall
-                                    ? _setCallDataSaverForSession
-                                    : null,
+                              Builder(
+                                builder: (_) {
+                                  final coord = _authCoordinator;
+                                  final myUid = _myUserId ?? '';
+                                  final peerUid = widget.isCaller
+                                      ? widget.receiverId
+                                      : widget.callerId;
+                                  final cId = _currentCallId ?? '';
+                                  final resolved = _resolveDisplayIdentity();
+
+                                  CallE2eeBadgeMode badgeMode =
+                                      CallE2eeBadgeMode.preparing;
+                                  List<String>? sasEmojis;
+                                  bool showKeyWarn = false;
+
+                                  if (coord != null) {
+                                    if (coord.mode ==
+                                        CallAuthMode.authenticatedV2) {
+                                      if (coord.bothSdpsVerified &&
+                                          coord.localIdentity != null &&
+                                          coord.peerBundle != null) {
+                                        final local = coord.localIdentity!;
+                                        final peer = coord.peerBundle!;
+                                        sasEmojis = CallE2eeHelper
+                                            .computeAuthenticatedCallSasEmojis(
+                                          callId: cId,
+                                          partyA: CallSasParty(
+                                            userId: myUid,
+                                            x25519: local.x25519,
+                                            ed25519: local.ed25519,
+                                            fingerprintsHex64:
+                                                coord.localVerifiedFingerprints!,
+                                          ),
+                                          partyB: CallSasParty(
+                                            userId: peerUid,
+                                            x25519: peer.x25519,
+                                            ed25519: peer.ed25519,
+                                            fingerprintsHex64:
+                                                coord.remoteVerifiedFingerprints!,
+                                          ),
+                                        );
+                                        if (sasEmojis != null &&
+                                            sasEmojis.length == 8) {
+                                          badgeMode = coord.identityTrustState ==
+                                                  CallPeerIdentityTrustState
+                                                      .verified
+                                              ? CallE2eeBadgeMode
+                                                  .authenticatedVerified
+                                              : CallE2eeBadgeMode
+                                                  .authenticatedUnverified;
+                                          showKeyWarn =
+                                              coord.showKeyChangeWarning;
+                                        }
+                                      }
+                                    } else if (coord.mode ==
+                                        CallAuthMode.legacyUnauthenticated) {
+                                      final lFps = coord.legacyLocalFingerprints;
+                                      final rFps = coord.legacyRemoteFingerprints;
+                                      if (lFps != null &&
+                                          lFps.isNotEmpty &&
+                                          rFps != null &&
+                                          rFps.isNotEmpty) {
+                                        badgeMode = CallE2eeBadgeMode
+                                            .legacyUnauthenticated;
+                                        sasEmojis = CallE2eeHelper
+                                            .computeLegacyCallSasEmojis(
+                                          callId: cId,
+                                          userId1: myUid,
+                                          fingerprints1Hex64: lFps,
+                                          userId2: peerUid,
+                                          fingerprints2Hex64: rFps,
+                                        );
+                                      } else if (_dtlsCombinedFingerprint !=
+                                          null) {
+                                        badgeMode = CallE2eeBadgeMode
+                                            .legacyUnauthenticated;
+                                      }
+                                    }
+                                  }
+
+                                  return CallE2eeBadge(
+                                    callId: cId,
+                                    myUserId: myUid,
+                                    remoteUserId: peerUid,
+                                    chatName: resolved.displayName,
+                                    sdpFingerprint: _dtlsCombinedFingerprint,
+                                    modeOverride: badgeMode,
+                                    sasEmojisOverride: sasEmojis,
+                                    showKeyChangeWarning: showKeyWarn,
+                                    diagnosticsSummaryBuilder: () =>
+                                        _diagnosticsCollector
+                                            .toSanitizedReportText(),
+                                    isCallDataSaverEnabled: _isVideoCall
+                                        ? _isCallDataSaverActive
+                                        : null,
+                                    onToggleCallDataSaver: _isVideoCall
+                                        ? _setCallDataSaverForSession
+                                        : null,
+                                  );
+                                },
                               ),
                             ],
                           ),

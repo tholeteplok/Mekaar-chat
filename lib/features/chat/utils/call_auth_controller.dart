@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../../../core/utils/call_e2ee_helper.dart';
+import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
 
 /// Mode otentikasi panggilan Gelombang 4.
@@ -234,9 +235,30 @@ class CallSdpAuthEnvelope {
         'signature': signatureB64,
       };
 
+  static const Set<String> _allowedEnvelopeKeys = <String>{
+    'v',
+    'kind',
+    'sender_id',
+    'receiver_id',
+    'room_id',
+    'call_id',
+    'call_type',
+    'role',
+    'sdp_seq',
+    'sdp_sha256',
+    'fingerprints',
+    'identity_ed25519',
+    'bundle_epoch',
+    'bundle_serial',
+    'signature',
+  };
+
   static CallSdpAuthEnvelope? tryParse(Object? raw) {
     if (raw is! Map) return null;
     final map = Map<String, dynamic>.from(raw);
+    if (map.keys.any((k) => !_allowedEnvelopeKeys.contains(k))) {
+      return null;
+    }
     final v = map['v'];
     final kind = map['kind'];
     final senderId = map['sender_id'];
@@ -398,9 +420,25 @@ class CallAuthSessionCoordinator {
 
   List<String>? localVerifiedFingerprints;
   List<String>? remoteVerifiedFingerprints;
+  List<String>? legacyLocalFingerprints;
+  List<String>? legacyRemoteFingerprints;
   bool _localSdpSigned = false;
   bool _remoteSdpVerified = false;
   bool _pinned = false;
+
+  void recordLegacyLocalSdp(String? sdp) {
+    final fps = CallE2eeHelper.extractCanonicalSha256FingerprintsFromSdp(sdp);
+    if (fps != null && fps.isNotEmpty) {
+      legacyLocalFingerprints = fps;
+    }
+  }
+
+  void recordLegacyRemoteSdp(String? sdp) {
+    final fps = CallE2eeHelper.extractCanonicalSha256FingerprintsFromSdp(sdp);
+    if (fps != null && fps.isNotEmpty) {
+      legacyRemoteFingerprints = fps;
+    }
+  }
 
   CallAuthSessionCoordinator({
     required this.mode,
@@ -432,7 +470,11 @@ class CallAuthSessionCoordinator {
     required String sdp,
     required String role,
   }) async {
+    if (mode == CallAuthMode.blocked) {
+      return null;
+    }
     if (mode != CallAuthMode.authenticatedV2) {
+      recordLegacyLocalSdp(sdp);
       return <String, dynamic>{'sdp': sdp, 'type': role};
     }
     final local = localIdentity;
@@ -444,7 +486,9 @@ class CallAuthSessionCoordinator {
     if (fps == null || fps.isEmpty) return null;
     final sdpHash = CallE2eeHelper.computeSdpSha256Bytes(sdp);
 
-    final seq = _nextOutgoingSeq;
+    // Reservasi sequence secara sinkron sebelum await agar dua penandatanganan
+    // konkuren selalu memperoleh seq unik monoton mulai dari 0.
+    final seq = _nextOutgoingSeq++;
     final envelope = CallSdpAuthEnvelope(
       senderId: myUserId,
       receiverId: peerUserId,
@@ -482,7 +526,6 @@ class CallAuthSessionCoordinator {
       signatureB64: base64Encode(sigBytes),
     );
 
-    _nextOutgoingSeq = seq + 1;
     localVerifiedFingerprints = fps;
     _localSdpSigned = true;
 
@@ -535,7 +578,6 @@ class CallAuthSessionCoordinator {
     // Mode authenticatedV2:
     if (rawAuth == null) {
       if (allowFirstContactLegacyFallback && !_remoteSdpVerified) {
-        mode = CallAuthMode.legacyUnauthenticated;
         final fps =
             CallE2eeHelper.extractCanonicalSha256FingerprintsFromSdp(sdp) ??
                 const <String>[];
@@ -665,17 +707,163 @@ class CallAuthSessionCoordinator {
     required String sdp,
     required SdpVerifyResult verifyResult,
   }) async {
+    if (verifyResult.outcome == SdpVerifyOutcome.downgradeToLegacyAllowed) {
+      mode = CallAuthMode.legacyUnauthenticated;
+      legacyRemoteFingerprints = verifyResult.fingerprintsHex64;
+      remoteVerifiedFingerprints = verifyResult.fingerprintsHex64;
+      return;
+    }
     final env = verifyResult.envelope;
     remoteVerifiedFingerprints = verifyResult.fingerprintsHex64;
+    if (mode == CallAuthMode.legacyUnauthenticated) {
+      legacyRemoteFingerprints = verifyResult.fingerprintsHex64;
+      return;
+    }
     if (mode == CallAuthMode.authenticatedV2 && env != null) {
       _lastRemoteAcceptedSeq = env.sdpSeq;
       _lastRemoteAcceptedSdp = sdp;
       _lastRemoteAcceptedAuthJson = jsonEncode(env.toJson());
       _remoteSdpVerified = true;
       if (!_pinned && onPinCallAuth != null) {
-        _pinned = true;
         await onPinCallAuth!();
+        _pinned = true;
       }
     }
+  }
+}
+
+/// Hasil bootstrap keputusan mode panggilan produksi.
+class CallAuthBootstrapResult {
+  final CallModeDecisionResult decision;
+  final CallAuthSessionCoordinator coordinator;
+
+  const CallAuthBootstrapResult({
+    required this.decision,
+    required this.coordinator,
+  });
+}
+
+/// Helper produksi terpusat untuk menentukan mode panggilan dan membangun
+/// [CallAuthSessionCoordinator] non-null sebelum offer/answer/`joined`/`answered`.
+class CallAuthBootstrap {
+  CallAuthBootstrap._();
+
+  static Future<CallAuthBootstrapResult> evaluateForCall({
+    required String myUserId,
+    required String peerUserId,
+    required String roomId,
+    required String callId,
+    required String callType,
+    required ProtocolV2Service v2Service,
+    required E2eeKeyTrustService trustService,
+    required Future<CallRoomEncryptionLookup> Function(String roomId)
+        lookupRoomEncryption,
+    bool receivedAuthEnvelopePresent = false,
+  }) async {
+    final roomEncryption = await lookupRoomEncryption(roomId);
+
+    var trustStorageFailed = false;
+    var isPinned = false;
+    try {
+      final record = await trustService.readRecordStrict(
+        ownerUserId: myUserId,
+        peerUserId: peerUserId,
+        namespace: KeyTrustNamespace.v2,
+      );
+      isPinned = record?.callAuthPinned ?? false;
+    } catch (_) {
+      trustStorageFailed = true;
+    }
+
+    final needsV2Check = !trustStorageFailed &&
+        (v2Service.isEnabled ||
+            roomEncryption == CallRoomEncryptionLookup.provedV2OrHigher ||
+            isPinned ||
+            receivedAuthEnvelopePresent);
+
+    var bundleStatus = PeerBundleLookupStatus.notFound;
+    var trustState = CallPeerIdentityTrustState.unavailable;
+    V2VerifiedCallBundle? verifiedPeerBundle;
+    LocalCallAuthIdentity? localIdentity;
+    var localEngineReady = false;
+    var localIdentityMatchesBundle = false;
+
+    if (needsV2Check) {
+      final peerResult = await v2Service.verifyPeerBundleForCall(
+        ownerUserId: myUserId,
+        peerUserId: peerUserId,
+      );
+      bundleStatus = peerResult.bundleStatus;
+      isPinned = isPinned || peerResult.isCallAuthPinned;
+      verifiedPeerBundle = peerResult.verifiedBundle;
+      final eval = peerResult.trustEvaluation;
+      trustStorageFailed = trustStorageFailed || peerResult.trustStorageFailed;
+      if (peerResult.isFrozen) {
+        trustState = CallPeerIdentityTrustState.changedFromVerifiedOrFrozen;
+      } else if (eval == null) {
+        trustState = CallPeerIdentityTrustState.unavailable;
+      } else if (eval.status == PeerKeyTrustStatus.changedFromVerified) {
+        trustState = CallPeerIdentityTrustState.changedFromVerifiedOrFrozen;
+      } else if (eval.status == PeerKeyTrustStatus.changedFromUnverified) {
+        trustState = CallPeerIdentityTrustState.changedFromUnverified;
+      } else if (eval.status == PeerKeyTrustStatus.verified) {
+        trustState = CallPeerIdentityTrustState.verified;
+      } else {
+        trustState = CallPeerIdentityTrustState.unverifiedTofu;
+      }
+
+      localIdentity = await v2Service.getLocalCallAuthIdentity(
+        expectedUserId: myUserId,
+      );
+      localEngineReady = localIdentity != null;
+      localIdentityMatchesBundle = localIdentity != null;
+    }
+
+    final decision = decideInitialCallAuthMode(
+      CallModeDecisionInput(
+        flagEnabled: v2Service.isEnabled,
+        roomEncryption: roomEncryption,
+        bundleStatus: bundleStatus,
+        trustState: trustState,
+        isPeerCallAuthPinned: isPinned,
+        localEngineReady: localEngineReady,
+        localIdentityMatchesBundle: localIdentityMatchesBundle,
+        receivedAuthEnvelopePresent: receivedAuthEnvelopePresent,
+        trustStorageFailed: trustStorageFailed,
+      ),
+    );
+
+    final allowFirstContactFallback =
+        roomEncryption == CallRoomEncryptionLookup.provedLegacyV1 && !isPinned;
+
+    final coordinator = CallAuthSessionCoordinator(
+      mode: decision.mode,
+      myUserId: myUserId,
+      peerUserId: peerUserId,
+      roomId: roomId,
+      callId: callId,
+      callType: callType,
+      allowFirstContactLegacyFallback: allowFirstContactFallback,
+      identityTrustState: decision.identityTrustState,
+      showKeyChangeWarning: decision.showKeyChangeWarning,
+      localIdentity: localIdentity,
+      peerBundle: verifiedPeerBundle,
+      signFn: (payload) => v2Service.signCallSdpV2Envelope(payload: payload),
+      verifyFn: (payload, sig) => v2Service.verifyCallSdpV2Envelope(
+        payload: payload,
+        signature: sig,
+      ),
+      onPinCallAuth: verifiedPeerBundle == null
+          ? null
+          : () => v2Service.pinPeerCallAuth(
+                ownerUserId: myUserId,
+                peerUserId: peerUserId,
+              ),
+    );
+
+    return CallAuthBootstrapResult(
+      decision: decision,
+      coordinator: coordinator,
+    );
   }
 }

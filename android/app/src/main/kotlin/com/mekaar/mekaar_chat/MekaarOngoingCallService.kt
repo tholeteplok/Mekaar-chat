@@ -68,13 +68,29 @@ class MekaarOngoingCallService : Service() {
             peerId: String? = null,
             isVaulted: Boolean = false,
         ) {
+            val sameCall = hasActiveOngoing &&
+                ((!callId.isNullOrBlank() && callId == lastCallId) ||
+                    (!roomId.isNullOrBlank() && roomId == lastRoomId))
+            val effectivePeerId = if (!peerId.isNullOrBlank()) {
+                peerId
+            } else if (sameCall) {
+                lastPeerId
+            } else {
+                ""
+            }
+            val effectiveIsVaulted = if (sameCall && lastIsVaulted) {
+                isVaulted || AegisNativeBridge.isRoomVaultLocked(context, roomId, effectivePeerId)
+            } else {
+                isVaulted
+            }
+
             lastCallId = callId ?: ""
             lastRoomId = roomId ?: ""
             lastCallerName = callerName ?: "Mekaar"
             lastCallType = callType ?: "voice"
             lastConnectedAtMs = connectedAtEpochMs
-            lastPeerId = peerId ?: ""
-            lastIsVaulted = isVaulted
+            lastPeerId = effectivePeerId
+            lastIsVaulted = effectiveIsVaulted
             hasActiveOngoing = true
 
             val intent = Intent(context, MekaarOngoingCallService::class.java).apply {

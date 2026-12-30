@@ -504,8 +504,14 @@ impl VodozemacPqEngine {
     }
 
     pub fn sign_call_sdp_v2(&self, payload: &CallSdpV2Payload) -> Result<Vec<u8>, String> {
+        if payload.sender_id != self.user_id {
+            return Err("sender_id tidak cocok dengan user engine lokal".to_string());
+        }
         let acc_state = self.load_account_state()?;
         let ed_sk = SigningKey::from_bytes(&acc_state.secrets.ed25519_seed);
+        if payload.identity_ed25519 != ed_sk.verifying_key().to_bytes() {
+            return Err("identity_ed25519 tidak cocok dengan identitas engine lokal".to_string());
+        }
         sign_call_sdp_v2(&ed_sk, payload)
     }
 

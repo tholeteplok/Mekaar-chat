@@ -2320,6 +2320,49 @@ class ProtocolV2Service {
     }
   }
 
+  /// Mengambil identitas lokal otoritatif untuk envelope panggilan v2:
+  /// mengambil bundle lokal segar milik [expectedUserId], memverifikasinya
+  /// melalui Rust, dan memastikan kunci X25519/Ed25519 cocok byte-for-byte
+  /// dengan engine lokal yang sedang aktif.
+  Future<LocalCallAuthIdentity?> getLocalCallAuthIdentity({
+    required String expectedUserId,
+  }) async {
+    final cleanUserId = expectedUserId.trim();
+    if (cleanUserId.isEmpty) return null;
+    final local = await getLocalIdentity(expectedUserId: cleanUserId);
+    if (local == null) return null;
+
+    final lookup = await _transport.fetchFreshPeerSignedIdentityBundleStrict(
+      cleanUserId,
+    );
+    if (lookup.status != PeerBundleLookupStatus.found || lookup.row == null) {
+      return null;
+    }
+
+    try {
+      final strictBundle = normalizeCallIdentityBundleStrict(lookup.row!);
+      final verified = await _bridge.verifySignedIdentityBundle(
+        bundleJson: jsonEncode(strictBundle),
+        expectedUserId: cleanUserId,
+        minExpectedEpoch: 1,
+        minExpectedSerial: 1,
+      );
+      if (!listEquals(verified.x25519, local.x25519) ||
+          !listEquals(verified.ed25519, local.ed25519)) {
+        return null;
+      }
+      return LocalCallAuthIdentity(
+        userId: verified.userId,
+        x25519: verified.x25519,
+        ed25519: verified.ed25519,
+        bundleEpoch: verified.deviceEpoch,
+        bundleSerial: verified.bundleSerial,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Normalizer *strict* untuk bundle identitas panggilan v2 (nol default diam-diam).
   static Map<String, dynamic> normalizeCallIdentityBundleStrict(
     Map<String, dynamic> row,

@@ -198,6 +198,9 @@ class WebRtcSignalingService {
 
   Map<String, dynamic>? _deferredOffer;
   String? _deferredOfferUserId;
+  SdpVerifyResult? _deferredOfferAuthResult;
+  bool _calleeJoinedAllowed = true;
+  String? _remoteIceUfrag;
   int _localHostCandidates = 0;
   int _localSrflxCandidates = 0;
   int _localRelayCandidates = 0;
@@ -735,6 +738,7 @@ class WebRtcSignalingService {
   Future<void> _processDeferredOfferIfReady() async {
     final offer = _deferredOffer;
     final uid = _deferredOfferUserId;
+    final authResult = _deferredOfferAuthResult;
     final connection = _peerConnection;
     if (offer == null ||
         uid == null ||
@@ -746,11 +750,17 @@ class WebRtcSignalingService {
     }
     _deferredOffer = null;
     _deferredOfferUserId = null;
+    _deferredOfferAuthResult = null;
+    if (authCoordinator?.mode == CallAuthMode.blocked) {
+      _pendingCandidates.clear();
+      _pendingCandidateKeys.clear();
+      return;
+    }
     debugPrint(
       '📩 [WEBRTC_SIGNAL] Media siap, memproses deferred offer tertunda.',
     );
     try {
-      await _processOfferData(connection, uid, offer);
+      await _processOfferData(connection, uid, offer, authResult: authResult);
     } catch (error) {
       _emitError(
         WebRtcSignalingError(
@@ -861,7 +871,9 @@ class WebRtcSignalingService {
     required String expectedPeerUserId,
     required bool isCaller,
     required bool isVideo,
+    bool deferJoinedUntilMediaReady = false,
   }) async {
+    _calleeJoinedAllowed = !deferJoinedUntilMediaReady;
     try {
       final normalizedCallId = callId.trim();
       final normalizedPeerId = expectedPeerUserId.trim();
@@ -975,7 +987,10 @@ class WebRtcSignalingService {
           onCallStateChange!('connecting');
         }
         // Penerima memancarkan sinyal 'joined' secara berkala (handshake retry)
-        _startHandshakeRetry(myUserId, 'joined', {});
+        // hanya jika izin mikrofon & keputusan mode sudah lolos.
+        if (_calleeJoinedAllowed) {
+          _startHandshakeRetry(myUserId, 'joined', {});
+        }
       }
     } catch (error) {
       if (error is! WebRtcSignalingError) {
@@ -990,6 +1005,28 @@ class WebRtcSignalingService {
       }
       rethrow;
     }
+  }
+
+  /// Dipanggil setelah izin mikrofon dan keputusan mode lolos pada penerima.
+  void announceCalleeJoined(String myUserId) {
+    _calleeJoinedAllowed = true;
+    if (!_isCaller &&
+        !_isCleaningUp &&
+        !_isCleanedUp &&
+        !_remoteDescriptionSet) {
+      _startHandshakeRetry(myUserId, 'joined', {});
+    }
+  }
+
+  static String? _extractIceUfrag(String? sdp) {
+    if (sdp == null || sdp.isEmpty) return null;
+    final m = RegExp(r'^a=ice-ufrag:(\S+)', multiLine: true).firstMatch(sdp);
+    return m?.group(1);
+  }
+
+  static String? _extractCandidateUfrag(String candidate) {
+    final m = RegExp(r'\bufrag\s+(\S+)').firstMatch(candidate);
+    return m?.group(1);
   }
 
   void _startHandshakeRetry(
@@ -1351,7 +1388,7 @@ class WebRtcSignalingService {
           break;
 
         case 'caller_ready':
-          if (!isCaller) {
+          if (!isCaller && _calleeJoinedAllowed) {
             _startHandshakeRetry(myUserId, 'joined', {});
           }
           break;
@@ -1402,6 +1439,7 @@ class WebRtcSignalingService {
             if (localStream == null) {
               _deferredOffer = data;
               _deferredOfferUserId = myUserId;
+              _deferredOfferAuthResult = authCheck;
               debugPrint(
                 '⏳ [WEBRTC_SIGNAL] Offer diterima sebelum media siap; ditahan sampai initMedia selesai.',
               );
@@ -1452,6 +1490,7 @@ class WebRtcSignalingService {
             );
             _hasReceivedAnswer = true;
             _lastRemoteAnswerSdp = answerSdp;
+            _remoteIceUfrag = _extractIceUfrag(answerSdp);
             _recordRemoteSdpFingerprint(answerSdp);
             _remoteDescriptionSet = true;
             if (coordinator != null && authCheck != null && answerSdp != null) {
@@ -1459,6 +1498,10 @@ class WebRtcSignalingService {
                 sdp: answerSdp,
                 verifyResult: authCheck,
               );
+              if (authCheck.outcome ==
+                  SdpVerifyOutcome.downgradeToLegacyAllowed) {
+                onAuthModeChanged?.call(coordinator.mode);
+              }
               onAuthStateUpdated?.call();
             }
             await _flushPendingCandidates();
@@ -1486,6 +1529,13 @@ class WebRtcSignalingService {
             final candStr = rawCand as String;
             final midStr = rawMid as String?;
             final idxInt = rawIdx as int?;
+            final candUfrag = _extractCandidateUfrag(candStr);
+            if (_remoteDescriptionSet &&
+                _remoteIceUfrag != null &&
+                candUfrag != null &&
+                candUfrag != _remoteIceUfrag) {
+              break;
+            }
             final dedupKey = _candidateDedupKey(candStr, midStr, idxInt);
             final candidate = RTCIceCandidate(candStr, midStr, idxInt);
             if (_remoteDescriptionSet) {
@@ -1589,12 +1639,13 @@ class WebRtcSignalingService {
     if (_everConnected) {
       _notifyQualityHoldOnce('remote_ice_restart');
     }
-    _myLocalCandidates.clear();
-    _localCandidateKeys.clear();
     await connection.setRemoteDescription(
       RTCSessionDescription(data['sdp'], data['type']),
     );
+    _myLocalCandidates.clear();
+    _localCandidateKeys.clear();
     _lastRemoteOfferSdp = incomingSdp;
+    _remoteIceUfrag = _extractIceUfrag(incomingSdp);
     _recordRemoteSdpFingerprint(incomingSdp);
     _remoteDescriptionSet = true;
     final coordinator = authCoordinator;
@@ -1603,6 +1654,9 @@ class WebRtcSignalingService {
         sdp: incomingSdp,
         verifyResult: authResult,
       );
+      if (authResult.outcome == SdpVerifyOutcome.downgradeToLegacyAllowed) {
+        onAuthModeChanged?.call(coordinator.mode);
+      }
       onAuthStateUpdated?.call();
     }
     await _flushPendingCandidates();
@@ -2024,6 +2078,9 @@ class WebRtcSignalingService {
     _cachedAnswer = null;
     _deferredOffer = null;
     _deferredOfferUserId = null;
+    _deferredOfferAuthResult = null;
+    _remoteIceUfrag = null;
+    _calleeJoinedAllowed = true;
     _remoteDescriptionSet = false;
     _hasCreatedOffer = false;
     _hasReceivedAnswer = false;

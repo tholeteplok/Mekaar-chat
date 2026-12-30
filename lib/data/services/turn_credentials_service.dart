@@ -22,7 +22,7 @@ class TurnCredentialsService {
 
   /// Cache dianggap basi 1 jam sebelum kedaluwarsa.
   static const int staleMarginSeconds = 3600;
-  static const int _defaultTtlSeconds = 86400;
+  static const int _defaultTtlSeconds = 14400;
   static const Duration _backendTimeout = Duration(seconds: 10);
 
   static Map<String, dynamic>? _cachedEntry;

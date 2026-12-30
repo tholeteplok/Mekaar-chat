@@ -328,6 +328,7 @@ object AegisNativeBridge {
         if (hiddenContacts != null) {
             editor.putStringSet(KEY_HIDDEN_CONTACTS, hiddenContacts.toSet())
         }
+        editor.putBoolean("vault_synced", true)
         editor.putBoolean(KEY_VAULT_UNLOCKED, isVaultUnlocked)
         editor.apply()
         debugLog(context, TAG, "Sinkronisasi state native sukses")
@@ -339,17 +340,24 @@ object AegisNativeBridge {
      * (tidak lagi menggunakan boolean global yang mematikan penyamaran seluruh slot lain).
      */
     fun isRoomVaultLocked(context: Context, roomId: String?, senderId: String?): Boolean {
-        val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
-        val hiddenRooms = prefs.getStringSet(KEY_HIDDEN_ROOMS, emptySet()) ?: emptySet()
-        val hiddenContacts = prefs.getStringSet(KEY_HIDDEN_CONTACTS, emptySet()) ?: emptySet()
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("vault_synced", false)) {
+                return true
+            }
+            val hiddenRooms = prefs.getStringSet(KEY_HIDDEN_ROOMS, emptySet()) ?: emptySet()
+            val hiddenContacts = prefs.getStringSet(KEY_HIDDEN_CONTACTS, emptySet()) ?: emptySet()
 
-        if (!roomId.isNullOrEmpty() && hiddenRooms.contains(roomId)) {
-            return true
+            if (!roomId.isNullOrEmpty() && hiddenRooms.contains(roomId)) {
+                return true
+            }
+            if (!senderId.isNullOrEmpty() && hiddenContacts.contains(senderId)) {
+                return true
+            }
+            false
+        } catch (_: Exception) {
+            true
         }
-        if (!senderId.isNullOrEmpty() && hiddenContacts.contains(senderId)) {
-            return true
-        }
-        return false
     }
 
     /**

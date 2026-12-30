@@ -145,11 +145,12 @@ void main() {
         expectedRole: 'answer',
       );
       expect(result.outcome, SdpVerifyOutcome.downgradeToLegacyAllowed);
-      expect(coord.mode, CallAuthMode.legacyUnauthenticated);
+      expect(coord.mode, CallAuthMode.authenticatedV2);
       await coord.markRemoteSdpApplied(
         sdp: _sampleSdp(),
         verifyResult: result,
       );
+      expect(coord.mode, CallAuthMode.legacyUnauthenticated);
       expect(pinCalled, isFalse);
       expect(
         CallE2eeBadge.descriptionForMode(
@@ -459,6 +460,119 @@ void main() {
       );
       expect(legacy.length, 8);
       expect(a, isNot(equals(legacy)));
+
+      // SAS legacy berubah bila fingerprint kedua salah satu pihak berubah.
+      final legacyWithSecond = CallE2eeHelper.computeLegacyCallSasEmojis(
+        callId: 'call-1',
+        userId1: 'alice',
+        userId2: 'bob',
+        fingerprints1Hex64: const [_fpA, _fpB],
+        fingerprints2Hex64: const [_fpB],
+      );
+      expect(legacyWithSecond, isNot(equals(legacy)));
+    });
+
+    test('envelope menolak field ekstra dan fingerprint tanpa nilai ditolak', () {
+      expect(
+        CallE2eeHelper.extractCanonicalSha256FingerprintsFromSdp(
+          'v=0\r\na=fingerprint:sha-256\r\nm=audio 9\r\n',
+        ),
+        isNull,
+      );
+      expect(
+        CallSdpAuthEnvelope.tryParse({
+          'v': 2,
+          'kind': 'v2',
+          'sender_id': 'alice',
+          'receiver_id': 'bob',
+          'room_id': 'r1',
+          'call_id': 'c1',
+          'call_type': 'voice',
+          'role': 'offer',
+          'sdp_seq': 0,
+          'sdp_sha256': base64Encode(List<int>.filled(32, 1)),
+          'fingerprints': const [_fpA],
+          'identity_ed25519': base64Encode(List<int>.filled(32, 2)),
+          'bundle_epoch': 1,
+          'bundle_serial': 1,
+          'signature': base64Encode(List<int>.filled(64, 3)),
+          'extra_unexpected': true,
+        }),
+        isNull,
+      );
+    });
+
+    test('signOutgoingSdp blocked menolak dan seq konkuren unik mulai 0', () async {
+      final blocked = CallAuthSessionCoordinator(
+        mode: CallAuthMode.blocked,
+        myUserId: 'alice',
+        peerUserId: 'bob',
+        roomId: 'r1',
+        callId: 'c1',
+        callType: 'voice',
+      );
+      expect(
+        await blocked.signOutgoingSdp(sdp: _sampleSdp(), role: 'offer'),
+        isNull,
+      );
+
+      final coord = CallAuthSessionCoordinator(
+        mode: CallAuthMode.authenticatedV2,
+        myUserId: 'alice',
+        peerUserId: 'bob',
+        roomId: 'r1',
+        callId: 'c1',
+        callType: 'voice',
+        localIdentity: LocalCallAuthIdentity(
+          userId: 'alice',
+          x25519: List<int>.filled(32, 1),
+          ed25519: List<int>.filled(32, 2),
+          bundleEpoch: 1,
+          bundleSerial: 1,
+        ),
+        signFn: (p) async {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+          return _fakeSign(p);
+        },
+      );
+      final results = await Future.wait([
+        coord.signOutgoingSdp(sdp: _sampleSdp(), role: 'offer'),
+        coord.signOutgoingSdp(sdp: _sampleSdp(), role: 'offer'),
+      ]);
+      final seqs = results
+          .map((r) => (r!['auth'] as Map<String, dynamic>)['sdp_seq'] as int)
+          .toList()
+        ..sort();
+      expect(seqs, equals([0, 1]));
+    });
+
+    test('penjaga struktural wiring produksi Gelombang 4', () {
+      final callScreenSrc =
+          File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
+      expect(callScreenSrc, contains('CallAuthBootstrap.evaluateForCall('));
+      expect(callScreenSrc, contains('authCoordinator: _authCoordinator'));
+      expect(
+        callScreenSrc,
+        contains('onRefreshTurnForRestart: _refreshTurnConfigurationForRestart'),
+      );
+      expect(callScreenSrc, contains('CallOwnershipCoordinator.instance.bindCallId('));
+      expect(callScreenSrc, contains('computeAuthenticatedCallSasEmojis('));
+      expect(callScreenSrc, contains('computeLegacyCallSasEmojis('));
+      expect(callScreenSrc, contains("failureStage = 'turn_fetch'".replaceAll('failureStage', '_diagnosticFailureStage')));
+      expect(callScreenSrc, contains('peerId: otherUserId'));
+      expect(callScreenSrc, contains('isVaulted: resolved.isMasked'));
+      expect(callScreenSrc, contains('deferJoinedUntilMediaReady: true'));
+      expect(callScreenSrc, contains('signaling.announceCalleeJoined('));
+
+      for (final entity in Directory('lib').listSync(recursive: true)) {
+        if (entity is! File || !entity.path.endsWith('.dart')) continue;
+        final src = entity.readAsStringSync();
+        expect(
+          src.contains('mekaar-v2-sdp-dtls-v1'),
+          isFalse,
+          reason: 'Domain lama masih ada di ${entity.path}',
+        );
+      }
     });
   });
 }

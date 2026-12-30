@@ -57,8 +57,13 @@ class CallE2eeHelper {
   ];
 
   static final RegExp _anyFingerprintLineRegex = RegExp(
-    r'^a=fingerprint:\s*(\S+)\s+(\S+)(.*)$',
+    r'^a=fingerprint:.*$',
     multiLine: true,
+    caseSensitive: false,
+  );
+
+  static final RegExp _fingerprintPartsRegex = RegExp(
+    r'^a=fingerprint:\s*(\S+)\s+(\S+)(.*)$',
     caseSensitive: false,
   );
 
@@ -121,7 +126,10 @@ class CallE2eeHelper {
     if (matches.isEmpty) return null;
 
     final uniqueHex64 = <String>{};
-    for (final m in matches) {
+    for (final lineMatch in matches) {
+      final line = (lineMatch.group(0) ?? '').replaceAll('\r', '').trim();
+      final m = _fingerprintPartsRegex.firstMatch(line);
+      if (m == null) return null;
       final alg = m.group(1)?.toLowerCase() ?? '';
       final rawValue = m.group(2) ?? '';
       final trailing = m.group(3)?.trim() ?? '';
