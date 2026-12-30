@@ -16,14 +16,17 @@ class _FakeBridge implements ProtocolV2NativeBridge {
   Object? encryptError;
   int encryptCalls = 0;
   final Set<String> staged = {};
+  String _accountId = 'user-a';
 
   @override
   Future<BigInt> initEngine({
     required String userId,
     required String dbPath,
     required List<int> masterKey,
-  }) async =>
-      BigInt.one;
+  }) async {
+    _accountId = userId;
+    return BigInt.one;
+  }
 
   @override
   Future<void> closeEngine({
@@ -114,8 +117,17 @@ class _FakeBridge implements ProtocolV2NativeBridge {
     required List<int> peerEd25519,
     required String envelopeJson,
   }) async {
+    final req = jsonDecode(envelopeJson) as Map<String, dynamic>;
+    final roomId = req['expected_room_id'] as String;
     events.add('decrypt:$messageId');
-    staged.add(messageId);
+    staged.add(
+      PendingStagedEntry.buildDmKey(
+        accountId: _accountId,
+        peerUserId: peerUserId,
+        roomId: roomId,
+        messageId: messageId,
+      ),
+    );
     return utf8.encode('halo:$messageId');
   }
 
@@ -126,8 +138,14 @@ class _FakeBridge implements ProtocolV2NativeBridge {
   }) async {
     final decoded = jsonDecode(messageId) as Map<String, dynamic>;
     final rawId = decoded['message_id'] as String;
+    final key = PendingStagedEntry.buildDmKey(
+      accountId: _accountId,
+      peerUserId: decoded['peer_user_id'] as String,
+      roomId: decoded['room_id'] as String,
+      messageId: rawId,
+    );
     events.add('ack:$rawId');
-    return staged.remove(rawId);
+    return staged.remove(key);
   }
 
   @override
@@ -489,7 +507,12 @@ void main() {
         bridge.events,
         equals(['decrypt:m-fail', 'persist-fail:m-fail']),
       );
-      expect(await service.listPendingStaged(), contains('m-fail'));
+      final pending = await service.listPendingStaged();
+      expect(pending, hasLength(1));
+      expect(pending.single.namespace, V2StagedNamespace.dm);
+      expect(pending.single.peerUserId, 'user-b');
+      expect(pending.single.roomId, 'room-1');
+      expect(pending.single.messageId, 'm-fail');
     });
 
     test('resolveLastMessageText tidak pernah membocorkan payload SKDM/SKReq sebagai preview', () async {

@@ -7,7 +7,14 @@ import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
 
 class _CoexBridge implements ProtocolV2NativeBridge {
   bool initialized = false;
-  final List<String> pending = ['crash-pending-1'];
+  final List<String> pending = [
+    PendingStagedEntry.buildDmKey(
+      accountId: 'u-1',
+      peerUserId: 'peer-1',
+      roomId: 'room-1',
+      messageId: 'crash-pending-1',
+    ),
+  ];
   String? lastSignedFp;
 
   @override
@@ -123,8 +130,23 @@ class _CoexBridge implements ProtocolV2NativeBridge {
   Future<bool> ackMessagePersisted({
     required BigInt handleId,
     required String messageId,
-  }) async =>
-      pending.remove(messageId);
+  }) async {
+    final decoded = jsonDecode(messageId) as Map<String, dynamic>;
+    final key = decoded['namespace'] == 'group'
+        ? PendingStagedEntry.buildGroupKey(
+            accountId: 'u-1',
+            groupId: decoded['group_id'] as String,
+            senderId: decoded['sender_id'] as String,
+            messageId: decoded['message_id'] as String,
+          )
+        : PendingStagedEntry.buildDmKey(
+            accountId: 'u-1',
+            peerUserId: decoded['peer_user_id'] as String,
+            roomId: decoded['room_id'] as String,
+            messageId: decoded['message_id'] as String,
+          );
+    return pending.remove(key);
+  }
 
   @override
   Future<List<String>> listPendingStaged({required BigInt handleId}) async =>
@@ -254,19 +276,22 @@ void main() {
     final transport = _CoexTransport();
     final service = ProtocolV2Service(bridge: bridge, transport: transport)
       ..protocolV2EnabledOverride = true;
-    final drained = <String>[];
+    final drained = <PendingStagedEntry>[];
 
     final res = await service.bootstrapSession(
       userId: 'u-1',
       dbPath: '/tmp/yes.redb',
       deviceId: 'dev-1',
       deviceEpoch: 1,
-      onPendingStaged: (id) async => drained.add(id),
+      onPendingStaged: (entry) async => drained.add(entry),
     );
     expect(res.enabled, isTrue);
     expect(res.refilledPrekeys, isTrue);
     expect(res.pendingStagedDrained, 1);
-    expect(drained, ['crash-pending-1']);
+    expect(drained.map((e) => e.messageId), ['crash-pending-1']);
+    expect(drained.single.namespace, V2StagedNamespace.dm);
+    expect(drained.single.peerUserId, 'peer-1');
+    expect(drained.single.roomId, 'room-1');
     expect(bridge.initialized, isTrue);
     expect(transport.publishCalls, 1);
   });

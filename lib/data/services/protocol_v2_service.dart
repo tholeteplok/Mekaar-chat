@@ -112,6 +112,166 @@ class ProtocolV2BootstrapState {
   bool get isReady => phase == ProtocolV2BootstrapPhase.ready;
 }
 
+/// Namespace antrean `v2_staging` Rust (`dm:...` atau `grp:...`).
+enum V2StagedNamespace {
+  dm('dm'),
+  group('grp');
+
+  final String wirePrefix;
+  const V2StagedNamespace(this.wirePrefix);
+}
+
+/// Hasil gerbang konfirmasi eksplisit penimpaan sesi 1:1 (Pilihan (a)).
+enum SessionOverwriteConsentOutcome {
+  overwritten,
+  declinedByUser,
+  timedOut,
+}
+
+/// Entri antrean `v2_staging` sadar-namespace hasil penguraian kunci penuh Rust.
+///
+/// Format kanonis Rust (`rust/src/protocol_v2/store.rs`):
+/// - DM: `dm:<enc(accountId)>:<enc(peerUserId)>:<enc(roomId)>:<messageId>`
+/// - Grup: `grp:<enc(accountId)>:<enc(groupId)>:<enc(senderId)>:<messageId>`
+class PendingStagedEntry {
+  final V2StagedNamespace namespace;
+  final String accountId;
+  final String scopePrimaryId;
+  final String scopeSecondaryId;
+  final String messageId;
+  final String rawKey;
+
+  const PendingStagedEntry._({
+    required this.namespace,
+    required this.accountId,
+    required this.scopePrimaryId,
+    required this.scopeSecondaryId,
+    required this.messageId,
+    required this.rawKey,
+  });
+
+  String get peerUserId {
+    if (namespace != V2StagedNamespace.dm) {
+      throw StateError('peerUserId hanya tersedia pada namespace dm.');
+    }
+    return scopePrimaryId;
+  }
+
+  String get roomId {
+    if (namespace != V2StagedNamespace.dm) {
+      throw StateError('roomId hanya tersedia pada namespace dm.');
+    }
+    return scopeSecondaryId;
+  }
+
+  String get groupId {
+    if (namespace != V2StagedNamespace.group) {
+      throw StateError('groupId hanya tersedia pada namespace group.');
+    }
+    return scopePrimaryId;
+  }
+
+  String get senderId {
+    if (namespace != V2StagedNamespace.group) {
+      throw StateError('senderId hanya tersedia pada namespace group.');
+    }
+    return scopeSecondaryId;
+  }
+
+  static final RegExp _decodeToken = RegExp(r'%3A|%25');
+
+  static String encodeSegment(String value) =>
+      value.replaceAll('%', '%25').replaceAll(':', '%3A');
+
+  static String decodeSegment(String value) => value.replaceAllMapped(
+        _decodeToken,
+        (match) => match.group(0) == '%3A' ? ':' : '%',
+      );
+
+  static String buildDmKey({
+    required String accountId,
+    required String peerUserId,
+    required String roomId,
+    required String messageId,
+  }) =>
+      'dm:${encodeSegment(accountId)}:${encodeSegment(peerUserId)}:${encodeSegment(roomId)}:$messageId';
+
+  static String buildGroupKey({
+    required String accountId,
+    required String groupId,
+    required String senderId,
+    required String messageId,
+  }) =>
+      'grp:${encodeSegment(accountId)}:${encodeSegment(groupId)}:${encodeSegment(senderId)}:$messageId';
+
+  factory PendingStagedEntry.parse(String rawKey) {
+    final c1 = rawKey.indexOf(':');
+    final c2 = c1 >= 0 ? rawKey.indexOf(':', c1 + 1) : -1;
+    final c3 = c2 >= 0 ? rawKey.indexOf(':', c2 + 1) : -1;
+    final c4 = c3 >= 0 ? rawKey.indexOf(':', c3 + 1) : -1;
+    if (c1 <= 0 || c2 <= c1 + 1 || c3 <= c2 + 1 || c4 <= c3 + 1) {
+      throw FormatException(
+        'STAGED_NAMESPACE_REQUIRED: kunci staging tidak memiliki namespace lengkap ($rawKey)',
+      );
+    }
+    final prefix = rawKey.substring(0, c1);
+    final V2StagedNamespace ns;
+    if (prefix == V2StagedNamespace.dm.wirePrefix) {
+      ns = V2StagedNamespace.dm;
+    } else if (prefix == V2StagedNamespace.group.wirePrefix) {
+      ns = V2StagedNamespace.group;
+    } else {
+      throw FormatException(
+        'STAGED_NAMESPACE_REQUIRED: prefix namespace staging tidak dikenal ($prefix)',
+      );
+    }
+    final accountId = decodeSegment(rawKey.substring(c1 + 1, c2));
+    final primaryId = decodeSegment(rawKey.substring(c2 + 1, c3));
+    final secondaryId = decodeSegment(rawKey.substring(c3 + 1, c4));
+    final messageId = rawKey.substring(c4 + 1);
+    if (accountId.trim().isEmpty ||
+        primaryId.trim().isEmpty ||
+        secondaryId.trim().isEmpty ||
+        messageId.trim().isEmpty) {
+      throw FormatException(
+        'STAGED_NAMESPACE_REQUIRED: segmen kunci staging tidak boleh kosong ($rawKey)',
+      );
+    }
+    return PendingStagedEntry._(
+      namespace: ns,
+      accountId: accountId,
+      scopePrimaryId: primaryId,
+      scopeSecondaryId: secondaryId,
+      messageId: messageId,
+      rawKey: rawKey,
+    );
+  }
+
+  String toAckPayload() => switch (namespace) {
+        V2StagedNamespace.dm => ProtocolV2Service.buildDirectAckPayload(
+            peerUserId: scopePrimaryId,
+            roomId: scopeSecondaryId,
+            messageId: messageId,
+          ),
+        V2StagedNamespace.group => ProtocolV2Service.buildGroupAckPayload(
+            groupId: scopePrimaryId,
+            senderId: scopeSecondaryId,
+            messageId: messageId,
+          ),
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is PendingStagedEntry && other.rawKey == rawKey);
+
+  @override
+  int get hashCode => rawKey.hashCode;
+
+  @override
+  String toString() => rawKey;
+}
+
 /// Kontrak bridge native Rust agar logika orkestrasi Dart dapat diuji deterministik.
 abstract class ProtocolV2NativeBridge {
   Future<BigInt> initEngine({
@@ -645,7 +805,7 @@ class ProtocolV2Service {
     String dbPath,
     String deviceId,
     int deviceEpoch,
-    Future<void> Function(String messageId)? onPendingStaged,
+    Future<void> Function(PendingStagedEntry entry)? onPendingStaged,
   })? _lastBootstrapArgs;
   final Map<String, ({List<int> x25519, List<int> ed25519})>
       _peerIdentityCache = {};
@@ -1378,6 +1538,48 @@ class ProtocolV2Service {
     return identityChanged;
   }
 
+  /// Gerbang tunggal penimpaan sesi 1:1 aktif dengan konfirmasi eksplisit pengguna
+  /// yang terpisah total dari konsen ganti identitas (Pilihan (a)).
+  ///
+  /// - Bila konfirmasi ditolak atau melempar error: sesi lama tetap utuh.
+  /// - Bila konfirmasi tiba sesudah [consentTimeout]: diabaikan (`timedOut`),
+  ///   sesi lama tetap utuh.
+  /// - Tidak pernah menyetujui perubahan identitas perangkat (`forceAcceptVerifiedChange: false`).
+  Future<SessionOverwriteConsentOutcome>
+      overwritePeerSessionWithExplicitConsent({
+    required String peerUserId,
+    required Future<bool> Function() requestExplicitUserConsent,
+    Duration consentTimeout = const Duration(seconds: 30),
+  }) async {
+    var timedOut = false;
+    final Future<bool> consentFuture = requestExplicitUserConsent();
+    final bool confirmed;
+    try {
+      confirmed = await consentFuture.timeout(
+        consentTimeout,
+        onTimeout: () {
+          timedOut = true;
+          return false;
+        },
+      );
+    } catch (_) {
+      return SessionOverwriteConsentOutcome.declinedByUser;
+    }
+    if (timedOut) {
+      unawaited(consentFuture.then((_) {}, onError: (_, _) {}));
+      return SessionOverwriteConsentOutcome.timedOut;
+    }
+    if (!confirmed) {
+      return SessionOverwriteConsentOutcome.declinedByUser;
+    }
+    await ensurePeerSession(
+      peerUserId: peerUserId,
+      forceAcceptVerifiedChange: false,
+      allowSessionOverwrite: true,
+    );
+    return SessionOverwriteConsentOutcome.overwritten;
+  }
+
   /// Mengambil & meng-cache pasangan kunci identitas publik v2 lawan beserta
   /// JSON bundle bertanda tangan (`SignedIdentityBundle`) untuk verifikasi
   /// kontak pertama di Rust tanpa mengonsumsi one-time prekey.
@@ -1724,8 +1926,16 @@ class ProtocolV2Service {
         ),
       );
 
-  Future<List<String>> listPendingStaged() =>
-      _bridge.listPendingStaged(handleId: _requireHandle);
+  Future<bool> ackStagedEntry(PendingStagedEntry entry) =>
+      _bridge.ackMessagePersisted(
+        handleId: _requireHandle,
+        messageId: entry.toAckPayload(),
+      );
+
+  Future<List<PendingStagedEntry>> listPendingStaged() async {
+    final rawKeys = await _bridge.listPendingStaged(handleId: _requireHandle);
+    return rawKeys.map(PendingStagedEntry.parse).toList(growable: false);
+  }
 
   Future<List<int>> sealSelfMessage({
     required String roomId,
@@ -1807,7 +2017,7 @@ class ProtocolV2Service {
     required String dbPath,
     required String deviceId,
     required int deviceEpoch,
-    Future<void> Function(String messageId)? onPendingStaged,
+    Future<void> Function(PendingStagedEntry entry)? onPendingStaged,
     int? generation,
   }) async {
     if (!isEnabled) {
@@ -1850,9 +2060,9 @@ class ProtocolV2Service {
       var drained = 0;
       if (onPendingStaged != null) {
         final pending = await listPendingStaged();
-        for (final msgId in pending) {
+        for (final entry in pending) {
           if (gen != _bootstrapGeneration) break;
-          await onPendingStaged(msgId);
+          await onPendingStaged(entry);
           drained++;
         }
       }

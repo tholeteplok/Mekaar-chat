@@ -48,6 +48,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('WebRtcConfig Anti-IP Leak Tests', () {
+    tearDown(WebRtcConfig.resetForTest);
+
     test('buildIceConfiguration default uses standard peer-to-peer / stun candidates', () {
       final config = WebRtcConfig.buildIceConfiguration();
       expect(config.containsKey('iceServers'), isTrue);
@@ -55,10 +57,29 @@ void main() {
       expect(config.containsKey('iceTransportPolicy'), isFalse);
     });
 
-    test('buildIceConfiguration with relayOnly: true enforces relay transport policy', () {
-      final config = WebRtcConfig.buildIceConfiguration(relayOnly: true);
+    test('buildIceConfiguration with relayOnly: true fails closed without private TURN', () {
+      expect(
+        () => WebRtcConfig.buildIceConfiguration(relayOnly: true),
+        throwsA(isA<RelayTurnUnavailableException>()),
+      );
+    });
+
+    test('buildIceConfiguration with relayOnly: true and private TURN enforces relay transport policy', () {
+      final config = WebRtcConfig.buildIceConfiguration(
+        relayOnly: true,
+        dynamicTurn: const {
+          'urls': ['turns:turn.cloudflare.com:443?transport=tcp'],
+          'username': 'u-test',
+          'credential': 'p-test',
+        },
+      );
       expect(config['iceTransportPolicy'], equals('relay'));
       expect(config['sdpSemantics'], equals('unified-plan'));
+      final servers = (config['iceServers'] as List).cast<Map<String, dynamic>>();
+      expect(servers, hasLength(1));
+      final urls = (servers.single['urls'] as List).cast<String>();
+      expect(urls.every((u) => u.startsWith('turn:') || u.startsWith('turns:')), isTrue);
+      expect(urls.any((u) => u.contains('openrelay')), isFalse);
     });
   });
 

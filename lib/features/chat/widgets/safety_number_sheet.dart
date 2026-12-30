@@ -17,6 +17,7 @@ class SafetyNumberSheet extends StatelessWidget {
   final String safetyNumber;
   final bool isVerified;
   final VoidCallback? onMarkVerified;
+  final VoidCallback? onRequestSessionOverwrite;
 
   const SafetyNumberSheet({
     super.key,
@@ -24,6 +25,7 @@ class SafetyNumberSheet extends StatelessWidget {
     required this.safetyNumber,
     this.isVerified = false,
     this.onMarkVerified,
+    this.onRequestSessionOverwrite,
   });
 
   /// Menampilkan bottom sheet *Safety Number* menggunakan komponen sentral.
@@ -33,6 +35,7 @@ class SafetyNumberSheet extends StatelessWidget {
     required String safetyNumber,
     bool isVerified = false,
     VoidCallback? onMarkVerified,
+    VoidCallback? onRequestSessionOverwrite,
   }) {
     return MekaarBottomSheet.show<void>(
       context: context,
@@ -42,8 +45,35 @@ class SafetyNumberSheet extends StatelessWidget {
         safetyNumber: safetyNumber,
         isVerified: isVerified,
         onMarkVerified: onMarkVerified,
+        onRequestSessionOverwrite: onRequestSessionOverwrite,
       ),
     );
+  }
+
+  /// Dialog konfirmasi eksplisit dan terpisah untuk menimpa sesi enkripsi 1:1
+  /// aktif tanpa menyetujui perubahan identitas perangkat lawan (Pilihan (a)).
+  static Future<bool> showSessionOverwriteConfirmation(
+    BuildContext context, {
+    required String peerDisplayName,
+  }) async {
+    final result = await MekaarDialog.showConfirmation<bool>(
+      context: context,
+      title: 'Atur Ulang Sesi Enkripsi?',
+      message:
+          'Sesi enkripsi aktif dengan $peerDisplayName akan diganti dengan sesi baru. Tindakan ini tidak menyetujui perubahan identitas perangkat lawan.',
+      isDestructive: false,
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(false),
+          child: const Text('Batal'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(context).pop(true),
+          child: const Text('Timpa Sesi'),
+        ),
+      ],
+    );
+    return result == true;
   }
 
   /// Dialog pilihan jujur saat lawan bicara belum memakai Protokol v2 (D-8 A).
@@ -158,6 +188,16 @@ class SafetyNumberSheet extends StatelessWidget {
             ],
           ],
         ),
+        if (onRequestSessionOverwrite != null) ...[
+          const SizedBox(height: MekaarSpacing.xs),
+          TextButton(
+            onPressed: onRequestSessionOverwrite,
+            style: TextButton.styleFrom(
+              foregroundColor: MekaarColors.textSecondaryOf(context),
+            ),
+            child: const Text('Atur Ulang Sesi Enkripsi'),
+          ),
+        ],
       ],
     );
   }

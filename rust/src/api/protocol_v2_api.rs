@@ -1008,4 +1008,117 @@ mod tests {
         let _ = std::fs::remove_file(&b_db);
         let _ = std::fs::remove_file(&c_db);
     }
+
+    #[test]
+    fn test_caveat_w2_list_pending_staged_returns_distinct_dm_and_group_keys_for_same_message_id() {
+        let _lock = memory_guard::TEST_REGISTRY_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let pid = std::process::id();
+        let a_db = std::env::temp_dir().join(format!("mekaar_cw2_a_{pid}.redb"));
+        let b_db = std::env::temp_dir().join(format!("mekaar_cw2_b_{pid}.redb"));
+        let _ = std::fs::remove_file(&a_db);
+        let _ = std::fs::remove_file(&b_db);
+
+        let a_slot = memory_guard::store_secure_key(vec![0x31u8; 32]).unwrap();
+        let b_slot = memory_guard::store_secure_key(vec![0x32u8; 32]).unwrap();
+        let a_h = v2_init_engine("cw2-alice".to_string(), a_db.to_string_lossy().to_string(), a_slot).unwrap();
+        let b_h = v2_init_engine("cw2-bob".to_string(), b_db.to_string_lossy().to_string(), b_slot).unwrap();
+
+        let a_id = v2_local_identity(a_h).unwrap();
+        let b_bundle_raw = v2_export_signed_bundle_json(b_h, "b-dev".to_string(), 1).unwrap();
+        let b_bundle_val: serde_json::Value = serde_json::from_str(&b_bundle_raw).unwrap();
+        let a_bundle_raw = v2_export_signed_bundle_json(a_h, "a-dev".to_string(), 1).unwrap();
+        let a_bundle_parsed: SignedPrekeyBundle = serde_json::from_str(&a_bundle_raw).unwrap();
+        let a_id_bundle_json = serde_json::to_string(&a_bundle_parsed.to_identity_bundle()).unwrap();
+
+        let init_a = serde_json::json!({
+            "expected_peer_user_id": "cw2-bob",
+            "allow_session_overwrite": false,
+            "bundle": b_bundle_val,
+        })
+        .to_string();
+        assert!(!v2_init_outbound_session(a_h, init_a, false).unwrap());
+
+        let dm_env_raw = v2_encrypt_message_json(
+            a_h,
+            "cw2-bob".to_string(),
+            "room:dm%1".to_string(),
+            b"dm-dup-payload".to_vec(),
+        )
+        .unwrap();
+        let dm_env_val: serde_json::Value = serde_json::from_str(&dm_env_raw).unwrap();
+        let dm_ctx = serde_json::json!({
+            "expected_room_id": "room:dm%1",
+            "expected_sender_id": "cw2-alice",
+            "peer_bundle_json": a_id_bundle_json,
+            "envelope": dm_env_val,
+        })
+        .to_string();
+        assert_eq!(
+            v2_decrypt_envelope_json(
+                b_h,
+                "dup-1".to_string(),
+                "cw2-alice".to_string(),
+                a_id.x25519,
+                a_id.ed25519,
+                dm_ctx,
+            )
+            .unwrap(),
+            b"dm-dup-payload"
+        );
+
+        let now = 1_766_244_000_000i64;
+        let skdm = v2_group_ensure_sender_key_json(a_h, "grp:1%a".to_string(), now).unwrap();
+        assert!(v2_group_register_skdm_json(b_h, skdm, now).unwrap());
+        let grp_env_raw =
+            v2_group_encrypt_json(a_h, "grp:1%a".to_string(), b"grp-dup-payload".to_vec(), now + 1)
+                .unwrap();
+        let grp_env_val: serde_json::Value = serde_json::from_str(&grp_env_raw).unwrap();
+        let grp_ctx = serde_json::json!({
+            "expected_group_id": "grp:1%a",
+            "expected_sender_id": "cw2-alice",
+            "envelope": grp_env_val,
+        })
+        .to_string();
+        assert_eq!(
+            v2_group_decrypt_json(b_h, "dup-1".to_string(), grp_ctx, now + 2).unwrap(),
+            b"grp-dup-payload"
+        );
+
+        let pending = v2_list_pending_staged(b_h).unwrap();
+        let expected_dm = "dm:cw2-bob:cw2-alice:room%3Adm%251:dup-1".to_string();
+        let expected_grp = "grp:cw2-bob:grp%3A1%25a:cw2-alice:dup-1".to_string();
+        assert_eq!(pending.len(), 2, "pending harus memuat DM & grup terpisah: {pending:?}");
+        assert_eq!(pending, vec![expected_dm.clone(), expected_grp.clone()]);
+
+        // Ack DM hanya menghapus entri DM; entri grup tetap ada.
+        let dm_ack = serde_json::json!({
+            "namespace": "dm",
+            "peer_user_id": "cw2-alice",
+            "room_id": "room:dm%1",
+            "message_id": "dup-1",
+        })
+        .to_string();
+        assert!(v2_ack_message_persisted(b_h, dm_ack).unwrap());
+        assert_eq!(v2_list_pending_staged(b_h).unwrap(), vec![expected_grp]);
+
+        // Ack grup mengosongkan daftar pending.
+        let grp_ack = serde_json::json!({
+            "namespace": "group",
+            "group_id": "grp:1%a",
+            "sender_id": "cw2-alice",
+            "message_id": "dup-1",
+        })
+        .to_string();
+        assert!(v2_ack_message_persisted(b_h, grp_ack).unwrap());
+        assert!(v2_list_pending_staged(b_h).unwrap().is_empty());
+
+        assert!(v2_close_engine(a_h));
+        assert!(v2_close_engine(b_h));
+        memory_guard::zeroize_key(a_slot);
+        memory_guard::zeroize_key(b_slot);
+        let _ = std::fs::remove_file(&a_db);
+        let _ = std::fs::remove_file(&b_db);
+    }
 }

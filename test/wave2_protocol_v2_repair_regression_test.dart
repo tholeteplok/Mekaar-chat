@@ -20,20 +20,33 @@ class _StrictWave2Bridge implements ProtocolV2NativeBridge {
   final List<Map<String, dynamic>> ackPayloads = [];
   final Set<String> stagedKeys = {};
   int decryptCalls = 0;
+  String _accountId = 'u-bob';
 
-  static String _dmKey(String peer, String room, String msgId) =>
-      'dm:$peer:$room:$msgId';
+  String _dmKey(String peer, String room, String msgId) =>
+      PendingStagedEntry.buildDmKey(
+        accountId: _accountId,
+        peerUserId: peer,
+        roomId: room,
+        messageId: msgId,
+      );
 
-  static String _grpKey(String group, String sender, String msgId) =>
-      'grp:$group:$sender:$msgId';
+  String _grpKey(String group, String sender, String msgId) =>
+      PendingStagedEntry.buildGroupKey(
+        accountId: _accountId,
+        groupId: group,
+        senderId: sender,
+        messageId: msgId,
+      );
 
   @override
   Future<BigInt> initEngine({
     required String userId,
     required String dbPath,
     required List<int> masterKey,
-  }) async =>
-      BigInt.one;
+  }) async {
+    _accountId = userId;
+    return BigInt.one;
+  }
 
   @override
   Future<void> closeEngine({
@@ -263,7 +276,7 @@ class _StrictWave2GroupBridge implements ProtocolV2GroupNativeBridge {
     if (env['sid'] != expSender) {
       throw StateError('SENDER_ID_MISMATCH');
     }
-    _shared.stagedKeys.add(_StrictWave2Bridge._grpKey(expGroup, expSender, messageId));
+    _shared.stagedKeys.add(_shared._grpKey(expGroup, expSender, messageId));
     return utf8.encode('grp:$expGroup:$messageId');
   }
 
@@ -743,8 +756,18 @@ void main() {
     expect(
       bridge.stagedKeys,
       containsAll([
-        'dm:peer-alice:room-guardian:same-id',
-        'grp:grp-1:peer-alice:same-id',
+        PendingStagedEntry.buildDmKey(
+          accountId: 'u-bob',
+          peerUserId: 'peer-alice',
+          roomId: 'room-guardian',
+          messageId: 'same-id',
+        ),
+        PendingStagedEntry.buildGroupKey(
+          accountId: 'u-bob',
+          groupId: 'grp-1',
+          senderId: 'peer-alice',
+          messageId: 'same-id',
+        ),
       ]),
     );
 
@@ -763,7 +786,14 @@ void main() {
       'sender_id': 'peer-alice',
       'message_id': 'same-id',
     });
-    expect(bridge.stagedKeys, ['dm:peer-alice:room-guardian:same-id']);
+    expect(bridge.stagedKeys, [
+      PendingStagedEntry.buildDmKey(
+        accountId: 'u-bob',
+        peerUserId: 'peer-alice',
+        roomId: 'room-guardian',
+        messageId: 'same-id',
+      ),
+    ]);
 
     // Ack DM room-guardian mengosongkan seluruh staging.
     await coordinator.decryptAndPersistDirect(

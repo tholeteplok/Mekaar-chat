@@ -20,6 +20,7 @@ class ProtocolV2DecryptionCoordinator {
 
   final ProtocolV2Service _service;
   final Map<String, Future<void>> _locks = {};
+  final Set<String> _inFlightStagedKeys = {};
 
   Future<T> _runSerialized<T>(String lockKey, Future<T> Function() action) async {
     final prev = _locks[lockKey] ?? Future<void>.value();
@@ -108,14 +109,26 @@ class ProtocolV2DecryptionCoordinator {
   }) =>
       _runSerialized('group:$groupId', action);
 
-  /// Menarik daftar pesan `v2_staging` yang belum sempat di-`ack` saat crash.
+  /// Menarik daftar entri `v2_staging` sadar-namespace yang belum sempat di-`ack`
+  /// saat crash. Melacak `entry.rawKey` in-flight tanpa memegang `_runSerialized`
+  /// peer/group agar pemanggilan `decryptAndPersistDirect` di dalam callback tidak
+  /// deadlock, namun drain serentak tidak memproses kunci namespace identik dua kali.
   Future<int> drainPendingStaged({
-    required Future<void> Function(String messageId) onPendingStaged,
+    required Future<void> Function(PendingStagedEntry entry) onPendingStaged,
   }) async {
-    final pendingIds = await _service.listPendingStaged();
-    for (final messageId in pendingIds) {
-      await onPendingStaged(messageId);
+    final pendingEntries = await _service.listPendingStaged();
+    var processed = 0;
+    for (final entry in pendingEntries) {
+      if (!_inFlightStagedKeys.add(entry.rawKey)) {
+        continue;
+      }
+      try {
+        await onPendingStaged(entry);
+        processed++;
+      } finally {
+        _inFlightStagedKeys.remove(entry.rawKey);
+      }
     }
-    return pendingIds.length;
+    return processed;
   }
 }

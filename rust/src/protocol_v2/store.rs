@@ -211,20 +211,6 @@ pub(crate) fn group_staging_key(
     )
 }
 
-pub(crate) fn staging_message_id(key: &str) -> &str {
-    if key.starts_with("dm:") || key.starts_with("grp:") {
-        let mut parts = key.splitn(5, ':');
-        let _prefix = parts.next();
-        let _acc = parts.next();
-        let _peer = parts.next();
-        let _room = parts.next();
-        if let Some(msg_id) = parts.next() {
-            return msg_id;
-        }
-    }
-    key
-}
-
 fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     let mut diff = 0u8;
     for i in 0..32 {
@@ -692,25 +678,6 @@ impl CryptoStore {
         }
         keys.sort();
         Ok(keys)
-    }
-
-    pub fn list_staged_message_ids(&self) -> Result<Vec<String>, String> {
-        let txn = self
-            .db
-            .begin_read()
-            .map_err(|e| format!("Gagal memulai baca daftar staging: {e}"))?;
-        let table = txn
-            .open_table(STAGING_TABLE)
-            .map_err(|e| format!("Gagal membuka v2_staging: {e}"))?;
-        let mut ids = std::collections::BTreeSet::new();
-        for item in table
-            .iter()
-            .map_err(|e| format!("Gagal iterasi v2_staging: {e}"))?
-        {
-            let (k, _) = item.map_err(|e| format!("Gagal baca key staging: {e}"))?;
-            ids.insert(staging_message_id(k.value()).to_string());
-        }
-        Ok(ids.into_iter().collect())
     }
 
     pub(crate) fn save_session(&self, peer_user_id: &str, session: &StoredPeerSession) -> Result<(), String> {

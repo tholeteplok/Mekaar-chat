@@ -531,7 +531,7 @@ impl VodozemacPqEngine {
     }
 
     pub fn list_pending_staged_messages(&self) -> Result<Vec<String>, String> {
-        self.store.list_staged_message_ids()
+        self.store.list_staged_keys()
     }
 
     fn load_account_state(&self) -> Result<StoredAccountState, String> {

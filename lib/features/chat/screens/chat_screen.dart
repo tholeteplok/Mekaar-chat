@@ -1664,9 +1664,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       if (!mounted) return;
       final resolvedPeerId = peerId;
+      final peerDisplayName = _resolvedChatName ?? widget.chatName;
       await SafetyNumberSheet.show(
         context,
-        peerDisplayName: _resolvedChatName ?? widget.chatName,
+        peerDisplayName: peerDisplayName,
         safetyNumber: safetyNumber,
         isVerified: isVerified,
         onMarkVerified: ownerId.isEmpty
@@ -1686,6 +1687,45 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   unawaited(_checkPeerKeyTrust());
                 }
               },
+        onRequestSessionOverwrite:
+            ProtocolV2Service.instance.isEnabled &&
+                    ProtocolV2Service.instance.isEngineReady
+                ? () async {
+                    try {
+                      final outcome = await ProtocolV2Service.instance
+                          .overwritePeerSessionWithExplicitConsent(
+                        peerUserId: resolvedPeerId,
+                        requestExplicitUserConsent: () =>
+                            SafetyNumberSheet.showSessionOverwriteConfirmation(
+                          context,
+                          peerDisplayName: peerDisplayName,
+                        ),
+                      );
+                      if (!mounted) return;
+                      switch (outcome) {
+                        case SessionOverwriteConsentOutcome.overwritten:
+                          Navigator.of(context).pop();
+                          MekaarSnackbar.success(
+                            context,
+                            'Sesi enkripsi 1:1 berhasil diperbarui.',
+                          );
+                        case SessionOverwriteConsentOutcome.timedOut:
+                          MekaarSnackbar.info(
+                            context,
+                            'Waktu konfirmasi habis. Sesi lama dipertahankan.',
+                          );
+                        case SessionOverwriteConsentOutcome.declinedByUser:
+                          break;
+                      }
+                    } catch (e) {
+                      if (!mounted) return;
+                      MekaarSnackbar.error(
+                        context,
+                        'Gagal mengatur ulang sesi: ${ErrorResolver.resolve(e)}',
+                      );
+                    }
+                  }
+                : null,
       );
     } catch (e) {
       if (mounted) {

@@ -9,14 +9,17 @@ class _FakeBridge implements ProtocolV2NativeBridge {
   final List<String> events = [];
   final Set<String> staged = {};
   int refillCalls = 0;
+  String _accountId = 'u-test';
 
   @override
   Future<BigInt> initEngine({
     required String userId,
     required String dbPath,
     required List<int> masterKey,
-  }) async =>
-      BigInt.one;
+  }) async {
+    _accountId = userId;
+    return BigInt.one;
+  }
 
   @override
   Future<void> closeEngine({
@@ -113,8 +116,17 @@ class _FakeBridge implements ProtocolV2NativeBridge {
     required List<int> peerEd25519,
     required String envelopeJson,
   }) async {
+    final req = jsonDecode(envelopeJson) as Map<String, dynamic>;
+    final roomId = req['expected_room_id'] as String;
     events.add('start:$messageId');
-    staged.add(messageId);
+    staged.add(
+      PendingStagedEntry.buildDmKey(
+        accountId: _accountId,
+        peerUserId: peerUserId,
+        roomId: roomId,
+        messageId: messageId,
+      ),
+    );
     await Future<void>.delayed(
       Duration(milliseconds: messageId == 'm1' ? 35 : 5),
     );
@@ -129,8 +141,14 @@ class _FakeBridge implements ProtocolV2NativeBridge {
   }) async {
     final decoded = jsonDecode(messageId) as Map<String, dynamic>;
     final rawId = decoded['message_id'] as String;
+    final key = PendingStagedEntry.buildDmKey(
+      accountId: _accountId,
+      peerUserId: decoded['peer_user_id'] as String,
+      roomId: decoded['room_id'] as String,
+      messageId: rawId,
+    );
     events.add('ack:$rawId');
-    return staged.remove(rawId);
+    return staged.remove(key);
   }
 
   @override
@@ -295,16 +313,26 @@ void main() {
       ),
       throwsException,
     );
-    expect(bridge.staged, contains('crash-1'));
+    final crashKey = PendingStagedEntry.buildDmKey(
+      accountId: 'u-alice',
+      peerUserId: 'peer-bob',
+      roomId: 'room-normal',
+      messageId: 'crash-1',
+    );
+    expect(bridge.staged, contains(crashKey));
     expect(bridge.events.where((e) => e == 'ack:crash-1'), isEmpty);
 
     // Retry setelah crash berhasil dan membersihkan staging.
-    final drained = <String>[];
+    final drained = <PendingStagedEntry>[];
     final count = await coordinator.drainPendingStaged(
-      onPendingStaged: (id) async => drained.add(id),
+      onPendingStaged: (entry) async => drained.add(entry),
     );
     expect(count, 1);
-    expect(drained, ['crash-1']);
+    expect(drained.single.namespace, V2StagedNamespace.dm);
+    expect(drained.single.accountId, 'u-alice');
+    expect(drained.single.peerUserId, 'peer-bob');
+    expect(drained.single.roomId, 'room-normal');
+    expect(drained.single.messageId, 'crash-1');
 
     await coordinator.decryptAndPersistDirect(
       messageId: 'crash-1',

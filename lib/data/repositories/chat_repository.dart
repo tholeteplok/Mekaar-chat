@@ -1452,32 +1452,91 @@ class ChatRepository {
   }
 
   /// D-H4: Memulihkan pesan Protokol v2 yang tertahan di `v2_staging` Rust
-  /// setelah crash/background. Tidak pernah memanggil `ack` bila offline
+  /// setelah crash/background secara sadar-namespace (`dm` vs `group`).
+  /// Tidak pernah memanggil `ack` bila offline, bila room/sender tidak cocok,
   /// atau bila room termasuk brankas yang disembunyikan pada mode Guest.
   Future<int> recoverStagedV2Messages({
     required bool isGuestMode,
     Set<String> hiddenRoomIds = const {},
-    Future<Map<String, dynamic>?> Function(String messageId)? fetchRowOverride,
+    Future<Map<String, dynamic>?> Function(PendingStagedEntry entry)?
+        fetchRowOverride,
+    @visibleForTesting
+    Future<bool> Function(PendingStagedEntry entry, Map<String, dynamic>? row)?
+        onGroupStagedOverride,
+    @visibleForTesting String? currentUserIdOverride,
   }) async {
-    if (!ProtocolV2Service.instance.isEnabled ||
-        !ProtocolV2Service.instance.isEngineReady ||
+    final v2Service =
+        protocolV2ServiceOverrideForTest ?? ProtocolV2Service.instance;
+    final v2Coordinator = protocolV2CoordinatorOverrideForTest ??
+        ProtocolV2DecryptionCoordinator.instance;
+    if (!v2Service.isEnabled ||
+        !v2Service.isEngineReady ||
         LocalMessageDatabase.instance.isDecoy) {
       return 0;
     }
-    final myId = _supabaseService.currentUserId;
+    final myId = currentUserIdOverride ?? _supabaseService.currentUserId;
     if (myId == null || myId.isEmpty) return 0;
 
     var recovered = 0;
-    await ProtocolV2DecryptionCoordinator.instance.drainPendingStaged(
-      onPendingStaged: (messageId) async {
+    await v2Coordinator.drainPendingStaged(
+      onPendingStaged: (entry) async {
+        if (entry.namespace == V2StagedNamespace.group) {
+          final isGroupCloaked =
+              GroupKeyDistributionService.instance.guestCloakGuard
+                      ?.call(entry.groupId, entry.senderId) ??
+                  false;
+          if (isGuestMode &&
+              (hiddenRoomIds.contains(entry.groupId) || isGroupCloaked)) {
+            return;
+          }
+          // Penyambungan jalur grup nyata adalah cakupan Gelombang 5:
+          // tanpa handler grup eksplisit, jangan salah arahkan ke jalur DM
+          // dan jangan ack agar entry grup tetap aman di staging Rust.
+          if (onGroupStagedOverride == null) {
+            return;
+          }
+          Map<String, dynamic>? row;
+          try {
+            row = fetchRowOverride != null
+                ? await fetchRowOverride(entry)
+                : await _supabaseService.client
+                    .from('messages')
+                    .select()
+                    .eq('id', entry.messageId)
+                    .eq('room_id', entry.groupId)
+                    .maybeSingle();
+          } catch (_) {
+            return;
+          }
+          if (row != null) {
+            final rowRoomId = row['room_id'] as String?;
+            final rowSenderId = row['sender_id'] as String?;
+            if (rowRoomId != entry.groupId || rowSenderId != entry.senderId) {
+              return;
+            }
+          }
+          final ok = await onGroupStagedOverride(entry, row);
+          if (ok) recovered++;
+          return;
+        }
+
+        final preFetchCloaked =
+            GroupKeyDistributionService.instance.guestCloakGuard
+                    ?.call(entry.roomId, entry.peerUserId) ??
+                false;
+        if (isGuestMode &&
+            (hiddenRoomIds.contains(entry.roomId) || preFetchCloaked)) {
+          return;
+        }
+
         Map<String, dynamic>? row;
         try {
           row = fetchRowOverride != null
-              ? await fetchRowOverride(messageId)
+              ? await fetchRowOverride(entry)
               : await _supabaseService.client
                   .from('messages')
                   .select()
-                  .eq('id', messageId)
+                  .eq('id', entry.messageId)
                   .maybeSingle();
         } catch (_) {
           // Offline / gagal jaringan sementara: JANGAN ack agar tetap aman di staging.
@@ -1485,8 +1544,13 @@ class ChatRepository {
         }
         if (row == null) return;
         final roomId = row['room_id'] as String?;
-        if (roomId == null || roomId.isEmpty) return;
         final senderId = row['sender_id'] as String?;
+        if (roomId == null ||
+            roomId.isEmpty ||
+            roomId != entry.roomId ||
+            senderId != entry.peerUserId) {
+          return;
+        }
         final isCloakedByGuard =
             GroupKeyDistributionService.instance.guestCloakGuard
                     ?.call(roomId, senderId ?? '') ??

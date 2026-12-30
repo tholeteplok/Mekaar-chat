@@ -831,7 +831,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             bob.list_pending_staged_messages().unwrap(),
-            vec!["staged-1b-1".to_string()]
+            vec![crate::protocol_v2::store::dm_staging_key(
+                "p1b-bob",
+                "p1b-alice",
+                "room-normal",
+                "staged-1b-1",
+            )]
         );
         bob.ack_message_persisted("p1b-alice", "room-normal", "staged-1b-1")
             .unwrap();
@@ -2371,25 +2376,29 @@ mod tests {
             b"charlie-1"
         );
 
-        assert!(bob
-            .list_pending_staged_messages()
-            .unwrap()
-            .contains(&"shared-id".to_string()));
+        let alice_key =
+            crate::protocol_v2::store::dm_staging_key("rc4-bob", "rc4-alice", "room-a", "shared-id");
+        let charlie_key = crate::protocol_v2::store::dm_staging_key(
+            "rc4-bob",
+            "rc4-charlie",
+            "room-c",
+            "shared-id",
+        );
+        let pending_both = bob.list_pending_staged_messages().unwrap();
+        assert!(pending_both.contains(&alice_key), "got: {pending_both:?}");
+        assert!(pending_both.contains(&charlie_key), "got: {pending_both:?}");
         // Ack Alice room-a TIDAK boleh menghapus staging Charlie room-c dengan message_id sama.
         assert!(bob
             .ack_message_persisted("rc4-alice", "room-a", "shared-id")
             .unwrap());
-        assert!(bob
-            .list_pending_staged_messages()
-            .unwrap()
-            .contains(&"shared-id".to_string()));
+        assert_eq!(
+            bob.list_pending_staged_messages().unwrap(),
+            vec![charlie_key]
+        );
         assert!(bob
             .ack_message_persisted("rc4-charlie", "room-c", "shared-id")
             .unwrap());
-        assert!(!bob
-            .list_pending_staged_messages()
-            .unwrap()
-            .contains(&"shared-id".to_string()));
+        assert!(bob.list_pending_staged_messages().unwrap().is_empty());
 
         drop(alice);
         drop(bob);
@@ -3070,5 +3079,103 @@ mod tests {
         cleanup_db(&a_path);
         cleanup_db(&b_path);
         cleanup_db(&c_path);
+    }
+
+    #[test]
+    fn test_caveat_w2_consent_matrix_identity_and_session_overwrite() {
+        // Matriks lengkap:
+        // session_exists (false/true) x identity_changed (false/true)
+        // x allow_identity_change (false/true) x allow_session_overwrite (false/true).
+        let (b1_path, b1_store, bob_old) = new_peer("cw2m-bob", 0x81);
+        let (b2_path, b2_store, bob_new) = new_peer("cw2m-bob", 0x82);
+        let b1_bundle_init = bob_old.export_signed_bundle("b-dev-1", 1).unwrap();
+        let b1_bundle_same = bob_old.export_signed_bundle("b-dev-1", 1).unwrap();
+        let b2_bundle_new = bob_new.export_signed_bundle("b-dev-2", 2).unwrap();
+
+        let mut case_idx = 0u8;
+        for session_exists in [false, true] {
+            for identity_changed in [false, true] {
+                if !session_exists && identity_changed {
+                    // Identitas tidak bisa dianggap "berubah" bila sesi belum pernah ada.
+                    continue;
+                }
+                for allow_id in [false, true] {
+                    for allow_ow in [false, true] {
+                        case_idx += 1;
+                        let tag = format!("cw2m-a-{case_idx}");
+                        let (a_path, a_store, alice) = new_peer(&tag, 0x90 + case_idx);
+                        if session_exists {
+                            assert!(!alice
+                                .init_outbound_session_for_peer(
+                                    &b1_bundle_init,
+                                    Some("cw2m-bob"),
+                                    false,
+                                    false,
+                                )
+                                .unwrap());
+                        }
+                        let target_bundle = if identity_changed {
+                            &b2_bundle_new
+                        } else {
+                            &b1_bundle_same
+                        };
+                        let res = alice.init_outbound_session_for_peer(
+                            target_bundle,
+                            Some("cw2m-bob"),
+                            allow_id,
+                            allow_ow,
+                        );
+                        match (session_exists, identity_changed, allow_id, allow_ow) {
+                            (false, false, _, _) => {
+                                assert_eq!(
+                                    res.unwrap(),
+                                    false,
+                                    "session baru harus sukses (allow_id={allow_id}, allow_ow={allow_ow})"
+                                );
+                            }
+                            (true, false, _, false) => {
+                                let err = res.unwrap_err();
+                                assert!(
+                                    err.contains("SESSION_ALREADY_EXISTS"),
+                                    "harus SESSION_ALREADY_EXISTS (allow_id={allow_id}, allow_ow={allow_ow}), got: {err}"
+                                );
+                            }
+                            (true, false, _, true) => {
+                                assert_eq!(
+                                    res.unwrap(),
+                                    false,
+                                    "timpa sesi identitas sama harus sukses (allow_id={allow_id})"
+                                );
+                            }
+                            (true, true, false, _) => {
+                                let err = res.unwrap_err();
+                                assert!(
+                                    err.contains("PEER_IDENTITY_CHANGED"),
+                                    "harus PEER_IDENTITY_CHANGED (allow_id={allow_id}, allow_ow={allow_ow}), got: {err}"
+                                );
+                            }
+                            (true, true, true, _) => {
+                                assert_eq!(
+                                    res.unwrap(),
+                                    true,
+                                    "ganti identitas eksplisit harus sukses (allow_ow={allow_ow})"
+                                );
+                            }
+                            _ => unreachable!(),
+                        }
+                        drop(alice);
+                        drop(a_store);
+                        cleanup_db(&a_path);
+                    }
+                }
+            }
+        }
+
+        drop(bob_old);
+        drop(bob_new);
+        drop(b1_store);
+        drop(b2_store);
+        cleanup_db(&b1_path);
+        cleanup_db(&b2_path);
     }
 }

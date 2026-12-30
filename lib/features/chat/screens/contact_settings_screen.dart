@@ -269,6 +269,45 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                 });
                 Navigator.of(context).pop();
               },
+        onRequestSessionOverwrite:
+            ProtocolV2Service.instance.isEnabled &&
+                    ProtocolV2Service.instance.isEngineReady
+                ? () async {
+                    try {
+                      final outcome = await ProtocolV2Service.instance
+                          .overwritePeerSessionWithExplicitConsent(
+                        peerUserId: peerId,
+                        requestExplicitUserConsent: () =>
+                            SafetyNumberSheet.showSessionOverwriteConfirmation(
+                          context,
+                          peerDisplayName: widget.chatName,
+                        ),
+                      );
+                      if (!mounted) return;
+                      switch (outcome) {
+                        case SessionOverwriteConsentOutcome.overwritten:
+                          Navigator.of(context).pop();
+                          MekaarSnackbar.success(
+                            context,
+                            'Sesi enkripsi 1:1 berhasil diperbarui.',
+                          );
+                        case SessionOverwriteConsentOutcome.timedOut:
+                          MekaarSnackbar.info(
+                            context,
+                            'Waktu konfirmasi habis. Sesi lama dipertahankan.',
+                          );
+                        case SessionOverwriteConsentOutcome.declinedByUser:
+                          break;
+                      }
+                    } catch (e) {
+                      if (!mounted) return;
+                      MekaarSnackbar.error(
+                        context,
+                        'Gagal mengatur ulang sesi: $e',
+                      );
+                    }
+                  }
+                : null,
       );
     } catch (e) {
       if (!mounted) return;
