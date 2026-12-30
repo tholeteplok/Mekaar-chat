@@ -276,6 +276,7 @@ class E2eeKeyTrustService {
     required String currentFingerprint,
     required String currentEd25519Fingerprint,
     KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+    bool persist = true,
   }) async {
     final cleanOwner = ownerUserId.trim();
     final cleanPeer = peerUserId.trim();
@@ -296,16 +297,18 @@ class E2eeKeyTrustService {
       namespace: namespace,
     );
     if (stored == null) {
-      await _writeRecordStrict(
-        cleanOwner,
-        cleanPeer,
-        PeerKeyTrustRecord(
-          fingerprint: normalizedFp,
-          isVerified: false,
-          ed25519Fingerprint: normalizedEdFp,
-        ),
-        namespace: namespace,
-      );
+      if (persist) {
+        await _writeRecordStrict(
+          cleanOwner,
+          cleanPeer,
+          PeerKeyTrustRecord(
+            fingerprint: normalizedFp,
+            isVerified: false,
+            ed25519Fingerprint: normalizedEdFp,
+          ),
+          namespace: namespace,
+        );
+      }
       return PeerKeyEvaluation(
         status: PeerKeyTrustStatus.unverified,
         currentFingerprint: normalizedFp,

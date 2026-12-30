@@ -4,6 +4,7 @@ import 'package:intl/intl.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../../chat/providers/call_state_provider.dart';
+import '../../chat/utils/call_display_identity_resolver.dart';
 import '../../chat/utils/call_ownership_coordinator.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
@@ -381,17 +382,27 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
         MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
         return;
       }
+      final resolved = CallDisplayIdentityResolver.resolve(
+        surface: CallDisplaySurface.inCall,
+        rawDisplayName: widget.guardian.name,
+        isGuestOrDecoy: ref.read(authProvider).isGuestActive,
+        isAppLocked: false,
+        isVaultStatusKnown: true,
+        isRoomOrPeerVaulted: false,
+        isVaultUnlockedForMaster: true,
+      );
       Navigator.pushNamed(
         context,
         AppRoutes.call,
         arguments: {
           'roomId': roomId,
-          'chatName': widget.guardian.name,
+          'chatName': resolved.displayName,
           'callerId': currentUserId,
           'receiverId': peerId,
           'isCaller': true,
           'callType': 'voice',
           'peerId': peerId,
+          'isVaultMasked': resolved.isMasked,
           'ownerId': claim.token?.ownerId,
         },
       );

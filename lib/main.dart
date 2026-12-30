@@ -15,6 +15,8 @@ import 'package:mekaar_chat/data/services/turn_credentials_service.dart';
 import 'package:mekaar_chat/features/chat/providers/message_notification_listener.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
+import 'package:mekaar_chat/features/chat/utils/call_display_identity_resolver.dart';
+import 'package:mekaar_chat/features/chat/utils/call_ownership_coordinator.dart';
 import 'package:mekaar_chat/features/chat/screens/chat_requests_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
 import 'package:mekaar_chat/data/repositories/trip_repository.dart';
@@ -597,19 +599,36 @@ void handleNotificationRoute(
       }
 
       if (route.isOutgoingCallback) {
-        if (isDecoyOrGuest || isVaultLocked) return;
+        final resolved = CallDisplayIdentityResolver.resolve(
+          surface: CallDisplaySurface.ongoing,
+          rawDisplayName: route.callerName,
+          isGuestOrDecoy: isDecoyOrGuest,
+          isAppLocked: false,
+          isVaultStatusKnown: true,
+          isRoomOrPeerVaulted: isVaultLocked,
+          isVaultUnlockedForMaster: !isVaultLocked,
+        );
+        if (resolved.isMasked || isVaultLocked) return;
         final currentUserId = SupabaseService().currentUserId;
         if (currentUserId == null || currentUserId.isEmpty) return;
+        final claim = CallOwnershipCoordinator.instance.tryClaim(
+          roomId: roomId,
+          isOutgoing: true,
+        );
+        if (claim.isBusy) return;
         Navigator.pushNamed(
           context,
           AppRoutes.call,
           arguments: {
             'roomId': roomId,
-            'chatName': route.callerName ?? 'Seseorang',
+            'chatName': resolved.displayName,
             'callerId': currentUserId,
             'receiverId': callerId,
             'isCaller': true,
             'callType': route.callType ?? 'voice',
+            'peerId': callerId,
+            'isVaultMasked': resolved.isMasked,
+            'ownerId': claim.token?.ownerId,
           },
         );
         return;

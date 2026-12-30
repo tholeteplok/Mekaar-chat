@@ -100,8 +100,8 @@ class MekaarOngoingCallService : Service() {
                 putExtra(EXTRA_CALLER_NAME, callerName ?: "Mekaar")
                 putExtra(EXTRA_CALL_TYPE, callType ?: "voice")
                 putExtra(EXTRA_CONNECTED_AT_MS, connectedAtEpochMs)
-                putExtra(EXTRA_PEER_ID, peerId ?: "")
-                putExtra(EXTRA_IS_VAULTED, isVaulted)
+                putExtra(EXTRA_PEER_ID, effectivePeerId)
+                putExtra(EXTRA_IS_VAULTED, effectiveIsVaulted)
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -124,8 +124,8 @@ class MekaarOngoingCallService : Service() {
                         callType = callType ?: "voice",
                         connectedAtEpochMs = connectedAtEpochMs,
                         useCallStyle = false,
-                        peerId = peerId ?: "",
-                        isVaulted = isVaulted,
+                        peerId = effectivePeerId,
+                        isVaulted = effectiveIsVaulted,
                     )
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                     nm.notify(MekaarCallNotificationManager.ONGOING_CALL_NOTIFICATION_ID, notification)

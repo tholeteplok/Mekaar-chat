@@ -423,8 +423,18 @@ class CallAuthSessionCoordinator {
   List<String>? legacyLocalFingerprints;
   List<String>? legacyRemoteFingerprints;
   bool _localSdpSigned = false;
+  bool _localSdpSent = false;
   bool _remoteSdpVerified = false;
   bool _pinned = false;
+  bool _seenAuthEnvelope = false;
+
+  bool get hasSeenAuthEnvelope => _seenAuthEnvelope;
+
+  void markLocalSdpSent() {
+    if (_localSdpSigned) {
+      _localSdpSent = true;
+    }
+  }
 
   void recordLegacyLocalSdp(String? sdp) {
     final fps = CallE2eeHelper.extractCanonicalSha256FingerprintsFromSdp(sdp);
@@ -460,6 +470,7 @@ class CallAuthSessionCoordinator {
   bool get bothSdpsVerified =>
       mode == CallAuthMode.authenticatedV2 &&
       _localSdpSigned &&
+      _localSdpSent &&
       _remoteSdpVerified &&
       localVerifiedFingerprints != null &&
       remoteVerifiedFingerprints != null;
@@ -576,7 +587,16 @@ class CallAuthSessionCoordinator {
     }
 
     // Mode authenticatedV2:
+    if (rawAuth != null) {
+      _seenAuthEnvelope = true;
+    }
     if (rawAuth == null) {
+      if (_seenAuthEnvelope) {
+        return const SdpVerifyResult(
+          outcome: SdpVerifyOutcome.rejected,
+          error: 'SDP polos setelah envelope terotentikasi terlihat ditolak',
+        );
+      }
       if (allowFirstContactLegacyFallback && !_remoteSdpVerified) {
         final fps =
             CallE2eeHelper.extractCanonicalSha256FingerprintsFromSdp(sdp) ??
@@ -720,13 +740,28 @@ class CallAuthSessionCoordinator {
       return;
     }
     if (mode == CallAuthMode.authenticatedV2 && env != null) {
+      final prevSeq = _lastRemoteAcceptedSeq;
+      final prevSdp = _lastRemoteAcceptedSdp;
+      final prevAuthJson = _lastRemoteAcceptedAuthJson;
+      final prevVerified = _remoteSdpVerified;
+      final prevRemoteFps = remoteVerifiedFingerprints;
       _lastRemoteAcceptedSeq = env.sdpSeq;
       _lastRemoteAcceptedSdp = sdp;
       _lastRemoteAcceptedAuthJson = jsonEncode(env.toJson());
       _remoteSdpVerified = true;
       if (!_pinned && onPinCallAuth != null) {
-        await onPinCallAuth!();
-        _pinned = true;
+        try {
+          await onPinCallAuth!();
+          _pinned = true;
+        } catch (_) {
+          // Rollback agar retransmisi offer yang sama tidak menggantung & gagal tertutup.
+          _lastRemoteAcceptedSeq = prevSeq;
+          _lastRemoteAcceptedSdp = prevSdp;
+          _lastRemoteAcceptedAuthJson = prevAuthJson;
+          _remoteSdpVerified = prevVerified;
+          remoteVerifiedFingerprints = prevRemoteFps;
+          rethrow;
+        }
       }
     }
   }
@@ -855,9 +890,10 @@ class CallAuthBootstrap {
       ),
       onPinCallAuth: verifiedPeerBundle == null
           ? null
-          : () => v2Service.pinPeerCallAuth(
+          : () => v2Service.commitVerifiedCallPeerTrustAndPin(
                 ownerUserId: myUserId,
                 peerUserId: peerUserId,
+                verifiedBundle: verifiedPeerBundle!,
               ),
     );
 

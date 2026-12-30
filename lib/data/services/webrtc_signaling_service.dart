@@ -1218,6 +1218,8 @@ class WebRtcSignalingService {
       _cachedOffer = offerData;
 
       _startHandshakeRetry(myUserId, 'offer', offerData);
+      authCoordinator?.markLocalSdpSent();
+      onAuthStateUpdated?.call();
       _retransmitLocalCandidates(myUserId);
     } catch (error) {
       _hasCreatedOffer = false;
@@ -1238,8 +1240,11 @@ class WebRtcSignalingService {
     required String role,
   }) async {
     final coordinator = authCoordinator;
-    if (coordinator == null ||
-        coordinator.mode == CallAuthMode.legacyUnauthenticated) {
+    if (coordinator == null) {
+      return {'sdp': sdp, 'type': type};
+    }
+    if (coordinator.mode == CallAuthMode.legacyUnauthenticated) {
+      coordinator.recordLegacyLocalSdp(sdp);
       return {'sdp': sdp, 'type': type};
     }
     if (coordinator.mode == CallAuthMode.blocked) {
@@ -1494,10 +1499,15 @@ class WebRtcSignalingService {
             _recordRemoteSdpFingerprint(answerSdp);
             _remoteDescriptionSet = true;
             if (coordinator != null && authCheck != null && answerSdp != null) {
-              await coordinator.markRemoteSdpApplied(
-                sdp: answerSdp,
-                verifyResult: authCheck,
-              );
+              try {
+                await coordinator.markRemoteSdpApplied(
+                  sdp: answerSdp,
+                  verifyResult: authCheck,
+                );
+              } catch (_) {
+                onAuthRejected?.call('Panggilan tidak dapat diverifikasi.');
+                break;
+              }
               if (authCheck.outcome ==
                   SdpVerifyOutcome.downgradeToLegacyAllowed) {
                 onAuthModeChanged?.call(coordinator.mode);
@@ -1650,10 +1660,15 @@ class WebRtcSignalingService {
     _remoteDescriptionSet = true;
     final coordinator = authCoordinator;
     if (coordinator != null && authResult != null && incomingSdp != null) {
-      await coordinator.markRemoteSdpApplied(
-        sdp: incomingSdp,
-        verifyResult: authResult,
-      );
+      try {
+        await coordinator.markRemoteSdpApplied(
+          sdp: incomingSdp,
+          verifyResult: authResult,
+        );
+      } catch (_) {
+        onAuthRejected?.call('Panggilan tidak dapat diverifikasi.');
+        return;
+      }
       if (authResult.outcome == SdpVerifyOutcome.downgradeToLegacyAllowed) {
         onAuthModeChanged?.call(coordinator.mode);
       }
@@ -1676,6 +1691,8 @@ class WebRtcSignalingService {
     _cachedAnswer = answerData;
 
     await _sendSignal(myUserId, 'answer', answerData);
+    authCoordinator?.markLocalSdpSent();
+    onAuthStateUpdated?.call();
     _retransmitLocalCandidates(myUserId);
   }
 
@@ -1684,9 +1701,15 @@ class WebRtcSignalingService {
     if (connection == null || _pendingCandidates.isEmpty) {
       return;
     }
-    final candidates = List<RTCIceCandidate>.from(_pendingCandidates);
-    _pendingCandidates.clear();
-    for (final candidate in candidates) {
+    final remaining = <RTCIceCandidate>[];
+    for (final candidate in List<RTCIceCandidate>.from(_pendingCandidates)) {
+      final candStr = candidate.candidate ?? '';
+      final candUfrag = _extractCandidateUfrag(candStr);
+      if (_remoteIceUfrag != null &&
+          candUfrag != null &&
+          candUfrag != _remoteIceUfrag) {
+        continue;
+      }
       try {
         await connection.addCandidate(candidate);
       } catch (error) {
@@ -1700,6 +1723,9 @@ class WebRtcSignalingService {
         );
       }
     }
+    _pendingCandidates
+      ..clear()
+      ..addAll(remaining);
   }
 
   bool get _isIceRestartPendingOrActive =>
@@ -1900,18 +1926,19 @@ class WebRtcSignalingService {
       final uid = _activeUserId;
       if (connection == null || uid == null) return;
 
-      if (_isCaller) {
-        final refreshFn = onRefreshTurnForRestart;
-        if (refreshFn != null) {
-          final refreshed = await refreshFn(connection);
-          if (!refreshed && isRelayOnly) {
-            _failIceRestart('Relay tidak tersedia');
-            return;
-          }
+      final refreshFn = onRefreshTurnForRestart;
+      if (refreshFn != null) {
+        final refreshed = await refreshFn(connection);
+        if (!refreshed && isRelayOnly) {
+          _failIceRestart('Relay tidak tersedia');
+          return;
         }
+      }
+      if (_isCaller) {
         _hasReceivedAnswer = false;
         _lastRemoteAnswerSdp = null;
         _remoteDescriptionSet = false;
+        _remoteIceUfrag = null;
         _pendingCandidates.clear();
         _pendingCandidateKeys.clear();
         _myLocalCandidates.clear();
@@ -1933,6 +1960,8 @@ class WebRtcSignalingService {
         _recordLocalSdpFingerprint(offer.sdp);
         _cachedOffer = offerData;
         _startHandshakeRetry(uid, 'offer', offerData);
+        authCoordinator?.markLocalSdpSent();
+        onAuthStateUpdated?.call();
         _retransmitLocalCandidates(uid);
       } else {
         // Penerima tidak pernah membuat offer; kirim permintaan restart ke pemanggil.

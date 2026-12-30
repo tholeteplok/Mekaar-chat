@@ -368,6 +368,7 @@ class CallPeerBundleVerificationResult {
 /// Identitas lokal panggilan v2 dari engine aktif yang dicocokkan ke bundle lokal.
 class LocalCallAuthIdentity {
   final String userId;
+  final String deviceId;
   final List<int> x25519;
   final List<int> ed25519;
   final int bundleEpoch;
@@ -375,6 +376,7 @@ class LocalCallAuthIdentity {
 
   const LocalCallAuthIdentity({
     required this.userId,
+    this.deviceId = '',
     required this.x25519,
     required this.ed25519,
     required this.bundleEpoch,
@@ -2351,8 +2353,15 @@ class ProtocolV2Service {
           !listEquals(verified.ed25519, local.ed25519)) {
         return null;
       }
+      final localDeviceId = await DeviceIdentityService.getDeviceId(
+        forUserId: cleanUserId,
+      );
+      if (localDeviceId.isEmpty || verified.deviceId != localDeviceId) {
+        return null;
+      }
       return LocalCallAuthIdentity(
         userId: verified.userId,
+        deviceId: verified.deviceId,
         x25519: verified.x25519,
         ed25519: verified.ed25519,
         bundleEpoch: verified.deviceEpoch,
@@ -2504,6 +2513,7 @@ class ProtocolV2Service {
         currentFingerprint: x25519Fp,
         currentEd25519Fingerprint: ed25519Fp,
         namespace: KeyTrustNamespace.v2,
+        persist: false,
       );
     } catch (e) {
       return CallPeerBundleVerificationResult(
@@ -2520,34 +2530,49 @@ class ProtocolV2Service {
         (eval.status == PeerKeyTrustStatus.changedFromVerified &&
             eval.shouldShowBanner);
 
-    // Lantai anti-rollback HANYA diperbarui bila evaluasi trust lolos (tidak frozen / berubah dari verified).
-    if (!isFrozen && eval.status != PeerKeyTrustStatus.changedFromVerified) {
-      try {
-        await _keyTrustService.recordVerifiedBundleFloorStrict(
-          ownerUserId: ownerUserId,
-          peerUserId: peerUserId,
-          bundleEpoch: verifiedBundle.deviceEpoch,
-          bundleSerial: verifiedBundle.bundleSerial,
-          namespace: KeyTrustNamespace.v2,
-        );
-      } catch (e) {
-        return CallPeerBundleVerificationResult(
-          bundleStatus: PeerBundleLookupStatus.found,
-          verifiedBundle: verifiedBundle,
-          trustEvaluation: eval,
-          isCallAuthPinned: isPinned,
-          trustStorageFailed: true,
-          error: e.toString(),
-        );
-      }
-    }
-
+    // TOFU, lantai anti-rollback, dan pin HANYA ditulis sesudah SDP peer terverifikasi
+    // melalui commitVerifiedCallPeerTrustAndPin().
     return CallPeerBundleVerificationResult(
       bundleStatus: PeerBundleLookupStatus.found,
       verifiedBundle: verifiedBundle,
       trustEvaluation: eval,
       isCallAuthPinned: isPinned,
       isFrozen: isFrozen,
+    );
+  }
+
+  /// Menyimpan TOFU, lantai anti-rollback, dan pin wajib-terotentikasi sesudah
+  /// bundle DAN SDP peer sama-sama terverifikasi. Gagal storage bersifat fail-closed.
+  Future<void> commitVerifiedCallPeerTrustAndPin({
+    required String ownerUserId,
+    required String peerUserId,
+    required V2VerifiedCallBundle verifiedBundle,
+  }) async {
+    final x25519Fp = E2eeService.getPublicKeyFingerprint(
+      base64Encode(verifiedBundle.x25519),
+    );
+    final ed25519Fp = E2eeService.getPublicKeyFingerprint(
+      base64Encode(verifiedBundle.ed25519),
+    );
+    await _keyTrustService.evaluatePeerFingerprintStrict(
+      ownerUserId: ownerUserId,
+      peerUserId: peerUserId,
+      currentFingerprint: x25519Fp,
+      currentEd25519Fingerprint: ed25519Fp,
+      namespace: KeyTrustNamespace.v2,
+      persist: true,
+    );
+    await _keyTrustService.recordVerifiedBundleFloorStrict(
+      ownerUserId: ownerUserId,
+      peerUserId: peerUserId,
+      bundleEpoch: verifiedBundle.deviceEpoch,
+      bundleSerial: verifiedBundle.bundleSerial,
+      namespace: KeyTrustNamespace.v2,
+    );
+    await _keyTrustService.pinCallAuthStrict(
+      ownerUserId: ownerUserId,
+      peerUserId: peerUserId,
+      namespace: KeyTrustNamespace.v2,
     );
   }
 

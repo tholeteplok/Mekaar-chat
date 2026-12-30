@@ -194,6 +194,7 @@ class MainActivity : FlutterActivity() {
                             hiddenContactUserIds,
                             isVaultUnlocked
                         )
+                        MekaarOngoingCallService.rebuildForLockChange(this@MainActivity)
                         result.success(true)
                     }
                     "syncNotificationNameMap" -> {

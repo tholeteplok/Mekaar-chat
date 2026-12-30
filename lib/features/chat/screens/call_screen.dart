@@ -1284,12 +1284,49 @@ class _CallScreenState extends ConsumerState<CallScreen>
       final effectiveInitialLevel = _senderQualityController.currentLevel;
       final expectedPeerUserId =
           widget.isCaller ? widget.receiverId : widget.callerId;
+      // Pemanggil wajib memperoleh ID baris `calls` nyata SEBELUM bootstrap mode
+      // dan penandatanganan offer (tanpa fallback `roomId` sebagai `call_id`).
+      if (widget.isCaller && (_currentCallId == null || _currentCallId!.isEmpty)) {
+        try {
+          final callRow = await ref
+              .read(callRepositoryProvider)
+              .createCall(
+                roomId: widget.roomId,
+                callerId: widget.callerId,
+                receiverId: widget.receiverId,
+                callType: widget.callType,
+              );
+          _currentCallId = callRow['id'] as String?;
+          if (_currentCallId != null && _currentCallId!.isNotEmpty) {
+            if (widget.ownerId != null && widget.ownerId!.isNotEmpty) {
+              CallOwnershipCoordinator.instance.bindCallId(
+                widget.ownerId!,
+                _currentCallId!,
+              );
+            }
+            if (mounted) {
+              ref.read(activeCallIdProvider.notifier).state = _currentCallId!;
+            }
+          }
+        } catch (e, st) {
+          _diagnosticFailureStage = 'signaling';
+          debugPrint('[CallScreen] createCall error: $e\n$st');
+          _finishCall('Gagal terhubung ke panggilan');
+          return;
+        }
+      }
+      final effectiveCallId = _currentCallId ?? widget.callId ?? '';
+      if (effectiveCallId.isEmpty) {
+        _diagnosticFailureStage = 'signaling';
+        _finishCall('Gagal terhubung ke panggilan');
+        return;
+      }
       if (SupabaseService.isInitialized) {
         final bootstrap = await CallAuthBootstrap.evaluateForCall(
           myUserId: userId,
           peerUserId: expectedPeerUserId,
           roomId: widget.roomId,
-          callId: _currentCallId ?? widget.callId ?? widget.roomId,
+          callId: effectiveCallId,
           callType: _isVideoCall ? 'video' : 'voice',
           v2Service: ProtocolV2Service.instance,
           trustService: E2eeKeyTrustService.instance,
@@ -1318,7 +1355,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
           myUserId: userId,
           peerUserId: expectedPeerUserId,
           roomId: widget.roomId,
-          callId: _currentCallId ?? widget.callId ?? widget.roomId,
+          callId: effectiveCallId,
           callType: _isVideoCall ? 'video' : 'voice',
         );
       }
@@ -2325,7 +2362,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _refreshCallVaultedCache();
     }
     final isVaulted = _hasCachedCallVaulted ? _cachedIsCallVaulted : true;
-    if (isVaulted ||
+    if (!_hasCachedCallVaulted ||
+        isVaulted ||
         OptInDiagnosticsService.instance.isRoomExcluded(
           widget.roomId,
           peerUserId: otherUserId,

@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/constants/colors.dart';
 import '../providers/call_state_provider.dart';
+import '../utils/call_display_identity_resolver.dart';
 import '../utils/call_ownership_coordinator.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
@@ -2608,16 +2609,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
       return;
     }
+    final resolved = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.inCall,
+      rawDisplayName: _effectiveChatName,
+      isGuestOrDecoy: ref.read(authProvider).isGuestActive,
+      isAppLocked: false,
+      isVaultStatusKnown: true,
+      isRoomOrPeerVaulted: false,
+      isVaultUnlockedForMaster: true,
+    );
     _pushNamedWithoutActiveRoom(
       AppRoutes.call,
       arguments: {
         'roomId': widget.chatId,
-        'chatName': _effectiveChatName,
+        'chatName': resolved.displayName,
         'callerId': currentUserId,
         'receiverId': otherId,
         'isCaller': true,
         'callType': callType,
         'peerId': otherId,
+        'isVaultMasked': resolved.isMasked,
         'ownerId': claim.token?.ownerId,
       },
     );

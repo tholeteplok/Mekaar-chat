@@ -16,6 +16,7 @@ import '../../../data/services/push_notification_service.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import 'chat_provider.dart';
 import 'call_state_provider.dart';
+import '../utils/call_ownership_coordinator.dart';
 import 'private_vault_provider.dart';
 import '../screens/incoming_call_screen.dart';
 
@@ -240,6 +241,22 @@ class CallInvitationListener {
     _log.i(
       '🔔 [CALL_INVITE] Validasi lolos: Memproses panggilan masuk $callId dari $callerId',
     );
+
+    // Call Collision Guard (single-flight ownership termasuk setup keluar tanpa callId):
+    final activeOwner = CallOwnershipCoordinator.instance.activeToken;
+    if (activeOwner != null &&
+        !activeOwner.matchesTarget(callId: callId, roomId: roomId)) {
+      _log.w(
+        '[CALL_INVITE] Klaim kepemilikan aktif (${activeOwner.ownerId}) memblokir '
+        'panggilan masuk $callId (busy).',
+      );
+      try {
+        await _ref.read(callRepositoryProvider).updateCallStatus(callId, 'busy');
+      } catch (e) {
+        _log.e('[CALL_INVITE] Gagal memperbarui status panggilan ke busy: $e');
+      }
+      return;
+    }
 
     // Call Collision Guard: Jika user sedang aktif dalam panggilan lain yang masih hidup (bukan zombie),
     // otomatis tolak panggilan baru dengan status 'busy'.

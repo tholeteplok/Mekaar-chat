@@ -574,5 +574,139 @@ void main() {
         );
       }
     });
+
+    test('penjaga struktural perbaikan lanjutan Gelombang 4 end-to-end', () {
+      final callScreenSrc =
+          File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
+      expect(callScreenSrc, isNot(contains('?? widget.roomId')));
+
+      for (final routeCaller in [
+        'lib/main.dart',
+        'lib/features/chat/screens/incoming_call_screen.dart',
+        'lib/features/chat/screens/chat_screen.dart',
+        'lib/features/chat/screens/contact_settings_screen.dart',
+        'lib/features/guardian/screens/guardian_detail_screen.dart',
+      ]) {
+        expect(
+          File(routeCaller).readAsStringSync(),
+          contains("'isVaultMasked':"),
+          reason: '$routeCaller wajib mengisi isVaultMasked dari resolver',
+        );
+      }
+
+      final incomingSrc =
+          File('lib/features/chat/screens/incoming_call_screen.dart')
+              .readAsStringSync();
+      expect(incomingSrc, contains('shouldBlockGuestVaultCall'));
+
+      final listenerSrc =
+          File('lib/features/chat/providers/call_invitation_listener.dart')
+              .readAsStringSync();
+      expect(listenerSrc, contains('CallOwnershipCoordinator.instance.activeToken'));
+
+      final sigSrc =
+          File('lib/data/services/webrtc_signaling_service.dart')
+              .readAsStringSync();
+      expect(sigSrc, contains('recordLegacyLocalSdp('));
+      expect(sigSrc, contains('markLocalSdpSent()'));
+
+      final authSrc =
+          File('lib/features/auth/providers/auth_provider.dart')
+              .readAsStringSync();
+      final logoutIdx = authSrc.indexOf('Future<void> logout() async');
+      final logoutBody = authSrc.substring(logoutIdx, logoutIdx + 300);
+      expect(logoutBody, contains('hangupActiveCallBeforeSignOut()'));
+    });
+
+    test('badge penerima menunggu markLocalSdpSent, plain SDP pasca envelope ditolak, dan rollback gagal pin', () async {
+      var failPin = true;
+      final coord = CallAuthSessionCoordinator(
+        mode: CallAuthMode.authenticatedV2,
+        myUserId: 'bob',
+        peerUserId: 'alice',
+        roomId: 'room-1',
+        callId: 'real-call-id-123',
+        callType: 'voice',
+        allowFirstContactLegacyFallback: true,
+        localIdentity: LocalCallAuthIdentity(
+          userId: 'bob',
+          deviceId: 'dev-b',
+          x25519: List<int>.filled(32, 3),
+          ed25519: List<int>.filled(32, 4),
+          bundleEpoch: 1,
+          bundleSerial: 1,
+        ),
+        peerBundle: V2VerifiedCallBundle(
+          userId: 'alice',
+          deviceId: 'dev-a',
+          deviceEpoch: 1,
+          bundleSerial: 1,
+          x25519: List<int>.filled(32, 1),
+          ed25519: List<int>.filled(32, 2),
+        ),
+        signFn: (p) async => _fakeSign(p),
+        verifyFn: (p, s) async => _fakeVerify(p, s),
+        onPinCallAuth: () async {
+          if (failPin) throw StateError('PIN_STORAGE_FAILED');
+        },
+      );
+
+      final caller = CallAuthSessionCoordinator(
+        mode: CallAuthMode.authenticatedV2,
+        myUserId: 'alice',
+        peerUserId: 'bob',
+        roomId: 'room-1',
+        callId: 'real-call-id-123',
+        callType: 'voice',
+        localIdentity: LocalCallAuthIdentity(
+          userId: 'alice',
+          deviceId: 'dev-a',
+          x25519: List<int>.filled(32, 1),
+          ed25519: List<int>.filled(32, 2),
+          bundleEpoch: 1,
+          bundleSerial: 1,
+        ),
+        signFn: (p) async => _fakeSign(p),
+      );
+      final offer = await caller.signOutgoingSdp(sdp: _sampleSdp(), role: 'offer');
+      final v1 = await coord.verifyIncomingSdp(
+        signalSenderId: 'alice',
+        data: offer!,
+        expectedRole: 'offer',
+      );
+      expect(v1.outcome, SdpVerifyOutcome.verifiedNew);
+      expect(coord.hasSeenAuthEnvelope, isTrue);
+
+      // Gagal pin melempar dan me-rollback state verifikasi.
+      await expectLater(
+        () => coord.markRemoteSdpApplied(sdp: _sampleSdp(), verifyResult: v1),
+        throwsStateError,
+      );
+      expect(coord.bothSdpsVerified, isFalse);
+
+      // SDP polos sesudah envelope terlihat ditolak (tidak turun ke legacy).
+      final plainAfterEnv = await coord.verifyIncomingSdp(
+        signalSenderId: 'alice',
+        data: {'sdp': _sampleSdp(), 'type': 'offer'},
+        expectedRole: 'offer',
+      );
+      expect(plainAfterEnv.outcome, SdpVerifyOutcome.rejected);
+
+      // Retransmisi offer yang sama sesudah storage pulih berhasil.
+      failPin = false;
+      final vRetry = await coord.verifyIncomingSdp(
+        signalSenderId: 'alice',
+        data: offer,
+        expectedRole: 'offer',
+      );
+      expect(vRetry.outcome, SdpVerifyOutcome.verifiedNew);
+      await coord.markRemoteSdpApplied(sdp: _sampleSdp(), verifyResult: vRetry);
+
+      // Badge penerima tetap false sebelum markLocalSdpSent().
+      await coord.signOutgoingSdp(sdp: _sampleSdp(), role: 'answer');
+      expect(coord.bothSdpsVerified, isFalse);
+      coord.markLocalSdpSent();
+      expect(coord.bothSdpsVerified, isTrue);
+    });
   });
 }

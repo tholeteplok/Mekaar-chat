@@ -241,6 +241,9 @@ class CallDiagnosticsCollector {
   DateTime? _connectedAt;
   DateTime? _lastIceRestartAt;
   int _iceRestartCount = 0;
+  int _statsGeneration = 0;
+
+  int get currentGeneration => _statsGeneration;
 
   String _turnSource = 'unknown';
   String _turnFetchOutcome = 'unknown';
@@ -335,6 +338,7 @@ class CallDiagnosticsCollector {
       _lastIceRestartAt = timestamp;
     }
     if (restarted) {
+      _statsGeneration++;
       // Bersihkan pair lama agar laporan tidak memakai bukti relay basi pasca-restart.
       _rebuildMetadataSnapshot(clearSelectedPair: true);
       return;

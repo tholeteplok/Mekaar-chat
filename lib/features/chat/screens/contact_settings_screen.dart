@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 import '../../../core/constants/colors.dart';
 import '../providers/call_state_provider.dart';
+import '../utils/call_display_identity_resolver.dart';
 import '../utils/call_ownership_coordinator.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/dimensions.dart';
@@ -432,17 +433,27 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
       return;
     }
+    final resolved = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.inCall,
+      rawDisplayName: widget.chatName,
+      isGuestOrDecoy: ref.read(authProvider).isGuestActive,
+      isAppLocked: false,
+      isVaultStatusKnown: true,
+      isRoomOrPeerVaulted: false,
+      isVaultUnlockedForMaster: true,
+    );
     Navigator.pushNamed(
       context,
       AppRoutes.call,
       arguments: {
         'roomId': _effectiveRoomId,
-        'chatName': widget.chatName,
+        'chatName': resolved.displayName,
         'callerId': currentUserId,
         'receiverId': widget.otherUserId,
         'isCaller': true,
         'callType': callType,
         'peerId': widget.otherUserId,
+        'isVaultMasked': resolved.isMasked,
         'ownerId': claim.token?.ownerId,
       },
     );

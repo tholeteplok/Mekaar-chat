@@ -24,6 +24,7 @@ import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/auto_lock_provider.dart';
 import '../providers/call_state_provider.dart';
 import '../providers/chat_provider.dart';
+import '../utils/call_display_identity_resolver.dart';
 import '../widgets/private_vault_dialogs.dart';
 
 /// Mengenali status terminal panggilan masuk.
@@ -225,6 +226,25 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
   Future<void> _acceptCall() async {
     if (_isResponding) return;
 
+    final preAcceptResolved = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.incoming,
+      rawDisplayName: widget.callerName,
+      rawAvatarUrl: widget.callerAvatarUrl,
+      isGuestOrDecoy: ref.read(authProvider).isGuestActive,
+      isAppLocked: false,
+      isVaultStatusKnown: true,
+      isRoomOrPeerVaulted: _effectiveVaultLocked,
+      isVaultUnlockedForMaster: !_effectiveVaultLocked,
+    );
+    if (preAcceptResolved.shouldBlockGuestVaultCall) {
+      MekaarSnackbar.info(
+        context,
+        'Panggilan tidak tersedia pada sesi ini.',
+      );
+      _declineCall();
+      return;
+    }
+
     // Jika kontak panggilan berada di vault dan sedang terkunci, minta PIN terlebih dahulu
     if (_effectiveVaultLocked) {
       _isUnlockingVault = true;
@@ -374,17 +394,29 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     if (!mounted) return;
     final myUserId = ref.read(authProvider).user?.id ?? '';
 
+    final resolvedAfterUnlock = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.inCall,
+      rawDisplayName: widget.callerName,
+      rawAvatarUrl: widget.callerAvatarUrl,
+      isGuestOrDecoy: ref.read(authProvider).isGuestActive,
+      isAppLocked: false,
+      isVaultStatusKnown: true,
+      isRoomOrPeerVaulted: _effectiveVaultLocked,
+      isVaultUnlockedForMaster: !_effectiveVaultLocked,
+    );
     Navigator.pushReplacementNamed(
       context,
       AppRoutes.call,
       arguments: {
         'callId': widget.callId,
         'roomId': widget.roomId,
-        'chatName': widget.callerName,
+        'chatName': resolvedAfterUnlock.displayName,
         'callerId': widget.callerId,
         'receiverId': myUserId,
         'isCaller': false,
         'callType': widget.callType,
+        'peerId': widget.callerId,
+        'isVaultMasked': resolvedAfterUnlock.isMasked,
       },
     );
   }

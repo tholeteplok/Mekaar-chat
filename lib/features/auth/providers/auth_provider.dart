@@ -17,6 +17,7 @@ import '../../../data/models/user_model.dart';
 import '../../../data/repositories/auth_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../data/services/supabase_service.dart';
+import '../../chat/providers/call_state_provider.dart';
 
 // Dependency Providers
 final supabaseServiceProvider = Provider<SupabaseService>(
@@ -539,6 +540,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> logout() async {
+    await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     OptInDiagnosticsService.instance.updateSessionGate(
       isAuthenticated: false,
       isPinUnlocked: false,
