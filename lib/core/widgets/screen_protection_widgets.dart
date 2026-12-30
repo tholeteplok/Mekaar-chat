@@ -202,10 +202,11 @@ class ScreenCaptureProtectionOverlay extends StatelessWidget {
         : 'Konten disembunyikan karena perekaman layar terdeteksi';
 
     return Positioned.fill(
-      child: Semantics(
-        container: true,
-        liveRegion: !isAppSwitcherMode,
-        label: semanticText,
+      child: AbsorbPointer(
+        child: Semantics(
+          container: true,
+          liveRegion: !isAppSwitcherMode,
+          label: semanticText,
         child: ClipRect(
           child: BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
@@ -268,6 +269,7 @@ class ScreenCaptureProtectionOverlay extends StatelessWidget {
                     ),
             ),
           ),
+        ),
         ),
       ),
     );

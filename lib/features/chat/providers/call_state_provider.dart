@@ -257,6 +257,15 @@ class ActiveCallOverlayController
     if (!state.hasActiveSession && !state.isMinimized) return;
     state = const ActiveCallOverlayState();
   }
+
+  @override
+  void dispose() {
+    final ownerId = state.session?.ownerId;
+    if (ownerId != null && ownerId.isNotEmpty) {
+      CallOwnershipCoordinator.instance.release(ownerId);
+    }
+    super.dispose();
+  }
 }
 
 final activeCallOverlayProvider = StateNotifierProvider<

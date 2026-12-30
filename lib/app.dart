@@ -552,23 +552,22 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
                 final hideContent = isCaptureActive || _isAppSwitcherHidden;
                 return Stack(
                   children: [
-                    ActiveCallOverlay(
-                      child: MekaarUpdateOverlay(
-                        child: currentChild,
-                      ),
-                    ),
-                    if (hideContent)
-                      Positioned.fill(
-                        child: AbsorbPointer(
-                          child: ExcludeSemantics(
-                            child: ScreenCaptureProtectionOverlay(
-                              visible: true,
-                              isAppSwitcherMode:
-                                  !isCaptureActive && _isAppSwitcherHidden,
-                            ),
+                    IgnorePointer(
+                      ignoring: hideContent,
+                      child: ExcludeSemantics(
+                        excluding: hideContent,
+                        child: ActiveCallOverlay(
+                          child: MekaarUpdateOverlay(
+                            child: currentChild,
                           ),
                         ),
                       ),
+                    ),
+                    ScreenCaptureProtectionOverlay(
+                      visible: hideContent,
+                      isAppSwitcherMode:
+                          !isCaptureActive && _isAppSwitcherHidden,
+                    ),
                   ],
                 );
               },
