@@ -461,6 +461,12 @@ class GroupKeyRecoveryCoordinator {
               : null,
           namespace: KeyTrustNamespace.v1,
         );
+        unawaited(
+          chatRepository.invalidateDirectRoomKeyAndRetry(
+            peerUserId: peerUserId,
+            refreshV2: false,
+          ),
+        );
         return GroupKeyRecoveryResult(
           status: GroupKeyRecoveryStatus.appliedAndRecovered,
           refreshedX25519Fingerprint: displayedX25519Fingerprint,

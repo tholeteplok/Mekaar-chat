@@ -109,6 +109,23 @@ class ChatScreen extends ConsumerStatefulWidget {
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
 }
 
+/// Menentukan apakah penandaan terbaca awal saat membuka room harus ditunda
+/// sampai stream/metadata memancarkan representasi pesan pertama (plaintext
+/// atau sentinel) sehingga pesan gagal tidak hilang jejaknya.
+@visibleForTesting
+bool shouldDeferInitialMarkRoomRead({
+  required bool hasStreamData,
+  required List<Message>? visibleMessages,
+  required bool hasUnreadExpectation,
+}) {
+  if (!hasStreamData) return true;
+  if (hasUnreadExpectation &&
+      (visibleMessages == null || visibleMessages.isEmpty)) {
+    return true;
+  }
+  return false;
+}
+
 /// Menentukan apakah auto-read listener pada [ChatScreen] boleh menandai pesan
 /// sebagai dibaca. Hanya mengembalikan `true` saat layar mounted, aplikasi
 /// berada di foreground (`AppLifecycleState.resumed`), dan route room sedang
@@ -175,7 +192,7 @@ Message? findOldestVisibleUnreadMessage({
         m.autoDeleteAt!.toUtc().isBefore(effectiveNow)) {
       continue;
     }
-    if (isGroup && GroupResendMarkerResolver.isResendRequestMessage(m)) {
+    if (GroupResendMarkerResolver.isResendRequestMessage(m)) {
       continue;
     }
     if (!m.createdAt.toUtc().isAfter(lastReadUtc)) continue;
@@ -1124,7 +1141,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     }
     _hasCompletedEntranceReadSnapshot = true;
-    ref.read(chatActionsProvider).markRoomRead(widget.chatId);
+    final initialMsgsAsync = ref.read(chatMessagesProvider(widget.chatId));
+    final initialRoomRow = (ref.read(chatRoomsProvider).valueOrNull ?? const [])
+        .cast<Map<String, dynamic>?>()
+        .firstWhere((r) => r?['id'] == widget.chatId, orElse: () => null);
+    final unreadCount =
+        (initialRoomRow?['unreadCount'] as num?)?.toInt() ?? 0;
+    final shouldDefer = shouldDeferInitialMarkRoomRead(
+      hasStreamData: initialMsgsAsync.hasValue,
+      visibleMessages: initialMsgsAsync.valueOrNull,
+      hasUnreadExpectation: unreadCount > 0,
+    );
+    if (shouldDefer) {
+      _hasPendingAutoRead = true;
+    } else {
+      _hasPendingAutoRead = false;
+      ref.read(chatActionsProvider).markRoomRead(widget.chatId);
+    }
 
     await _controller.loadRoomSettings();
 
@@ -1202,6 +1235,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (usedV2Identity) {
         ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
       }
+      if (eval.hasKeyChanged || eval.shouldShowBanner) {
+        unawaited(
+          ref.read(chatRepositoryProvider).invalidateDirectRoomKeyAndRetry(
+                roomId: widget.chatId,
+                peerUserId: peerId,
+                refreshV2: usedV2Identity,
+              ),
+        );
+      }
       if (mounted) {
         setState(() => _peerKeyTrust = eval);
       }
@@ -1225,6 +1267,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_isUsingV2KeyTrust && ProtocolV2Service.instance.isEnabled) {
       await ProtocolV2Service.instance.acceptVerifiedPeerIdentityChange(peerId);
     }
+    await ref.read(chatRepositoryProvider).invalidateDirectRoomKeyAndRetry(
+          roomId: widget.chatId,
+          peerUserId: peerId,
+          refreshV2: _isUsingV2KeyTrust,
+        );
     if (mounted) {
       setState(() {
         _peerKeyTrust = PeerKeyEvaluation(
@@ -1783,6 +1830,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 );
                 await ProtocolV2Service.instance
                     .acceptVerifiedPeerIdentityChange(resolvedPeerId);
+                await ref
+                    .read(chatRepositoryProvider)
+                    .invalidateDirectRoomKeyAndRetry(
+                      roomId: widget.chatId,
+                      peerUserId: resolvedPeerId,
+                      refreshV2: true,
+                    );
                 if (mounted) {
                   Navigator.of(context).pop();
                   unawaited(_checkPeerKeyTrust());
@@ -1805,6 +1859,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       if (!mounted) return;
                       switch (outcome) {
                         case SessionOverwriteConsentOutcome.overwritten:
+                          await ref
+                              .read(chatRepositoryProvider)
+                              .invalidateDirectRoomKeyAndRetry(
+                                roomId: widget.chatId,
+                                peerUserId: resolvedPeerId,
+                                refreshV2: true,
+                              );
+                          if (!mounted) return;
                           Navigator.of(context).pop();
                           MekaarSnackbar.success(
                             context,
@@ -2439,8 +2501,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       context: context,
       barrierDismissible: true,
       title: 'Kirim Ulang Pesan?',
-      message:
-          'Kirim ulang isi pesan ini sebagai pesan baru agar anggota yang sempat kehilangan kunci dapat membacanya?',
+      message: _effectiveIsGroup
+          ? 'Kirim ulang isi pesan ini sebagai pesan baru agar anggota yang sempat kehilangan kunci dapat membacanya?'
+          : 'Kirim ulang isi pesan ini sebagai pesan baru agar penerima dapat membacanya?',
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(false),
@@ -2840,11 +2903,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         final hasNewMessages =
             prevList == null || nextList.length > prevList.length;
         final lastIsFromOther = nextList.last.senderId != currentUserId;
-        if (hasNewMessages && lastIsFromOther && mounted) {
+        if ((hasNewMessages && lastIsFromOther || _hasPendingAutoRead) &&
+            mounted) {
           if (!_effectiveIsGroup) {
             unawaited(_controller.refreshOtherLastSeenNow());
           }
-          if (prevList != null || _hasCompletedEntranceReadSnapshot) {
+          if (prevList != null ||
+              _hasCompletedEntranceReadSnapshot ||
+              _hasPendingAutoRead) {
             final canAutoRead = shouldAutoMarkRoomRead(
               mounted: mounted,
               lifecycleState: WidgetsBinding.instance.lifecycleState,
@@ -3009,10 +3075,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 },
                 onSaveToVault: _handleSaveToVault,
                 onSenderTap: _effectiveIsGroup ? _handleGroupSenderTap : null,
-                onRequestResend:
-                    _effectiveIsGroup ? _handleRequestResendMessage : null,
-                onApproveResend:
-                    _effectiveIsGroup ? _handleApproveResendMessage : null,
+                onRequestResend: _handleRequestResendMessage,
+                onApproveResend: _handleApproveResendMessage,
                 inFlightResendRequestIds: _inFlightResendRequestIds,
                 getSenderDisplayName: _getSenderDisplayName,
                 flashIdListenable: _flashId,

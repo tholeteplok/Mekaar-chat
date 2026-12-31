@@ -60,6 +60,7 @@ class DirectMessageDecryptResult {
   final bool isControl;
   final bool isUndecryptable;
   final bool isPermanentDecryptFailure;
+  final int encryptionVersion;
   final bool handledByControl;
   final bool shouldHidePermanently;
 
@@ -68,6 +69,7 @@ class DirectMessageDecryptResult {
     this.isControl = false,
     this.isUndecryptable = false,
     this.isPermanentDecryptFailure = false,
+    this.encryptionVersion = 1,
     this.handledByControl = false,
     this.shouldHidePermanently = false,
   });
@@ -340,21 +342,19 @@ class ChatRepository {
         !GroupE2eeService.isUndecryptable(cachedPlaintext);
     if (hasValidCached) {
       return (
-        messageToStore: incoming.copyWith(content: cachedPlaintext),
+        messageToStore: incoming.copyWith(
+          content: cachedPlaintext,
+          isPermanentDecryptFailure: false,
+        ),
         shouldRemove: false,
         shouldPersist: false,
       );
     }
-    if (isGroupFailureSentinel) {
-      return (
-        messageToStore: incoming,
-        shouldRemove: false,
-        shouldPersist: false,
-      );
-    }
+    // Baik sentinel grup maupun 1:1 tetap masuk pool (terlihat di room),
+    // tidak pernah dihapus diam-diam dan tidak pernah dipersist ke SQLite sebagai plaintext.
     return (
-      messageToStore: null,
-      shouldRemove: true,
+      messageToStore: incoming,
+      shouldRemove: false,
       shouldPersist: false,
     );
   }
@@ -391,6 +391,89 @@ class ChatRepository {
   /// atau `sendMessage`) agar snapshot Realtime/REST yang lebih tua tidak
   /// mengeviksi pesan baru sebelum server mengembalikan baris tersebut.
   final Map<String, Map<String, DateTime>> _recentlyIngestedAtByRoom = {};
+
+  /// Generasi dekripsi per room; naik tiap kali cache kunci room diinvalidasi
+  /// agar batch lama yang selesai sesudah retry verifikasi tidak menimpa hasil baru.
+  final Map<String, int> _roomDecryptGeneration = {};
+
+  /// Peta peerId -> roomId untuk room 1:1 yang pernah diketahui di sesi ini.
+  final Map<String, Set<String>> _directRoomsByPeerId = {};
+
+  /// Hook pengujian untuk invalidasi & retry kunci room 1:1.
+  @visibleForTesting
+  Future<void> Function(String roomId)? roomSyncOverrideForTest;
+
+  @visibleForTesting
+  int debugRoomDecryptGeneration(String roomId) =>
+      _roomDecryptGeneration[roomId] ?? 0;
+
+  @visibleForTesting
+  void attachRoomPoolForTest({
+    required String roomId,
+    required StreamController<List<Message>> controller,
+    required Map<String, Message> pool,
+    Future<void> Function({bool forceResubscribe})? syncCallback,
+    String? peerUserId,
+  }) {
+    _activeRoomControllers[roomId] = controller;
+    _activeRoomMessagePools[roomId] = pool;
+    if (syncCallback != null) {
+      _activeRoomSyncCallbacks[roomId] = syncCallback;
+    }
+    if (peerUserId != null && peerUserId.isNotEmpty) {
+      _directRoomsByPeerId.putIfAbsent(peerUserId, () => <String>{}).add(roomId);
+    }
+  }
+
+  /// Menginvalidasi cache kunci room 1:1 (termasuk cooldown force-refresh),
+  /// menaikkan generasi dekripsi agar batch lama tidak menimpa retry baru,
+  /// mengambil kunci publik/bundle lawan segar secara best-effort, dan
+  /// memicu sync/retry room aktif terkait.
+  Future<void> invalidateDirectRoomKeyAndRetry({
+    String? roomId,
+    required String peerUserId,
+    bool refreshV2 = false,
+  }) async {
+    final targetRooms = <String>{
+      if (roomId != null && roomId.isNotEmpty) roomId,
+      ...?_directRoomsByPeerId[peerUserId],
+    };
+    if (peerUserId.isNotEmpty) {
+      E2eeService.instance.invalidateRoomKeysForPeer(peerUserId);
+    }
+    for (final rid in targetRooms) {
+      E2eeService.instance.invalidateRoomKey(rid);
+      _roomDecryptGeneration[rid] = (_roomDecryptGeneration[rid] ?? 0) + 1;
+      if (peerUserId.isNotEmpty) {
+        _directRoomsByPeerId
+            .putIfAbsent(peerUserId, () => <String>{})
+            .add(rid);
+      }
+    }
+
+    if (peerUserId.isNotEmpty && !LocalMessageDatabase.instance.isDecoy) {
+      try {
+        await E2eeService.instance.getPeerPublicKeys(peerUserId);
+      } catch (_) {}
+      if (refreshV2 &&
+          ProtocolV2Service.instance.isEnabled &&
+          ProtocolV2Service.instance.isEngineReady) {
+        try {
+          await ProtocolV2Service.instance.refreshPeerIdentityWithBundle(
+            peerUserId,
+          );
+        } catch (_) {}
+      }
+    }
+
+    for (final rid in targetRooms) {
+      if (roomSyncOverrideForTest != null) {
+        await roomSyncOverrideForTest!(rid);
+      } else if (_activeRoomSyncCallbacks.containsKey(rid)) {
+        await syncRoomMessagesNow(rid);
+      }
+    }
+  }
 
   /// Cooldown throttle pemeriksaan penyusutan anggota grup (KG-02).
   final Map<String, DateTime> _lastGroupShrinkCheckAt = {};
@@ -832,9 +915,10 @@ class ChatRepository {
         } else {
           unawaited(hideMessageForMe(msg.id, roomId: roomId));
         }
-        return const DirectMessageDecryptResult(
+        return DirectMessageDecryptResult(
           content: '',
           isControl: true,
+          encryptionVersion: encVer,
           handledByControl: false,
           shouldHidePermanently: true,
         );
@@ -844,6 +928,7 @@ class ChatRepository {
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
           isPermanentDecryptFailure: false,
+          encryptionVersion: encVer,
           isControl: msg.isControlEvent,
         );
       }
@@ -857,7 +942,10 @@ class ChatRepository {
           cachedUpdatedAt: _decryptedUpdatedAtCache[msg.id],
           cachedCiphertext: _decryptedCiphertextCache[msg.id],
         )) {
-          return DirectMessageDecryptResult(content: cachedOwn!);
+          return DirectMessageDecryptResult(
+            content: cachedOwn!,
+            encryptionVersion: encVer,
+          );
         }
         try {
           final localOwn = loadLocalMessageOverrideForTest != null
@@ -872,12 +960,17 @@ class ChatRepository {
             _decryptedContentCache[msg.id] = localOwn.content;
             _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
             _decryptedCiphertextCache[msg.id] = msg.content;
-            return DirectMessageDecryptResult(content: localOwn.content);
+            return DirectMessageDecryptResult(
+              content: localOwn.content,
+              encryptionVersion: encVer,
+            );
           }
         } catch (_) {}
-        return const DirectMessageDecryptResult(
+        return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
+          isPermanentDecryptFailure: false,
+          encryptionVersion: encVer,
         );
       }
       ({List<int> x25519, List<int> ed25519, String? bundleJson})? peerIdentity;
@@ -1076,6 +1169,7 @@ class ChatRepository {
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
           isPermanentDecryptFailure: !isTransient,
+          encryptionVersion: encVer,
           isControl: msg.isControlEvent,
         );
       }
@@ -1090,18 +1184,19 @@ class ChatRepository {
         } else {
           unawaited(hideMessageForMe(msg.id, roomId: roomId));
         }
-        return const DirectMessageDecryptResult(
+        return DirectMessageDecryptResult(
           content: '',
           isControl: true,
+          encryptionVersion: encVer,
           handledByControl: false,
           shouldHidePermanently: true,
         );
       }
-      plain = await E2eeService.instance.decryptForRoom(roomId, content);
-      if (E2eeService.isUndecryptable(plain)) {
-        final hasLocalId =
-            await E2eeService.instance.hasLocalIdentity(userId: myId);
-        if (msg.isControlEvent && hasLocalId) {
+      final v1Outcome =
+          await E2eeService.instance.decryptForRoomDetailed(roomId, content);
+      plain = v1Outcome.content;
+      if (v1Outcome.isUndecryptable || E2eeService.isUndecryptable(plain)) {
+        if (msg.isControlEvent && v1Outcome.isPermanentFailure) {
           unawaited(
             GroupKeyDistributionService.instance
                 .markControlMessagesTerminal([msg.id]),
@@ -1114,12 +1209,13 @@ class ChatRepository {
         }
         recordDirectDecrypt(
           success: false,
-          isPermanentFailure: hasLocalId,
+          isPermanentFailure: v1Outcome.isPermanentFailure,
         );
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
-          isPermanentDecryptFailure: hasLocalId,
+          isPermanentDecryptFailure: v1Outcome.isPermanentFailure,
+          encryptionVersion: encVer,
           isControl: msg.isControlEvent,
         );
       }
@@ -1144,6 +1240,8 @@ class ChatRepository {
       return DirectMessageDecryptResult(
         content: E2eeService.undecryptableSentinel,
         isUndecryptable: true,
+        isPermanentDecryptFailure: false,
+        encryptionVersion: encVer,
         isControl: msg.isControlEvent,
       );
     }
@@ -2215,7 +2313,22 @@ class ChatRepository {
           !message.isDeleted) {
         return;
       }
-      pool[message.id] = message;
+      final resolution = resolvePoolMessageUpdate(
+        incoming: message,
+        existing: existing,
+        cachedPlaintext: _decryptedContentCache[message.id],
+      );
+      if (resolution.shouldRemove) {
+        if (pool.remove(message.id) != null) {
+          final sorted = pool.values.toList()
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+          controller.add(sorted);
+        }
+        return;
+      }
+      final next = resolution.messageToStore;
+      if (next == null) return;
+      pool[message.id] = next;
       final sorted = pool.values.toList()
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       controller.add(sorted);
@@ -3691,10 +3804,14 @@ class ChatRepository {
             return true;
           }).toList();
 
+          var sawLegacySentinel = false;
           for (final lm in validLocal) {
             if (E2eeService.isUndecryptable(lm.content) ||
                 GroupE2eeService.isUndecryptable(lm.content)) {
-              unawaited(LocalMessageDatabase.instance.deleteMessage(lm.id));
+              // Jangan hapus sentinel lokal sebelum retry server; tampilkan sebagai
+              // sentinel sementara (tanpa masuk cache plaintext) dan picu sync room.
+              sawLegacySentinel = true;
+              messagePool[lm.id] = lm.copyWith(isPermanentDecryptFailure: false);
               continue;
             }
             if (!_isRoomCloakedNow(roomId)) {
@@ -3702,6 +3819,9 @@ class ChatRepository {
               _decryptedUpdatedAtCache[lm.id] = lm.updatedAt.toUtc();
             }
             messagePool[lm.id] = lm;
+          }
+          if (sawLegacySentinel && !LocalMessageDatabase.instance.isDecoy) {
+            unawaited(syncRoomMessagesNow(roomId));
           }
           if (validLocal.isNotEmpty && !controller.isClosed) {
             hasEmittedData = true;
@@ -3731,6 +3851,7 @@ class ChatRepository {
       Future<void> processBatch(List<Map<String, dynamic>> maps) async {
         final batchSw = Stopwatch()..start();
         final decryptSw = Stopwatch();
+        final batchGen = _roomDecryptGeneration[roomId] ?? 0;
         try {
           final now = DateTime.now().toUtc();
           final rawMsgs = maps.map((map) => Message.fromJson(map)).toList();
@@ -3922,8 +4043,10 @@ class ChatRepository {
                       return null;
                     }
                     if (E2eeService.isUndecryptable(localMsg.content)) {
-                      unawaited(LocalMessageDatabase.instance.deleteMessage(m.id));
-                      return m.copyWith(content: E2eeService.undecryptableSentinel);
+                      return m.copyWith(
+                        content: E2eeService.undecryptableSentinel,
+                        isPermanentDecryptFailure: false,
+                      );
                     }
                     if (!_isRoomCloakedNow(roomId)) {
                       _decryptedContentCache[m.id] = localMsg.content;
@@ -4040,13 +4163,24 @@ class ChatRepository {
                         if (res.isControl) {
                           return null;
                         }
+                        if (res.isUndecryptable ||
+                            E2eeService.isUndecryptable(res.content)) {
+                          return m.copyWith(
+                            content: E2eeService.undecryptableSentinel,
+                            isPermanentDecryptFailure:
+                                res.isPermanentDecryptFailure,
+                          );
+                        }
                         plain = res.content;
                       }
 
                       if (E2eeService.isUndecryptable(plain) ||
                           GroupE2eeService.isUndecryptable(plain)) {
                         return m.copyWith(
-                          content: E2eeService.undecryptableSentinel,
+                          content: isGroup
+                              ? GroupE2eeService.undecryptableSentinel
+                              : E2eeService.undecryptableSentinel,
+                          isPermanentDecryptFailure: false,
                         );
                       }
 
@@ -4131,11 +4265,18 @@ class ChatRepository {
           );
 
           decryptSw.stop();
+          final isStaleBatch =
+              (_roomDecryptGeneration[roomId] ?? 0) != batchGen;
           final List<Message> toPersist = [];
           var poolChanged = false;
           for (final dm in decryptedMsgs) {
             if (dm == null) continue;
             final prev = messagePool[dm.id];
+            if (isStaleBatch && prev != null) {
+              // Batch pra-invalidasi tidak boleh menimpa plaintext valid atau
+              // sentinel hasil generasi retry yang lebih baru.
+              continue;
+            }
             final resolution = resolvePoolMessageUpdate(
               incoming: dm,
               existing: prev,
@@ -4149,12 +4290,14 @@ class ChatRepository {
             }
             final next = resolution.messageToStore;
             if (next != null) {
-              if (resolution.shouldPersist) {
+              if (resolution.shouldPersist && !isStaleBatch) {
                 toPersist.add(next);
               }
               if (prev == null ||
                   !isMessagePersistenceEqual(prev, next) ||
-                  prev.isSending != next.isSending) {
+                  prev.isSending != next.isSending ||
+                  prev.isPermanentDecryptFailure !=
+                      next.isPermanentDecryptFailure) {
                 poolChanged = true;
               }
               messagePool[dm.id] = next;
@@ -4741,6 +4884,7 @@ class ChatRepository {
                 return null;
               }
               String plain;
+              bool isPermanentFailure = false;
               if (isGroup) {
                 plain = await decryptGroupMessageOnce(
                   roomId: roomId,
@@ -4755,6 +4899,7 @@ class ChatRepository {
                   return null;
                 }
                 plain = res.content;
+                isPermanentFailure = res.isPermanentDecryptFailure;
               }
               if (SystemControlPayloadGuard.isSystemControlMessage(
                 type: raw.type,
@@ -4764,11 +4909,21 @@ class ChatRepository {
                 evictMessageLocally(roomId, raw.id);
                 return null;
               }
-              if (E2eeService.isUndecryptable(plain) || GroupE2eeService.isUndecryptable(plain)) {
-                return null;
+              if (E2eeService.isUndecryptable(plain) ||
+                  GroupE2eeService.isUndecryptable(plain)) {
+                resolvedMsg = raw.copyWith(
+                  content: isGroup
+                      ? GroupE2eeService.undecryptableSentinel
+                      : E2eeService.undecryptableSentinel,
+                  isPermanentDecryptFailure: isPermanentFailure,
+                );
+              } else {
+                _decryptedContentCache[raw.id] = plain;
+                resolvedMsg = raw.copyWith(
+                  content: plain,
+                  isPermanentDecryptFailure: false,
+                );
               }
-              _decryptedContentCache[raw.id] = plain;
-              resolvedMsg = raw.copyWith(content: plain);
             } on GroupE2eeSignatureException {
               _handleGroupSignatureFailure(
                 roomId: roomId,
@@ -4776,9 +4931,15 @@ class ChatRepository {
                 senderId: raw.senderId,
                 rawEnvelopeJson: raw.content,
               );
-              return null;
+              resolvedMsg = raw.copyWith(
+                content: GroupE2eeService.undecryptableSentinel,
+                isPermanentDecryptFailure: false,
+              );
             } catch (_) {
-              return null;
+              resolvedMsg = raw.copyWith(
+                content: E2eeService.undecryptableSentinel,
+                isPermanentDecryptFailure: false,
+              );
             }
           } else {
             if (SystemControlPayloadGuard.isSystemControlMessage(
@@ -4791,26 +4952,42 @@ class ChatRepository {
             }
             resolvedMsg = raw;
           }
-          unawaited(LocalMessageDatabase.instance.saveMessage(resolvedMsg));
+          if (!E2eeService.isUndecryptable(resolvedMsg.content) &&
+              !GroupE2eeService.isUndecryptable(resolvedMsg.content)) {
+            unawaited(LocalMessageDatabase.instance.saveMessage(resolvedMsg));
+          } else if (!resolvedMsg.isPermanentDecryptFailure) {
+            unawaited(syncRoomMessagesNow(roomId));
+          }
         }
       } catch (_) {}
     }
 
     // 3. Masukkan ke pool aktif dan pancarkan pembaruan ke stream controller
-    if (resolvedMsg != null && activePool != null) {
+    // (sentinel 1:1 / grup tetap dikembalikan & masuk pool tanpa menimpa plaintext valid).
+    if (resolvedMsg != null) {
       if (resolvedMsg.isSilentDeleted ||
           !isAllowedByHistoryClearedAt(resolvedMsg.createdAt, historyCleared) ||
-          E2eeService.isUndecryptable(resolvedMsg.content) ||
-          GroupE2eeService.isUndecryptable(resolvedMsg.content)) {
-        activePool.remove(resolvedMsg.id);
+          (hiddenIds != null && hiddenIds.contains(resolvedMsg.id))) {
+        activePool?.remove(resolvedMsg.id);
         return null;
       }
-      activePool[resolvedMsg.id] = resolvedMsg;
-      final activeCtrl = _activeRoomControllers[roomId];
-      if (activeCtrl != null && !activeCtrl.isClosed) {
-        final sorted = activePool.values.toList()
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        activeCtrl.add(sorted);
+      if (activePool != null) {
+        final resolution = resolvePoolMessageUpdate(
+          incoming: resolvedMsg,
+          existing: activePool[resolvedMsg.id],
+          cachedPlaintext: _decryptedContentCache[resolvedMsg.id],
+        );
+        final next = resolution.messageToStore ?? activePool[resolvedMsg.id];
+        if (next != null) {
+          activePool[resolvedMsg.id] = next;
+          resolvedMsg = next;
+          final activeCtrl = _activeRoomControllers[roomId];
+          if (activeCtrl != null && !activeCtrl.isClosed) {
+            final sorted = activePool.values.toList()
+              ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+            activeCtrl.add(sorted);
+          }
+        }
       }
     }
 
@@ -7204,6 +7381,7 @@ extension ChatRepositoryPagination on ChatRepository {
 
       final now = DateTime.now().toUtc();
       var addedCount = 0;
+      var sawLegacySentinel = false;
       for (final lm in fetched) {
         if (!ChatRepository.isAllowedByHistoryClearedAt(
           lm.createdAt,
@@ -7218,9 +7396,22 @@ extension ChatRepositoryPagination on ChatRepository {
         if (lm.autoDeleteAt != null && lm.autoDeleteAt!.isBefore(now)) {
           continue;
         }
-        if (E2eeService.isUndecryptable(lm.content) ||
-            GroupE2eeService.isUndecryptable(lm.content)) {
-          unawaited(LocalMessageDatabase.instance.deleteMessage(lm.id));
+        final isSentinel = E2eeService.isUndecryptable(lm.content) ||
+            GroupE2eeService.isUndecryptable(lm.content);
+        if (isSentinel) {
+          // Jangan hapus sentinel lama sebelum retry server; tampilkan di pool
+          // tanpa memasukkannya ke cache plaintext dan picu sync room.
+          sawLegacySentinel = true;
+          final resolution = ChatRepository.resolvePoolMessageUpdate(
+            incoming: lm.copyWith(isPermanentDecryptFailure: false),
+            existing: activePool[lm.id],
+            cachedPlaintext: _decryptedContentCache[lm.id],
+          );
+          final next = resolution.messageToStore;
+          if (next != null) {
+            if (!activePool.containsKey(lm.id)) addedCount++;
+            activePool[lm.id] = next;
+          }
           continue;
         }
         _decryptedContentCache[lm.id] = lm.content;
@@ -7229,6 +7420,10 @@ extension ChatRepositoryPagination on ChatRepository {
           addedCount++;
         }
         activePool[lm.id] = lm;
+      }
+
+      if (sawLegacySentinel && !LocalMessageDatabase.instance.isDecoy) {
+        unawaited(syncRoomMessagesNow(roomId));
       }
 
       final activeCtrl = _activeRoomControllers[roomId];

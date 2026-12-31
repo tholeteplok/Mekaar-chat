@@ -290,11 +290,9 @@ class ChatMessageListView extends ConsumerStatefulWidget {
     String? currentUserId,
     bool isGroup = false,
   }) {
-    final visibleMessages = isGroup
-        ? messages
-              .where((m) => !GroupResendMarkerResolver.isResendRequestMessage(m))
-              .toList()
-        : messages;
+    final visibleMessages = messages
+        .where((m) => !GroupResendMarkerResolver.isResendRequestMessage(m))
+        .toList();
 
     final combinedRaw = <ChatItemEntry>[];
     for (final m in visibleMessages) {
@@ -639,15 +637,13 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                               _hasRecordedInitialBatch = true;
                             }
 
-                            final visibleRawMessages = widget.isGroup
-                                ? rawMessages
-                                      .where(
-                                        (m) =>
-                                            !GroupResendMarkerResolver
-                                                .isResendRequestMessage(m),
-                                      )
-                                      .toList()
-                                : rawMessages;
+                            final visibleRawMessages = rawMessages
+                                .where(
+                                  (m) =>
+                                      !GroupResendMarkerResolver
+                                          .isResendRequestMessage(m),
+                                )
+                                .toList();
 
                             // Clean Slate: Jika tidak ada pesan aktif yang terbaca di room (misal setelah instal ulang),
                             // jangan tampilkan log panggilan lama sebagai orphan bubble agar kanvas obrolan benar-benar bersih murni.

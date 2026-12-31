@@ -29,6 +29,8 @@ class Message {
   final bool isControlEvent;
   final bool isSending;
   final bool isForwarded;
+  /// Klasifikasi gagal dekripsi non-persisten (tidak ditulis ke SQLite/JSON).
+  final bool isPermanentDecryptFailure;
 
   Message({
     required this.id,
@@ -48,6 +50,7 @@ class Message {
     this.isControlEvent = false,
     this.isSending = false,
     this.isForwarded = false,
+    this.isPermanentDecryptFailure = false,
     this.autoDeleteAt,
     this.editedAt,
     this.reactions = const {},
@@ -163,6 +166,7 @@ class Message {
     bool? isControlEvent,
     bool? isSending,
     bool? isForwarded,
+    bool? isPermanentDecryptFailure,
   }) {
     return Message(
       id: id ?? this.id,
@@ -188,6 +192,8 @@ class Message {
       isControlEvent: isControlEvent ?? this.isControlEvent,
       isSending: isSending ?? this.isSending,
       isForwarded: isForwarded ?? this.isForwarded,
+      isPermanentDecryptFailure:
+          isPermanentDecryptFailure ?? this.isPermanentDecryptFailure,
     );
   }
 

@@ -79,7 +79,8 @@ class GroupResendMarkerResolver {
         msg.replyToId!.isNotEmpty;
   }
 
-  /// Menyusun peta `originalMessageId -> GroupResendMarkerState` untuk ruang grup.
+  /// Menyusun peta `originalMessageId -> GroupResendMarkerState` untuk ruang
+  /// grup maupun 1:1 (tanpa format wire/protokol baru).
   static Map<String, GroupResendMarkerState> resolve({
     required List<Message> messages,
     required String? currentUserId,
@@ -87,8 +88,6 @@ class GroupResendMarkerResolver {
     Set<String> inFlightRequestedMessageIds = const {},
     DateTime? now,
   }) {
-    if (!isGroup) return const {};
-
     final byId = <String, Message>{};
     final requestsByTarget = <String, _ResendRequestAccumulator>{};
     final repliesByTarget = <String, List<Message>>{};

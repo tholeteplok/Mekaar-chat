@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -173,6 +174,16 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
           keyTrustEvaluation,
         );
       }
+      if (keyTrustEvaluation.hasKeyChanged ||
+          keyTrustEvaluation.shouldShowBanner) {
+        unawaited(
+          repo.invalidateDirectRoomKeyAndRetry(
+            roomId: directRoom.isNotEmpty ? directRoom : null,
+            peerUserId: widget.otherUserId,
+            refreshV2: trustNamespace == KeyTrustNamespace.v2,
+          ),
+        );
+      }
     }
     final lastSeen = await repo.getLastSeen(widget.otherUserId);
 
@@ -266,6 +277,15 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                 );
                 await ProtocolV2Service.instance
                     .acceptVerifiedPeerIdentityChange(peerId);
+                await ref
+                    .read(chatRepositoryProvider)
+                    .invalidateDirectRoomKeyAndRetry(
+                      roomId: _effectiveRoomId.isNotEmpty
+                          ? _effectiveRoomId
+                          : null,
+                      peerUserId: peerId,
+                      refreshV2: true,
+                    );
                 if (!mounted) return;
                 setState(() {
                   _keyTrustEvaluation = next;
@@ -290,6 +310,16 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                       if (!mounted) return;
                       switch (outcome) {
                         case SessionOverwriteConsentOutcome.overwritten:
+                          await ref
+                              .read(chatRepositoryProvider)
+                              .invalidateDirectRoomKeyAndRetry(
+                                roomId: _effectiveRoomId.isNotEmpty
+                                    ? _effectiveRoomId
+                                    : null,
+                                peerUserId: peerId,
+                                refreshV2: true,
+                              );
+                          if (!mounted) return;
                           Navigator.of(context).pop();
                           MekaarSnackbar.success(
                             context,
@@ -1092,6 +1122,17 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                   .acceptVerifiedPeerIdentityChange(
                                                 widget.otherUserId,
                                               );
+                                              await ref
+                                                  .read(chatRepositoryProvider)
+                                                  .invalidateDirectRoomKeyAndRetry(
+                                                    roomId: _effectiveRoomId
+                                                            .isNotEmpty
+                                                        ? _effectiveRoomId
+                                                        : null,
+                                                    peerUserId:
+                                                        widget.otherUserId,
+                                                    refreshV2: true,
+                                                  );
                                               if (mounted) {
                                                 setState(
                                                   () => _keyTrustEvaluation =
@@ -1123,6 +1164,17 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                               ),
                                             );
                                             if (recovery.isSuccess && mounted) {
+                                              await ref
+                                                  .read(chatRepositoryProvider)
+                                                  .invalidateDirectRoomKeyAndRetry(
+                                                    roomId: _effectiveRoomId
+                                                            .isNotEmpty
+                                                        ? _effectiveRoomId
+                                                        : null,
+                                                    peerUserId:
+                                                        widget.otherUserId,
+                                                    refreshV2: false,
+                                                  );
                                               final eval =
                                                   await E2eeKeyTrustService
                                                       .instance

@@ -17,6 +17,31 @@ import 'group_e2ee_service.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import '../../features/auth/providers/password_change_alert_listener.dart';
 
+/// Hasil terstruktur dekripsi pesan 1:1 v1 (sementara vs permanen).
+class E2eeDirectDecryptOutcome {
+  final String content;
+  final bool isUndecryptable;
+  final bool isPermanentFailure;
+
+  const E2eeDirectDecryptOutcome({
+    required this.content,
+    this.isUndecryptable = false,
+    this.isPermanentFailure = false,
+  });
+}
+
+class _CachedRoomKey {
+  final SecretKey key;
+  final String peerId;
+  final String peerPublicKeyFingerprint;
+
+  const _CachedRoomKey({
+    required this.key,
+    required this.peerId,
+    required this.peerPublicKeyFingerprint,
+  });
+}
+
 /// Dilempar saat proses enkripsi gagal karena masalah *sementara*
 /// (jaringan, error server, dsb) — BUKAN karena lawan bicara memang belum
 /// punya kunci publik. Pemanggil (mis. ChatRepository.sendMessage) HARUS
@@ -89,10 +114,41 @@ class E2eeService {
   Completer<void>? _ensureIdentityCompleter;
   SimpleKeyPair? _identity;
   String? _identityPublicB64;
-  final Map<String, SecretKey> _roomKeys = {};
+  final Map<String, _CachedRoomKey> _roomKeys = {};
   final Map<String, Completer<SecretKey?>> _roomKeyInflight = {};
   final Map<String, DateTime> _lastForceRefreshAt = {};
+  final Map<String, int> _roomKeyGeneration = {};
   static const Duration _rekeyCooldown = Duration(seconds: 30);
+
+  @visibleForTesting
+  Future<String?> Function(String roomId, String myUserId)?
+      resolvePeerIdOverrideForTest;
+
+  @visibleForTesting
+  Future<({bool found, String? publicKeyB64})> Function(String peerId)?
+      fetchPeerPublicKeyOverrideForTest;
+
+  @visibleForTesting
+  SimpleKeyPair? identityOverrideForTest;
+
+  @visibleForTesting
+  String? currentUserIdOverrideForTest;
+
+  @visibleForTesting
+  String? debugCachedPeerFingerprint(String roomId) =>
+      _roomKeys[roomId]?.peerPublicKeyFingerprint;
+
+  @visibleForTesting
+  void resetCacheForTest() {
+    _roomKeys.clear();
+    _roomKeyInflight.clear();
+    _lastForceRefreshAt.clear();
+    _roomKeyGeneration.clear();
+    resolvePeerIdOverrideForTest = null;
+    fetchPeerPublicKeyOverrideForTest = null;
+    identityOverrideForTest = null;
+    currentUserIdOverrideForTest = null;
+  }
 
   /// True jika kunci yang saat ini aktif adalah kunci baru (freshly generated).
   bool _isFreshKey = false;
@@ -296,7 +352,7 @@ class E2eeService {
     // Bersihkan state
     _identity = null;
     _identityPublicB64 = null;
-    _roomKeys.clear();
+    invalidateAllRoomKeys();
 
     // Reset kunci Ed25519 identitas grup sebelum mempublikasikan kunci publik baru
     if (resetGroupIdentityForTest != null) {
@@ -400,23 +456,49 @@ class E2eeService {
     }
   }
 
-  /// Invalidate cache kunci room tertentu (mis. saat sync kunci dipicu manual
-  /// atau saat re-keying otomatis).
+  /// Invalidate cache kunci room tertentu (mis. saat sync kunci dipicu manual,
+  /// verifikasi/perubahan kunci lawan, atau re-keying otomatis).
+  /// Turut menghapus cooldown force-refresh dan menaikkan generasi agar
+  /// derivasi konkuren lama tidak menimpa state baru.
   void invalidateRoomKey(String roomId) {
     _roomKeys.remove(roomId);
+    _lastForceRefreshAt.remove(roomId);
+    _roomKeyInflight.remove(roomId);
+    _roomKeyGeneration[roomId] = (_roomKeyGeneration[roomId] ?? 0) + 1;
+  }
+
+  /// Invalidate seluruh cache kunci room yang terikat ke [peerUserId].
+  void invalidateRoomKeysForPeer(String peerUserId) {
+    if (peerUserId.isEmpty) return;
+    final roomIds = _roomKeys.entries
+        .where((e) => e.value.peerId == peerUserId)
+        .map((e) => e.key)
+        .toList();
+    for (final rid in roomIds) {
+      invalidateRoomKey(rid);
+    }
   }
 
   /// Invalidate semua cache kunci room.
   void invalidateAllRoomKeys() {
+    final allIds = <String>{
+      ..._roomKeys.keys,
+      ..._lastForceRefreshAt.keys,
+      ..._roomKeyInflight.keys,
+    };
     _roomKeys.clear();
+    _lastForceRefreshAt.clear();
+    _roomKeyInflight.clear();
+    for (final rid in allIds) {
+      _roomKeyGeneration[rid] = (_roomKeyGeneration[rid] ?? 0) + 1;
+    }
   }
 
   /// Bersihkan cache sesi saat logout (identitas per-akun tetap di storage).
   void clearSession() {
     _identity = null;
     _identityPublicB64 = null;
-    _roomKeys.clear();
-    _lastForceRefreshAt.clear();
+    invalidateAllRoomKeys();
   }
 
   /// Hapus permanen kunci privat identitas X25519 milik [userId] dari
@@ -442,18 +524,168 @@ class E2eeService {
   /// menganggap ini sama dengan "lawan belum punya kunci" dan diam-diam
   /// mengirim plaintext. Hanya return null bila status "belum ada kunci
   /// publik lawan" itu sendiri sudah dipastikan (bukan karena gagal query).
-  Future<SecretKey?> _roomKey(String roomId, {bool forceRefresh = false}) async {
+  Future<({String? peerId, bool found, String? peerPubB64, SimpleKeyPair identity})>
+      _fetchFreshPeerKeyMaterial(String roomId) async {
+    final overrideUserId = currentUserIdOverrideForTest;
+    final overrideIdentity = identityOverrideForTest;
+    if (overrideUserId == null || overrideIdentity == null) {
+      if (await NewDeviceCleanSlateService.instance
+          .shouldSkipBackgroundIdentityInit(_supabase.currentUserId)) {
+        throw E2eeUnavailableException(
+          'Menunggu penyiapan perangkat baru selesai',
+        );
+      }
+      await ensureIdentity();
+    }
+    final userId = overrideUserId ?? _supabase.currentUserId;
+    final identity = overrideIdentity ?? _identity;
+    if (userId == null || identity == null) {
+      throw E2eeUnavailableException('Identitas E2EE lokal belum siap');
+    }
+
+    String peerId = userId;
+    try {
+      if (resolvePeerIdOverrideForTest != null) {
+        final resolved = await resolvePeerIdOverrideForTest!(roomId, userId);
+        if (resolved != null && resolved.isNotEmpty) peerId = resolved;
+      } else {
+        final peer = await _supabase.client
+            .from('room_participants')
+            .select('profile_id')
+            .eq('room_id', roomId)
+            .neq('profile_id', userId)
+            .maybeSingle();
+        if (peer != null) peerId = peer['profile_id'] as String;
+      }
+    } catch (e) {
+      throw E2eeUnavailableException(
+        'Gagal memuat data partisipan room',
+        e,
+      );
+    }
+
+    String? peerPubB64;
+    bool peerRowFound = false;
+    try {
+      if (fetchPeerPublicKeyOverrideForTest != null) {
+        final res = await fetchPeerPublicKeyOverrideForTest!(peerId);
+        peerRowFound = res.found;
+        peerPubB64 = res.publicKeyB64;
+      } else {
+        final row = await _supabase.client
+            .from('public_profiles')
+            .select('e2ee_public_key')
+            .eq('id', peerId)
+            .maybeSingle();
+        peerRowFound = row != null;
+        peerPubB64 = row?['e2ee_public_key'] as String?;
+      }
+    } catch (e) {
+      throw E2eeUnavailableException(
+        'Gagal memuat kunci publik lawan bicara',
+        e,
+      );
+    }
+
+    return (
+      peerId: peerId,
+      found: peerRowFound,
+      peerPubB64: peerPubB64,
+      identity: identity,
+    );
+  }
+
+  Future<SecretKey> _deriveAndCacheRoomKey({
+    required String roomId,
+    required String peerId,
+    required String peerPubB64,
+    required SimpleKeyPair identity,
+    required int startGen,
+  }) async {
+    try {
+      final shared = await _x25519.sharedSecretKey(
+        keyPair: identity,
+        remotePublicKey: SimplePublicKey(
+          base64Decode(peerPubB64),
+          type: KeyPairType.x25519,
+        ),
+      );
+      final sharedBytes = await shared.extractBytes();
+      if (isAllZeroSharedSecret(sharedBytes)) {
+        throw E2eeUnavailableException(
+          'Kunci publik lawan tidak valid (shared secret nol).',
+        );
+      }
+
+      final hkdf = Hkdf(hmac: Hmac(Sha256()), outputLength: 32);
+      final roomKey = await hkdf.deriveKey(
+        secretKey: shared,
+        info: utf8.encode('mekaar-room:$roomId'),
+      );
+      final fp = getPublicKeyFingerprint(peerPubB64);
+      if ((_roomKeyGeneration[roomId] ?? 0) == startGen) {
+        _roomKeys[roomId] = _CachedRoomKey(
+          key: roomKey,
+          peerId: peerId,
+          peerPublicKeyFingerprint: fp,
+        );
+      }
+      return roomKey;
+    } catch (e) {
+      if (e is E2eeUnavailableException) rethrow;
+      throw E2eeUnavailableException('Gagal menurunkan kunci room', e);
+    }
+  }
+
+  Future<SecretKey?> _roomKey(
+    String roomId, {
+    bool forceRefresh = false,
+    bool verifyPeerFingerprint = false,
+  }) async {
     final now = DateTime.now();
+
+    // Jalur kirim: verifikasi fingerprint kunci publik lawan segar sebelum enkripsi.
+    // Gagal mengambil kunci segar bersifat fail-closed (lempar E2eeUnavailableException).
+    if (verifyPeerFingerprint) {
+      final startGen = _roomKeyGeneration[roomId] ?? 0;
+      final material = await _fetchFreshPeerKeyMaterial(roomId);
+      final peerId = material.peerId;
+      final peerPubB64 = material.peerPubB64;
+      if (!material.found ||
+          peerId == null ||
+          peerPubB64 == null ||
+          peerPubB64.isEmpty) {
+        if ((_roomKeyGeneration[roomId] ?? 0) == startGen) {
+          _roomKeys.remove(roomId);
+        }
+        return null;
+      }
+      final freshFp = getPublicKeyFingerprint(peerPubB64);
+      final cached = _roomKeys[roomId];
+      if (cached != null &&
+          cached.peerId == peerId &&
+          cached.peerPublicKeyFingerprint == freshFp &&
+          (_roomKeyGeneration[roomId] ?? 0) == startGen) {
+        return cached.key;
+      }
+      return _deriveAndCacheRoomKey(
+        roomId: roomId,
+        peerId: peerId,
+        peerPubB64: peerPubB64,
+        identity: material.identity,
+        startGen: startGen,
+      );
+    }
 
     if (forceRefresh) {
       final lastRefresh = _lastForceRefreshAt[roomId];
       if (lastRefresh != null && now.difference(lastRefresh) < _rekeyCooldown) {
         final cached = _roomKeys[roomId];
-        if (cached != null) return cached;
+        if (cached != null) return cached.key;
       }
     } else {
       final cached = _roomKeys[roomId];
-      if (cached != null) return cached;
+      if (cached != null) return cached.key;
     }
 
     // Single-Flight: Jika ada query _roomKey untuk roomId ini yang sedang berlangsung,
@@ -462,8 +694,8 @@ class E2eeService {
       return _roomKeyInflight[roomId]!.future;
     }
 
+    final startGen = _roomKeyGeneration[roomId] ?? 0;
     final completer = Completer<SecretKey?>();
-    // Abaikan unhandled async error di event loop jika terjadi error saat belum ada listener konkuren
     completer.future.ignore();
     _roomKeyInflight[roomId] = completer;
 
@@ -473,118 +705,48 @@ class E2eeService {
         _lastForceRefreshAt[roomId] = now;
       }
 
-      if (await NewDeviceCleanSlateService.instance
-          .shouldSkipBackgroundIdentityInit(_supabase.currentUserId)) {
-        throw E2eeUnavailableException(
-          'Menunggu penyiapan perangkat baru selesai',
-        );
-      }
-      await ensureIdentity();
-      final userId = _supabase.currentUserId;
-      final identity = _identity;
-      if (userId == null || identity == null) {
-        // Belum login / identitas lokal belum siap — ini kondisi sementara
-        // juga (identitas semestinya selalu ada untuk pengguna yang login),
-        // jadi diperlakukan sebagai kegagalan, bukan fallback plaintext.
-        throw E2eeUnavailableException('Identitas E2EE lokal belum siap');
-      }
-
-      // Room self_device tidak punya lawan — pakai kunci publik sendiri.
-      String peerId = userId;
-      try {
-        final peer = await _supabase.client
-            .from('room_participants')
-            .select('profile_id')
-            .eq('room_id', roomId)
-            .neq('profile_id', userId)
-            .maybeSingle();
-        if (peer != null) peerId = peer['profile_id'] as String;
-      } catch (e) {
-        throw E2eeUnavailableException(
-          'Gagal memuat data partisipan room',
-          e,
-        );
-      }
-
-      String? peerPubB64;
-      bool peerRowFound = false;
-      try {
-        final row = await _supabase.client
-            .from('public_profiles')
-            .select('e2ee_public_key')
-            .eq('id', peerId)
-            .maybeSingle();
-        peerRowFound = row != null;
-        peerPubB64 = row?['e2ee_public_key'] as String?;
-      } catch (e) {
-        throw E2eeUnavailableException(
-          'Gagal memuat kunci publik lawan bicara',
-          e,
-        );
-      }
-
-      if (!peerRowFound) {
-        // Query berhasil tapi baris lawan memang tidak ada (akun dihapus dsb).
-        // Ini status pasti, bukan kegagalan sementara — aman untuk fallback.
-        completer.complete(null);
-        return null;
-      }
-      if (peerPubB64 == null || peerPubB64.isEmpty) {
-        // Query berhasil, lawan memang belum pernah mempublikasikan kunci
-        // (akun lama sebelum fitur E2EE ada). Fallback plaintext sah di sini.
+      final material = await _fetchFreshPeerKeyMaterial(roomId);
+      final peerId = material.peerId;
+      final peerPubB64 = material.peerPubB64;
+      if (!material.found ||
+          peerId == null ||
+          peerPubB64 == null ||
+          peerPubB64.isEmpty) {
         completer.complete(null);
         return null;
       }
 
-      try {
-        final shared = await _x25519.sharedSecretKey(
-          keyPair: identity,
-          remotePublicKey: SimplePublicKey(
-            base64Decode(peerPubB64),
-            type: KeyPairType.x25519,
-          ),
-        );
-        final sharedBytes = await shared.extractBytes();
-        if (isAllZeroSharedSecret(sharedBytes)) {
-          throw E2eeUnavailableException(
-            'Kunci publik lawan tidak valid (shared secret nol).',
-          );
-        }
-
-        final hkdf = Hkdf(hmac: Hmac(Sha256()), outputLength: 32);
-        final roomKey = await hkdf.deriveKey(
-          secretKey: shared,
-          info: utf8.encode('mekaar-room:$roomId'),
-        );
-        _roomKeys[roomId] = roomKey;
-        completer.complete(roomKey);
-        return roomKey;
-      } catch (e) {
-        if (e is E2eeUnavailableException) rethrow;
-        // Kunci publik lawan ada tapi proses kriptografi gagal (format
-        // korup dsb) — ini kegagalan nyata, bukan "tidak ada kunci".
-        throw E2eeUnavailableException('Gagal menurunkan kunci room', e);
-      }
+      final roomKey = await _deriveAndCacheRoomKey(
+        roomId: roomId,
+        peerId: peerId,
+        peerPubB64: peerPubB64,
+        identity: material.identity,
+        startGen: startGen,
+      );
+      completer.complete(roomKey);
+      return roomKey;
     } catch (e, st) {
       completer.completeError(e, st);
       rethrow;
     } finally {
-      _roomKeyInflight.remove(roomId);
+      if (identical(_roomKeyInflight[roomId], completer)) {
+        _roomKeyInflight.remove(roomId);
+      }
     }
   }
 
   // ── Envelope pesan ─────────────────────────────────────────
 
   /// Enkripsi plaintext untuk room.
+  /// - Memverifikasi fingerprint kunci publik lawan segar sebelum enkripsi;
+  ///   bila berbeda dari cache, kunci room diturunkan ulang dari kunci segar.
   /// - Return null HANYA bila lawan room dipastikan belum punya kunci
   ///   publik (akun lama) — pemanggil boleh mengirim plaintext sebagai
   ///   fallback yang disengaja.
-  /// - Melempar [E2eeUnavailableException] bila enkripsi gagal karena
-  ///   sebab sementara (jaringan/server/kripto). Pemanggil WAJIB
-  ///   memperlakukan ini sebagai kegagalan kirim (fail-closed), BUKAN
-  ///   mengirim plaintext diam-diam.
+  /// - Melempar [E2eeUnavailableException] bila enkripsi atau fetch kunci
+  ///   gagal (fail-closed, tidak pernah pakai kunci lama atau plaintext).
   Future<String?> encryptForRoom(String roomId, String plainText) async {
-    final key = await _roomKey(roomId);
+    final key = await _roomKey(roomId, verifyPeerFingerprint: true);
     if (key == null) return null;
     try {
       final box = await _cipher.encrypt(
@@ -601,20 +763,25 @@ class E2eeService {
     }
   }
 
-  /// Dekripsi envelope; passthrough bila konten bukan envelope;
-  /// placeholder bila kunci tidak tersedia / MAC gagal.
-  /// Mendukung 2-Pass Decryption & Auto-Rekeying bila lawan baru mengganti kunci publik.
-  Future<String> decryptForRoom(String roomId, String content) async {
+  /// Dekripsi envelope 1:1 v1 beserta klasifikasi kegagalan (sementara vs permanen).
+  Future<E2eeDirectDecryptOutcome> decryptForRoomDetailed(
+    String roomId,
+    String content,
+  ) async {
     Map<dynamic, dynamic> map;
     try {
       final decoded = jsonDecode(content);
-      if (decoded is! Map) return content;
+      if (decoded is! Map) {
+        return E2eeDirectDecryptOutcome(content: content);
+      }
       map = decoded;
     } catch (_) {
-      return content;
+      return E2eeDirectDecryptOutcome(content: content);
     }
 
-    if (map['a'] != algorithmName || map['ct'] is! String) return content;
+    if (map['a'] != algorithmName || map['ct'] is! String) {
+      return E2eeDirectDecryptOutcome(content: content);
+    }
 
     final hadCachedKey = _roomKeys.containsKey(roomId);
 
@@ -623,7 +790,11 @@ class E2eeService {
       final key = await _roomKey(roomId);
       if (key == null) {
         _logger.e('decryptForRoom failed: key is null for room $roomId');
-        return undecryptableText;
+        return const E2eeDirectDecryptOutcome(
+          content: undecryptableText,
+          isUndecryptable: true,
+          isPermanentFailure: false,
+        );
       }
       final ctString = map['ct'] as String;
       final ctBytes = base64Decode(ctString);
@@ -634,11 +805,17 @@ class E2eeService {
         macLength: 16,
       );
       final clear = await _cipher.decrypt(box, secretKey: key);
-      return utf8.decode(clear, allowMalformed: true);
+      return E2eeDirectDecryptOutcome(
+        content: utf8.decode(clear, allowMalformed: true),
+      );
     } catch (e, st) {
-      // Jika Pass 1 gagal dan kunci sebelumnya berasal dari cache,
+      final isCryptoOrFormatError =
+          e is SecretBoxAuthenticationError ||
+          e is FormatException ||
+          e is ArgumentError;
+      // Jika Pass 1 gagal karena MAC/format dan kunci berasal dari cache,
       // lakukan Pass 2: Auto-rekeying dengan mengambil public key terbaru dari server.
-      if (hadCachedKey) {
+      if (hadCachedKey && isCryptoOrFormatError) {
         try {
           _logger.w(
             'Pass 1 decrypt gagal di room $roomId. Mencoba Auto-Rekeying (Pass 2)...',
@@ -655,9 +832,20 @@ class E2eeService {
             );
             final clear = await _cipher.decrypt(box, secretKey: freshKey);
             _logger.i('Auto-Rekeying Pass 2 berhasil untuk room $roomId!');
-            return utf8.decode(clear, allowMalformed: true);
+            return E2eeDirectDecryptOutcome(
+              content: utf8.decode(clear, allowMalformed: true),
+            );
           }
+          return const E2eeDirectDecryptOutcome(
+            content: undecryptableText,
+            isUndecryptable: true,
+            isPermanentFailure: false,
+          );
         } catch (e2) {
+          final isPass2Permanent =
+              e2 is SecretBoxAuthenticationError ||
+              e2 is FormatException ||
+              e2 is ArgumentError;
           if (e2 is SecretBoxAuthenticationError) {
             _logger.w(
               'Pesan lama tidak cocok dengan kunci baru di room $roomId (MAC mismatch).',
@@ -665,27 +853,39 @@ class E2eeService {
           } else {
             _logger.w('Pass 2 Auto-Rekeying gagal di room $roomId: $e2');
           }
-        }
-      } else {
-        if (e is SecretBoxAuthenticationError) {
-          _logger.w(
-            'Pesan lama tidak cocok dengan kunci saat ini di room $roomId (MAC mismatch).',
-          );
-        } else if (e is E2eeUnavailableException) {
-          // Identitas lokal belum siap (misal menunggu pemulihan dengan PIN).
-          // Log ringkas tanpa spamming full stack trace error.
-          _logger.w('decryptForRoom ditunda di room $roomId: ${e.message}');
-        } else {
-          _logger.e(
-            'decryptForRoom error in room $roomId',
-            error: e,
-            stackTrace: st,
+          return E2eeDirectDecryptOutcome(
+            content: undecryptableText,
+            isUndecryptable: true,
+            isPermanentFailure: isPass2Permanent,
           );
         }
       }
-      return undecryptableText;
+
+      if (e is SecretBoxAuthenticationError) {
+        _logger.w(
+          'Pesan lama tidak cocok dengan kunci saat ini di room $roomId (MAC mismatch).',
+        );
+      } else if (e is E2eeUnavailableException) {
+        _logger.w('decryptForRoom ditunda di room $roomId: ${e.message}');
+      } else {
+        _logger.e(
+          'decryptForRoom error in room $roomId',
+          error: e,
+          stackTrace: st,
+        );
+      }
+      return E2eeDirectDecryptOutcome(
+        content: undecryptableText,
+        isUndecryptable: true,
+        isPermanentFailure: isCryptoOrFormatError,
+      );
     }
   }
+
+  /// Dekripsi envelope; passthrough bila konten bukan envelope;
+  /// placeholder bila kunci tidak tersedia / MAC gagal.
+  Future<String> decryptForRoom(String roomId, String content) async =>
+      (await decryptForRoomDetailed(roomId, content)).content;
 
   // ── Media (kunci file acak per lampiran) ───────────────────
   static const List<int> _paddedMediaMagic = [0x4D, 0x4B, 0x50, 0x31]; // 'MKP1'

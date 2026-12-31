@@ -1325,26 +1325,77 @@ class ChatBubble extends ConsumerWidget {
       );
     }
     if (sentinelKind == E2eeSentinelKind.undecryptable) {
-      return Row(
+      final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
+      final canRequestResend =
+          message.isPermanentDecryptFailure &&
+          !isMe &&
+          !alreadyRequestedByMe &&
+          onRequestResend != null;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Icon(
-            SolarIconsOutline.shieldWarning,
-            size: 16,
-            color: MekaarColors.sosCoral,
-          ),
-          const SizedBox(width: 6),
-          Flexible(
-            child: Text(
-              E2eeSentinelPresenter.undecryptableText,
-              style: resolveBubbleTextStyle(
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                SolarIconsOutline.shieldWarning,
+                size: 16,
                 color: MekaarColors.sosCoral,
-                fontSize: 13,
-                fontStyle: FontStyle.italic,
-                fontFamily: fontFamily,
+              ),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  E2eeSentinelPresenter.undecryptableText,
+                  style: resolveBubbleTextStyle(
+                    color: MekaarColors.sosCoral,
+                    fontSize: 13,
+                    fontStyle: FontStyle.italic,
+                    fontFamily: fontFamily,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          if (canRequestResend) ...[
+            const SizedBox(height: MekaarSpacing.xs),
+            Semantics(
+              button: true,
+              excludeSemantics: true,
+              label: 'Minta kirim ulang pesan',
+              onTap: () => onRequestResend!(message),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(MekaarRadius.sm),
+                onTap: () => onRequestResend!(message),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 2,
+                    horizontal: 4,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        MekaarIcons.restart,
+                        size: 14,
+                        color: MekaarColors.primary,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Minta kirim ulang',
+                        style: resolveBubbleTextStyle(
+                          color: MekaarColors.primary,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: fontFamily,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
-          ),
+          ],
         ],
       );
     }

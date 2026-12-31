@@ -218,6 +218,8 @@ class MessageNotificationListener {
     required DateTime createdAt,
   }) async {
     String decryptedContent = rawContent;
+    bool isPermanentDirectFailure = false;
+    bool isGroupEnvelope = false;
     Message? messageObj;
 
     try {
@@ -250,6 +252,7 @@ class MessageNotificationListener {
     if (isEncrypted && rawContent.isNotEmpty) {
       try {
         if (GroupMessageEnvelope.tryParse(rawContent) != null) {
+          isGroupEnvelope = true;
           try {
             final groupMsg = messageObj ??
                 Message(
@@ -326,9 +329,14 @@ class MessageNotificationListener {
             return;
           }
           decryptedContent = res.content;
+          isPermanentDirectFailure = res.isPermanentDecryptFailure;
         } else {
-          decryptedContent =
-              await E2eeService.instance.decryptForRoom(roomId, rawContent);
+          final outcome = await E2eeService.instance.decryptForRoomDetailed(
+            roomId,
+            rawContent,
+          );
+          decryptedContent = outcome.content;
+          isPermanentDirectFailure = outcome.isPermanentFailure;
         }
         if (messageObj != null) {
           messageObj = messageObj.copyWith(content: decryptedContent);
@@ -372,6 +380,23 @@ class MessageNotificationListener {
       return;
     }
 
+    // Re-cek gerbang lock & Guest/vault sesudah await dekripsi agar hasil
+    // dekripsi lama tidak pernah bocor ke cache, pool, atau notifikasi sesi berikutnya.
+    if (_disposed) return;
+    if (_ref.read(autoLockControllerProvider).isLockScreenActive) {
+      return;
+    }
+    final isGuestNow = _ref.read(authProvider).isGuestActive;
+    final cloakCheckNow = senderId == currentUserId ? null : senderId;
+    if (isGuestNow &&
+        VaultIsolationHelper.isRoomCloaked(
+          _ref,
+          roomId: roomId,
+          otherUserId: cloakCheckNow,
+        )) {
+      return;
+    }
+
     final isDecryptionFailed = isEncrypted &&
         (decryptedContent == rawContent ||
             E2eeService.isUndecryptable(decryptedContent) ||
@@ -382,9 +407,33 @@ class MessageNotificationListener {
     }
 
     if (messageObj != null && !isDecryptionFailed) {
-      unawaited(LocalMessageDatabase.instance.saveMessage(messageObj));
+      final isMasterVaultLocked = VaultIsolationHelper.isRoomCloaked(
+        _ref,
+        roomId: roomId,
+        otherUserId: cloakCheckNow,
+      );
+      if (!isMasterVaultLocked) {
+        unawaited(LocalMessageDatabase.instance.saveMessage(messageObj));
+      }
       try {
         _ref.read(chatRepositoryProvider).ingestIncomingMessage(messageObj);
+      } catch (_) {}
+    } else if (messageObj != null && isDecryptionFailed) {
+      // Jangan tulis sentinel ke SQLite; masukkan placeholder sentinel ke pool aktif
+      // dan picu sync room agar pesan 1:1/grup yang gagal tetap terlihat & dicoba ulang.
+      final sentinelMsg = messageObj.copyWith(
+        content: isGroupEnvelope
+            ? decryptedContent
+            : E2eeService.undecryptableSentinel,
+        isPermanentDecryptFailure: isGroupEnvelope
+            ? false
+            : isPermanentDirectFailure,
+      );
+      try {
+        _ref.read(chatRepositoryProvider).ingestIncomingMessage(sentinelMsg);
+        unawaited(
+          _ref.read(chatRepositoryProvider).syncRoomMessagesNow(roomId),
+        );
       } catch (_) {}
     }
 
