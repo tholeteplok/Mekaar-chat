@@ -363,13 +363,24 @@ impl PeerVerificationBundle {
         &self,
         expected_user_id: &str,
     ) -> Result<(&IdentityPubKeyPair, u64, u64), String> {
+        self.verify_for_user_with_floor(expected_user_id, 1, 1)
+    }
+
+    pub fn verify_for_user_with_floor(
+        &self,
+        expected_user_id: &str,
+        min_epoch: u64,
+        min_serial: u64,
+    ) -> Result<(&IdentityPubKeyPair, u64, u64), String> {
+        let eff_epoch = min_epoch.max(1);
+        let eff_serial = min_serial.max(1);
         match self {
             PeerVerificationBundle::Full(b) => {
-                b.verify_bundle_for_user(Some(expected_user_id), 1, 1)?;
+                b.verify_bundle_for_user(Some(expected_user_id), eff_epoch, eff_serial)?;
                 Ok((&b.identity, b.device_epoch, b.serial))
             }
             PeerVerificationBundle::IdentityOnly(b) => {
-                b.verify_identity_for_user(Some(expected_user_id), 1, 1)?;
+                b.verify_identity_for_user(Some(expected_user_id), eff_epoch, eff_serial)?;
                 Ok((&b.identity, b.device_epoch, b.serial))
             }
         }

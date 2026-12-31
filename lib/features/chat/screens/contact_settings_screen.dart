@@ -9,12 +9,9 @@ import '../providers/call_state_provider.dart';
 import '../utils/call_display_identity_resolver.dart';
 import '../utils/call_ownership_coordinator.dart';
 import '../../../core/constants/icons.dart';
-import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/strings.dart';
-import '../../../core/constants/typography.dart';
 import '../../../core/widgets/mekaar_about_section.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
-import '../../../core/widgets/mekaar_badge.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../settings/widgets/settings_tiles.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
@@ -260,23 +257,47 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
         ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
       }
       if (!mounted) return;
+      final ownStatus =
+          await ProtocolV2Service.instance.inspectOwnV2IdentityFingerprints();
+      if (!mounted) return;
       await SafetyNumberSheet.show(
         context,
         peerDisplayName: widget.chatName,
         safetyNumber: safetyNumber,
         isVerified: eval?.isVerified ?? false,
+        myLocalFingerprint: ownStatus.localFingerprint,
+        myServerFingerprint: ownStatus.serverFingerprint,
+        myIdentitySyncStatus: ownStatus.status,
         onMarkVerified: ownerId.isEmpty
             ? null
             : () async {
-                final next = await E2eeKeyTrustService.instance.markVerified(
+                final acceptRes = await ProtocolV2Service.instance
+                    .acceptVerifiedPeerIdentityChange(
+                      peerId,
+                      expectedX25519Fingerprint: xFp,
+                      expectedEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+                      markAsVerified: true,
+                    );
+                if (!acceptRes.isSuccess) {
+                  if (!mounted) return;
+                  MekaarSnackbar.warning(
+                    context,
+                    acceptRes.errorMessage ??
+                        'Sidik jari lawan gagal diverifikasi. Pengiriman tetap dibekukan.',
+                  );
+                  return;
+                }
+                final next =
+                    await E2eeKeyTrustService.instance.evaluatePeerFingerprint(
                   ownerUserId: ownerId,
                   peerUserId: peerId,
-                  currentFingerprint: xFp,
-                  currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+                  currentFingerprint:
+                      acceptRes.verifiedX25519Fingerprint ?? xFp,
+                  currentEd25519Fingerprint:
+                      acceptRes.verifiedEd25519Fingerprint ??
+                      (edFp.isNotEmpty ? edFp : null),
                   namespace: KeyTrustNamespace.v2,
                 );
-                await ProtocolV2Service.instance
-                    .acceptVerifiedPeerIdentityChange(peerId);
                 await ref
                     .read(chatRepositoryProvider)
                     .invalidateDirectRoomKeyAndRetry(
@@ -871,288 +892,162 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                 },
                               )
                             : null,
-                        onTap: () {
-                          showDialog(
-                            context: context,
-                            builder: (ctx) => StatefulBuilder(
-                              builder: (dialogCtx, setDialogState) {
-                                final eval = _keyTrustEvaluation;
-                                final isVerified = eval?.isVerified == true;
-                                final hasChanged = eval?.hasKeyChanged == true;
-                                final ownerId =
-                                    ref.read(authProvider).user?.id ?? '';
+                        onTap: () async {
+                          final eval = _keyTrustEvaluation;
+                          final isVerified = eval?.isVerified == true;
+                          final hasChanged = eval?.hasKeyChanged == true;
+                          final ownerId = ref.read(authProvider).user?.id ?? '';
+                          final ownStatus = _activeTrustNamespace ==
+                                  KeyTrustNamespace.v2
+                              ? await ProtocolV2Service.instance
+                                  .inspectOwnV2IdentityFingerprints()
+                              : await E2eeService.instance
+                                  .inspectOwnIdentityFingerprints(
+                                    refreshServer: true,
+                                  );
+                          if (!mounted) return;
+                          await SafetyNumberSheet
+                              .showV1FingerprintVerificationDialog(
+                            context,
+                            peerFingerprint: _e2eeFingerprint,
+                            ed25519Fingerprint: _ed25519Fingerprint,
+                            isVerified: isVerified,
+                            hasChanged: hasChanged,
+                            ownStatus: ownStatus,
+                            onRevoke: (_e2eeFingerprint.isNotEmpty &&
+                                    ownerId.isNotEmpty &&
+                                    widget.otherUserId.isNotEmpty &&
+                                    isVerified)
+                                ? () async {
+                                    final next = await E2eeKeyTrustService
+                                        .instance
+                                        .revokeVerification(
+                                          ownerUserId: ownerId,
+                                          peerUserId: widget.otherUserId,
+                                          currentFingerprint: _e2eeFingerprint,
+                                          currentEd25519Fingerprint:
+                                              _ed25519Fingerprint,
+                                          namespace: _activeTrustNamespace,
+                                        );
+                                    if (!mounted) return;
+                                    setState(() => _keyTrustEvaluation = next);
+                                    MekaarSnackbar.info(
+                                      context,
+                                      'Status terverifikasi dicabut.',
+                                    );
+                                  }
+                                : null,
+                            onVerify: (_e2eeFingerprint.isNotEmpty &&
+                                    ownerId.isNotEmpty &&
+                                    widget.otherUserId.isNotEmpty &&
+                                    !isVerified)
+                                ? () async {
+                                    if (_activeTrustNamespace ==
+                                        KeyTrustNamespace.v2) {
+                                      final acceptRes = await ProtocolV2Service
+                                          .instance
+                                          .acceptVerifiedPeerIdentityChange(
+                                            widget.otherUserId,
+                                            expectedX25519Fingerprint:
+                                                _e2eeFingerprint,
+                                            expectedEd25519Fingerprint:
+                                                _ed25519Fingerprint.isNotEmpty
+                                                ? _ed25519Fingerprint
+                                                : null,
+                                            markAsVerified: true,
+                                          );
+                                      if (!mounted) return;
+                                      if (!acceptRes.isSuccess) {
+                                        MekaarSnackbar.warning(
+                                          context,
+                                          acceptRes.errorMessage ??
+                                              'Sidik jari lawan gagal diverifikasi. Pengiriman tetap dibekukan.',
+                                        );
+                                        return;
+                                      }
+                                      await ref
+                                          .read(chatRepositoryProvider)
+                                          .invalidateDirectRoomKeyAndRetry(
+                                            roomId: _effectiveRoomId.isNotEmpty
+                                                ? _effectiveRoomId
+                                                : null,
+                                            peerUserId: widget.otherUserId,
+                                            refreshV2: true,
+                                          );
+                                      final next = await E2eeKeyTrustService
+                                          .instance
+                                          .evaluatePeerFingerprint(
+                                            ownerUserId: ownerId,
+                                            peerUserId: widget.otherUserId,
+                                            currentFingerprint:
+                                                acceptRes
+                                                    .verifiedX25519Fingerprint ??
+                                                _e2eeFingerprint,
+                                            currentEd25519Fingerprint:
+                                                acceptRes
+                                                    .verifiedEd25519Fingerprint ??
+                                                _ed25519Fingerprint,
+                                            namespace: KeyTrustNamespace.v2,
+                                          );
+                                      if (!mounted) return;
+                                      setState(
+                                        () => _keyTrustEvaluation = next,
+                                      );
+                                      MekaarSnackbar.success(
+                                        context,
+                                        'Sidik jari ditandai terverifikasi.',
+                                      );
+                                      return;
+                                    }
 
-                                return MekaarDialog(
-                                  icon: Icon(
-                                    SolarIconsBold.shieldCheck,
-                                    color: hasChanged
-                                        ? MekaarColors.warnAmber
-                                        : MekaarColors.guardianTeal,
-                                    size: 26,
-                                  ),
-                                  title: 'Mekaar Aegis Shield (E2EE)',
-                                  customContent: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      if (_e2eeFingerprint.isNotEmpty) ...[
-                                        MekaarBadge(
-                                          label: isVerified
-                                              ? 'Terverifikasi'
-                                              : (hasChanged
-                                                    ? 'Kunci Keamanan Berubah'
-                                                    : 'Belum Diverifikasi'),
-                                          color: isVerified
-                                              ? MekaarColors.safeTextOf(
-                                                  dialogCtx,
-                                                )
-                                              : (hasChanged
-                                                    ? MekaarColors.warnAmber
-                                                    : MekaarColors.textMutedOf(
-                                                        dialogCtx,
-                                                      )),
-                                          icon: isVerified
-                                              ? SolarIconsBold.verifiedCheck
-                                              : (hasChanged
-                                                    ? SolarIconsOutline
-                                                          .dangerTriangle
-                                                    : SolarIconsOutline
-                                                          .shieldCheck),
-                                        ),
-                                        const SizedBox(height: 10),
-                                      ],
-                                      Text(
-                                        'Pesan dan panggilan dalam obrolan ini dilindungi oleh enkripsi ujung-ke-ujung (E2EE) protokol Aegis menggunakan pasangan kunci asimetris X25519 & ChaCha20-Poly1305.',
-                                        style: TextStyle(
-                                          color: MekaarColors.textPrimaryOf(
-                                            dialogCtx,
-                                          ),
-                                          fontSize: 13,
-                                          height: 1.4,
-                                        ),
-                                      ),
-                                      if (hasChanged) ...[
-                                        const SizedBox(height: 10),
-                                        Text(
-                                          'Kunci keamanan lawan berubah. Cocokkan sidik jari sebelum menandai terverifikasi.',
-                                          style: TextStyle(
-                                            color: MekaarColors.warnAmber,
-                                            fontSize: 12,
-                                            height: 1.35,
-                                          ),
-                                        ),
-                                      ],
-                                      const SizedBox(height: 14),
-                                      if (_e2eeFingerprint.isNotEmpty) ...[
-                                        Text(
-                                          'Sidik Jari Kunci Keamanan:',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 12.5,
-                                            color: MekaarColors.textPrimaryOf(
-                                              dialogCtx,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(height: 6),
-                                        Container(
-                                          width: double.infinity,
-                                          padding: const EdgeInsets.all(10),
-                                          decoration: BoxDecoration(
-                                            color: MekaarColors.surface2Of(
-                                              dialogCtx,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              MekaarRadius.sm,
-                                            ),
-                                          ),
-                                          child: SelectableText(
-                                            _e2eeFingerprint,
-                                            style: MekaarTypography.monoMD
-                                                .copyWith(
-                                                  fontSize: 12,
-                                                  color:
-                                                      MekaarColors.textPrimaryOf(
-                                                        dialogCtx,
-                                                      ),
-                                                  letterSpacing: 1.0,
-                                                ),
-                                          ),
-                                        ),
-                                        const SizedBox(height: 10),
-                                      ],
-                                      if (_ed25519Fingerprint.isNotEmpty) ...[
-                                        Text(
-                                          'Sidik Jari Kunci Identitas Grup (Ed25519):',
-                                          style: TextStyle(
-                                            fontWeight: FontWeight.bold,
-                                            fontSize: 12.5,
-                                            color: MekaarColors.textPrimaryOf(
-                                              dialogCtx,
-                                            ),
-                                          ),
-                                        ),
-                                        const SizedBox(height: 6),
-                                        Container(
-                                          width: double.infinity,
-                                          padding: const EdgeInsets.all(10),
-                                          decoration: BoxDecoration(
-                                            color: MekaarColors.surface2Of(
-                                              dialogCtx,
-                                            ),
-                                            borderRadius: BorderRadius.circular(
-                                              MekaarRadius.sm,
-                                            ),
-                                          ),
-                                          child: SelectableText(
-                                            _ed25519Fingerprint,
-                                            style: MekaarTypography.monoMD
-                                                .copyWith(
-                                                  fontSize: 12,
-                                                  color:
-                                                      MekaarColors.textPrimaryOf(
-                                                        dialogCtx,
-                                                      ),
-                                                  letterSpacing: 1.0,
-                                                ),
-                                          ),
-                                        ),
-                                        const SizedBox(height: 10),
-                                      ],
-                                      Text(
-                                        'Komitmen Privasi Mutlak:',
-                                        style: TextStyle(
-                                          color: MekaarColors.safeTextOf(
-                                            dialogCtx,
-                                          ),
-                                          fontWeight: FontWeight.bold,
-                                          fontSize: 12,
-                                        ),
-                                      ),
-                                      const SizedBox(height: 4),
-                                      Text(
-                                        'Hanya Anda dan lawan bicara yang memegang kunci untuk membaca pesan ini. Server Mekaar tidak memiliki akses ke konten percakapan Anda.',
-                                        style: TextStyle(
-                                          color: MekaarColors.textMutedOf(
-                                            dialogCtx,
-                                          ),
-                                          fontSize: 12,
-                                          height: 1.35,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  actions: [
-                                    TextButton(
-                                      onPressed: () => Navigator.pop(ctx),
-                                      child: const Text(
-                                        'Tutup',
-                                        style: TextStyle(
-                                          color: MekaarColors.guardianTeal,
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ),
-                                    if (_e2eeFingerprint.isNotEmpty &&
-                                        ownerId.isNotEmpty &&
-                                        widget.otherUserId.isNotEmpty)
-                                      if (isVerified)
-                                        TextButton(
-                                          onPressed: () async {
-                                            final next = await E2eeKeyTrustService
-                                                .instance
-                                                .revokeVerification(
-                                                  ownerUserId: ownerId,
-                                                  peerUserId:
-                                                      widget.otherUserId,
-                                                  currentFingerprint:
-                                                      _e2eeFingerprint,
-                                                  currentEd25519Fingerprint:
-                                                      _ed25519Fingerprint,
-                                                  namespace:
-                                                      _activeTrustNamespace,
-                                                );
-                                            if (mounted) {
-                                              setState(
-                                                () =>
-                                                    _keyTrustEvaluation = next,
-                                              );
-                                            }
-                                            setDialogState(() {});
-                                            if (dialogCtx.mounted) {
-                                              MekaarSnackbar.info(
-                                                dialogCtx,
-                                                'Status terverifikasi dicabut.',
-                                              );
-                                            }
-                                          },
-                                          child: Text(
-                                            'Cabut Verifikasi',
-                                            style: TextStyle(
-                                              color: MekaarColors.textMutedOf(
-                                                dialogCtx,
-                                              ),
-                                            ),
-                                          ),
-                                        )
-                                      else
-                                        FilledButton(
-                                          style: FilledButton.styleFrom(
-                                            backgroundColor:
-                                                MekaarColors.guardianTeal,
-                                            foregroundColor: Colors.white,
-                                          ),
-                                          onPressed: () async {
-                                            if (_activeTrustNamespace ==
-                                                KeyTrustNamespace.v2) {
-                                              final next =
-                                                  await E2eeKeyTrustService
-                                                      .instance
-                                                      .markVerified(
-                                                ownerUserId: ownerId,
-                                                peerUserId: widget.otherUserId,
-                                                currentFingerprint:
-                                                    _e2eeFingerprint,
-                                                currentEd25519Fingerprint:
-                                                    _ed25519Fingerprint,
-                                                namespace: KeyTrustNamespace.v2,
-                                              );
-                                              await ProtocolV2Service.instance
-                                                  .acceptVerifiedPeerIdentityChange(
-                                                widget.otherUserId,
-                                              );
-                                              await ref
-                                                  .read(chatRepositoryProvider)
-                                                  .invalidateDirectRoomKeyAndRetry(
-                                                    roomId: _effectiveRoomId
-                                                            .isNotEmpty
-                                                        ? _effectiveRoomId
-                                                        : null,
-                                                    peerUserId:
-                                                        widget.otherUserId,
-                                                    refreshV2: true,
-                                                  );
-                                              if (mounted) {
-                                                setState(
-                                                  () => _keyTrustEvaluation =
-                                                      next,
-                                                );
-                                              }
-                                              setDialogState(() {});
-                                              if (dialogCtx.mounted) {
-                                                MekaarSnackbar.success(
-                                                  dialogCtx,
-                                                  'Sidik jari ditandai terverifikasi.',
-                                                );
-                                              }
-                                              return;
-                                            }
+                                    try {
+                                      final v1Res = await E2eeService.instance
+                                          .verifyPeerDirectV1KeyStrict(
+                                            ownerUserId: ownerId,
+                                            peerUserId: widget.otherUserId,
+                                            displayedX25519Fingerprint:
+                                                _e2eeFingerprint,
+                                            displayedEd25519Fingerprint:
+                                                _ed25519Fingerprint.isNotEmpty
+                                                ? _ed25519Fingerprint
+                                                : null,
+                                          );
+                                      if (!mounted) return;
+                                      if (v1Res.changedMidFlight ||
+                                          !v1Res.verified) {
+                                        setState(() {
+                                          if (v1Res
+                                              .freshX25519Fingerprint
+                                              .isNotEmpty) {
+                                            _e2eeFingerprint =
+                                                v1Res.freshX25519Fingerprint;
+                                          }
+                                          if (v1Res
+                                              .freshEd25519Fingerprint
+                                              .isNotEmpty) {
+                                            _ed25519Fingerprint =
+                                                v1Res.freshEd25519Fingerprint;
+                                          }
+                                        });
+                                        MekaarSnackbar.warning(
+                                          context,
+                                          'Sidik jari ${widget.chatName} berubah saat diverifikasi. Cocokkan ulang sebelum menandai terverifikasi.',
+                                        );
+                                        return;
+                                      }
+                                    } on E2eeIdentityConflictException {
+                                      if (!mounted) return;
+                                      MekaarSnackbar.warning(
+                                        context,
+                                        'Kunci perangkat Anda berkonflik dengan server. Selesaikan konflik kunci terlebih dahulu.',
+                                      );
+                                      return;
+                                    }
 
-                                            final recovery =
-                                                await GroupKeyRecoveryCoordinator
-                                                    .instance
-                                                    .recoverSharedGroupsForVerifiedContact(
+                                    final recovery =
+                                        await GroupKeyRecoveryCoordinator
+                                            .instance
+                                            .recoverSharedGroupsForVerifiedContact(
                                               ownerUserId: ownerId,
                                               peerUserId: widget.otherUserId,
                                               displayedX25519Fingerprint:
@@ -1163,22 +1058,19 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                 chatRepositoryProvider,
                                               ),
                                             );
-                                            if (recovery.isSuccess && mounted) {
-                                              await ref
-                                                  .read(chatRepositoryProvider)
-                                                  .invalidateDirectRoomKeyAndRetry(
-                                                    roomId: _effectiveRoomId
-                                                            .isNotEmpty
-                                                        ? _effectiveRoomId
-                                                        : null,
-                                                    peerUserId:
-                                                        widget.otherUserId,
-                                                    refreshV2: false,
-                                                  );
-                                              final eval =
-                                                  await E2eeKeyTrustService
-                                                      .instance
-                                                      .evaluatePeerFingerprint(
+                                    if (mounted) {
+                                      await ref
+                                          .read(chatRepositoryProvider)
+                                          .invalidateDirectRoomKeyAndRetry(
+                                            roomId: _effectiveRoomId.isNotEmpty
+                                                ? _effectiveRoomId
+                                                : null,
+                                            peerUserId: widget.otherUserId,
+                                            refreshV2: false,
+                                          );
+                                      final nextEval =
+                                          await E2eeKeyTrustService.instance
+                                              .evaluatePeerFingerprint(
                                                 ownerUserId: ownerId,
                                                 peerUserId: widget.otherUserId,
                                                 currentFingerprint:
@@ -1187,42 +1079,21 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                     _ed25519Fingerprint,
                                                 namespace: KeyTrustNamespace.v1,
                                               );
-                                              if (mounted) {
-                                                setState(
-                                                  () => _keyTrustEvaluation =
-                                                      eval,
-                                                );
-                                              }
-                                            }
-                                            setDialogState(() {});
-                                            if (dialogCtx.mounted) {
-                                              final msg = recovery
-                                                  .buildHonestSummary(
-                                                widget.chatName,
-                                              );
-                                              if (recovery.isSuccess) {
-                                                MekaarSnackbar.success(
-                                                  dialogCtx,
-                                                  msg,
-                                                );
-                                              } else {
-                                                MekaarSnackbar.warning(
-                                                  dialogCtx,
-                                                  msg,
-                                                );
-                                              }
-                                            }
-                                          },
-                                          child: Text(
-                                            hasChanged
-                                                ? 'Verifikasi Ulang'
-                                                : 'Tandai Terverifikasi',
-                                          ),
-                                        ),
-                                  ],
-                                );
-                              },
-                            ),
+                                      if (!mounted) return;
+                                      setState(
+                                        () => _keyTrustEvaluation = nextEval,
+                                      );
+                                      final msg = recovery.buildHonestSummary(
+                                        widget.chatName,
+                                      );
+                                      if (recovery.isSuccess) {
+                                        MekaarSnackbar.success(context, msg);
+                                      } else {
+                                        MekaarSnackbar.warning(context, msg);
+                                      }
+                                    }
+                                  }
+                                : null,
                           );
                         },
                       ),

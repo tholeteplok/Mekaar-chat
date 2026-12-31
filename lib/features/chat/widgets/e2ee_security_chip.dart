@@ -134,6 +134,61 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         }
         break;
 
+      case E2eeRoomStatus.v1IdentityConflict:
+        iconData = SolarIconsBold.shieldWarning;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Konflik kunci perangkat (Pengiriman ditahan)';
+        showSpinner = false;
+        final conflictAction = widget.onRestore ?? widget.onRetry;
+        if (conflictAction != null) {
+          actionWidget = _buildActionButton(
+            label: 'Tinjau',
+            icon: SolarIconsOutline.shieldCheck,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              conflictAction();
+            },
+          );
+        }
+        break;
+
+      case E2eeRoomStatus.v1PublishPending:
+        iconData = SolarIconsOutline.dangerTriangle;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Menyinkronkan kunci perangkat ke server';
+        showSpinner = false;
+        if (widget.onRetry != null) {
+          actionWidget = _buildActionButton(
+            label: 'Coba Lagi',
+            icon: SolarIconsOutline.restart,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              widget.onRetry!();
+            },
+          );
+        }
+        break;
+
+      case E2eeRoomStatus.v1StorageUnavailable:
+        iconData = SolarIconsOutline.dangerTriangle;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Penyimpanan kunci perangkat belum siap';
+        showSpinner = false;
+        if (widget.onRetry != null) {
+          actionWidget = _buildActionButton(
+            label: 'Coba Lagi',
+            icon: SolarIconsOutline.restart,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              widget.onRetry!();
+            },
+          );
+        }
+        break;
+
       case E2eeRoomStatus.ready:
         iconData = SolarIconsBold.checkCircle;
         accentColor = MekaarColors.frostedSafeOf(context);

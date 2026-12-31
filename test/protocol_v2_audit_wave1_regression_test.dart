@@ -854,6 +854,10 @@ void main() {
       );
       expect(service.isPeerFrozen('peer-bob'), isTrue);
 
+      transport.peerIdentity = (
+        x25519: List<int>.filled(32, 77),
+        ed25519: List<int>.filled(32, 78),
+      );
       await service.acceptVerifiedPeerIdentityChange('peer-bob');
       expect(bridge.resetPeerSessionCalls, 1);
       expect(service.isPeerFrozen('peer-bob'), isFalse);

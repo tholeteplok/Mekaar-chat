@@ -25,6 +25,7 @@ import 'features/settings/providers/privacy_provider.dart';
 import 'core/services/session_visibility_gate.dart';
 import 'data/services/aegis_memory_guard_service.dart';
 import 'data/services/app_lifecycle_grace_coordinator.dart';
+import 'data/services/e2ee_service.dart';
 import 'data/services/protocol_v2_service.dart';
 import 'data/services/push_notification_service.dart';
 import 'data/services/database_key_service.dart';
@@ -236,6 +237,11 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     } catch (_) {}
     try {
       if (!ref.read(autoLockControllerProvider).isLockScreenActive) {
+        unawaited(
+          E2eeService.instance
+              .retryPendingIdentityPublishIfNeeded()
+              .catchError((_) => false),
+        );
         final v2 = ProtocolV2Service.instance;
         final isGuest = ref.read(authProvider).isGuestActive;
         final hiddenRooms = ref.read(hiddenRoomIdsProvider);
@@ -374,6 +380,11 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
         try {
           if (!ref.read(autoLockControllerProvider).isLockScreenActive) {
             unawaited(ref.read(chatRepositoryProvider).updateLastSeen());
+            unawaited(
+              E2eeService.instance
+                  .retryPendingIdentityPublishIfNeeded()
+                  .catchError((_) => false),
+            );
             final v2 = ProtocolV2Service.instance;
             final isGuest = ref.read(authProvider).isGuestActive;
             final hiddenRooms = ref.read(hiddenRoomIdsProvider);

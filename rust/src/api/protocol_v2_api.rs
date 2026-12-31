@@ -83,7 +83,22 @@ struct V2InitOutboundContextRequest {
     expected_peer_user_id: String,
     #[serde(default)]
     allow_session_overwrite: bool,
+    #[serde(default)]
+    min_bundle_epoch: Option<u64>,
+    #[serde(default)]
+    min_bundle_serial: Option<u64>,
     bundle: SignedPrekeyBundle,
+}
+
+#[derive(serde::Deserialize)]
+struct V2ResetPeerSessionRequest {
+    peer_user_id: String,
+    #[serde(default)]
+    preserve_if_identity: Option<IdentityPubKeyPair>,
+    #[serde(default)]
+    min_bundle_epoch: Option<u64>,
+    #[serde(default)]
+    min_bundle_serial: Option<u64>,
 }
 
 #[derive(serde::Deserialize)]
@@ -92,6 +107,10 @@ struct V2DecryptContextRequest {
     expected_sender_id: String,
     #[serde(default)]
     peer_bundle_json: Option<String>,
+    #[serde(default)]
+    min_bundle_epoch: Option<u64>,
+    #[serde(default)]
+    min_bundle_serial: Option<u64>,
     envelope: V2WireEnvelope,
 }
 
@@ -227,7 +246,25 @@ pub fn v2_rotate_fallback_key_json(handle_id: u64, device_id: String) -> Result<
 pub fn v2_reset_peer_session(handle_id: u64, peer_user_id: String) -> Result<bool, String> {
     let handle = get_handle(handle_id)?;
     let guard = lock_handle(&handle);
-    guard.engine.reset_peer_session(&peer_user_id)
+    if peer_user_id.trim_start().starts_with('{') {
+        let req: V2ResetPeerSessionRequest = serde_json::from_str(&peer_user_id)
+            .map_err(|e| format!("Deserialisasi V2ResetPeerSessionRequest gagal: {e}"))?;
+        if req.peer_user_id.trim().is_empty() {
+            return Err("CONTEXT_REQUIRED: peer_user_id reset tidak boleh kosong".to_string());
+        }
+        if let (Some(ep), Some(ser)) = (req.min_bundle_epoch, req.min_bundle_serial) {
+            guard
+                .engine
+                .record_peer_bundle_floor(&req.peer_user_id, ep, ser)?;
+        }
+        guard
+            .engine
+            .reset_peer_session_unless_identity(&req.peer_user_id, req.preserve_if_identity.as_ref())
+    } else {
+        guard
+            .engine
+            .reset_peer_session_unless_identity(&peer_user_id, None)
+    }
 }
 
 pub fn v2_compute_safety_number(
@@ -263,13 +300,18 @@ pub fn v2_init_outbound_session(
     if req.expected_peer_user_id.trim().is_empty() {
         return Err("CONTEXT_REQUIRED: expected_peer_user_id tidak boleh kosong".to_string());
     }
+    let external_min_floor = match (req.min_bundle_epoch, req.min_bundle_serial) {
+        (Some(ep), Some(ser)) if ep >= 1 && ser >= 1 => Some((ep, ser)),
+        _ => None,
+    };
     let handle = get_handle(handle_id)?;
     let guard = lock_handle(&handle);
-    guard.engine.init_outbound_session_for_peer(
+    guard.engine.init_outbound_session_for_peer_with_floor(
         &req.bundle,
         Some(req.expected_peer_user_id.as_str()),
         allow_identity_change,
         req.allow_session_overwrite,
+        external_min_floor,
     )
 }
 
@@ -333,6 +375,11 @@ pub fn v2_decrypt_envelope_json(
     };
     let handle = get_handle(handle_id)?;
     let guard = lock_handle(&handle);
+    if let (Some(ep), Some(ser)) = (req.min_bundle_epoch, req.min_bundle_serial) {
+        guard
+            .engine
+            .record_peer_bundle_floor(&peer_user_id, ep, ser)?;
+    }
     guard.engine.decrypt_envelope_with_strict_context(
         &message_id,
         &peer_user_id,

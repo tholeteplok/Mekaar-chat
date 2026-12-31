@@ -18,6 +18,7 @@ import 'aegis_shredder_service.dart';
 import 'device_identity_service.dart';
 import 'e2ee_key_trust_service.dart';
 import 'e2ee_service.dart';
+import 'protocol_v2_decryption_coordinator.dart';
 import 'supabase_service.dart';
 import '../../features/auth/services/new_device_clean_slate_service.dart';
 
@@ -127,6 +128,35 @@ enum SessionOverwriteConsentOutcome {
   overwritten,
   declinedByUser,
   timedOut,
+}
+
+/// Hasil terstruktur penerimaan/verifikasi identitas peer Protokol v2 (§6).
+enum VerifiedPeerAcceptStatus {
+  preservedHealthySession,
+  resetChangedSession,
+  fingerprintMismatchRefrozen,
+  bundleVerificationFailedRefrozen,
+  trustStorageFailedRefrozen,
+}
+
+class VerifiedPeerAcceptResult {
+  final VerifiedPeerAcceptStatus status;
+  final bool sessionWasReset;
+  final String? verifiedX25519Fingerprint;
+  final String? verifiedEd25519Fingerprint;
+  final String? errorMessage;
+
+  const VerifiedPeerAcceptResult({
+    required this.status,
+    required this.sessionWasReset,
+    this.verifiedX25519Fingerprint,
+    this.verifiedEd25519Fingerprint,
+    this.errorMessage,
+  });
+
+  bool get isSuccess =>
+      status == VerifiedPeerAcceptStatus.preservedHealthySession ||
+      status == VerifiedPeerAcceptStatus.resetChangedSession;
 }
 
 /// Entri antrean `v2_staging` sadar-namespace hasil penguraian kunci penuh Rust.
@@ -1023,6 +1053,8 @@ class ProtocolV2Service {
   final Map<String, ({List<int> x25519, List<int> ed25519})>
       _peerIdentityCache = {};
   final Map<String, String> _peerSignedBundleCache = {};
+  final Map<String, ({List<int> x25519, List<int> ed25519})>
+      _activeSessionIdentityByPeer = {};
 
   /// Status bootstrap reaktif untuk banner kegagalan & tombol "Coba Lagi".
   final ValueNotifier<ProtocolV2BootstrapState> bootstrapStateNotifier =
@@ -1357,6 +1389,7 @@ class ProtocolV2Service {
     }
     _peerIdentityCache.clear();
     _peerSignedBundleCache.clear();
+    _activeSessionIdentityByPeer.clear();
     _lastDeviceId = null;
     _lastDeviceEpoch = null;
     _lastBootstrapUserId = null;
@@ -1389,6 +1422,7 @@ class ProtocolV2Service {
     _needsNetworkPublishSync = false;
     _peerIdentityCache.clear();
     _peerSignedBundleCache.clear();
+    _activeSessionIdentityByPeer.clear();
     frozenVerifiedPeersNotifier.value = const <String>{};
     fallbackPrekeyPeersNotifier.value = const <String>{};
     pendingApprovalPeersNotifier.value = const <String>{};
@@ -1744,43 +1778,293 @@ class ProtocolV2Service {
     return null;
   }
 
-  /// Menyetujui perubahan identitas pada kontak terverifikasi (F-8 kebijakan 1B)
-  /// sehingga pembekuan pengiriman dicabut dan sesi baru dapat dibangun.
-  Future<void> acceptVerifiedPeerIdentityChange(String peerUserId) async {
+  /// Satu-satunya jalur penghapusan sesi peer di `ProtocolV2Service`.
+  /// Pada bridge FRB nyata, menyertakan `preserve_if_identity` dan lantai
+  /// anti-rollback bundle agar sesi sehat dengan identitas sama tidak pernah
+  /// ter-reset (termasuk sesudah restart aplikasi saat RAM Dart kosong).
+  Future<bool> _resetPeerSessionSinglePath({
+    required String peerUserId,
+    ({List<int> x25519, List<int> ed25519})? preserveIfIdentity,
+    int? minBundleEpoch,
+    int? minBundleSerial,
+  }) async {
+    final h = _handleId;
+    if (h == null) return false;
+    final payload = _bridge is FrbProtocolV2Bridge
+        ? jsonEncode({
+            'peer_user_id': peerUserId,
+            if (preserveIfIdentity != null)
+              'preserve_if_identity': {
+                'x25519': preserveIfIdentity.x25519,
+                'ed25519': preserveIfIdentity.ed25519,
+              },
+            if (minBundleEpoch != null && minBundleEpoch >= 1)
+              'min_bundle_epoch': minBundleEpoch,
+            if (minBundleSerial != null && minBundleSerial >= 1)
+              'min_bundle_serial': minBundleSerial,
+          })
+        : peerUserId;
+    final wasReset = await _bridge.resetPeerSession(
+      handleId: h,
+      peerUserId: payload,
+    );
+    if (wasReset) {
+      _activeSessionIdentityByPeer.remove(peerUserId);
+    }
+    return wasReset;
+  }
+
+  /// Menghapus sesi yatim khusus untuk kontak TOFU (`unverified` / belum
+  /// pernah diverifikasi dan tidak sedang dibekukan) ketika sebuah `PreKey`
+  /// masuk membawa identitas baru yang telah terverifikasi bundle servernya.
+  Future<bool> resetUnverifiedPeerSessionOnIdentityChange({
+    required String peerUserId,
+    required List<int> newX25519,
+    required List<int> newEd25519,
+    int? minBundleEpoch,
+    int? minBundleSerial,
+  }) async {
+    if (isPeerFrozen(peerUserId)) return false;
     final ownerId = _activeUserId;
-    final latest = await refreshPeerIdentity(peerUserId);
-    if (ownerId != null && ownerId.isNotEmpty && latest != null) {
-      final xFp = E2eeService.getPublicKeyFingerprint(
-        base64Encode(latest.x25519),
-      );
-      final edFp = E2eeService.getPublicKeyFingerprint(
-        base64Encode(latest.ed25519),
-      );
-      if (xFp.isNotEmpty) {
-        await _keyTrustService.acknowledgeKeyChange(
+    if (ownerId != null && ownerId.isNotEmpty) {
+      try {
+        final stored = await _keyTrustService.readRecordStrict(
           ownerUserId: ownerId,
           peerUserId: peerUserId,
-          currentFingerprint: xFp,
-          currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
           namespace: KeyTrustNamespace.v2,
         );
+        if (stored != null && stored.isVerified) {
+          _setPeerFrozen(peerUserId, true);
+          return false;
+        }
+      } catch (_) {
+        return false;
       }
     }
-    _setPeerFrozen(peerUserId, false);
-    if (_handleId != null) {
-      // 3A: hapus sesi perangkat lama agar PreKey masuk berikutnya dari identitas
-      // baru dapat langsung diterima bersih tanpa tertahan PEER_IDENTITY_CHANGED.
-      await _bridge.resetPeerSession(
-        handleId: _handleId!,
-        peerUserId: peerUserId,
-      );
-      try {
-        await ensurePeerSession(
-          peerUserId: peerUserId,
-          forceAcceptVerifiedChange: true,
-        );
-      } catch (_) {}
+    final wasReset = await _resetPeerSessionSinglePath(
+      peerUserId: peerUserId,
+      preserveIfIdentity: (x25519: newX25519, ed25519: newEd25519),
+      minBundleEpoch: minBundleEpoch,
+      minBundleSerial: minBundleSerial,
+    );
+    if (wasReset) {
+      _peerIdentityCache[peerUserId] = (x25519: newX25519, ed25519: newEd25519);
     }
+    return wasReset;
+  }
+
+  /// Menyetujui perubahan identitas pada kontak terverifikasi (F-8 kebijakan 1B):
+  /// - Berjalan di bawah kunci serial per-peer yang sama dengan dekripsi & kirim.
+  /// - Identitas sesi sama dengan yang diverifikasi => hanya trust store diperbarui,
+  ///   **tanpa** reset sesi sehat.
+  /// - Identitas berubah => hanya menghapus sesi lama lewat satu jalur reset;
+  ///   **tidak pernah** memanggil inisialisasi outbound di sini (PreKey masuk
+  ///   membangun sesi inbound, jalur kirim membangun sesi outbound saat dibutuhkan).
+  /// - Memverifikasi bundle bertanda tangan & lantai anti-rollback; error tidak
+  ///   ditelan dan mismatch memasang kembali freeze lalu mengembalikan outcome ke UI.
+  Future<VerifiedPeerAcceptResult> acceptVerifiedPeerIdentityChange(
+    String peerUserId, {
+    String? expectedX25519Fingerprint,
+    String? expectedEd25519Fingerprint,
+    bool markAsVerified = false,
+    ProtocolV2DecryptionCoordinator? coordinator,
+  }) {
+    final activeCoordinator =
+        coordinator ?? ProtocolV2DecryptionCoordinator.instance;
+    return activeCoordinator.runPeerSerialized(
+      peerUserId: peerUserId,
+      action: () async {
+        final ownerId = _activeUserId;
+        int? floorEpoch;
+        int? floorSerial;
+        if (ownerId != null && ownerId.isNotEmpty) {
+          try {
+            final existingTrust = await _keyTrustService.readRecordStrict(
+              ownerUserId: ownerId,
+              peerUserId: peerUserId,
+              namespace: KeyTrustNamespace.v2,
+            );
+            floorEpoch = existingTrust?.maxVerifiedBundleEpoch;
+            floorSerial = existingTrust?.maxVerifiedBundleSerial;
+          } catch (e) {
+            _setPeerFrozen(peerUserId, true);
+            return VerifiedPeerAcceptResult(
+              status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+              sessionWasReset: false,
+              errorMessage: 'Penyimpanan kepercayaan kunci gagal dibaca: $e',
+            );
+          }
+        }
+
+        _peerIdentityCache.remove(peerUserId);
+        _peerSignedBundleCache.remove(peerUserId);
+
+        List<int> freshX;
+        List<int> freshEd;
+        String? freshBundleJson;
+        int? verifiedEpoch;
+        int? verifiedSerial;
+
+        try {
+          final lookup =
+              await _transport.fetchFreshPeerSignedIdentityBundleStrict(
+            peerUserId,
+          );
+          if (lookup.status == PeerBundleLookupStatus.found &&
+              lookup.row != null) {
+            final strictMap = normalizeCallIdentityBundleStrict(lookup.row!);
+            final strictJson = jsonEncode(strictMap);
+            final verifiedBundle = await _bridge.verifySignedIdentityBundle(
+              bundleJson: strictJson,
+              expectedUserId: peerUserId,
+              minExpectedEpoch: floorEpoch ?? 1,
+              minExpectedSerial: floorSerial ?? 1,
+            );
+            freshX = verifiedBundle.x25519;
+            freshEd = verifiedBundle.ed25519;
+            freshBundleJson = strictJson;
+            verifiedEpoch = verifiedBundle.deviceEpoch;
+            verifiedSerial = verifiedBundle.bundleSerial;
+          } else if (lookup.status == PeerBundleLookupStatus.networkError ||
+              lookup.status == PeerBundleLookupStatus.malformed) {
+            _setPeerFrozen(peerUserId, true);
+            return VerifiedPeerAcceptResult(
+              status: VerifiedPeerAcceptStatus.bundleVerificationFailedRefrozen,
+              sessionWasReset: false,
+              errorMessage: lookup.error ??
+                  'Bundle identitas lawan tidak valid atau gagal diambil.',
+            );
+          } else {
+            final fallback = await refreshPeerIdentityWithBundle(peerUserId);
+            if (fallback == null) {
+              _setPeerFrozen(peerUserId, true);
+              return const VerifiedPeerAcceptResult(
+                status:
+                    VerifiedPeerAcceptStatus.bundleVerificationFailedRefrozen,
+                sessionWasReset: false,
+                errorMessage: 'Identitas lawan belum tersedia di server.',
+              );
+            }
+            freshX = fallback.x25519;
+            freshEd = fallback.ed25519;
+            freshBundleJson = fallback.bundleJson;
+          }
+        } catch (e) {
+          _setPeerFrozen(peerUserId, true);
+          return VerifiedPeerAcceptResult(
+            status: VerifiedPeerAcceptStatus.bundleVerificationFailedRefrozen,
+            sessionWasReset: false,
+            errorMessage: 'Verifikasi bundle identitas lawan gagal: $e',
+          );
+        }
+
+        final freshXFp = E2eeService.getPublicKeyFingerprint(
+          base64Encode(freshX),
+        );
+        final freshEdFp = E2eeService.getPublicKeyFingerprint(
+          base64Encode(freshEd),
+        );
+        final expectedX = expectedX25519Fingerprint?.trim() ?? '';
+        final expectedEd = expectedEd25519Fingerprint?.trim() ?? '';
+        if ((expectedX.isNotEmpty && freshXFp != expectedX) ||
+            (expectedEd.isNotEmpty && freshEdFp != expectedEd)) {
+          _setPeerFrozen(peerUserId, true);
+          return VerifiedPeerAcceptResult(
+            status: VerifiedPeerAcceptStatus.fingerprintMismatchRefrozen,
+            sessionWasReset: false,
+            verifiedX25519Fingerprint: freshXFp,
+            verifiedEd25519Fingerprint: freshEdFp,
+            errorMessage:
+                'Sidik jari lawan berubah lagi saat verifikasi. Pengiriman tetap dibekukan.',
+          );
+        }
+
+        int? nextFloorEpoch = floorEpoch;
+        int? nextFloorSerial = floorSerial;
+        if (verifiedEpoch != null && verifiedSerial != null) {
+          final curEp = floorEpoch ?? 0;
+          final curSer = floorSerial ?? 0;
+          if (verifiedEpoch > curEp ||
+              (verifiedEpoch == curEp && verifiedSerial > curSer)) {
+            nextFloorEpoch = verifiedEpoch;
+            nextFloorSerial = verifiedSerial;
+          }
+        }
+
+        if (ownerId != null && ownerId.isNotEmpty && freshXFp.isNotEmpty) {
+          try {
+            if (markAsVerified) {
+              await _keyTrustService.markVerified(
+                ownerUserId: ownerId,
+                peerUserId: peerUserId,
+                currentFingerprint: freshXFp,
+                currentEd25519Fingerprint:
+                    freshEdFp.isNotEmpty ? freshEdFp : null,
+                namespace: KeyTrustNamespace.v2,
+              );
+            } else {
+              await _keyTrustService.acknowledgeKeyChange(
+                ownerUserId: ownerId,
+                peerUserId: peerUserId,
+                currentFingerprint: freshXFp,
+                currentEd25519Fingerprint:
+                    freshEdFp.isNotEmpty ? freshEdFp : null,
+                namespace: KeyTrustNamespace.v2,
+              );
+            }
+            if (verifiedEpoch != null &&
+                verifiedSerial != null &&
+                verifiedEpoch >= 1 &&
+                verifiedSerial >= 1) {
+              await _keyTrustService.recordVerifiedBundleFloorStrict(
+                ownerUserId: ownerId,
+                peerUserId: peerUserId,
+                bundleEpoch: verifiedEpoch,
+                bundleSerial: verifiedSerial,
+                namespace: KeyTrustNamespace.v2,
+              );
+            }
+          } catch (e) {
+            _setPeerFrozen(peerUserId, true);
+            return VerifiedPeerAcceptResult(
+              status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+              sessionWasReset: false,
+              errorMessage: 'Gagal memperbarui catatan kepercayaan kunci: $e',
+            );
+          }
+        }
+
+        var sessionWasReset = false;
+        if (_handleId != null) {
+          final knownSess = _activeSessionIdentityByPeer[peerUserId];
+          final knownSameIdentity = knownSess != null &&
+              listEquals(knownSess.x25519, freshX) &&
+              listEquals(knownSess.ed25519, freshEd);
+          if (!knownSameIdentity) {
+            sessionWasReset = await _resetPeerSessionSinglePath(
+              peerUserId: peerUserId,
+              preserveIfIdentity: (x25519: freshX, ed25519: freshEd),
+              minBundleEpoch: nextFloorEpoch,
+              minBundleSerial: nextFloorSerial,
+            );
+          }
+        }
+
+        _peerIdentityCache[peerUserId] = (x25519: freshX, ed25519: freshEd);
+        if (freshBundleJson != null && freshBundleJson.isNotEmpty) {
+          _peerSignedBundleCache[peerUserId] = freshBundleJson;
+        }
+        _setPeerFrozen(peerUserId, false);
+        return VerifiedPeerAcceptResult(
+          status: sessionWasReset
+              ? VerifiedPeerAcceptStatus.resetChangedSession
+              : VerifiedPeerAcceptStatus.preservedHealthySession,
+          sessionWasReset: sessionWasReset,
+          verifiedX25519Fingerprint: freshXFp,
+          verifiedEd25519Fingerprint: freshEdFp,
+        );
+      },
+    );
   }
 
   /// Sinkronisasi status pembekuan F-8 dari UI bila evaluasi lokal mendeteksi
@@ -1798,6 +2082,17 @@ class ProtocolV2Service {
     bool allowSessionOverwrite = false,
   }) async {
     final h = _requireHandle;
+    final ownerId = _activeUserId;
+    PeerKeyTrustRecord? storedRecord;
+    if (ownerId != null && ownerId.isNotEmpty) {
+      try {
+        storedRecord = await _keyTrustService.readRecordStrict(
+          ownerUserId: ownerId,
+          peerUserId: peerUserId,
+          namespace: KeyTrustNamespace.v2,
+        );
+      } catch (_) {}
+    }
     final Map<String, dynamic> claimed;
     try {
       claimed = await _transport.claimPrekeyBundle(peerUserId);
@@ -1813,6 +2108,47 @@ class ProtocolV2Service {
     final identity = normalized['identity'] as Map<String, dynamic>;
     final xBytes = (identity['x25519'] as List).cast<int>();
     final edBytes = (identity['ed25519'] as List).cast<int>();
+    final claimedXFp = E2eeService.getPublicKeyFingerprint(base64Encode(xBytes));
+    final claimedEdFp = E2eeService.getPublicKeyFingerprint(base64Encode(edBytes));
+
+    // Cocokkan identitas bundle klaim terhadap fingerprint yang diakui/diverifikasi.
+    if (storedRecord != null && storedRecord.isVerified) {
+      final allowedXFp = forceAcceptVerifiedChange
+          ? storedRecord.acknowledgedChangedFingerprint
+          : (storedRecord.acknowledgedChangedFingerprint ??
+                storedRecord.fingerprint);
+      final allowedEdFp = forceAcceptVerifiedChange
+          ? storedRecord.acknowledgedChangedEd25519Fingerprint
+          : (storedRecord.acknowledgedChangedEd25519Fingerprint ??
+                storedRecord.ed25519Fingerprint);
+      final xMismatch =
+          allowedXFp != null && allowedXFp.isNotEmpty && claimedXFp != allowedXFp;
+      final edMismatch = allowedEdFp != null &&
+          allowedEdFp.isNotEmpty &&
+          claimedEdFp != allowedEdFp;
+      if (xMismatch || edMismatch) {
+        _setPeerFrozen(peerUserId, true);
+        throw ProtocolV2IdentityFreezeException(
+          peerUserId: peerUserId,
+          message:
+              'Identitas bundle yang diklaim tidak cocok dengan sidik jari yang diakui/diverifikasi.',
+        );
+      }
+    }
+
+    // Terapkan lantai anti-rollback bundle sebelum membangun sesi outbound.
+    final bEpoch = (normalized['device_epoch'] as num?)?.toInt() ?? 1;
+    final bSerial = (normalized['serial'] as num?)?.toInt() ?? 1;
+    final minEpoch = storedRecord?.maxVerifiedBundleEpoch;
+    final minSerial = storedRecord?.maxVerifiedBundleSerial;
+    if (minEpoch != null && minSerial != null) {
+      if (bEpoch < minEpoch || (bEpoch == minEpoch && bSerial < minSerial)) {
+        throw StateError(
+          'BUNDLE_ROLLBACK_REJECTED: (epoch=$bEpoch, serial=$bSerial) < ($minEpoch, $minSerial)',
+        );
+      }
+    }
+
     final eval = await _evaluatePeerV2IdentityTrust(
       peerUserId,
       x25519: xBytes,
@@ -1839,6 +2175,8 @@ class ProtocolV2Service {
     final wrappedBundleJson = jsonEncode({
       'expected_peer_user_id': peerUserId,
       'allow_session_overwrite': allowSessionOverwrite,
+      if (minEpoch != null && minEpoch >= 1) 'min_bundle_epoch': minEpoch,
+      if (minSerial != null && minSerial >= 1) 'min_bundle_serial': minSerial,
       'bundle': normalized,
     });
     final identityChanged = await _bridge.initOutboundSession(
@@ -1848,6 +2186,21 @@ class ProtocolV2Service {
     );
     _peerIdentityCache[peerUserId] = (x25519: xBytes, ed25519: edBytes);
     _peerSignedBundleCache[peerUserId] = jsonEncode(normalized);
+    _activeSessionIdentityByPeer[peerUserId] = (
+      x25519: List<int>.unmodifiable(xBytes),
+      ed25519: List<int>.unmodifiable(edBytes),
+    );
+    if (ownerId != null && ownerId.isNotEmpty && bEpoch >= 1 && bSerial >= 1) {
+      try {
+        await _keyTrustService.recordVerifiedBundleFloorStrict(
+          ownerUserId: ownerId,
+          peerUserId: peerUserId,
+          bundleEpoch: bEpoch,
+          bundleSerial: bSerial,
+          namespace: KeyTrustNamespace.v2,
+        );
+      } catch (_) {}
+    }
     _setPeerFrozen(peerUserId, false);
     _setPeerFallbackUsed(peerUserId, normalized['olm_otk_is_fallback'] == true);
     return identityChanged;
@@ -1856,6 +2209,7 @@ class ProtocolV2Service {
   /// Gerbang tunggal penimpaan sesi 1:1 aktif dengan konfirmasi eksplisit pengguna
   /// yang terpisah total dari konsen ganti identitas (Pilihan (a)).
   ///
+  /// - Dialog konfirmasi dijalankan di luar kunci serial agar bebas deadlock.
   /// - Bila konfirmasi ditolak atau melempar error: sesi lama tetap utuh.
   /// - Bila konfirmasi tiba sesudah [consentTimeout]: diabaikan (`timedOut`),
   ///   sesi lama tetap utuh.
@@ -1865,18 +2219,16 @@ class ProtocolV2Service {
     required String peerUserId,
     required Future<bool> Function() requestExplicitUserConsent,
     Duration consentTimeout = const Duration(seconds: 30),
+    ProtocolV2DecryptionCoordinator? coordinator,
   }) async {
     var timedOut = false;
-    final Future<bool> consentFuture = requestExplicitUserConsent();
-    final bool confirmed;
+    final consentFuture = requestExplicitUserConsent();
+    bool confirmed;
     try {
-      confirmed = await consentFuture.timeout(
-        consentTimeout,
-        onTimeout: () {
-          timedOut = true;
-          return false;
-        },
-      );
+      confirmed = await consentFuture.timeout(consentTimeout, onTimeout: () {
+        timedOut = true;
+        return false;
+      });
     } catch (_) {
       return SessionOverwriteConsentOutcome.declinedByUser;
     }
@@ -1884,13 +2236,11 @@ class ProtocolV2Service {
       unawaited(consentFuture.then((_) {}, onError: (_, _) {}));
       return SessionOverwriteConsentOutcome.timedOut;
     }
-    if (!confirmed) {
-      return SessionOverwriteConsentOutcome.declinedByUser;
-    }
-    await ensurePeerSession(
+    if (!confirmed) return SessionOverwriteConsentOutcome.declinedByUser;
+    await (coordinator ?? ProtocolV2DecryptionCoordinator.instance)
+        .runPeerSerialized(
       peerUserId: peerUserId,
-      forceAcceptVerifiedChange: false,
-      allowSessionOverwrite: true,
+      action: () => ensurePeerSession(peerUserId: peerUserId, forceAcceptVerifiedChange: false, allowSessionOverwrite: true),
     );
     return SessionOverwriteConsentOutcome.overwritten;
   }
@@ -2205,11 +2555,24 @@ class ProtocolV2Service {
       x25519: peerX25519,
       ed25519: peerEd25519,
     );
+    PeerKeyTrustRecord? storedRecord;
+    final ownerId = _activeUserId;
+    if (ownerId != null && ownerId.isNotEmpty) {
+      try {
+        storedRecord = await _keyTrustService.readRecordStrict(
+          ownerUserId: ownerId,
+          peerUserId: peerUserId,
+          namespace: KeyTrustNamespace.v2,
+        );
+      } catch (_) {}
+    }
     if (eval != null &&
         eval.status == PeerKeyTrustStatus.changedFromVerified &&
         eval.shouldShowBanner) {
       _setPeerFrozen(peerUserId, true);
     }
+    final minEpoch = storedRecord?.maxVerifiedBundleEpoch;
+    final minSerial = storedRecord?.maxVerifiedBundleSerial;
     final resolvedBundleJson =
         (peerBundleJson != null && peerBundleJson.trim().isNotEmpty)
             ? peerBundleJson
@@ -2217,12 +2580,14 @@ class ProtocolV2Service {
     final payloadJson = jsonEncode({
       'expected_room_id': expectedRoomId,
       'expected_sender_id': expectedSenderId,
+      if (minEpoch != null && minEpoch >= 1) 'min_bundle_epoch': minEpoch,
+      if (minSerial != null && minSerial >= 1) 'min_bundle_serial': minSerial,
       if (resolvedBundleJson != null && resolvedBundleJson.trim().isNotEmpty)
         'peer_bundle_json': resolvedBundleJson,
       'envelope': jsonDecode(envelopeJson),
     });
     try {
-      return await _bridge.decryptEnvelopeJson(
+      final plainBytes = await _bridge.decryptEnvelopeJson(
         handleId: _requireHandle,
         messageId: messageId,
         peerUserId: peerUserId,
@@ -2230,11 +2595,19 @@ class ProtocolV2Service {
         peerEd25519: peerEd25519,
         envelopeJson: payloadJson,
       );
+      _activeSessionIdentityByPeer[peerUserId] = (
+        x25519: List<int>.unmodifiable(peerX25519),
+        ed25519: List<int>.unmodifiable(peerEd25519),
+      );
+      return plainBytes;
     } catch (e) {
       if (e.toString().contains('PEER_IDENTITY_CHANGED') &&
-          eval != null &&
-          eval.status == PeerKeyTrustStatus.changedFromVerified &&
-          eval.shouldShowBanner) {
+          ((eval != null &&
+                  (eval.status == PeerKeyTrustStatus.changedFromVerified ||
+                      eval.status == PeerKeyTrustStatus.verified)) ||
+              storedRecord?.isVerified == true)) {
+        // §8: PEER_IDENTITY_CHANGED sesudah ack terverifikasi tetap wajib
+        // tampil sebagai keadaan beku aksiabel, bukan transien diam.
         _setPeerFrozen(peerUserId, true);
       }
       rethrow;
@@ -2319,6 +2692,60 @@ class ProtocolV2Service {
       return id;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Membandingkan sidik jari identitas v2 lokal perangkat ini terhadap
+  /// bundle publik saya yang tersimpan di server (§4).
+  Future<OwnIdentityFingerprintStatus> inspectOwnV2IdentityFingerprints() async {
+    final uid = _activeUserId;
+    if (uid == null || uid.isEmpty || !isEngineReady) {
+      return const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.uninitialized,
+      );
+    }
+    final local = await getLocalIdentity(expectedUserId: uid);
+    if (local == null) {
+      return const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.storageError,
+        errorMessage: 'Identitas Protokol v2 lokal belum tersedia.',
+      );
+    }
+    final localFp = E2eeService.getPublicKeyFingerprint(
+      base64Encode(local.x25519),
+    );
+    try {
+      final server = await _transport.fetchPeerIdentity(uid);
+      if (server == null) {
+        return OwnIdentityFingerprintStatus(
+          status: _needsNetworkPublishSync
+              ? OwnIdentitySyncStatus.publishPending
+              : OwnIdentitySyncStatus.serverMissing,
+          localFingerprint: localFp,
+        );
+      }
+      final serverFp = E2eeService.getPublicKeyFingerprint(
+        base64Encode(server.x25519),
+      );
+      final matches = listEquals(local.x25519, server.x25519) &&
+          listEquals(local.ed25519, server.ed25519);
+      return OwnIdentityFingerprintStatus(
+        status: matches
+            ? OwnIdentitySyncStatus.synced
+            : (_needsNetworkPublishSync
+                  ? OwnIdentitySyncStatus.publishPending
+                  : OwnIdentitySyncStatus.conflictWithServer),
+        localFingerprint: localFp,
+        serverFingerprint: serverFp,
+      );
+    } catch (e) {
+      return OwnIdentityFingerprintStatus(
+        status: _needsNetworkPublishSync
+            ? OwnIdentitySyncStatus.publishPending
+            : OwnIdentitySyncStatus.uninitialized,
+        localFingerprint: localFp,
+        errorMessage: e.toString(),
+      );
     }
   }
 

@@ -1265,7 +1265,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _isUsingV2KeyTrust ? KeyTrustNamespace.v2 : KeyTrustNamespace.v1,
     );
     if (_isUsingV2KeyTrust && ProtocolV2Service.instance.isEnabled) {
-      await ProtocolV2Service.instance.acceptVerifiedPeerIdentityChange(peerId);
+      final acceptRes = await ProtocolV2Service.instance
+          .acceptVerifiedPeerIdentityChange(
+            peerId,
+            expectedX25519Fingerprint: eval.currentFingerprint,
+            expectedEd25519Fingerprint: eval.currentEd25519Fingerprint,
+          );
+      if (!acceptRes.isSuccess) {
+        if (mounted) {
+          MekaarSnackbar.warning(
+            context,
+            acceptRes.errorMessage ??
+                'Perubahan kunci tidak dapat disetujui. Pengiriman tetap dibekukan.',
+          );
+        }
+        return;
+      }
     }
     await ref.read(chatRepositoryProvider).invalidateDirectRoomKeyAndRetry(
           roomId: widget.chatId,
@@ -1738,6 +1753,59 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
   }
 
+  Future<void> _handleV1IdentityConflictAction() async {
+    final status = await E2eeService.instance.inspectOwnIdentityFingerprints(
+      refreshServer: true,
+    );
+    if (!mounted) return;
+    if (!status.isConflict) {
+      await ref
+          .read(e2eeRoomStatusProvider(widget.chatId).notifier)
+          .retry(isGroup: _effectiveIsGroup);
+      return;
+    }
+    final choice = await SafetyNumberSheet.showV1IdentityConflictDialog(
+      context,
+      status: status,
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case V1IdentityConflictChoice.publishThisDeviceKey:
+        try {
+          await E2eeService.instance
+              .resolveIdentityConflictByPublishingThisDevice();
+          final peerId = _effectiveOtherUserId ?? widget.otherUserId;
+          if (peerId != null && peerId.isNotEmpty) {
+            await ref
+                .read(chatRepositoryProvider)
+                .invalidateDirectRoomKeyAndRetry(
+                  roomId: widget.chatId,
+                  peerUserId: peerId,
+                  refreshV2: false,
+                );
+          }
+          await ref
+              .read(e2eeRoomStatusProvider(widget.chatId).notifier)
+              .retry(isGroup: _effectiveIsGroup);
+          if (mounted) {
+            MekaarSnackbar.success(
+              context,
+              'Kunci perangkat ini telah dipublikasikan.',
+            );
+          }
+        } catch (e) {
+          if (mounted) {
+            MekaarSnackbar.error(
+              context,
+              'Gagal mempublikasikan kunci perangkat: ${ErrorResolver.resolve(e)}',
+            );
+          }
+        }
+      case V1IdentityConflictChoice.stopUsingThisDevice:
+        await ref.read(authProvider.notifier).logout();
+    }
+  }
+
   Future<void> _triggerBurnOnExit() => _controller.triggerBurnOnExit();
 
   Future<void> _handleShowSafetyNumber() async {
@@ -1811,6 +1879,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
       if (!mounted) return;
+      final ownStatus =
+          await ProtocolV2Service.instance.inspectOwnV2IdentityFingerprints();
+      if (!mounted) return;
       final resolvedPeerId = peerId;
       final peerDisplayName = _resolvedChatName ?? widget.chatName;
       await SafetyNumberSheet.show(
@@ -1818,18 +1889,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         peerDisplayName: peerDisplayName,
         safetyNumber: safetyNumber,
         isVerified: isVerified,
+        myLocalFingerprint: ownStatus.localFingerprint,
+        myServerFingerprint: ownStatus.serverFingerprint,
+        myIdentitySyncStatus: ownStatus.status,
         onMarkVerified: ownerId.isEmpty
             ? null
             : () async {
-                await E2eeKeyTrustService.instance.markVerified(
-                  ownerUserId: ownerId,
-                  peerUserId: resolvedPeerId,
-                  currentFingerprint: xFp,
-                  currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
-                  namespace: KeyTrustNamespace.v2,
-                );
-                await ProtocolV2Service.instance
-                    .acceptVerifiedPeerIdentityChange(resolvedPeerId);
+                final acceptRes = await ProtocolV2Service.instance
+                    .acceptVerifiedPeerIdentityChange(
+                      resolvedPeerId,
+                      expectedX25519Fingerprint: xFp,
+                      expectedEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
+                      markAsVerified: true,
+                    );
+                if (!acceptRes.isSuccess) {
+                  if (mounted) {
+                    MekaarSnackbar.warning(
+                      context,
+                      acceptRes.errorMessage ??
+                          'Sidik jari lawan gagal diverifikasi. Pengiriman tetap dibekukan.',
+                    );
+                    unawaited(_checkPeerKeyTrust());
+                  }
+                  return;
+                }
                 await ref
                     .read(chatRepositoryProvider)
                     .invalidateDirectRoomKeyAndRetry(
@@ -3129,7 +3212,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 onSendMediaWithMeta: _handleSendMedia,
                 onSendLocation: _handleSendLocation,
                 onShareLiveLocation: _handleShareLiveLocation,
-                onRestoreE2ee: () {},
+                onRestoreE2ee: _handleV1IdentityConflictAction,
                 onShowSafetyNumber: _handleShowSafetyNumber,
                 onHeightChanged: (height) {
                   if ((_bottomAreaHeight.value - height).abs() > 0.5) {
@@ -3600,11 +3683,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   }
 
                   Widget? keyChangedBanner;
-                  if (_peerKeyTrust?.shouldShowBanner == true) {
-                    final eval = _peerKeyTrust!;
-                    final isDanger =
-                        eval.status == PeerKeyTrustStatus.changedFromVerified;
-                    final onlyEdChanged =
+                  final isV2PeerFrozen = !_effectiveIsGroup &&
+                      _effectiveOtherUserId != null &&
+                      _effectiveOtherUserId!.isNotEmpty &&
+                      ProtocolV2Service.instance.isEnabled &&
+                      ProtocolV2Service.instance
+                          .isPeerFrozen(_effectiveOtherUserId!);
+                  if (_peerKeyTrust?.shouldShowBanner == true || isV2PeerFrozen) {
+                    final eval = _peerKeyTrust;
+                    final isDanger = isV2PeerFrozen ||
+                        eval?.status == PeerKeyTrustStatus.changedFromVerified;
+                    final onlyEdChanged = !isV2PeerFrozen &&
+                        eval != null &&
                         eval.hasEd25519Changed &&
                         eval.status != PeerKeyTrustStatus.changedFromVerified &&
                         eval.status != PeerKeyTrustStatus.changedFromUnverified;

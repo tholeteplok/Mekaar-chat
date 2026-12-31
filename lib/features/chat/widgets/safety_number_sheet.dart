@@ -1,21 +1,34 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
 import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/icons.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/widgets/custom_card.dart';
+import '../../../core/widgets/mekaar_badge.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../../data/services/e2ee_service.dart';
 
-/// Lembar terpusat verifikasi *Safety Number* 60 digit (Protokol v2)
-/// dan dialog pilihan jujur anti-*downgrade* (keputusan terkunci D-8 A).
+/// Pilihan sadar pengguna saat kunci perangkat lokal berbeda dari kunci server (§3).
+enum V1IdentityConflictChoice {
+  publishThisDeviceKey,
+  stopUsingThisDevice,
+}
+
+/// Lembar terpusat verifikasi *Safety Number* 60 digit (Protokol v2),
+/// perbandingan sidik jari perangkat lokal vs server saya (§4), dialog
+/// verifikasi sidik jari v1, dan dialog resolusi konflik identitas v1 (§3).
 class SafetyNumberSheet extends StatelessWidget {
   final String peerDisplayName;
   final String safetyNumber;
   final bool isVerified;
+  final String? myLocalFingerprint;
+  final String? myServerFingerprint;
+  final OwnIdentitySyncStatus? myIdentitySyncStatus;
   final VoidCallback? onMarkVerified;
   final VoidCallback? onRequestSessionOverwrite;
 
@@ -24,6 +37,9 @@ class SafetyNumberSheet extends StatelessWidget {
     required this.peerDisplayName,
     required this.safetyNumber,
     this.isVerified = false,
+    this.myLocalFingerprint,
+    this.myServerFingerprint,
+    this.myIdentitySyncStatus,
     this.onMarkVerified,
     this.onRequestSessionOverwrite,
   });
@@ -34,6 +50,9 @@ class SafetyNumberSheet extends StatelessWidget {
     required String peerDisplayName,
     required String safetyNumber,
     bool isVerified = false,
+    String? myLocalFingerprint,
+    String? myServerFingerprint,
+    OwnIdentitySyncStatus? myIdentitySyncStatus,
     VoidCallback? onMarkVerified,
     VoidCallback? onRequestSessionOverwrite,
   }) {
@@ -44,9 +63,315 @@ class SafetyNumberSheet extends StatelessWidget {
         peerDisplayName: peerDisplayName,
         safetyNumber: safetyNumber,
         isVerified: isVerified,
+        myLocalFingerprint: myLocalFingerprint,
+        myServerFingerprint: myServerFingerprint,
+        myIdentitySyncStatus: myIdentitySyncStatus,
         onMarkVerified: onMarkVerified,
         onRequestSessionOverwrite: onRequestSessionOverwrite,
       ),
+    );
+  }
+
+  /// Kartu terpusat perbandingan sidik jari perangkat lokal vs server saya.
+  static Widget buildOwnFingerprintComparisonCard(
+    BuildContext context, {
+    required OwnIdentitySyncStatus status,
+    required String localFingerprint,
+    String? serverFingerprint,
+  }) {
+    final String statusLabel;
+    final Color statusColor;
+    final IconData statusIcon;
+    switch (status) {
+      case OwnIdentitySyncStatus.synced:
+        statusLabel = 'Selaras dengan server';
+        statusColor = MekaarColors.safeTextOf(context);
+        statusIcon = MekaarIcons.checkBold;
+      case OwnIdentitySyncStatus.publishPending:
+        statusLabel = 'Menunggu sinkronisasi ke server';
+        statusColor = MekaarColors.warnAmber;
+        statusIcon = SolarIconsOutline.dangerTriangle;
+      case OwnIdentitySyncStatus.conflictWithServer:
+        statusLabel = 'Berbeda dengan kunci server aktif';
+        statusColor = MekaarColors.sosCoral;
+        statusIcon = SolarIconsBold.shieldWarning;
+      case OwnIdentitySyncStatus.serverMissing:
+        statusLabel = 'Kunci server belum terbit';
+        statusColor = MekaarColors.warnAmber;
+        statusIcon = SolarIconsOutline.dangerTriangle;
+      case OwnIdentitySyncStatus.storageError:
+        statusLabel = 'Penyimpanan kunci sementara bermasalah';
+        statusColor = MekaarColors.sosCoral;
+        statusIcon = SolarIconsOutline.dangerTriangle;
+      case OwnIdentitySyncStatus.uninitialized:
+        statusLabel = 'Belum disinkronkan';
+        statusColor = MekaarColors.textMutedOf(context);
+        statusIcon = SolarIconsOutline.shieldCheck;
+    }
+
+    return CustomCard(
+      padding: const EdgeInsets.all(MekaarSpacing.md),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Sidik Jari Perangkat Saya',
+                  style: MekaarTypography.labelLG.copyWith(
+                    color: MekaarColors.textPrimaryOf(context),
+                  ),
+                ),
+              ),
+              MekaarBadge(
+                label: statusLabel,
+                color: statusColor,
+                icon: statusIcon,
+              ),
+            ],
+          ),
+          const SizedBox(height: MekaarSpacing.xs),
+          Text(
+            'Lokal:',
+            style: MekaarTypography.caption.copyWith(
+              color: MekaarColors.textMutedOf(context),
+            ),
+          ),
+          SelectableText(
+            localFingerprint.isNotEmpty ? localFingerprint : '-',
+            style: MekaarTypography.monoMD.copyWith(
+              fontSize: 12,
+              letterSpacing: 1.0,
+              color: MekaarColors.textPrimaryOf(context),
+            ),
+          ),
+          if (serverFingerprint != null && serverFingerprint.isNotEmpty) ...[
+            const SizedBox(height: MekaarSpacing.xs),
+            Text(
+              'Server:',
+              style: MekaarTypography.caption.copyWith(
+                color: MekaarColors.textMutedOf(context),
+              ),
+            ),
+            SelectableText(
+              serverFingerprint,
+              style: MekaarTypography.monoMD.copyWith(
+                fontSize: 12,
+                letterSpacing: 1.0,
+                color: status == OwnIdentitySyncStatus.conflictWithServer
+                    ? MekaarColors.sosCoral
+                    : MekaarColors.textSecondaryOf(context),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  /// Dialog terpusat pilihan sadar pengguna saat terjadi konflik identitas v1 (§3).
+  static Future<V1IdentityConflictChoice?> showV1IdentityConflictDialog(
+    BuildContext context, {
+    required OwnIdentityFingerprintStatus status,
+  }) {
+    return MekaarDialog.showConfirmation<V1IdentityConflictChoice>(
+      context: context,
+      barrierDismissible: true,
+      title: 'Konflik Kunci Perangkat',
+      isDestructive: true,
+      customContent: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'Kunci keamanan di perangkat ini berbeda dari kunci aktif akun Anda di server (kemungkinan akun sudah dipasang ulang di perangkat lain). Pengiriman dan penerimaan ditahan sampai Anda memilih.',
+            style: MekaarTypography.bodySM.copyWith(
+              color: MekaarColors.textPrimaryOf(context),
+            ),
+          ),
+          const SizedBox(height: MekaarSpacing.md),
+          buildOwnFingerprintComparisonCard(
+            context,
+            status: status.status,
+            localFingerprint: status.localFingerprint,
+            serverFingerprint: status.serverFingerprint,
+          ),
+          const SizedBox(height: MekaarSpacing.sm),
+          Text(
+            'Jika mempublikasikan kunci perangkat ini, pesan lama yang dienkripsi ke kunci perangkat lain tidak dapat dibaca lagi.',
+            style: MekaarTypography.caption.copyWith(
+              color: MekaarColors.warnAmber,
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(null),
+          child: const Text('Nanti'),
+        ),
+        OutlinedButton(
+          onPressed: () => Navigator.of(
+            context,
+          ).pop(V1IdentityConflictChoice.stopUsingThisDevice),
+          child: const Text('Berhenti Pakai Perangkat Ini'),
+        ),
+        ElevatedButton(
+          onPressed: () => Navigator.of(
+            context,
+          ).pop(V1IdentityConflictChoice.publishThisDeviceKey),
+          child: const Text('Publikasikan Kunci Ini'),
+        ),
+      ],
+    );
+  }
+
+  /// Dialog terpusat verifikasi sidik jari E2EE v1 beserta perbandingan
+  /// sidik jari lokal vs server milik pengguna sendiri (§4).
+  static Future<void> showV1FingerprintVerificationDialog(
+    BuildContext context, {
+    required String peerFingerprint,
+    required String ed25519Fingerprint,
+    required bool isVerified,
+    required bool hasChanged,
+    required OwnIdentityFingerprintStatus ownStatus,
+    Future<void> Function()? onVerify,
+    Future<void> Function()? onRevoke,
+  }) {
+    return MekaarDialog.showConfirmation<void>(
+      context: context,
+      barrierDismissible: true,
+      icon: Icon(
+        SolarIconsBold.shieldCheck,
+        color: hasChanged ? MekaarColors.warnAmber : MekaarColors.guardianTeal,
+        size: 26,
+      ),
+      title: 'Mekaar Aegis Shield (E2EE)',
+      customContent: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (peerFingerprint.isNotEmpty) ...[
+            MekaarBadge(
+              label: isVerified
+                  ? 'Terverifikasi'
+                  : (hasChanged
+                        ? 'Kunci Keamanan Berubah'
+                        : 'Belum Diverifikasi'),
+              color: isVerified
+                  ? MekaarColors.safeTextOf(context)
+                  : (hasChanged
+                        ? MekaarColors.warnAmber
+                        : MekaarColors.textMutedOf(context)),
+              icon: isVerified
+                  ? SolarIconsBold.verifiedCheck
+                  : (hasChanged
+                        ? SolarIconsOutline.dangerTriangle
+                        : SolarIconsOutline.shieldCheck),
+            ),
+            const SizedBox(height: MekaarSpacing.sm),
+          ],
+          Text(
+            'Pesan dan panggilan dilindungi enkripsi ujung-ke-ujung (E2EE). Cocokkan sidik jari sebelum menandai terverifikasi.',
+            style: MekaarTypography.bodySM.copyWith(
+              color: MekaarColors.textPrimaryOf(context),
+            ),
+          ),
+          if (hasChanged) ...[
+            const SizedBox(height: MekaarSpacing.xs),
+            Text(
+              'Kunci keamanan lawan berubah. Pastikan cocok sebelum memverifikasi ulang.',
+              style: MekaarTypography.caption.copyWith(
+                color: MekaarColors.warnAmber,
+              ),
+            ),
+          ],
+          const SizedBox(height: MekaarSpacing.md),
+          if (peerFingerprint.isNotEmpty) ...[
+            CustomCard(
+              padding: const EdgeInsets.all(MekaarSpacing.md),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    'Sidik Jari Lawan Bicara:',
+                    style: MekaarTypography.labelLG.copyWith(
+                      color: MekaarColors.textPrimaryOf(context),
+                    ),
+                  ),
+                  const SizedBox(height: MekaarSpacing.xs),
+                  SelectableText(
+                    peerFingerprint,
+                    style: MekaarTypography.monoMD.copyWith(
+                      fontSize: 12,
+                      color: MekaarColors.textPrimaryOf(context),
+                      letterSpacing: 1.0,
+                    ),
+                  ),
+                  if (ed25519Fingerprint.isNotEmpty) ...[
+                    const SizedBox(height: MekaarSpacing.sm),
+                    Text(
+                      'Identitas Grup (Ed25519):',
+                      style: MekaarTypography.caption.copyWith(
+                        color: MekaarColors.textMutedOf(context),
+                      ),
+                    ),
+                    SelectableText(
+                      ed25519Fingerprint,
+                      style: MekaarTypography.monoMD.copyWith(
+                        fontSize: 12,
+                        color: MekaarColors.textPrimaryOf(context),
+                        letterSpacing: 1.0,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: MekaarSpacing.sm),
+          ],
+          if (ownStatus.localFingerprint.isNotEmpty) ...[
+            buildOwnFingerprintComparisonCard(
+              context,
+              status: ownStatus.status,
+              localFingerprint: ownStatus.localFingerprint,
+              serverFingerprint: ownStatus.serverFingerprint,
+            ),
+            const SizedBox(height: MekaarSpacing.sm),
+          ],
+          Text(
+            'Hanya Anda dan lawan bicara yang memegang kunci untuk membaca pesan ini.',
+            style: MekaarTypography.caption.copyWith(
+              color: MekaarColors.textMutedOf(context),
+            ),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Tutup'),
+        ),
+        if (isVerified && onRevoke != null)
+          TextButton(
+            onPressed: () async {
+              Navigator.of(context).pop();
+              await onRevoke();
+            },
+            child: const Text('Cabut Verifikasi'),
+          )
+        else if (!isVerified && onVerify != null)
+          FilledButton(
+            onPressed: () async {
+              Navigator.of(context).pop();
+              await onVerify();
+            },
+            child: Text(hasChanged ? 'Verifikasi Ulang' : 'Tandai Terverifikasi'),
+          ),
+      ],
     );
   }
 
@@ -160,6 +485,15 @@ class SafetyNumberSheet extends StatelessWidget {
             ],
           ),
         ),
+        if (myLocalFingerprint != null && myLocalFingerprint!.isNotEmpty) ...[
+          const SizedBox(height: MekaarSpacing.md),
+          buildOwnFingerprintComparisonCard(
+            context,
+            status: myIdentitySyncStatus ?? OwnIdentitySyncStatus.uninitialized,
+            localFingerprint: myLocalFingerprint!,
+            serverFingerprint: myServerFingerprint,
+          ),
+        ],
         const SizedBox(height: MekaarSpacing.md),
         if (isVerified) ...[
           Row(

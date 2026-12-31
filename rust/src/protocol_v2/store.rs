@@ -34,6 +34,8 @@ const GROUP_SKDM_DIST_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("v2_group_skdm_dist");
 const CONSUMED_PREKEYS_TABLE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("v2_consumed_prekeys");
+const BUNDLE_FLOORS_TABLE: TableDefinition<&str, &[u8]> =
+    TableDefinition::new("v2_bundle_floors");
 
 const ACCOUNTS_NAME: &str = "v2_accounts";
 const SESSIONS_NAME: &str = "v2_sessions";
@@ -45,6 +47,7 @@ const GROUP_SKIPPED_KEYS_NAME: &str = "v2_group_skipped_keys";
 const GROUP_MEMBERS_NAME: &str = "v2_group_members";
 const GROUP_SKDM_DIST_NAME: &str = "v2_group_skdm_dist";
 const CONSUMED_PREKEYS_NAME: &str = "v2_consumed_prekeys";
+const BUNDLE_FLOORS_NAME: &str = "v2_bundle_floors";
 
 #[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub(crate) struct StoredAccountSecrets {
@@ -92,6 +95,12 @@ fn default_epoch_one() -> u64 {
 pub(crate) struct RetiredGlareSession {
     pub session_pickle: SessionPickle,
     pub pq_outer_key: [u8; 32],
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct StoredPeerBundleFloor {
+    pub max_epoch: u64,
+    pub max_serial: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -271,6 +280,9 @@ impl CryptoStore {
         let _ = txn
             .open_table(CONSUMED_PREKEYS_TABLE)
             .map_err(|e| format!("Gagal membuka v2_consumed_prekeys: {e}"))?;
+        let _ = txn
+            .open_table(BUNDLE_FLOORS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_bundle_floors: {e}"))?;
         txn.commit()
             .map_err(|e| format!("Gagal commit tabel redb: {e}"))
     }
@@ -379,12 +391,150 @@ impl CryptoStore {
         result
     }
 
+    pub fn load_bundle_floor(
+        &self,
+        peer_user_id: &str,
+    ) -> Result<Option<StoredPeerBundleFloor>, String> {
+        let txn = self
+            .db
+            .begin_read()
+            .map_err(|e| format!("Gagal memulai read transaksi bundle floor: {e}"))?;
+        let table = txn
+            .open_table(BUNDLE_FLOORS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_bundle_floors: {e}"))?;
+        let result = match table
+            .get(peer_user_id)
+            .map_err(|e| format!("Gagal membaca v2_bundle_floors: {e}"))?
+        {
+            Some(guard) => Ok(Some(self.decode_json(
+                BUNDLE_FLOORS_NAME,
+                peer_user_id,
+                guard.value(),
+            )?)),
+            None => Ok(None),
+        };
+        result
+    }
+
+    pub fn record_bundle_floor_monotonic(
+        &self,
+        peer_user_id: &str,
+        epoch: u64,
+        serial: u64,
+    ) -> Result<StoredPeerBundleFloor, String> {
+        let next_epoch = epoch.max(1);
+        let next_serial = serial.max(1);
+        let txn = self
+            .db
+            .begin_write()
+            .map_err(|e| format!("Gagal memulai tulis bundle floor: {e}"))?;
+        let final_floor = {
+            let mut table = txn
+                .open_table(BUNDLE_FLOORS_TABLE)
+                .map_err(|e| format!("Gagal membuka v2_bundle_floors: {e}"))?;
+            let current = match table
+                .get(peer_user_id)
+                .map_err(|e| format!("Gagal membaca v2_bundle_floors: {e}"))?
+            {
+                Some(guard) => {
+                    self.decode_json::<StoredPeerBundleFloor>(
+                        BUNDLE_FLOORS_NAME,
+                        peer_user_id,
+                        guard.value(),
+                    )?
+                }
+                None => StoredPeerBundleFloor {
+                    max_epoch: 0,
+                    max_serial: 0,
+                },
+            };
+            let candidate = if (next_epoch, next_serial) > (current.max_epoch, current.max_serial) {
+                StoredPeerBundleFloor {
+                    max_epoch: next_epoch,
+                    max_serial: next_serial,
+                }
+            } else {
+                current
+            };
+            if candidate != current {
+                let blob = self.encode_json(BUNDLE_FLOORS_NAME, peer_user_id, &candidate)?;
+                table
+                    .insert(peer_user_id, blob.as_slice())
+                    .map_err(|e| format!("Gagal menulis v2_bundle_floors: {e}"))?;
+            }
+            candidate
+        };
+        txn.commit()
+            .map_err(|e| format!("Gagal commit bundle floor: {e}"))?;
+        Ok(final_floor)
+    }
+
+    fn upsert_bundle_floor_in_txn(
+        &self,
+        txn: &redb::WriteTransaction,
+        peer_user_id: &str,
+        epoch: u64,
+        serial: u64,
+    ) -> Result<(), String> {
+        let next_epoch = epoch.max(1);
+        let next_serial = serial.max(1);
+        let mut table = txn
+            .open_table(BUNDLE_FLOORS_TABLE)
+            .map_err(|e| format!("Gagal membuka v2_bundle_floors: {e}"))?;
+        let current = match table
+            .get(peer_user_id)
+            .map_err(|e| format!("Gagal membaca v2_bundle_floors: {e}"))?
+        {
+            Some(guard) => self.decode_json::<StoredPeerBundleFloor>(
+                BUNDLE_FLOORS_NAME,
+                peer_user_id,
+                guard.value(),
+            )?,
+            None => StoredPeerBundleFloor {
+                max_epoch: 0,
+                max_serial: 0,
+            },
+        };
+        if (next_epoch, next_serial) > (current.max_epoch, current.max_serial) {
+            let next = StoredPeerBundleFloor {
+                max_epoch: next_epoch,
+                max_serial: next_serial,
+            };
+            let blob = self.encode_json(BUNDLE_FLOORS_NAME, peer_user_id, &next)?;
+            table
+                .insert(peer_user_id, blob.as_slice())
+                .map_err(|e| format!("Gagal menulis v2_bundle_floors: {e}"))?;
+        }
+        Ok(())
+    }
+
     pub fn delete_session(&self, peer_user_id: &str) -> Result<bool, String> {
         let txn = self
             .db
             .begin_write()
             .map_err(|e| format!("Gagal memulai transaksi hapus sesi: {e}"))?;
         let removed = {
+            let existing_floor = {
+                let sessions = txn
+                    .open_table(SESSIONS_TABLE)
+                    .map_err(|e| format!("Gagal membuka v2_sessions: {e}"))?;
+                let val = sessions
+                    .get(peer_user_id)
+                    .map_err(|e| format!("Gagal membaca v2_sessions: {e}"))?
+                    .and_then(|guard| {
+                        self.decode_json::<StoredPeerSession>(
+                            SESSIONS_NAME,
+                            peer_user_id,
+                            guard.value(),
+                        )
+                        .ok()
+                    })
+                    .map(|s| (s.last_bundle_epoch, s.last_bundle_serial));
+                val
+            };
+            if let Some((ep, ser)) = existing_floor {
+                self.upsert_bundle_floor_in_txn(&txn, peer_user_id, ep, ser)?;
+            }
             let mut table = txn
                 .open_table(SESSIONS_TABLE)
                 .map_err(|e| format!("Gagal membuka v2_sessions: {e}"))?;
@@ -427,6 +577,14 @@ impl CryptoStore {
             sessions
                 .insert(peer_user_id, sess_blob.as_slice())
                 .map_err(|e| format!("Gagal menulis v2_sessions: {e}"))?;
+            drop(sessions);
+            drop(accounts);
+            self.upsert_bundle_floor_in_txn(
+                &txn,
+                peer_user_id,
+                session.last_bundle_epoch,
+                session.last_bundle_serial,
+            )?;
         }
         txn.commit()
             .map_err(|e| format!("Gagal commit transaksi atomik akun+sesi: {e}"))
@@ -620,6 +778,15 @@ impl CryptoStore {
                 sessions
                     .insert(peer_user_id, blob.as_slice())
                     .map_err(|e| format!("Gagal menulis v2_sessions: {e}"))?;
+                drop(sessions);
+                if let Some(s) = session {
+                    self.upsert_bundle_floor_in_txn(
+                        &txn,
+                        peer_user_id,
+                        s.last_bundle_epoch,
+                        s.last_bundle_serial,
+                    )?;
+                }
             }
             let mut staging = txn
                 .open_table(STAGING_TABLE)
@@ -693,6 +860,13 @@ impl CryptoStore {
             sessions
                 .insert(peer_user_id, blob.as_slice())
                 .map_err(|e| format!("Gagal menulis v2_sessions: {e}"))?;
+            drop(sessions);
+            self.upsert_bundle_floor_in_txn(
+                &txn,
+                peer_user_id,
+                session.last_bundle_epoch,
+                session.last_bundle_serial,
+            )?;
         }
         txn.commit()
             .map_err(|e| format!("Gagal commit simpan sesi: {e}"))

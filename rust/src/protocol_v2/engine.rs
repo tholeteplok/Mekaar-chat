@@ -457,10 +457,52 @@ impl VodozemacPqEngine {
         })
     }
 
+    /// Mencatat lantai anti-rollback `(epoch, serial)` secara monotonik.
+    pub fn record_peer_bundle_floor(
+        &self,
+        peer_user_id: &str,
+        epoch: u64,
+        serial: u64,
+    ) -> Result<(), String> {
+        if epoch >= 1 && serial >= 1 {
+            let _ = self
+                .store
+                .record_bundle_floor_monotonic(peer_user_id, epoch, serial)?;
+        }
+        Ok(())
+    }
+
+    /// Satu-satunya jalur penghapusan sesi 1:1 peer.
+    /// Bila `preserve_if_identity` diberikan dan cocok dengan identitas sesi aktif,
+    /// sesi yang sehat dipertahankan tanpa reset dan mengembalikan `Ok(false)`.
+    /// Lantai anti-rollback `(last_bundle_epoch, last_bundle_serial)` selalu
+    /// dipertahankan melewati reset; `v2_consumed_prekeys` juga tidak dihapus (R-C1).
+    pub fn reset_peer_session_unless_identity(
+        &self,
+        peer_user_id: &str,
+        preserve_if_identity: Option<&IdentityPubKeyPair>,
+    ) -> Result<bool, String> {
+        if let Some(sess) = self.store.load_session(peer_user_id)? {
+            let _ = self.store.record_bundle_floor_monotonic(
+                peer_user_id,
+                sess.last_bundle_epoch,
+                sess.last_bundle_serial,
+            )?;
+            if let Some(expected_id) = preserve_if_identity {
+                if &sess.peer_identity == expected_id {
+                    return Ok(false);
+                }
+            }
+            self.store.delete_session(peer_user_id)
+        } else {
+            Ok(false)
+        }
+    }
+
     /// Menghapus sesi 1:1 peer lama sesudah pengguna menyetujui perubahan identitas (F-8 3A).
-    /// Tidak menghapus `v2_consumed_prekeys` agar replay PreKey lama tetap ditolak (R-C1).
+    /// Mendelegasikan ke satu jalur reset [Self::reset_peer_session_unless_identity].
     pub fn reset_peer_session(&self, peer_user_id: &str) -> Result<bool, String> {
-        self.store.delete_session(peer_user_id)
+        self.reset_peer_session_unless_identity(peer_user_id, None)
     }
 
     /// Menandai seluruh one-time key Olm yang belum dipublikasikan sebagai sudah
@@ -929,7 +971,13 @@ impl VodozemacPqEngine {
                 );
             }
         } else if let Some(bundle) = peer_bundle {
-            let (bundle_id, b_epoch, b_serial) = bundle.verify_for_user(peer_user_id)?;
+            let stored_floor = self.store.load_bundle_floor(peer_user_id)?;
+            let (min_ep, min_ser) = match stored_floor {
+                Some(f) => (f.max_epoch.max(1), f.max_serial.max(1)),
+                None => (1, 1),
+            };
+            let (bundle_id, b_epoch, b_serial) =
+                bundle.verify_for_user_with_floor(peer_user_id, min_ep, min_ser)?;
             if bundle_id != peer_identity {
                 return Err(
                     "PEER_IDENTITY_BUNDLE_MISMATCH: Identitas peer masuk tidak cocok dengan bundle bertanda tangan"
@@ -1315,20 +1363,54 @@ impl VodozemacPqEngine {
         allow_identity_change: bool,
         allow_session_overwrite: bool,
     ) -> Result<bool, String> {
+        self.init_outbound_session_for_peer_with_floor(
+            peer_bundle,
+            expected_peer_user_id,
+            allow_identity_change,
+            allow_session_overwrite,
+            None,
+        )
+    }
+
+    pub(crate) fn init_outbound_session_for_peer_with_floor(
+        &self,
+        peer_bundle: &SignedPrekeyBundle,
+        expected_peer_user_id: Option<&str>,
+        allow_identity_change: bool,
+        allow_session_overwrite: bool,
+        external_min_floor: Option<(u64, u64)>,
+    ) -> Result<bool, String> {
         if let Some(exp) = expected_peer_user_id {
             if exp.trim().is_empty() {
                 return Err("CONTEXT_REQUIRED: expected_peer_user_id kosong".to_string());
             }
         }
         let existing_sess = self.store.load_session(&peer_bundle.user_id)?;
-        let (min_epoch, min_serial, existing_identity) = match &existing_sess {
-            Some(s) => (
-                s.last_bundle_epoch,
-                s.last_bundle_serial,
-                Some(s.peer_identity.clone()),
-            ),
-            None => (1, 1, None),
+        let stored_floor = self.store.load_bundle_floor(&peer_bundle.user_id)?;
+        let mut floor = (1u64, 1u64);
+        let existing_identity = match &existing_sess {
+            Some(s) => {
+                let s_floor = (s.last_bundle_epoch.max(1), s.last_bundle_serial.max(1));
+                if s_floor > floor {
+                    floor = s_floor;
+                }
+                Some(s.peer_identity.clone())
+            }
+            None => None,
         };
+        if let Some(f) = stored_floor {
+            let f_pair = (f.max_epoch.max(1), f.max_serial.max(1));
+            if f_pair > floor {
+                floor = f_pair;
+            }
+        }
+        if let Some((ep, ser)) = external_min_floor {
+            let ext_pair = (ep.max(1), ser.max(1));
+            if ext_pair > floor {
+                floor = ext_pair;
+            }
+        }
+        let (min_epoch, min_serial) = floor;
         peer_bundle.verify_bundle_for_user(expected_peer_user_id, min_epoch, min_serial)?;
         let identity_changed = existing_identity
             .as_ref()

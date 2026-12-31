@@ -1355,6 +1355,9 @@ void main() {
             E2eeRoomStatus.v2PendingApproval =>
               MekaarColors.frostedAccentOf(chipContext),
             E2eeRoomStatus.peerMissingKey ||
+            E2eeRoomStatus.v1IdentityConflict ||
+            E2eeRoomStatus.v1PublishPending ||
+            E2eeRoomStatus.v1StorageUnavailable ||
             E2eeRoomStatus.groupServerEncrypted ||
             E2eeRoomStatus.v2BootstrapFailed ||
             E2eeRoomStatus.v2IdentityFrozen ||

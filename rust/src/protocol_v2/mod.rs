@@ -3250,4 +3250,139 @@ mod tests {
         cleanup_db(&b1_path);
         cleanup_db(&b2_path);
     }
+
+    #[test]
+    fn test_reset_peer_session_preserves_matching_identity_and_bundle_floor() {
+        let a_path = temp_db_path("floor_alice");
+        let b1_path = temp_db_path("floor_bob1");
+        let b2_path = temp_db_path("floor_bob2");
+        cleanup_db(&a_path);
+        cleanup_db(&b1_path);
+        cleanup_db(&b2_path);
+
+        let a_store = Arc::new(CryptoStore::open(&a_path, [0x41u8; 32]).unwrap());
+        let b1_store = Arc::new(CryptoStore::open(&b1_path, [0x42u8; 32]).unwrap());
+        let b2_store = Arc::new(CryptoStore::open(&b2_path, [0x43u8; 32]).unwrap());
+
+        let alice = VodozemacPqEngine::open_or_create("fl-alice", a_store.clone()).unwrap();
+        let bob_old = VodozemacPqEngine::open_or_create("fl-bob", b1_store.clone()).unwrap();
+        let bob_new = VodozemacPqEngine::open_or_create("fl-bob", b2_store.clone()).unwrap();
+
+        let b_old_id = bob_old.local_identity().unwrap();
+        let a_id = alice.local_identity().unwrap();
+
+        // Bob old menerbitkan bundle di (epoch=2, serial=3).
+        let _ = bob_old.export_signed_bundle("dev-b1", 2).unwrap();
+        let _ = bob_old.export_signed_bundle("dev-b1", 2).unwrap();
+        let b_old_ep2_s3 = bob_old.export_signed_bundle("dev-b1", 2).unwrap();
+        assert_eq!(b_old_ep2_s3.device_epoch, 2);
+        assert_eq!(b_old_ep2_s3.serial, 3);
+
+        alice
+            .init_outbound_session_for_peer(&b_old_ep2_s3, Some("fl-bob"), false, false)
+            .unwrap();
+
+        // Konvergensi sesi sehat Alice <-> Bob lama.
+        let env1 = alice
+            .encrypt_message("fl-bob", "r1", b"halo pertama")
+            .unwrap();
+        let pt1 = bob_old
+            .decrypt_envelope("m1", "fl-alice", &a_id, &env1)
+            .unwrap();
+        assert_eq!(pt1, b"halo pertama");
+        let reply = bob_old.encrypt_message("fl-alice", "r1", b"balas").unwrap();
+        assert_eq!(
+            alice
+                .decrypt_envelope("m2", "fl-bob", &b_old_id, &reply)
+                .unwrap(),
+            b"balas"
+        );
+
+        // 1. reset_peer_session_unless_identity dengan identitas SAMA tidak mereset sesi sehat.
+        let was_reset = alice
+            .reset_peer_session_unless_identity("fl-bob", Some(&b_old_id))
+            .unwrap();
+        assert!(!was_reset);
+        let reply2 = bob_old
+            .encrypt_message("fl-alice", "r1", b"masih sehat")
+            .unwrap();
+        assert_eq!(
+            alice
+                .decrypt_envelope("m3", "fl-bob", &b_old_id, &reply2)
+                .unwrap(),
+            b"masih sehat"
+        );
+
+        // 2. reset_peer_session_unless_identity dengan identitas BERBEDA mereset sesi
+        //    tetapi mempertahankan lantai (epoch=2, serial=3).
+        let b_new_id = bob_new.local_identity().unwrap();
+        let was_reset_changed = alice
+            .reset_peer_session_unless_identity("fl-bob", Some(&b_new_id))
+            .unwrap();
+        assert!(was_reset_changed);
+        assert!(alice.load_peer_session("fl-bob").unwrap().is_none());
+
+        // Bundle rollback (epoch=1, serial=1) milik bob_new wajib ditolak!
+        let b_new_ep1_s1 = bob_new.export_signed_bundle("dev-b2", 1).unwrap();
+        let rollback_err = alice
+            .init_outbound_session_for_peer(&b_new_ep1_s1, Some("fl-bob"), true, false)
+            .unwrap_err();
+        assert!(
+            rollback_err.contains("Rollback bundle ditolak"),
+            "got: {rollback_err}"
+        );
+
+        // Bundle rollback pada inbound PreKey kontak pertama pasca-reset juga wajib ditolak!
+        let env_from_new = {
+            let a_bundle = alice.export_signed_bundle("dev-a", 1).unwrap();
+            bob_new
+                .init_outbound_session_for_peer(&a_bundle, Some("fl-alice"), false, false)
+                .unwrap();
+            bob_new
+                .encrypt_message("fl-alice", "r1", b"prekey baru")
+                .unwrap()
+        };
+        let inbound_rb = alice
+            .decrypt_envelope_with_strict_context(
+                "m4",
+                "fl-bob",
+                &b_new_id,
+                "r1",
+                Some(&crate::protocol_v2::pq_layer::PeerVerificationBundle::IdentityOnly(
+                    b_new_ep1_s1.to_identity_bundle(),
+                )),
+                &env_from_new,
+            )
+            .unwrap_err();
+        assert!(
+            inbound_rb.contains("Rollback bundle ditolak"),
+            "got: {inbound_rb}"
+        );
+
+        // Bundle sah dengan epoch >= 2 (epoch=3, serial=1) diterima bersih.
+        let b_new_ep3 = bob_new.export_signed_bundle("dev-b2", 3).unwrap();
+        let pt_new = alice
+            .decrypt_envelope_with_strict_context(
+                "m5",
+                "fl-bob",
+                &b_new_id,
+                "r1",
+                Some(&crate::protocol_v2::pq_layer::PeerVerificationBundle::IdentityOnly(
+                    b_new_ep3.to_identity_bundle(),
+                )),
+                &env_from_new,
+            )
+            .unwrap();
+        assert_eq!(pt_new, b"prekey baru");
+
+        drop(alice);
+        drop(bob_old);
+        drop(bob_new);
+        drop(a_store);
+        drop(b1_store);
+        drop(b2_store);
+        cleanup_db(&a_path);
+        cleanup_db(&b1_path);
+        cleanup_db(&b2_path);
+    }
 }

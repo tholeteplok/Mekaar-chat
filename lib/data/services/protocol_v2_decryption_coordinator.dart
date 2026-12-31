@@ -39,6 +39,19 @@ class ProtocolV2DecryptionCoordinator {
     }
   }
 
+  /// Menjalankan operasi sesi 1:1 (dekripsi, kirim/ensurePeerSession, accept
+  /// verifikasi, atau reset sesi) di bawah kunci serial per-peer yang sama
+  /// (`peer:<peerUserId>`).
+  Future<T> runPeerSerialized<T>({
+    required String peerUserId,
+    required Future<T> Function() action,
+  }) {
+    if (peerUserId.trim().isEmpty) {
+      throw ArgumentError('peerUserId tidak boleh kosong untuk lock serial v2.');
+    }
+    return _runSerialized('peer:$peerUserId', action);
+  }
+
   /// Menjalankan siklus *Two-Phase Staging* 1:1 secara serial per `peerUserId`.
   ///
   /// Bila [tryLoadCachedPlaintext] disediakan, cache RAM/SQLite dicek ulang
@@ -63,34 +76,37 @@ class ProtocolV2DecryptionCoordinator {
       );
     }
     var didDecrypt = false;
-    final plaintext = await _runSerialized('peer:$peerUserId', () async {
-      if (tryLoadCachedPlaintext != null) {
-        final cached = await tryLoadCachedPlaintext();
-        if (cached != null) {
-          return cached;
+    final plaintext = await runPeerSerialized(
+      peerUserId: peerUserId,
+      action: () async {
+        if (tryLoadCachedPlaintext != null) {
+          final cached = await tryLoadCachedPlaintext();
+          if (cached != null) {
+            return cached;
+          }
         }
-      }
-      final decrypted = await _service.decryptDirectEnvelope(
-        messageId: messageId,
-        peerUserId: peerUserId,
-        peerX25519: peerX25519,
-        peerEd25519: peerEd25519,
-        envelopeJson: envelopeJson,
-        expectedRoomId: expectedRoomId,
-        expectedSenderId: expectedSenderId,
-        peerBundleJson: peerBundleJson,
-      );
-      // Bila persistLocal melempar error, ack TIDAK dipanggil agar
-      // staging Rust tetap utuh untuk retry idempoten.
-      await persistLocal(decrypted);
-      await _service.ackMessagePersisted(
-        messageId: messageId,
-        peerUserId: peerUserId,
-        roomId: expectedRoomId,
-      );
-      didDecrypt = true;
-      return decrypted;
-    });
+        final decrypted = await _service.decryptDirectEnvelope(
+          messageId: messageId,
+          peerUserId: peerUserId,
+          peerX25519: peerX25519,
+          peerEd25519: peerEd25519,
+          envelopeJson: envelopeJson,
+          expectedRoomId: expectedRoomId,
+          expectedSenderId: expectedSenderId,
+          peerBundleJson: peerBundleJson,
+        );
+        // Bila persistLocal melempar error, ack TIDAK dipanggil agar
+        // staging Rust tetap utuh untuk retry idempoten.
+        await persistLocal(decrypted);
+        await _service.ackMessagePersisted(
+          messageId: messageId,
+          peerUserId: peerUserId,
+          roomId: expectedRoomId,
+        );
+        didDecrypt = true;
+        return decrypted;
+      },
+    );
     // 2A: bila pesan PreKey masuk memakai *last-resort fallback*, putar &
     // unggah fallback baru di luar lock serial agar RPC jaringan tidak
     // menahan dekripsi pesan berikutnya dari peer yang sama.
