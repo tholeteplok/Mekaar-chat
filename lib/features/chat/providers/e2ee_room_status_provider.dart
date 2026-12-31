@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/protocol_v2_decryption_coordinator.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/supabase_service.dart';
 import '../../auth/services/new_device_clean_slate_service.dart';
@@ -12,6 +13,7 @@ enum E2eeRoomStatus {
   peerMissingKey,
   v1IdentityConflict,
   v1PublishPending,
+  v1IdentityUnconfirmed,
   v1StorageUnavailable,
   groupServerEncrypted,
   groupE2eeReady,
@@ -24,7 +26,6 @@ enum E2eeRoomStatus {
 
   bool get isE2ee =>
       this == E2eeRoomStatus.ready ||
-      this == E2eeRoomStatus.v1PublishPending ||
       this == E2eeRoomStatus.groupE2eeReady ||
       this == E2eeRoomStatus.v2Ready ||
       this == E2eeRoomStatus.v2ReadyFallback;
@@ -76,11 +77,15 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       state = E2eeRoomStatus.v1IdentityConflict;
     } else if (status.isStorageError) {
       state = E2eeRoomStatus.v1StorageUnavailable;
-    } else if (status.isPublishPending && state == E2eeRoomStatus.ready) {
+    } else if (status.isPublishPending) {
       state = E2eeRoomStatus.v1PublishPending;
+    } else if (status.isUnconfirmed || status.isServerMissing) {
+      state = E2eeRoomStatus.v1IdentityUnconfirmed;
     } else if (status.isSynced &&
         (state == E2eeRoomStatus.v1PublishPending ||
-            state == E2eeRoomStatus.v1IdentityConflict)) {
+            state == E2eeRoomStatus.v1IdentityConflict ||
+            state == E2eeRoomStatus.v1IdentityUnconfirmed ||
+            state == E2eeRoomStatus.v1StorageUnavailable)) {
       unawaited(
         initializeRoomSecurity(
           encryptionVersion: _encryptionVersion,
@@ -223,6 +228,18 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       state = E2eeRoomStatus.v1IdentityConflict;
       return;
     }
+    if (ownStatus.isStorageError) {
+      state = E2eeRoomStatus.v1StorageUnavailable;
+      return;
+    }
+    if (ownStatus.isPublishPending) {
+      state = E2eeRoomStatus.v1PublishPending;
+      return;
+    }
+    if (ownStatus.isUnconfirmed || ownStatus.isServerMissing) {
+      state = E2eeRoomStatus.v1IdentityUnconfirmed;
+      return;
+    }
 
     state = E2eeRoomStatus.negotiating;
     await Future.delayed(const Duration(milliseconds: 350));
@@ -244,6 +261,14 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       if (isStale() || _isGroup) return;
       state = E2eeRoomStatus.v1StorageUnavailable;
       return;
+    } on E2eePublishPendingException {
+      if (isStale() || _isGroup) return;
+      state = E2eeRoomStatus.v1PublishPending;
+      return;
+    } on E2eeIdentityUnconfirmedException {
+      if (isStale() || _isGroup) return;
+      state = E2eeRoomStatus.v1IdentityUnconfirmed;
+      return;
     } catch (_) {
       // Network error atau peer key belum tersedia — jangan crash,
       // biarkan user retry via tombol di UI.
@@ -252,19 +277,54 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       return;
     }
 
-    // Tahap 3: Selesai, percakapan aman sudah siap (atau menunggu sync publish kunci sendiri)
+    // Tahap 3: Selesai — pastikan status akhir tetap jujur bila identitas berubah di tengah.
     if (isStale() || _isGroup) return;
-    state = E2eeService.instance.identityStatusNotifier.value.isPublishPending
-        ? E2eeRoomStatus.v1PublishPending
-        : E2eeRoomStatus.ready;
+    final finalOwn = E2eeService.instance.identityStatusNotifier.value;
+    if (finalOwn.isConflict) {
+      state = E2eeRoomStatus.v1IdentityConflict;
+    } else if (finalOwn.isStorageError) {
+      state = E2eeRoomStatus.v1StorageUnavailable;
+    } else if (finalOwn.isPublishPending) {
+      state = E2eeRoomStatus.v1PublishPending;
+    } else if (finalOwn.isUnconfirmed || finalOwn.isServerMissing) {
+      state = E2eeRoomStatus.v1IdentityUnconfirmed;
+    } else {
+      state = E2eeRoomStatus.ready;
+    }
   }
 
   Future<void> retry({bool isGroup = false}) async {
     if (!isGroup && state == E2eeRoomStatus.v1PublishPending) {
       await E2eeService.instance.retryPendingIdentityPublishIfNeeded();
-      if (mounted && E2eeService.instance.identityStatusNotifier.value.isSynced) {
-        state = E2eeRoomStatus.ready;
+      if (!mounted) return;
+      final st = E2eeService.instance.identityStatusNotifier.value;
+      if (st.isSynced) {
+        await initializeRoomSecurity(
+          isGroup: isGroup,
+          encryptionVersion: _encryptionVersion,
+          peerUserId: _peerUserId,
+        );
+      } else if (st.isConflict) {
+        state = E2eeRoomStatus.v1IdentityConflict;
+      } else if (st.isStorageError) {
+        state = E2eeRoomStatus.v1StorageUnavailable;
+      } else if (st.isUnconfirmed || st.isServerMissing) {
+        state = E2eeRoomStatus.v1IdentityUnconfirmed;
+      } else {
+        state = E2eeRoomStatus.v1PublishPending;
       }
+      return;
+    }
+    if (!isGroup &&
+        (state == E2eeRoomStatus.v1IdentityUnconfirmed ||
+            state == E2eeRoomStatus.v1StorageUnavailable)) {
+      await E2eeService.instance.reconcileOwnIdentityWithServer();
+      if (!mounted) return;
+      await initializeRoomSecurity(
+        isGroup: isGroup,
+        encryptionVersion: _encryptionVersion,
+        peerUserId: _peerUserId,
+      );
       return;
     }
     if (!isGroup &&
@@ -282,14 +342,18 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
         state == E2eeRoomStatus.v2PendingApproval &&
         _peerUserId != null &&
         _peerUserId!.isNotEmpty) {
-      ProtocolV2Service.instance.clearPeerPendingApproval(_peerUserId!);
+      final peerId = _peerUserId!;
+      ProtocolV2Service.instance.clearPeerPendingApproval(peerId);
       try {
-        await ProtocolV2Service.instance.ensurePeerSession(
-          peerUserId: _peerUserId!,
+        await ProtocolV2DecryptionCoordinator.instance.runPeerSerialized(
+          peerUserId: peerId,
+          action: () => ProtocolV2Service.instance.ensurePeerSession(
+            peerUserId: peerId,
+          ),
         );
       } catch (_) {}
       if (mounted) {
-        state = _resolveDirectV2Status(_peerUserId);
+        state = _resolveDirectV2Status(peerId);
       }
       return;
     }

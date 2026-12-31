@@ -218,8 +218,22 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             AppRoutes.pin,
             arguments: false,
           );
-        } else if (await shouldShowNewDeviceOnboarding(authState: authState)) {
-          if (!mounted) return;
+          return;
+        }
+        var onboardingDecision = await shouldShowNewDeviceOnboarding(
+          authState: authState,
+        );
+        while (onboardingDecision ==
+                NewDeviceOnboardingDecision.storageErrorBlocked &&
+            mounted) {
+          final retry = await showNewDeviceStorageErrorRetryDialog(context);
+          if (!mounted || !retry) return;
+          onboardingDecision = await shouldShowNewDeviceOnboarding(
+            authState: authState,
+          );
+        }
+        if (!mounted) return;
+        if (onboardingDecision == NewDeviceOnboardingDecision.showOnboarding) {
           Navigator.pushReplacementNamed(
             context,
             AppRoutes.newDeviceOnboarding,

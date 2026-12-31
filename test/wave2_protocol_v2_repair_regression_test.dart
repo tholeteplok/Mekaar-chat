@@ -429,6 +429,14 @@ class _StubGroupTransport implements ProtocolV2GroupRemoteTransport {
 
 class _NullKeyTrustService extends Fake implements E2eeKeyTrustService {
   @override
+  Future<PeerKeyTrustRecord?> readRecordStrict({
+    required String ownerUserId,
+    required String peerUserId,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async =>
+      null;
+
+  @override
   Future<PeerKeyEvaluation> evaluatePeerFingerprint({
     required String ownerUserId,
     required String peerUserId,

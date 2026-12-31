@@ -237,10 +237,11 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     } catch (_) {}
     try {
       if (!ref.read(autoLockControllerProvider).isLockScreenActive) {
+        E2eeService.instance.markPostResumeIdentityCheckRequired();
         unawaited(
           E2eeService.instance
-              .retryPendingIdentityPublishIfNeeded()
-              .catchError((_) => false),
+              .onForegroundResumeOrConnectivity()
+              .catchError((_) => E2eeService.instance.identityStatusNotifier.value),
         );
         final v2 = ProtocolV2Service.instance;
         final isGuest = ref.read(authProvider).isGuestActive;
@@ -342,6 +343,7 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       );
     } else if (state == AppLifecycleState.resumed) {
       AppLifecycleGraceCoordinator.instance.onAppResumed();
+      E2eeService.instance.markPostResumeIdentityCheckRequired();
       if (_isAppSwitcherHidden && mounted) {
         setState(() => _isAppSwitcherHidden = false);
       }
@@ -382,8 +384,8 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
             unawaited(ref.read(chatRepositoryProvider).updateLastSeen());
             unawaited(
               E2eeService.instance
-                  .retryPendingIdentityPublishIfNeeded()
-                  .catchError((_) => false),
+                  .onForegroundResumeOrConnectivity()
+                  .catchError((_) => E2eeService.instance.identityStatusNotifier.value),
             );
             final v2 = ProtocolV2Service.instance;
             final isGuest = ref.read(authProvider).isGuestActive;

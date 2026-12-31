@@ -251,6 +251,94 @@ class E2eeKeyTrustService {
     }
   }
 
+  /// Komit atomik strict untuk penerimaan identitas peer v2 beserta lantai
+  /// anti-rollback bundle dalam satu penulisan storage. Melempar [StateError]
+  /// bila baca atau tulis gagal (nol sukses parsial).
+  Future<PeerKeyTrustRecord> acceptPeerIdentityAndFloorStrict({
+    required String ownerUserId,
+    required String peerUserId,
+    required String currentFingerprint,
+    String? currentEd25519Fingerprint,
+    required bool markAsVerified,
+    int? bundleEpoch,
+    int? bundleSerial,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async {
+    final cleanOwner = ownerUserId.trim();
+    final cleanPeer = peerUserId.trim();
+    final normalizedFp = currentFingerprint.trim();
+    final normalizedEdFp = currentEd25519Fingerprint?.trim();
+    if (cleanOwner.isEmpty || cleanPeer.isEmpty || normalizedFp.isEmpty) {
+      throw StateError(
+        'TRUST_STORAGE_ERROR: parameter komit trust identitas kosong',
+      );
+    }
+
+    final existing = await readRecordStrict(
+      ownerUserId: cleanOwner,
+      peerUserId: cleanPeer,
+      namespace: namespace,
+    );
+
+    int? nextEpoch = existing?.maxVerifiedBundleEpoch;
+    int? nextSerial = existing?.maxVerifiedBundleSerial;
+    if (bundleEpoch != null &&
+        bundleSerial != null &&
+        bundleEpoch >= 1 &&
+        bundleSerial >= 1) {
+      final curEp = nextEpoch ?? 0;
+      final curSer = nextSerial ?? 0;
+      if (bundleEpoch > curEp ||
+          (bundleEpoch == curEp && bundleSerial > curSer)) {
+        nextEpoch = bundleEpoch;
+        nextSerial = bundleSerial;
+      }
+    }
+
+    final PeerKeyTrustRecord next;
+    if (markAsVerified) {
+      next = PeerKeyTrustRecord(
+        fingerprint: normalizedFp,
+        isVerified: true,
+        verifiedAtUtc: DateTime.now().toUtc(),
+        acknowledgedChangedFingerprint: null,
+        ed25519Fingerprint: (normalizedEdFp != null && normalizedEdFp.isNotEmpty)
+            ? normalizedEdFp
+            : existing?.ed25519Fingerprint,
+        acknowledgedChangedEd25519Fingerprint: null,
+        callAuthPinned: existing?.callAuthPinned ?? false,
+        maxVerifiedBundleEpoch: nextEpoch,
+        maxVerifiedBundleSerial: nextSerial,
+      );
+    } else {
+      next = PeerKeyTrustRecord(
+        fingerprint: existing?.fingerprint ?? normalizedFp,
+        isVerified: existing?.isVerified ?? false,
+        verifiedAtUtc: existing?.verifiedAtUtc,
+        acknowledgedChangedFingerprint: normalizedFp,
+        ed25519Fingerprint: existing?.ed25519Fingerprint ??
+            ((normalizedEdFp != null && normalizedEdFp.isNotEmpty)
+                ? normalizedEdFp
+                : null),
+        acknowledgedChangedEd25519Fingerprint:
+            (normalizedEdFp != null && normalizedEdFp.isNotEmpty)
+                ? normalizedEdFp
+                : existing?.acknowledgedChangedEd25519Fingerprint,
+        callAuthPinned: existing?.callAuthPinned ?? false,
+        maxVerifiedBundleEpoch: nextEpoch,
+        maxVerifiedBundleSerial: nextSerial,
+      );
+    }
+
+    await _writeRecordStrict(
+      cleanOwner,
+      cleanPeer,
+      next,
+      namespace: namespace,
+    );
+    return next;
+  }
+
   /// Evaluasi strict untuk jalur panggilan terotentikasi v2:
   /// - Owner/peer/fingerprint kosong atau error storage => melempar [StateError].
   /// - Perubahan Ed25519 dari status terverifikasi => `changedFromVerified`.

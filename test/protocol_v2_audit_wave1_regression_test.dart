@@ -307,8 +307,20 @@ class _Wave1Transport implements ProtocolV2RemoteTransport {
   @override
   Future<Map<String, dynamic>?> fetchPeerSignedIdentityBundle(
     String targetProfileId,
-  ) async =>
-      null;
+  ) async {
+    fetchPeerIdentityCalls++;
+    return {
+      'profile_id': targetProfileId,
+      'device_id': 'dev-peer',
+      'device_epoch': 2,
+      'bundle_version': 2,
+      'bundle_serial': 1,
+      'identity_x25519': base64Encode(peerIdentity.x25519),
+      'identity_ed25519': base64Encode(peerIdentity.ed25519),
+      'pq_pk': base64Encode(List<int>.filled(1184, 3)),
+      'bundle_signature': base64Encode(List<int>.filled(64, 4)),
+    };
+  }
 
   @override
   Future<bool> hasPeerBundle(String targetProfileId) async => true;

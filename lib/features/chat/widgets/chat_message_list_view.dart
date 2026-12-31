@@ -1257,7 +1257,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       onReplyTap: widget.onReplyTap,
       onRequestResend: widget.onRequestResend,
       onApproveResend: widget.onApproveResend,
-      resendMarker: widget.isGroup ? resendMarkers[msg.id] : null,
+      resendMarker: resendMarkers[msg.id],
       isReplyToMyMessage: replyToMsg != null &&
           widget.currentUserId != null &&
           replyToMsg.senderId == widget.currentUserId,

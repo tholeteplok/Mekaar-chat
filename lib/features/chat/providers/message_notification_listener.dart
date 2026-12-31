@@ -402,7 +402,7 @@ class MessageNotificationListener {
             E2eeService.isUndecryptable(decryptedContent) ||
             GroupE2eeService.isUndecryptable(decryptedContent));
 
-    if (rowIsControlEvent && isDecryptionFailed) {
+    if (rowIsControlEvent && isDecryptionFailed && !isPermanentDirectFailure) {
       return;
     }
 

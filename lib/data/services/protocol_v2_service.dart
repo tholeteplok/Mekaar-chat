@@ -130,12 +130,13 @@ enum SessionOverwriteConsentOutcome {
   timedOut,
 }
 
-/// Hasil terstruktur penerimaan/verifikasi identitas peer Protokol v2 (§6).
+/// Hasil terstruktur penerimaan/verifikasi identitas peer Protokol v2 (§6, §7).
 enum VerifiedPeerAcceptStatus {
   preservedHealthySession,
   resetChangedSession,
   fingerprintMismatchRefrozen,
   bundleVerificationFailedRefrozen,
+  sessionResetFailedRefrozen,
   trustStorageFailedRefrozen,
 }
 
@@ -1774,7 +1775,11 @@ class ProtocolV2Service {
         }
         return eval;
       }
-    } catch (_) {}
+    } catch (e) {
+      if (e.toString().contains('TRUST_STORAGE_ERROR')) {
+        rethrow;
+      }
+    }
     return null;
   }
 
@@ -1910,21 +1915,10 @@ class ProtocolV2Service {
               await _transport.fetchFreshPeerSignedIdentityBundleStrict(
             peerUserId,
           );
+          Map<String, dynamic>? rawRow;
           if (lookup.status == PeerBundleLookupStatus.found &&
               lookup.row != null) {
-            final strictMap = normalizeCallIdentityBundleStrict(lookup.row!);
-            final strictJson = jsonEncode(strictMap);
-            final verifiedBundle = await _bridge.verifySignedIdentityBundle(
-              bundleJson: strictJson,
-              expectedUserId: peerUserId,
-              minExpectedEpoch: floorEpoch ?? 1,
-              minExpectedSerial: floorSerial ?? 1,
-            );
-            freshX = verifiedBundle.x25519;
-            freshEd = verifiedBundle.ed25519;
-            freshBundleJson = strictJson;
-            verifiedEpoch = verifiedBundle.deviceEpoch;
-            verifiedSerial = verifiedBundle.bundleSerial;
+            rawRow = lookup.row;
           } else if (lookup.status == PeerBundleLookupStatus.networkError ||
               lookup.status == PeerBundleLookupStatus.malformed) {
             _setPeerFrozen(peerUserId, true);
@@ -1935,20 +1929,32 @@ class ProtocolV2Service {
                   'Bundle identitas lawan tidak valid atau gagal diambil.',
             );
           } else {
-            final fallback = await refreshPeerIdentityWithBundle(peerUserId);
-            if (fallback == null) {
+            // Fallback notFound WAJIB tetap berupa bundle bertanda tangan
+            // yang diverifikasi penuh & melewati lantai anti-rollback.
+            rawRow = await _transport.fetchPeerSignedIdentityBundle(peerUserId);
+            if (rawRow == null) {
               _setPeerFrozen(peerUserId, true);
               return const VerifiedPeerAcceptResult(
                 status:
                     VerifiedPeerAcceptStatus.bundleVerificationFailedRefrozen,
                 sessionWasReset: false,
-                errorMessage: 'Identitas lawan belum tersedia di server.',
+                errorMessage: 'Bundle identitas bertanda tangan lawan belum tersedia di server.',
               );
             }
-            freshX = fallback.x25519;
-            freshEd = fallback.ed25519;
-            freshBundleJson = fallback.bundleJson;
           }
+          final strictMap = normalizeCallIdentityBundleStrict(rawRow!);
+          final strictJson = jsonEncode(strictMap);
+          final verifiedBundle = await _bridge.verifySignedIdentityBundle(
+            bundleJson: strictJson,
+            expectedUserId: peerUserId,
+            minExpectedEpoch: floorEpoch ?? 1,
+            minExpectedSerial: floorSerial ?? 1,
+          );
+          freshX = verifiedBundle.x25519;
+          freshEd = verifiedBundle.ed25519;
+          freshBundleJson = strictJson;
+          verifiedEpoch = verifiedBundle.deviceEpoch;
+          verifiedSerial = verifiedBundle.bundleSerial;
         } catch (e) {
           _setPeerFrozen(peerUserId, true);
           return VerifiedPeerAcceptResult(
@@ -1981,59 +1987,16 @@ class ProtocolV2Service {
 
         int? nextFloorEpoch = floorEpoch;
         int? nextFloorSerial = floorSerial;
-        if (verifiedEpoch != null && verifiedSerial != null) {
-          final curEp = floorEpoch ?? 0;
-          final curSer = floorSerial ?? 0;
-          if (verifiedEpoch > curEp ||
-              (verifiedEpoch == curEp && verifiedSerial > curSer)) {
-            nextFloorEpoch = verifiedEpoch;
-            nextFloorSerial = verifiedSerial;
-          }
+        final curEp = floorEpoch ?? 0;
+        final curSer = floorSerial ?? 0;
+        if (verifiedEpoch > curEp ||
+            (verifiedEpoch == curEp && verifiedSerial > curSer)) {
+          nextFloorEpoch = verifiedEpoch;
+          nextFloorSerial = verifiedSerial;
         }
 
-        if (ownerId != null && ownerId.isNotEmpty && freshXFp.isNotEmpty) {
-          try {
-            if (markAsVerified) {
-              await _keyTrustService.markVerified(
-                ownerUserId: ownerId,
-                peerUserId: peerUserId,
-                currentFingerprint: freshXFp,
-                currentEd25519Fingerprint:
-                    freshEdFp.isNotEmpty ? freshEdFp : null,
-                namespace: KeyTrustNamespace.v2,
-              );
-            } else {
-              await _keyTrustService.acknowledgeKeyChange(
-                ownerUserId: ownerId,
-                peerUserId: peerUserId,
-                currentFingerprint: freshXFp,
-                currentEd25519Fingerprint:
-                    freshEdFp.isNotEmpty ? freshEdFp : null,
-                namespace: KeyTrustNamespace.v2,
-              );
-            }
-            if (verifiedEpoch != null &&
-                verifiedSerial != null &&
-                verifiedEpoch >= 1 &&
-                verifiedSerial >= 1) {
-              await _keyTrustService.recordVerifiedBundleFloorStrict(
-                ownerUserId: ownerId,
-                peerUserId: peerUserId,
-                bundleEpoch: verifiedEpoch,
-                bundleSerial: verifiedSerial,
-                namespace: KeyTrustNamespace.v2,
-              );
-            }
-          } catch (e) {
-            _setPeerFrozen(peerUserId, true);
-            return VerifiedPeerAcceptResult(
-              status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
-              sessionWasReset: false,
-              errorMessage: 'Gagal memperbarui catatan kepercayaan kunci: $e',
-            );
-          }
-        }
-
+        // Reset sesi SEBELUM komit trust agar kegagalan reset tidak pernah
+        // meninggalkan trust dalam keadaan diterima (nol sukses parsial).
         var sessionWasReset = false;
         if (_handleId != null) {
           final knownSess = _activeSessionIdentityByPeer[peerUserId];
@@ -2041,17 +2004,50 @@ class ProtocolV2Service {
               listEquals(knownSess.x25519, freshX) &&
               listEquals(knownSess.ed25519, freshEd);
           if (!knownSameIdentity) {
-            sessionWasReset = await _resetPeerSessionSinglePath(
+            try {
+              sessionWasReset = await _resetPeerSessionSinglePath(
+                peerUserId: peerUserId,
+                preserveIfIdentity: (x25519: freshX, ed25519: freshEd),
+                minBundleEpoch: nextFloorEpoch,
+                minBundleSerial: nextFloorSerial,
+              );
+            } catch (e) {
+              _setPeerFrozen(peerUserId, true);
+              return VerifiedPeerAcceptResult(
+                status: VerifiedPeerAcceptStatus.sessionResetFailedRefrozen,
+                sessionWasReset: false,
+                errorMessage:
+                    'Gagal mengatur ulang sesi enkripsi; perubahan kunci belum diterima: $e',
+              );
+            }
+          }
+        }
+
+        if (ownerId != null && ownerId.isNotEmpty && freshXFp.isNotEmpty) {
+          try {
+            await _keyTrustService.acceptPeerIdentityAndFloorStrict(
+              ownerUserId: ownerId,
               peerUserId: peerUserId,
-              preserveIfIdentity: (x25519: freshX, ed25519: freshEd),
-              minBundleEpoch: nextFloorEpoch,
-              minBundleSerial: nextFloorSerial,
+              currentFingerprint: freshXFp,
+              currentEd25519Fingerprint:
+                  freshEdFp.isNotEmpty ? freshEdFp : null,
+              markAsVerified: markAsVerified,
+              bundleEpoch: verifiedEpoch,
+              bundleSerial: verifiedSerial,
+              namespace: KeyTrustNamespace.v2,
+            );
+          } catch (e) {
+            _setPeerFrozen(peerUserId, true);
+            return VerifiedPeerAcceptResult(
+              status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+              sessionWasReset: sessionWasReset,
+              errorMessage: 'Gagal memperbarui catatan kepercayaan kunci: $e',
             );
           }
         }
 
         _peerIdentityCache[peerUserId] = (x25519: freshX, ed25519: freshEd);
-        if (freshBundleJson != null && freshBundleJson.isNotEmpty) {
+        if (freshBundleJson.isNotEmpty) {
           _peerSignedBundleCache[peerUserId] = freshBundleJson;
         }
         _setPeerFrozen(peerUserId, false);
@@ -2085,13 +2081,12 @@ class ProtocolV2Service {
     final ownerId = _activeUserId;
     PeerKeyTrustRecord? storedRecord;
     if (ownerId != null && ownerId.isNotEmpty) {
-      try {
-        storedRecord = await _keyTrustService.readRecordStrict(
-          ownerUserId: ownerId,
-          peerUserId: peerUserId,
-          namespace: KeyTrustNamespace.v2,
-        );
-      } catch (_) {}
+      // Fail-closed: error baca trust store tidak boleh ditelan.
+      storedRecord = await _keyTrustService.readRecordStrict(
+        ownerUserId: ownerId,
+        peerUserId: peerUserId,
+        namespace: KeyTrustNamespace.v2,
+      );
     }
     final Map<String, dynamic> claimed;
     try {
@@ -2558,13 +2553,12 @@ class ProtocolV2Service {
     PeerKeyTrustRecord? storedRecord;
     final ownerId = _activeUserId;
     if (ownerId != null && ownerId.isNotEmpty) {
-      try {
-        storedRecord = await _keyTrustService.readRecordStrict(
-          ownerUserId: ownerId,
-          peerUserId: peerUserId,
-          namespace: KeyTrustNamespace.v2,
-        );
-      } catch (_) {}
+      // Fail-closed: error baca trust store tidak boleh ditelan saat dekripsi.
+      storedRecord = await _keyTrustService.readRecordStrict(
+        ownerUserId: ownerId,
+        peerUserId: peerUserId,
+        namespace: KeyTrustNamespace.v2,
+      );
     }
     if (eval != null &&
         eval.status == PeerKeyTrustStatus.changedFromVerified &&

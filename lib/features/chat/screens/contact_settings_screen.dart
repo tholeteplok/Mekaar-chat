@@ -76,6 +76,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
   DateTime? _lastSeenAt;
   String? _resolvedRoomId;
   String _chatInvitationMode = 'approved_only';
+  OwnIdentityFingerprintStatus _ownIdentityStatus =
+      E2eeService.instance.identityStatusNotifier.value;
 
   String get _effectiveRoomId =>
       (_resolvedRoomId != null && _resolvedRoomId!.isNotEmpty)
@@ -86,7 +88,96 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
   @override
   void initState() {
     super.initState();
+    E2eeService.instance.identityStatusNotifier
+        .addListener(_onOwnIdentityStatusChanged);
     _loadPreferences();
+  }
+
+  @override
+  void dispose() {
+    E2eeService.instance.identityStatusNotifier
+        .removeListener(_onOwnIdentityStatusChanged);
+    super.dispose();
+  }
+
+  void _onOwnIdentityStatusChanged() {
+    if (!mounted) return;
+    setState(() {
+      _ownIdentityStatus = E2eeService.instance.identityStatusNotifier.value;
+    });
+  }
+
+  Future<void> _handleResolveOwnV1Conflict() async {
+    OwnIdentityFingerprintStatus status;
+    try {
+      status = await E2eeService.instance.inspectOwnIdentityFingerprints(
+        refreshServer: true,
+      );
+    } catch (e) {
+      if (!mounted) return;
+      MekaarSnackbar.warning(
+        context,
+        'Gagal memeriksa status kunci perangkat: ${ErrorResolver.resolve(e)}',
+        actionLabel: 'Coba Lagi',
+        onAction: () {
+          if (mounted) {
+            unawaited(_handleResolveOwnV1Conflict());
+          }
+        },
+      );
+      return;
+    }
+    if (!mounted) return;
+    if (status.errorMessage != null && !status.isConflict) {
+      MekaarSnackbar.warning(
+        context,
+        'Status kunci perangkat belum dapat dikonfirmasi. Periksa koneksi lalu coba lagi.',
+        actionLabel: 'Coba Lagi',
+        onAction: () {
+          if (mounted) {
+            unawaited(_handleResolveOwnV1Conflict());
+          }
+        },
+      );
+      return;
+    }
+    if (!status.isConflict) {
+      await _loadPreferences();
+      return;
+    }
+    final choice = await SafetyNumberSheet.showV1IdentityConflictDialog(
+      context,
+      status: status,
+    );
+    if (!mounted || choice == null) return;
+    switch (choice) {
+      case V1IdentityConflictChoice.publishThisDeviceKey:
+        try {
+          await E2eeService.instance
+              .resolveIdentityConflictByPublishingThisDevice();
+          await ref
+              .read(chatRepositoryProvider)
+              .invalidateDirectRoomKeyAndRetry(
+                roomId: _effectiveRoomId.isNotEmpty ? _effectiveRoomId : null,
+                peerUserId: widget.otherUserId,
+                refreshV2: false,
+              );
+          if (!mounted) return;
+          MekaarSnackbar.success(
+            context,
+            'Kunci perangkat ini telah dipublikasikan.',
+          );
+          await _loadPreferences();
+        } catch (e) {
+          if (!mounted) return;
+          MekaarSnackbar.error(
+            context,
+            'Gagal mempublikasikan kunci perangkat: ${ErrorResolver.resolve(e)}',
+          );
+        }
+      case V1IdentityConflictChoice.stopUsingThisDevice:
+        await ref.read(authProvider.notifier).logout();
+    }
   }
 
   Future<void> _loadPreferences() async {
@@ -857,6 +948,20 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                           onTap: _handleShowSafetyNumberV2,
                         ),
                       ],
+                      if (_ownIdentityStatus.isConflict) ...[
+                        const SettingsDivider(),
+                        SettingsNavTile(
+                          key: const ValueKey(
+                            'contact_settings_v1_conflict_tile',
+                          ),
+                          icon: SolarIconsBold.shieldWarning,
+                          iconColor: MekaarColors.sosCoral,
+                          title: 'Konflik Kunci Perangkat',
+                          subtitle:
+                              'Kunci perangkat ini berbeda dari server. Ketuk untuk meninjau.',
+                          onTap: _handleResolveOwnV1Conflict,
+                        ),
+                      ],
                       const SettingsDivider(),
                       SettingsNavTile(
                         icon: SolarIconsOutline.shieldCheck,
@@ -897,14 +1002,30 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                           final isVerified = eval?.isVerified == true;
                           final hasChanged = eval?.hasKeyChanged == true;
                           final ownerId = ref.read(authProvider).user?.id ?? '';
-                          final ownStatus = _activeTrustNamespace ==
-                                  KeyTrustNamespace.v2
-                              ? await ProtocolV2Service.instance
-                                  .inspectOwnV2IdentityFingerprints()
-                              : await E2eeService.instance
-                                  .inspectOwnIdentityFingerprints(
-                                    refreshServer: true,
-                                  );
+                          OwnIdentityFingerprintStatus ownStatus;
+                          try {
+                            ownStatus = _activeTrustNamespace ==
+                                    KeyTrustNamespace.v2
+                                ? await ProtocolV2Service.instance
+                                    .inspectOwnV2IdentityFingerprints()
+                                : await E2eeService.instance
+                                    .inspectOwnIdentityFingerprints(
+                                      refreshServer: true,
+                                    );
+                          } catch (e) {
+                            if (!mounted) return;
+                            MekaarSnackbar.warning(
+                              context,
+                              'Gagal memeriksa status kunci perangkat: ${ErrorResolver.resolve(e)}',
+                              actionLabel: 'Coba Lagi',
+                              onAction: () {
+                                if (mounted) {
+                                  unawaited(_handleResolveOwnV1Conflict());
+                                }
+                              },
+                            );
+                            return;
+                          }
                           if (!mounted) return;
                           await SafetyNumberSheet
                               .showV1FingerprintVerificationDialog(
@@ -914,6 +1035,9 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                             isVerified: isVerified,
                             hasChanged: hasChanged,
                             ownStatus: ownStatus,
+                            onResolveOwnConflict: ownStatus.isConflict
+                                ? _handleResolveOwnV1Conflict
+                                : null,
                             onRevoke: (_e2eeFingerprint.isNotEmpty &&
                                     ownerId.isNotEmpty &&
                                     widget.otherUserId.isNotEmpty &&

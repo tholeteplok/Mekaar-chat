@@ -233,7 +233,11 @@ class ChatBubble extends ConsumerWidget {
     final isComicRoom = ChatPresetResolver.isComicPreference(chatPref);
     final isComic = ChatPresetResolver.isComicBubbleStyle(chatPref);
 
-    if (message.type == MessageType.system) {
+    final isDeleted = message.isDeleted;
+    final isSentinel =
+        !isDeleted && E2eeSentinelPresenter.isSentinel(message.content);
+
+    if (message.type == MessageType.system && !isSentinel) {
       if (isComicRoom) {
         return Semantics(
           label: 'Pemberitahuan sistem: ${message.content}',
@@ -276,9 +280,6 @@ class ChatBubble extends ConsumerWidget {
       );
     }
 
-    final isDeleted = message.isDeleted;
-    final isSentinel =
-        !isDeleted && E2eeSentinelPresenter.isSentinel(message.content);
     final isSticker =
         !isDeleted && !isSentinel && _isStickerOrGifMessage(message);
     final emojiCount = (message.type == MessageType.text && !isDeleted)
@@ -1328,6 +1329,7 @@ class ChatBubble extends ConsumerWidget {
       final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
       final canRequestResend =
           message.isPermanentDecryptFailure &&
+          !message.isViewOnce &&
           !isMe &&
           !alreadyRequestedByMe &&
           onRequestResend != null;

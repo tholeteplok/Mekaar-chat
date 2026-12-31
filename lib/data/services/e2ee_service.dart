@@ -12,11 +12,14 @@ import '../../core/constants/strings.dart';
 import '../../core/storage/mekaar_secure_storage.dart';
 
 import 'e2ee_key_trust_service.dart';
+import 'e2ee_storage_state.dart';
 import 'supabase_service.dart';
 import '../../features/auth/services/new_device_clean_slate_service.dart';
 import 'group_e2ee_service.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import '../../features/auth/providers/password_change_alert_listener.dart';
+
+export 'e2ee_storage_state.dart';
 
 /// Kode sebab terstruktur untuk kegagalan dekripsi 1:1 (tanpa isi pesan atau PII).
 enum DirectDecryptFailureReason {
@@ -24,6 +27,8 @@ enum DirectDecryptFailureReason {
   v1FreshKeyMacMismatch('v1_fresh_key_mac_mismatch'),
   v1OrphanedServerPublicKeyDetected('v1_orphaned_server_pubkey_detected'),
   v1IdentityConflictBlocked('v1_identity_conflict_blocked'),
+  v1PublishPendingBlocked('v1_publish_pending_blocked'),
+  v1IdentityUnconfirmed('v1_identity_unconfirmed'),
   v2NormalOrOldEpoch('v2_normal_or_old_epoch'),
   v2IdentityMismatch('v2_identity_mismatch'),
   transient('transient');
@@ -98,6 +103,7 @@ enum OwnIdentitySyncStatus {
   uninitialized,
   synced,
   publishPending,
+  unconfirmed,
   serverMissing,
   conflictWithServer,
   storageError,
@@ -121,6 +127,8 @@ class OwnIdentityFingerprintStatus {
   bool get isConflict => status == OwnIdentitySyncStatus.conflictWithServer;
   bool get isSynced => status == OwnIdentitySyncStatus.synced;
   bool get isPublishPending => status == OwnIdentitySyncStatus.publishPending;
+  bool get isUnconfirmed => status == OwnIdentitySyncStatus.unconfirmed;
+  bool get isServerMissing => status == OwnIdentitySyncStatus.serverMissing;
   bool get isStorageError => status == OwnIdentitySyncStatus.storageError;
 }
 
@@ -166,41 +174,44 @@ class _RoomKeyLookupResult {
 }
 
 class _InFlightRoomKey {
-  final int generation;
+  final int roomGen;
+  final int globalGen;
+  String? peerId;
+  int? peerGen;
   final bool isFreshFetch;
   final Completer<_RoomKeyLookupResult> completer;
 
-  const _InFlightRoomKey({
-    required this.generation,
+  _InFlightRoomKey({
+    required this.roomGen,
+    required this.globalGen,
     required this.isFreshFetch,
     required this.completer,
   });
 }
 
-/// Dilempar saat proses enkripsi gagal karena masalah *sementara*
-/// (jaringan, error server, dsb) — BUKAN karena lawan bicara memang belum
-/// punya kunci publik. Pemanggil (mis. ChatRepository.sendMessage) HARUS
-/// memperlakukan ini sebagai kegagalan pengiriman (fail-closed), bukan
-/// alasan untuk mengirim plaintext diam-diam.
-class E2eeUnavailableException implements Exception {
-  final String message;
-  final Object? cause;
-  E2eeUnavailableException(this.message, [this.cause]);
+/// Dilempar saat kunci perangkat lokal masih berstatus `publishPending`
+/// (belum terverifikasi terbit di server). Pesan ditahan tanpa enkripsi
+/// memakai identitas yang belum dikenal lawan.
+class E2eePublishPendingException extends E2eeUnavailableException {
+  E2eePublishPendingException([
+    super.message =
+        'Kunci perangkat sedang disinkronkan ke server. Pesan ditahan agar tetap dapat dibaca penerima.',
+  ]);
 
   @override
-  String toString() => 'E2eeUnavailableException: $message'
-      '${cause != null ? ' (cause: $cause)' : ''}';
+  String toString() => 'E2eePublishPendingException: $message';
 }
 
-/// Dilempar saat pembacaan identitas E2EE lokal dari secure storage gagal
-/// (Keystore exception atau data korup). Bersifat fail-closed sementara dan
-/// DILARANG memicu pembuatan identitas baru yang menimpa identitas lama.
-class E2eeStorageReadException extends E2eeUnavailableException {
-  E2eeStorageReadException(super.message, [super.cause]);
+/// Dilempar saat status kunci perangkat lokal terhadap server belum dapat
+/// dikonfirmasi (mis. jaringan gagal atau `serverMissing`).
+class E2eeIdentityUnconfirmedException extends E2eeUnavailableException {
+  E2eeIdentityUnconfirmedException([
+    super.message =
+        'Status kunci perangkat belum terkonfirmasi dengan server. Periksa koneksi lalu coba lagi.',
+  ]);
 
   @override
-  String toString() => 'E2eeStorageReadException: $message'
-      '${cause != null ? ' (cause: $cause)' : ''}';
+  String toString() => 'E2eeIdentityUnconfirmedException: $message';
 }
 
 /// Dilempar saat kunci publik perangkat lama lokal berbeda dari kunci publik
@@ -243,6 +254,8 @@ class E2eeService {
 
   static const String _privStorageKeyPrefix = 'e2ee_identity_private_v1_';
   static const String _publishPendingKeyPrefix = 'e2ee_pub_pending_v1_';
+  static const String _ed25519PublishPendingKeyPrefix =
+      'e2ee_ed25519_pub_pending_v1_';
   static const String algorithmName = 'xchacha20poly1305';
 
   /// Memeriksa secara constant-time apakah seluruh byte [bytes] bernilai nol
@@ -283,6 +296,11 @@ class E2eeService {
   final Map<String, _InFlightRoomKey> _roomKeyInflight = {};
   final Map<String, DateTime> _lastForceRefreshAt = {};
   final Map<String, int> _roomKeyGeneration = {};
+  final Map<String, int> _peerKeyGeneration = {};
+  final Map<String, Set<String>> _knownRoomsByPeer = {};
+  int _globalKeyGeneration = 0;
+  bool _needsPostResumeIdentityCheck = false;
+  Future<OwnIdentityFingerprintStatus>? _inFlightReconcile;
   static const Duration _rekeyCooldown = Duration(seconds: 30);
 
   /// Status reaktif sinkronisasi/konflik identitas v1 lokal vs server.
@@ -379,6 +397,11 @@ class E2eeService {
     _roomKeyInflight.clear();
     _lastForceRefreshAt.clear();
     _roomKeyGeneration.clear();
+    _peerKeyGeneration.clear();
+    _knownRoomsByPeer.clear();
+    _globalKeyGeneration = 0;
+    _needsPostResumeIdentityCheck = false;
+    _inFlightReconcile = null;
     _identity = null;
     _identityPublicB64 = null;
     _isFreshKey = false;
@@ -409,19 +432,61 @@ class E2eeService {
 
   String _storageKeyFor(String userId) => '$_privStorageKeyPrefix$userId';
   String _publishPendingKeyFor(String userId) => '$_publishPendingKeyPrefix$userId';
+  String _ed25519PublishPendingKeyFor(String userId) =>
+      '$_ed25519PublishPendingKeyPrefix$userId';
 
   // ── Identitas ──────────────────────────────────────────────
 
-  /// Memeriksa apakah identitas E2EE lokal sudah tersedia di perangkat ini untuk [userId].
-  Future<bool> hasLocalIdentity({String? userId}) async {
+  /// Pemeriksaan tri-state keberadaan identitas E2EE lokal (X25519):
+  /// - [LocalIdentityStorageState.present]: ada & valid (seed 32 byte).
+  /// - [LocalIdentityStorageState.provenAbsent]: terbukti tidak ada.
+  /// - [LocalIdentityStorageState.error]: error baca storage atau data korup.
+  Future<LocalIdentityStorageState> checkLocalIdentityState({
+    String? userId,
+  }) async {
     final uid = userId ?? _effectiveCurrentUserId;
-    if (uid == null || uid.isEmpty) return false;
-    try {
-      final raw = await _effectiveStorage.read(key: _storageKeyFor(uid));
-      return raw != null && raw.isNotEmpty;
-    } catch (_) {
-      return false;
+    if (uid == null || uid.isEmpty) {
+      return LocalIdentityStorageState.provenAbsent;
     }
+    final String? raw;
+    try {
+      raw = await _effectiveStorage.read(key: _storageKeyFor(uid));
+    } catch (e) {
+      _logger.w('Gagal memeriksa state identitas X25519 lokal: $e');
+      return LocalIdentityStorageState.error;
+    }
+    if (raw == null || raw.isEmpty) {
+      return LocalIdentityStorageState.provenAbsent;
+    }
+    try {
+      final bytes = base64Decode(raw);
+      return bytes.length == 32
+          ? LocalIdentityStorageState.present
+          : LocalIdentityStorageState.error;
+    } catch (_) {
+      return LocalIdentityStorageState.error;
+    }
+  }
+
+  /// Memeriksa apakah identitas E2EE lokal sudah tersedia di perangkat ini untuk [userId].
+  /// Catatan: pemanggil onboarding/clean-slate WAJIB memakai [checkLocalIdentityState].
+  Future<bool> hasLocalIdentity({String? userId}) async {
+    return (await checkLocalIdentityState(userId: userId)) ==
+        LocalIdentityStorageState.present;
+  }
+
+  /// Menandai bahwa pemeriksaan identitas server vs lokal wajib dijalankan
+  /// sebelum pengiriman jaringan berikutnya (mis. pasca foreground resume).
+  void markPostResumeIdentityCheckRequired() {
+    _needsPostResumeIdentityCheck = true;
+  }
+
+  /// Dipanggil saat aplikasi kembali ke foreground (`resumed`) atau saat
+  /// konektivitas pulih. Selalu menandai pemeriksaan pra-kirim lalu menjalankan
+  /// rekonsiliasi single-flight tanpa menelan konflik maupun error fetch.
+  Future<OwnIdentityFingerprintStatus> onForegroundResumeOrConnectivity() async {
+    markPostResumeIdentityCheckRequired();
+    return reconcileOwnIdentityWithServer(triggeredByResume: true);
   }
 
   /// Memastikan identitas E2EE lokal tersedia untuk perangkat ini (device-only).
@@ -432,7 +497,7 @@ class E2eeService {
   Future<void> ensureIdentity({bool allowDuringPendingCleanSlate = false}) async {
     if (_identity != null) {
       if (identityStatusNotifier.value.isPublishPending) {
-        await _publishPublicKeyIfNeeded(force: true);
+        await retryPendingIdentityPublishIfNeeded();
       }
       return;
     }
@@ -536,6 +601,8 @@ class E2eeService {
   }
 
   /// Mencoba ulang publikasi kunci publik segar yang tertunda (`publishPending`).
+  /// Hanya mempublikasikan identitas lokal bila flag pending cocok dengannya;
+  /// flag asing/basi tidak pernah memicu force-publish atau menimpa server.
   /// Aman dipanggil dari foreground resume maupun pemulihan konektivitas.
   Future<bool> retryPendingIdentityPublishIfNeeded() async {
     final userId = _effectiveCurrentUserId;
@@ -547,21 +614,170 @@ class E2eeService {
       }
     }
     try {
-      final pendingPub =
-          await _effectiveStorage.read(key: _publishPendingKeyFor(userId));
-      final hasPending = pendingPub != null && pendingPub.isNotEmpty;
-      if (!hasPending && !identityStatusNotifier.value.isPublishPending) {
-        return false;
-      }
-      if (_identity == null) {
-        await ensureIdentity();
-      } else {
-        await _publishPublicKeyIfNeeded(force: true);
-      }
-      return identityStatusNotifier.value.isSynced;
+      final status = await reconcileOwnIdentityWithServer();
+      return status.isSynced;
     } catch (_) {
       return false;
     }
+  }
+
+  /// Rekonsiliasi single-flight identitas lokal (X25519 & Ed25519) terhadap server.
+  /// - Mendeteksi konflik perangkat lama proses-hidup (saat resume/online/sebelum kirim).
+  /// - Flag pending cocok -> retry publish terverifikasi `.select()`.
+  /// - Flag pending asing/basi -> dibersihkan tanpa force-publish lalu dicek ulang vs server.
+  /// - Fetch gagal -> status [OwnIdentitySyncStatus.unconfirmed] (bukan `synced`, tidak menimpa).
+  Future<OwnIdentityFingerprintStatus> reconcileOwnIdentityWithServer({
+    bool triggeredByResume = false,
+  }) {
+    final existing = _inFlightReconcile;
+    if (existing != null) return existing;
+
+    final future = _reconcileOwnIdentityInternal(
+      triggeredByResume: triggeredByResume,
+    );
+    _inFlightReconcile = future;
+    future.whenComplete(() {
+      if (identical(_inFlightReconcile, future)) {
+        _inFlightReconcile = null;
+      }
+    });
+    return future;
+  }
+
+  Future<OwnIdentityFingerprintStatus> _reconcileOwnIdentityInternal({
+    bool triggeredByResume = false,
+  }) async {
+    final userId = _effectiveCurrentUserId;
+    if (userId == null || userId.isEmpty) {
+      return const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.uninitialized,
+      );
+    }
+
+    if (_identity == null) {
+      try {
+        await ensureIdentity();
+      } on E2eeStorageReadException catch (e) {
+        final next = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.storageError,
+          errorMessage: e.message,
+        );
+        identityStatusNotifier.value = next;
+        return next;
+      } on E2eeIdentityConflictException catch (e) {
+        final next = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.conflictWithServer,
+          localFingerprint: e.localFingerprint,
+          serverFingerprint: e.serverFingerprint,
+        );
+        identityStatusNotifier.value = next;
+        _needsPostResumeIdentityCheck = false;
+        return next;
+      } catch (e) {
+        final next = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.unconfirmed,
+          errorMessage: e.toString(),
+        );
+        identityStatusNotifier.value = next;
+        return next;
+      }
+    }
+
+    final pubB64 = _identityPublicB64;
+    if (pubB64 == null || pubB64.isEmpty) {
+      return identityStatusNotifier.value;
+    }
+    final localFp = getPublicKeyFingerprint(pubB64);
+
+    String? pendingX;
+    try {
+      pendingX = await _effectiveStorage.read(key: _publishPendingKeyFor(userId));
+    } catch (e) {
+      final next = OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.storageError,
+        localFingerprint: localFp,
+        errorMessage: 'Status sinkronisasi kunci perangkat sementara tidak dapat dibaca.',
+      );
+      identityStatusNotifier.value = next;
+      return next;
+    }
+
+    final hasForeignXPending =
+        pendingX != null && pendingX.isNotEmpty && pendingX != pubB64;
+    var xPendingMatches =
+        pendingX != null && pendingX.isNotEmpty && pendingX == pubB64;
+    if (hasForeignXPending) {
+      // Flag asing/basi: DILARANG force-publish. Bersihkan flag asing bila bisa
+      // dan lanjutkan perbandingan server biasa (sehingga konflik terdeteksi).
+      await _clearPublishPending(userId);
+      xPendingMatches = false;
+      _isFreshKey = false;
+    }
+
+    String? ed25519PubB64;
+    if (getEd25519PublicKeyB64OverrideForTest != null) {
+      ed25519PubB64 = await getEd25519PublicKeyB64OverrideForTest!();
+    } else if (identityOverrideForTest == null) {
+      try {
+        final edBytes =
+            await GroupE2eeService.instance.getIdentityPublicKey(userId: userId);
+        ed25519PubB64 = base64Encode(edBytes);
+      } on E2eeStorageReadException catch (e) {
+        final next = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.storageError,
+          localFingerprint: localFp,
+          errorMessage: e.message,
+        );
+        identityStatusNotifier.value = next;
+        return next;
+      } catch (e) {
+        _logger.w('Gagal mengekstrak ed25519 identity key: $e');
+      }
+    }
+
+    String? pendingEd;
+    if (ed25519PubB64 != null && ed25519PubB64.isNotEmpty) {
+      try {
+        pendingEd = await _effectiveStorage.read(
+          key: _ed25519PublishPendingKeyFor(userId),
+        );
+      } catch (e) {
+        final next = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.storageError,
+          localFingerprint: localFp,
+          errorMessage:
+              'Status sinkronisasi kunci Ed25519 sementara tidak dapat dibaca.',
+        );
+        identityStatusNotifier.value = next;
+        return next;
+      }
+      if (pendingEd != null &&
+          pendingEd.isNotEmpty &&
+          pendingEd != ed25519PubB64) {
+        await _clearEd25519PublishPending(userId);
+        pendingEd = null;
+      }
+    }
+
+    if (xPendingMatches) {
+      await _publishPublicKeyIfNeeded(force: true);
+      if (identityStatusNotifier.value.isSynced) {
+        _needsPostResumeIdentityCheck = false;
+      }
+      return identityStatusNotifier.value;
+    }
+
+    await _publishPublicKeyIfNeeded(
+      force: false,
+      knownEd25519PubB64: ed25519PubB64,
+      ed25519PendingMatches:
+          pendingEd != null && pendingEd == ed25519PubB64,
+    );
+    final result = identityStatusNotifier.value;
+    if (result.isSynced || result.isConflict) {
+      _needsPostResumeIdentityCheck = false;
+    }
+    return result;
   }
 
   Future<void> _loadIdentityFromBytes(List<int> privateBytes) async {
@@ -746,37 +962,80 @@ class E2eeService {
       final ed25519PubBytes =
           await GroupE2eeService.instance.getIdentityPublicKey(userId: userId);
       return base64Encode(ed25519PubBytes);
+    } on E2eeStorageReadException catch (e) {
+      if (!GroupE2eeService.instance.hasSecureStorageOverride &&
+          e.cause != null &&
+          e.cause.toString().contains('MissingPluginException')) {
+        return null;
+      }
+      rethrow;
     } catch (e) {
       _logger.w('Gagal mengekstrak ed25519 identity key: $e');
       return null;
     }
   }
 
-  Future<void> _persistPublishPending(String userId, String pubB64) async {
+  Future<bool> _persistPublishPending(String userId, String pubB64) async {
+    var persisted = true;
     try {
       await _effectiveStorage.write(
         key: _publishPendingKeyFor(userId),
         value: pubB64,
       );
     } catch (e) {
+      persisted = false;
       _logger.w('Gagal menyimpan status publishPending', error: e);
     }
     identityStatusNotifier.value = OwnIdentityFingerprintStatus(
       status: OwnIdentitySyncStatus.publishPending,
       localFingerprint: getPublicKeyFingerprint(pubB64),
       serverFingerprint: identityStatusNotifier.value.serverFingerprint,
+      errorMessage: persisted
+          ? null
+          : 'Penanda sinkronisasi kunci belum tersimpan di perangkat.',
     );
+    return persisted;
   }
 
-  Future<void> _clearPublishPending(String userId) async {
+  Future<bool> _clearPublishPending(String userId) async {
     try {
       await _effectiveStorage.delete(key: _publishPendingKeyFor(userId));
+      return true;
     } catch (e) {
       _logger.w('Gagal menghapus status publishPending', error: e);
+      return false;
     }
   }
 
-  Future<void> _publishEd25519IfPossible({
+  Future<bool> _persistEd25519PublishPending(
+    String userId,
+    String ed25519PubB64,
+  ) async {
+    try {
+      await _effectiveStorage.write(
+        key: _ed25519PublishPendingKeyFor(userId),
+        value: ed25519PubB64,
+      );
+      return true;
+    } catch (e) {
+      _logger.w('Gagal menyimpan status publishPending Ed25519', error: e);
+      return false;
+    }
+  }
+
+  Future<bool> _clearEd25519PublishPending(String userId) async {
+    try {
+      await _effectiveStorage.delete(
+        key: _ed25519PublishPendingKeyFor(userId),
+      );
+      return true;
+    } catch (e) {
+      _logger.w('Gagal menghapus status publishPending Ed25519', error: e);
+      return false;
+    }
+  }
+
+  Future<bool> _publishEd25519IfPossible({
     required String userId,
     required String ed25519PubB64,
   }) async {
@@ -797,76 +1056,138 @@ class E2eeService {
         _logger.w(
           'Verifikasi publish ed25519_identity_key tidak cocok atau 0 baris.',
         );
+        await _persistEd25519PublishPending(userId, ed25519PubB64);
+        return false;
       }
+      return await _clearEd25519PublishPending(userId);
     } catch (e) {
       _logger.w(
         'Gagal memperbarui ed25519_identity_key di profil secara terpisah',
         error: e,
       );
+      await _persistEd25519PublishPending(userId, ed25519PubB64);
+      return false;
     }
   }
 
   Future<void> _publishPublicKeyIfNeeded({
     bool force = false,
     bool rethrowOnFailure = false,
+    String? knownEd25519PubB64,
+    bool ed25519PendingMatches = false,
   }) async {
     final userId = _effectiveCurrentUserId;
     final pubB64 = _identityPublicB64;
     if (userId == null || userId.isEmpty || pubB64 == null) return;
 
     final localFp = getPublicKeyFingerprint(pubB64);
-    final ed25519PubB64 = await _readLocalEd25519PublicKeyB64(userId);
+    final String? ed25519PubB64;
+    try {
+      ed25519PubB64 =
+          knownEd25519PubB64 ?? await _readLocalEd25519PublicKeyB64(userId);
+    } on E2eeStorageReadException catch (e) {
+      identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.storageError,
+        localFingerprint: localFp,
+        errorMessage: e.message,
+      );
+      return;
+    }
 
     if (!force) {
       try {
         final row = await _fetchOwnProfileRow(userId);
-        if (row != null) {
-          final serverPub = row['e2ee_public_key'] as String?;
-          final serverEd = row['ed25519_identity_key'] as String?;
-          // Guard eksplisit (bukan jebakan senyap): jika kunci lokal lama
-          // (!isFreshKey && tidak publishPending) berbeda dari server, tampilkan
-          // konflik terang dan blokir kirim/terima sampai pilihan sadar pengguna.
-          if (!_isFreshKey &&
-              serverPub != null &&
-              serverPub.isNotEmpty &&
-              serverPub != pubB64) {
-            final serverFp = getPublicKeyFingerprint(serverPub);
-            identityStatusNotifier.value = OwnIdentityFingerprintStatus(
-              status: OwnIdentitySyncStatus.conflictWithServer,
+        if (row == null) {
+          identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+            status: OwnIdentitySyncStatus.unconfirmed,
+            localFingerprint: localFp,
+            errorMessage: 'Profil server belum dapat diverifikasi.',
+          );
+          return;
+        }
+        final serverPub = row['e2ee_public_key'] as String?;
+        final serverEd = row['ed25519_identity_key'] as String?;
+        if (serverPub == null || serverPub.isEmpty) {
+          identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+            status: _isFreshKey
+                ? OwnIdentitySyncStatus.publishPending
+                : OwnIdentitySyncStatus.serverMissing,
+            localFingerprint: localFp,
+            serverFingerprint: null,
+          );
+          return;
+        }
+        // Guard eksplisit (bukan jebakan senyap): jika kunci lokal lama
+        // (!isFreshKey && tidak publishPending) berbeda dari server, tampilkan
+        // konflik terang dan blokir kirim/terima sampai pilihan sadar pengguna.
+        if (!_isFreshKey && serverPub != pubB64) {
+          final serverFp = getPublicKeyFingerprint(serverPub);
+          identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+            status: OwnIdentitySyncStatus.conflictWithServer,
+            localFingerprint: localFp,
+            serverFingerprint: serverFp,
+          );
+          _logger.w(
+            'Konflik identitas v1: kunci publik server berbeda dari perangkat lokal.',
+          );
+          if (rethrowOnFailure) {
+            throw E2eeIdentityConflictException(
               localFingerprint: localFp,
               serverFingerprint: serverFp,
             );
-            _logger.w(
-              'Konflik identitas v1: kunci publik server berbeda dari perangkat lokal.',
-            );
-            if (rethrowOnFailure) {
-              throw E2eeIdentityConflictException(
-                localFingerprint: localFp,
-                serverFingerprint: serverFp,
-              );
-            }
-            return;
           }
-          if (serverPub == pubB64) {
-            await _clearPublishPending(userId);
-            _isFreshKey = false;
-            identityStatusNotifier.value = OwnIdentityFingerprintStatus(
-              status: OwnIdentitySyncStatus.synced,
-              localFingerprint: localFp,
-              serverFingerprint: localFp,
-            );
-            if (ed25519PubB64 != null && serverEd != ed25519PubB64) {
-              await _publishEd25519IfPossible(
+          return;
+        }
+        if (serverPub == pubB64) {
+          final xCleared = await _clearPublishPending(userId);
+          var edOk = true;
+          if (ed25519PubB64 != null && ed25519PubB64.isNotEmpty) {
+            if (serverEd == ed25519PubB64) {
+              edOk = await _clearEd25519PublishPending(userId);
+            } else if (serverEd == null ||
+                serverEd.isEmpty ||
+                ed25519PendingMatches) {
+              edOk = await _publishEd25519IfPossible(
                 userId: userId,
                 ed25519PubB64: ed25519PubB64,
               );
+            } else {
+              // Server punya Ed25519 berbeda tanpa pending cocok -> konflik!
+              identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+                status: OwnIdentitySyncStatus.conflictWithServer,
+                localFingerprint: localFp,
+                serverFingerprint: localFp,
+              );
+              return;
             }
+          }
+          if (!xCleared || !edOk) {
+            identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+              status: OwnIdentitySyncStatus.publishPending,
+              localFingerprint: localFp,
+              serverFingerprint: localFp,
+            );
             return;
           }
+          _isFreshKey = false;
+          identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+            status: OwnIdentitySyncStatus.synced,
+            localFingerprint: localFp,
+            serverFingerprint: localFp,
+          );
+          return;
         }
       } catch (e) {
         if (e is E2eeIdentityConflictException) rethrow;
         _logger.w('Gagal memeriksa kunci publik yang ada', error: e);
+        identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+          status: _isFreshKey
+              ? OwnIdentitySyncStatus.publishPending
+              : OwnIdentitySyncStatus.unconfirmed,
+          localFingerprint: localFp,
+          serverFingerprint: identityStatusNotifier.value.serverFingerprint,
+          errorMessage: e.toString(),
+        );
         return;
       }
     }
@@ -892,7 +1213,22 @@ class E2eeService {
         if (rethrowOnFailure) throw err;
         return;
       }
-      await _clearPublishPending(userId);
+      final clearedX = await _clearPublishPending(userId);
+      var edOk = true;
+      if (ed25519PubB64 != null && ed25519PubB64.isNotEmpty) {
+        edOk = await _publishEd25519IfPossible(
+          userId: userId,
+          ed25519PubB64: ed25519PubB64,
+        );
+      }
+      if (!clearedX || !edOk) {
+        identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.publishPending,
+          localFingerprint: localFp,
+          serverFingerprint: localFp,
+        );
+        return;
+      }
       _isFreshKey = false;
       identityStatusNotifier.value = OwnIdentityFingerprintStatus(
         status: OwnIdentitySyncStatus.synced,
@@ -904,15 +1240,6 @@ class E2eeService {
       _logger.e('Gagal memperbarui kunci publik X25519 di profil', error: e);
       if (rethrowOnFailure) rethrow;
       return;
-    }
-
-    // Pisahkan pembaruan ed25519_identity_key agar kegagalan pada satu kolom
-    // tidak menggagalkan publikasi kunci publik X25519.
-    if (ed25519PubB64 != null) {
-      await _publishEd25519IfPossible(
-        userId: userId,
-        ed25519PubB64: ed25519PubB64,
-      );
     }
   }
 
@@ -1013,7 +1340,16 @@ class E2eeService {
       }
       final serverFp = getPublicKeyFingerprint(serverPub);
       if (serverPub == localPubB64) {
-        await _clearPublishPending(userId);
+        final clearedX = await _clearPublishPending(userId);
+        if (!clearedX) {
+          final next = OwnIdentityFingerprintStatus(
+            status: OwnIdentitySyncStatus.publishPending,
+            localFingerprint: localFp,
+            serverFingerprint: serverFp,
+          );
+          identityStatusNotifier.value = next;
+          return next;
+        }
         _isFreshKey = false;
         final next = OwnIdentityFingerprintStatus(
           status: OwnIdentitySyncStatus.synced,
@@ -1038,18 +1374,23 @@ class E2eeService {
       identityStatusNotifier.value = next;
       return next;
     } catch (e) {
-      return OwnIdentityFingerprintStatus(
-        status: identityStatusNotifier.value.status,
+      final next = OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.unconfirmed,
         localFingerprint: localFp,
         serverFingerprint: identityStatusNotifier.value.serverFingerprint,
         errorMessage: e.toString(),
       );
+      identityStatusNotifier.value = next;
+      return next;
     }
   }
 
   /// Verifikasi 1:1 v1 anti-TOCTOU: fetch ulang kunci publik lawan segar dari
   /// server dan bandingkan persis dengan fingerprint yang sedang ditampilkan
   /// sebelum memanggil `markVerified`.
+  /// - Bila server memiliki kunci Ed25519 tetapi `displayedEd25519Fingerprint`
+  ///   kosong (tidak pernah ditampilkan kepada pengguna), verifikasi DITOLAK
+  ///   dan kunci segar dikembalikan agar UI menampilkannya terlebih dahulu.
   Future<({
     bool verified,
     bool changedMidFlight,
@@ -1070,6 +1411,12 @@ class E2eeService {
         serverFingerprint: ownStatus.serverFingerprint ?? '',
       );
     }
+    if (ownStatus.isStorageError) {
+      throw E2eeStorageReadException(
+        ownStatus.errorMessage ??
+            'Penyimpanan kunci perangkat sementara tidak dapat diakses.',
+      );
+    }
     final freshKeys = await getPeerPublicKeys(peerUserId);
     final freshXPub = freshKeys.x25519PublicKey;
     final freshEdPub = freshKeys.ed25519IdentityKey;
@@ -1081,8 +1428,11 @@ class E2eeService {
         : '';
     final expectedX = displayedX25519Fingerprint.trim();
     final expectedEd = displayedEd25519Fingerprint?.trim() ?? '';
-    final xMatches = freshXFp.isNotEmpty && freshXFp == expectedX;
-    final edMatches = expectedEd.isEmpty || freshEdFp == expectedEd;
+    final xMatches =
+        expectedX.isNotEmpty && freshXFp.isNotEmpty && freshXFp == expectedX;
+    final edMatches = freshEdFp.isEmpty
+        ? expectedEd.isEmpty
+        : (expectedEd.isNotEmpty && freshEdFp == expectedEd);
     if (!xMatches || !edMatches) {
       return (
         verified: false,
@@ -1120,13 +1470,18 @@ class E2eeService {
     _roomKeyGeneration[roomId] = (_roomKeyGeneration[roomId] ?? 0) + 1;
   }
 
-  /// Invalidate seluruh cache kunci room yang terikat ke [peerUserId].
+  /// Invalidate seluruh cache kunci room, derivasi in-flight, dan cooldown
+  /// yang terikat ke [peerUserId] (termasuk room yang belum sempat masuk cache).
   void invalidateRoomKeysForPeer(String peerUserId) {
     if (peerUserId.isEmpty) return;
-    final roomIds = _roomKeys.entries
-        .where((e) => e.value.peerId == peerUserId)
-        .map((e) => e.key)
-        .toList();
+    _peerKeyGeneration[peerUserId] = (_peerKeyGeneration[peerUserId] ?? 0) + 1;
+    final roomIds = <String>{
+      for (final e in _roomKeys.entries)
+        if (e.value.peerId == peerUserId) e.key,
+      ...?_knownRoomsByPeer[peerUserId],
+      for (final e in _roomKeyInflight.entries)
+        if (e.value.peerId == peerUserId) e.key,
+    };
     for (final rid in roomIds) {
       invalidateRoomKey(rid);
     }
@@ -1134,6 +1489,7 @@ class E2eeService {
 
   /// Invalidate semua cache kunci room.
   void invalidateAllRoomKeys() {
+    _globalKeyGeneration++;
     final allIds = <String>{
       ..._roomKeys.keys,
       ..._lastForceRefreshAt.keys,
@@ -1257,6 +1613,12 @@ class E2eeService {
         'Partisipan lawan aktif pada room 1:1 tidak ditemukan.',
       );
     }
+    _knownRoomsByPeer.putIfAbsent(peerId, () => <String>{}).add(roomId);
+    final activeInflight = _roomKeyInflight[roomId];
+    if (activeInflight != null) {
+      activeInflight.peerId = peerId;
+      activeInflight.peerGen ??= _peerKeyGeneration[peerId] ?? 0;
+    }
 
     String? peerPubB64;
     bool peerRowFound = false;
@@ -1289,12 +1651,31 @@ class E2eeService {
     );
   }
 
+  bool _isRoomGenerationCurrent({
+    required String roomId,
+    required int startRoomGen,
+    required int startGlobalGen,
+    String? peerId,
+    int? startPeerGen,
+  }) {
+    if ((_roomKeyGeneration[roomId] ?? 0) != startRoomGen) return false;
+    if (_globalKeyGeneration != startGlobalGen) return false;
+    if (peerId != null &&
+        startPeerGen != null &&
+        (_peerKeyGeneration[peerId] ?? 0) != startPeerGen) {
+      return false;
+    }
+    return true;
+  }
+
   Future<SecretKey> _deriveAndCacheRoomKey({
     required String roomId,
     required String peerId,
     required String peerPubB64,
     required SimpleKeyPair identity,
-    required int startGen,
+    required int startRoomGen,
+    required int startGlobalGen,
+    required int startPeerGen,
   }) async {
     try {
       final shared = await _x25519.sharedSecretKey(
@@ -1317,7 +1698,13 @@ class E2eeService {
         info: utf8.encode('mekaar-room:$roomId'),
       );
       final fp = getPublicKeyFingerprint(peerPubB64);
-      if ((_roomKeyGeneration[roomId] ?? 0) == startGen) {
+      if (_isRoomGenerationCurrent(
+        roomId: roomId,
+        startRoomGen: startRoomGen,
+        startGlobalGen: startGlobalGen,
+        peerId: peerId,
+        startPeerGen: startPeerGen,
+      )) {
         _roomKeys[roomId] = _CachedRoomKey(
           key: roomKey,
           peerId: peerId,
@@ -1335,58 +1722,25 @@ class E2eeService {
     String roomId, {
     bool forceRefresh = false,
     bool verifyPeerFingerprint = false,
+    bool allowInvalidationRetry = true,
   }) async {
     final now = DateTime.now();
+    final currentRoomGen = _roomKeyGeneration[roomId] ?? 0;
+    final currentGlobalGen = _globalKeyGeneration;
 
-    // Jalur kirim: verifikasi fingerprint kunci publik lawan segar sebelum enkripsi.
-    // Gagal mengambil kunci segar bersifat fail-closed (lempar E2eeUnavailableException).
-    if (verifyPeerFingerprint) {
-      final startGen = _roomKeyGeneration[roomId] ?? 0;
-      final material = await _fetchFreshPeerKeyMaterial(roomId);
-      final peerId = material.peerId;
-      final peerPubB64 = material.peerPubB64;
-      if (!material.found ||
-          peerId == null ||
-          peerPubB64 == null ||
-          peerPubB64.isEmpty) {
-        if ((_roomKeyGeneration[roomId] ?? 0) == startGen) {
-          _roomKeys.remove(roomId);
-        }
-        return const _RoomKeyLookupResult(
-          key: null,
-          fetchedFreshFromServer: true,
-        );
-      }
-      final freshFp = getPublicKeyFingerprint(peerPubB64);
+    if (!forceRefresh && !verifyPeerFingerprint) {
       final cached = _roomKeys[roomId];
-      if (cached != null &&
-          cached.peerId == peerId &&
-          cached.peerPublicKeyFingerprint == freshFp &&
-          (_roomKeyGeneration[roomId] ?? 0) == startGen) {
+      if (cached != null) {
         return _RoomKeyLookupResult(
           key: cached.key,
-          peerId: peerId,
-          peerFingerprint: freshFp,
-          fetchedFreshFromServer: true,
+          peerId: cached.peerId,
+          peerFingerprint: cached.peerPublicKeyFingerprint,
+          fetchedFreshFromServer: false,
         );
       }
-      final key = await _deriveAndCacheRoomKey(
-        roomId: roomId,
-        peerId: peerId,
-        peerPubB64: peerPubB64,
-        identity: material.identity,
-        startGen: startGen,
-      );
-      return _RoomKeyLookupResult(
-        key: key,
-        peerId: peerId,
-        peerFingerprint: freshFp,
-        fetchedFreshFromServer: true,
-      );
     }
 
-    final currentGen = _roomKeyGeneration[roomId] ?? 0;
-    if (forceRefresh) {
+    if (forceRefresh && !verifyPeerFingerprint) {
       final lastRefresh = _lastForceRefreshAt[roomId];
       final inCooldown = debugForceRefreshCooldownOverride ??
           (lastRefresh != null && now.difference(lastRefresh) < _rekeyCooldown);
@@ -1401,36 +1755,37 @@ class E2eeService {
           );
         }
       }
-    } else {
-      final cached = _roomKeys[roomId];
-      if (cached != null) {
-        return _RoomKeyLookupResult(
-          key: cached.key,
-          peerId: cached.peerId,
-          peerFingerprint: cached.peerPublicKeyFingerprint,
-          fetchedFreshFromServer: false,
-        );
-      }
     }
 
-    // Single-Flight menghormati generasi invalidasi & freshness.
+    // Single-Flight menghormati generasi room, global, peer, dan freshness
+    // untuk SEMUA jalur (dekripsi, forceRefresh, maupun verifyPeerFingerprint).
     final inflight = _roomKeyInflight[roomId];
     if (inflight != null &&
-        inflight.generation == currentGen &&
-        (!forceRefresh || inflight.isFreshFetch)) {
+        inflight.roomGen == currentRoomGen &&
+        inflight.globalGen == currentGlobalGen &&
+        (inflight.peerId == null ||
+            (_peerKeyGeneration[inflight.peerId!] ?? 0) == inflight.peerGen) &&
+        ((!forceRefresh && !verifyPeerFingerprint) || inflight.isFreshFetch)) {
       return inflight.completer.future;
     }
 
     final completer = Completer<_RoomKeyLookupResult>();
     completer.future.ignore();
-    _roomKeyInflight[roomId] = _InFlightRoomKey(
-      generation: currentGen,
+    final entry = _InFlightRoomKey(
+      roomGen: currentRoomGen,
+      globalGen: currentGlobalGen,
       isFreshFetch: true,
       completer: completer,
     );
+    _roomKeyInflight[roomId] = entry;
 
     try {
-      if (forceRefresh && (_roomKeyGeneration[roomId] ?? 0) == currentGen) {
+      if (forceRefresh &&
+          _isRoomGenerationCurrent(
+            roomId: roomId,
+            startRoomGen: currentRoomGen,
+            startGlobalGen: currentGlobalGen,
+          )) {
         _roomKeys.remove(roomId);
         _lastForceRefreshAt[roomId] = now;
       }
@@ -1438,10 +1793,26 @@ class E2eeService {
       final material = await _fetchFreshPeerKeyMaterial(roomId);
       final peerId = material.peerId;
       final peerPubB64 = material.peerPubB64;
+      if (peerId != null && peerId.isNotEmpty) {
+        _knownRoomsByPeer.putIfAbsent(peerId, () => <String>{}).add(roomId);
+        entry.peerId = peerId;
+        entry.peerGen ??= _peerKeyGeneration[peerId] ?? 0;
+      }
+      final startPeerGen = peerId != null ? (entry.peerGen ?? 0) : 0;
+
       if (!material.found ||
           peerId == null ||
           peerPubB64 == null ||
           peerPubB64.isEmpty) {
+        if (_isRoomGenerationCurrent(
+          roomId: roomId,
+          startRoomGen: currentRoomGen,
+          startGlobalGen: currentGlobalGen,
+          peerId: peerId,
+          startPeerGen: startPeerGen,
+        )) {
+          _roomKeys.remove(roomId);
+        }
         const res = _RoomKeyLookupResult(
           key: null,
           fetchedFreshFromServer: true,
@@ -1451,18 +1822,64 @@ class E2eeService {
       }
 
       final freshFp = getPublicKeyFingerprint(peerPubB64);
+      final cached = _roomKeys[roomId];
+      if (verifyPeerFingerprint &&
+          cached != null &&
+          cached.peerId == peerId &&
+          cached.peerPublicKeyFingerprint == freshFp &&
+          _isRoomGenerationCurrent(
+            roomId: roomId,
+            startRoomGen: currentRoomGen,
+            startGlobalGen: currentGlobalGen,
+            peerId: peerId,
+            startPeerGen: startPeerGen,
+          )) {
+        final res = _RoomKeyLookupResult(
+          key: cached.key,
+          peerId: peerId,
+          peerFingerprint: freshFp,
+          fetchedFreshFromServer: true,
+        );
+        completer.complete(res);
+        return res;
+      }
+
       final roomKey = await _deriveAndCacheRoomKey(
         roomId: roomId,
         peerId: peerId,
         peerPubB64: peerPubB64,
         identity: material.identity,
-        startGen: currentGen,
+        startRoomGen: currentRoomGen,
+        startGlobalGen: currentGlobalGen,
+        startPeerGen: startPeerGen,
       );
+
+      final genStillCurrent = _isRoomGenerationCurrent(
+        roomId: roomId,
+        startRoomGen: currentRoomGen,
+        startGlobalGen: currentGlobalGen,
+        peerId: peerId,
+        startPeerGen: startPeerGen,
+      );
+      if (!genStillCurrent && verifyPeerFingerprint && allowInvalidationRetry) {
+        if (identical(_roomKeyInflight[roomId]?.completer, completer)) {
+          _roomKeyInflight.remove(roomId);
+        }
+        final retried = await _roomKeyInternal(
+          roomId,
+          forceRefresh: forceRefresh,
+          verifyPeerFingerprint: true,
+          allowInvalidationRetry: false,
+        );
+        completer.complete(retried);
+        return retried;
+      }
+
       final res = _RoomKeyLookupResult(
         key: roomKey,
         peerId: peerId,
         peerFingerprint: freshFp,
-        fetchedFreshFromServer: true,
+        fetchedFreshFromServer: genStillCurrent,
       );
       completer.complete(res);
       return res;
@@ -1488,8 +1905,24 @@ class E2eeService {
       ))
           .key;
 
-  Future<E2eeDirectDecryptOutcome> _classifyV1FreshMacFailure() async {
-    if (identityOverrideForTest != null) {
+  Future<E2eeDirectDecryptOutcome> _classifyV1FreshMacFailure({
+    bool peerKeyWasFresh = true,
+  }) async {
+    if (!peerKeyWasFresh) {
+      DirectDecryptDiagnosticsLog.record(
+        protocol: 'v1',
+        reason: DirectDecryptFailureReason.transient,
+        isPermanent: false,
+      );
+      return const E2eeDirectDecryptOutcome(
+        content: undecryptableText,
+        isUndecryptable: true,
+        isPermanentFailure: false,
+        reason: DirectDecryptFailureReason.transient,
+      );
+    }
+    if (identityOverrideForTest != null &&
+        fetchOwnProfileRowOverrideForTest == null) {
       DirectDecryptDiagnosticsLog.record(
         protocol: 'v1',
         reason: DirectDecryptFailureReason.v1FreshKeyMacMismatch,
@@ -1516,18 +1949,50 @@ class E2eeService {
         reason: DirectDecryptFailureReason.v1IdentityConflictBlocked,
       );
     }
-    if (ownStatus.isPublishPending) {
-      unawaited(retryPendingIdentityPublishIfNeeded());
+    if (ownStatus.isStorageError) {
       DirectDecryptDiagnosticsLog.record(
         protocol: 'v1',
-        reason: DirectDecryptFailureReason.v1OrphanedServerPublicKeyDetected,
-        isPermanent: true,
+        reason: DirectDecryptFailureReason.transient,
+        isPermanent: false,
       );
       return const E2eeDirectDecryptOutcome(
         content: undecryptableText,
         isUndecryptable: true,
-        isPermanentFailure: true,
-        reason: DirectDecryptFailureReason.v1OrphanedServerPublicKeyDetected,
+        isPermanentFailure: false,
+        reason: DirectDecryptFailureReason.transient,
+      );
+    }
+    if (ownStatus.isPublishPending) {
+      unawaited(retryPendingIdentityPublishIfNeeded());
+      DirectDecryptDiagnosticsLog.record(
+        protocol: 'v1',
+        reason: DirectDecryptFailureReason.v1PublishPendingBlocked,
+        isPermanent: false,
+      );
+      return const E2eeDirectDecryptOutcome(
+        content: undecryptableText,
+        isUndecryptable: true,
+        isPermanentFailure: false,
+        reason: DirectDecryptFailureReason.v1PublishPendingBlocked,
+      );
+    }
+    if (ownStatus.errorMessage != null ||
+        ownStatus.isUnconfirmed ||
+        ownStatus.isServerMissing ||
+        !ownStatus.isSynced) {
+      final reason = ownStatus.isServerMissing
+          ? DirectDecryptFailureReason.v1OrphanedServerPublicKeyDetected
+          : DirectDecryptFailureReason.v1IdentityUnconfirmed;
+      DirectDecryptDiagnosticsLog.record(
+        protocol: 'v1',
+        reason: reason,
+        isPermanent: false,
+      );
+      return E2eeDirectDecryptOutcome(
+        content: undecryptableText,
+        isUndecryptable: true,
+        isPermanentFailure: false,
+        reason: reason,
       );
     }
     DirectDecryptDiagnosticsLog.record(
@@ -1546,7 +2011,10 @@ class E2eeService {
   // ── Envelope pesan ─────────────────────────────────────────
 
   /// Enkripsi plaintext untuk room.
-  /// - Memblokir pengiriman bila identitas lokal sedang berkonflik dengan server.
+  /// - Menjalankan pemeriksaan identitas server vs lokal bila pasca-resume atau
+  ///   status belum `synced` (tanpa membuang antrean; pesan ditahan tanpa
+  ///   ciphertext bila masih `publishPending` / `unconfirmed` / `conflict` /
+  ///   `storageError`).
   /// - Memverifikasi fingerprint kunci publik lawan segar sebelum enkripsi;
   ///   bila berbeda dari cache, kunci room diturunkan ulang dari kunci segar.
   /// - Return null HANYA bila lawan room dipastikan belum punya kunci
@@ -1555,12 +2023,35 @@ class E2eeService {
   /// - Melempar [E2eeUnavailableException] bila enkripsi atau fetch kunci
   ///   gagal (fail-closed, tidak pernah pakai kunci lama atau plaintext).
   Future<String?> encryptForRoom(String roomId, String plainText) async {
-    if (identityOverrideForTest == null &&
-        identityStatusNotifier.value.isConflict) {
-      throw E2eeIdentityConflictException(
-        localFingerprint: identityStatusNotifier.value.localFingerprint,
-        serverFingerprint: identityStatusNotifier.value.serverFingerprint ?? '',
-      );
+    if (identityOverrideForTest == null) {
+      var st = identityStatusNotifier.value;
+      if (_needsPostResumeIdentityCheck ||
+          st.status == OwnIdentitySyncStatus.uninitialized ||
+          st.isUnconfirmed ||
+          st.isServerMissing) {
+        st = await reconcileOwnIdentityWithServer();
+      } else if (st.isPublishPending) {
+        await retryPendingIdentityPublishIfNeeded();
+        st = identityStatusNotifier.value;
+      }
+      if (st.isConflict) {
+        throw E2eeIdentityConflictException(
+          localFingerprint: st.localFingerprint,
+          serverFingerprint: st.serverFingerprint ?? '',
+        );
+      }
+      if (st.isStorageError) {
+        throw E2eeStorageReadException(
+          st.errorMessage ??
+              'Penyimpanan kunci perangkat sementara tidak dapat diakses.',
+        );
+      }
+      if (st.isPublishPending) {
+        throw E2eePublishPendingException();
+      }
+      if (!st.isSynced) {
+        throw E2eeIdentityUnconfirmedException();
+      }
     }
     final key = await _roomKey(roomId, verifyPeerFingerprint: true);
     if (key == null) return null;

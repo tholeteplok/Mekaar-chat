@@ -152,18 +152,20 @@ class GroupResendMarkerResolver {
               return false;
             }
             if (!originalIsSentinel) {
-              // Sisi pengirim asli & anggota pembaca: isi harus identik
+              // Sisi pengirim asli & anggota pembaca: isi & media harus identik
               // agar balasan biasa dari pengirim tidak memadamkan penanda.
-              return r.content == original.content;
+              return r.type == original.type &&
+                  r.content == original.content &&
+                  r.mediaUrl == original.mediaUrl;
             }
             // Batas jujur yang diterima (Keputusan 5A — tanpa perubahan protokol):
             // Di sisi peminta, pesan asli masih berupa sentinel (tanpa plaintext
             // lokal), sehingga kesamaan isi tidak dapat diverifikasi secara lokal.
-            // Setiap balasan teks non-sentinel terbaca dari pengirim asli yang
+            // Setiap balasan non-sentinel terbaca dari pengirim asli yang
             // mengutip pesan asli sesudah permintaan akan memadamkan penanda di
-            // sisi peminta — termasuk bila balasan tersebut hanya komentar biasa
-            // (sementara sisi pengirim asli tetap menuntut kesamaan isi identik).
-            return r.type == MessageType.text && r.content.trim().isNotEmpty;
+            // sisi peminta.
+            return r.content.trim().isNotEmpty ||
+                (r.mediaUrl?.isNotEmpty ?? false);
           });
 
       if (isFulfilled) continue;
@@ -175,8 +177,10 @@ class GroupResendMarkerResolver {
 
       final GroupResendMarkerRole role;
       if (isOriginalSender) {
-        final canApprove =
-            original.type == MessageType.text && !originalIsSentinel;
+        final canApprove = !original.isViewOnce &&
+            !originalIsSentinel &&
+            (original.content.isNotEmpty ||
+                (original.mediaUrl?.isNotEmpty ?? false));
         role = canApprove
             ? GroupResendMarkerRole.senderActionable
             : GroupResendMarkerRole.senderUnavailable;

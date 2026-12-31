@@ -1357,6 +1357,7 @@ void main() {
             E2eeRoomStatus.peerMissingKey ||
             E2eeRoomStatus.v1IdentityConflict ||
             E2eeRoomStatus.v1PublishPending ||
+            E2eeRoomStatus.v1IdentityUnconfirmed ||
             E2eeRoomStatus.v1StorageUnavailable ||
             E2eeRoomStatus.groupServerEncrypted ||
             E2eeRoomStatus.v2BootstrapFailed ||

@@ -327,10 +327,13 @@ class ProtocolV2GroupService {
           final skdmBytes = utf8.encode(skdmJson);
           final delivered = <String>[];
           for (final peerId in pending) {
-            final envJson = await _v2.encryptDirectMessage(
+            final envJson = await _coordinator.runPeerSerialized(
               peerUserId: peerId,
-              roomId: groupId,
-              plaintext: skdmBytes,
+              action: () => _v2.encryptDirectMessage(
+                peerUserId: peerId,
+                roomId: groupId,
+                plaintext: skdmBytes,
+              ),
             );
             await sendControlEnvelope(peerId, envJson);
             delivered.add(peerId);

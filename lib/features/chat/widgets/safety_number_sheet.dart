@@ -91,6 +91,10 @@ class SafetyNumberSheet extends StatelessWidget {
         statusLabel = 'Menunggu sinkronisasi ke server';
         statusColor = MekaarColors.warnAmber;
         statusIcon = SolarIconsOutline.dangerTriangle;
+      case OwnIdentitySyncStatus.unconfirmed:
+        statusLabel = 'Status kunci belum terkonfirmasi';
+        statusColor = MekaarColors.warnAmber;
+        statusIcon = SolarIconsOutline.dangerTriangle;
       case OwnIdentitySyncStatus.conflictWithServer:
         statusLabel = 'Berbeda dengan kunci server aktif';
         statusColor = MekaarColors.sosCoral;
@@ -239,6 +243,7 @@ class SafetyNumberSheet extends StatelessWidget {
     required OwnIdentityFingerprintStatus ownStatus,
     Future<void> Function()? onVerify,
     Future<void> Function()? onRevoke,
+    Future<void> Function()? onResolveOwnConflict,
   }) {
     return MekaarDialog.showConfirmation<void>(
       context: context,
@@ -355,7 +360,15 @@ class SafetyNumberSheet extends StatelessWidget {
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Tutup'),
         ),
-        if (isVerified && onRevoke != null)
+        if (ownStatus.isConflict && onResolveOwnConflict != null)
+          FilledButton(
+            onPressed: () async {
+              Navigator.of(context).pop();
+              await onResolveOwnConflict();
+            },
+            child: const Text('Selesaikan Konflik'),
+          )
+        else if (isVerified && onRevoke != null)
           TextButton(
             onPressed: () async {
               Navigator.of(context).pop();

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
@@ -617,6 +618,7 @@ void main() {
       'mencatat peerIdentityFrozen dan tidak menandai distributed saat 1:1 frozen',
       () async {
         final store = InMemorySenderKeyStore();
+        FlutterSecureStorage.setMockInitialValues({});
         final e2ee = GroupE2eeService(store: store);
         final repo = _RecordingDirectChatRepo()..throwFreezeOnSend = true;
         final svc = GroupKeyDistributionService(

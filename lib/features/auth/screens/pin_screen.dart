@@ -361,10 +361,24 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               if (!mounted) return;
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
-              final needsOnboarding = await shouldShowNewDeviceOnboarding(
+              var onboardingDecision = await shouldShowNewDeviceOnboarding(
                 authState: authState,
               );
+              while (onboardingDecision ==
+                      NewDeviceOnboardingDecision.storageErrorBlocked &&
+                  mounted) {
+                final retry = await showNewDeviceStorageErrorRetryDialog(context);
+                if (!mounted || !retry) {
+                  setState(() => _isValidating = false);
+                  return;
+                }
+                onboardingDecision = await shouldShowNewDeviceOnboarding(
+                  authState: authState,
+                );
+              }
               if (!mounted) return;
+              final needsOnboarding = onboardingDecision ==
+                  NewDeviceOnboardingDecision.showOnboarding;
               if (needsOnboarding) {
                 Navigator.pushReplacementNamed(
                   context,
@@ -456,10 +470,24 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           if (!mounted) return;
           HapticService.trigger(MekaarHapticIntent.success);
 
-          final needsOnboarding = await shouldShowNewDeviceOnboarding(
+          var onboardingDecision = await shouldShowNewDeviceOnboarding(
             authState: authState,
           );
+          while (onboardingDecision ==
+                  NewDeviceOnboardingDecision.storageErrorBlocked &&
+              mounted) {
+            final retry = await showNewDeviceStorageErrorRetryDialog(context);
+            if (!mounted || !retry) {
+              setState(() => _isValidating = false);
+              return;
+            }
+            onboardingDecision = await shouldShowNewDeviceOnboarding(
+              authState: authState,
+            );
+          }
           if (!mounted) return;
+          final needsOnboarding = onboardingDecision ==
+              NewDeviceOnboardingDecision.showOnboarding;
 
           final autoLock = ref.read(autoLockControllerProvider);
           if (!needsOnboarding) {

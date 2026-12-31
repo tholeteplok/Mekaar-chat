@@ -1494,13 +1494,21 @@ class GroupKeyDistributionService {
           );
           if (res.isUndecryptable) {
             if (res.isPermanentDecryptFailure) {
-              // Kegagalan kriptografi / ratchet lama dicatat terminal secara persisten
-              // agar tidak berputar ulang setiap restart aplikasi.
-              await markControlMessagesTerminal([msgId]);
-              if (rowIsControlEvent && !hiddenIds.contains(msgId)) {
-                unawaited(
-                  _chatRepository.hideMessageForMe(msgId, roomId: roomId),
-                );
+              if (res.failureReason ==
+                      DirectDecryptFailureReason.v2NormalOrOldEpoch &&
+                  rowIsControlEvent) {
+                // Jangan sembunyikan kontrol v2 Normal/Olm permanen dari room 1:1
+                // agar tetap tampil aksiabel; cukup cegah loop sync latar.
+                _undecryptableControlIds.add(msgId);
+              } else {
+                // Kegagalan kriptografi / ratchet lama dicatat terminal secara persisten
+                // agar tidak berputar ulang setiap restart aplikasi.
+                await markControlMessagesTerminal([msgId]);
+                if (rowIsControlEvent && !hiddenIds.contains(msgId)) {
+                  unawaited(
+                    _chatRepository.hideMessageForMe(msgId, roomId: roomId),
+                  );
+                }
               }
             }
             continue;

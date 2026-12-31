@@ -171,6 +171,24 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         }
         break;
 
+      case E2eeRoomStatus.v1IdentityUnconfirmed:
+        iconData = SolarIconsOutline.dangerTriangle;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Status kunci perangkat belum terkonfirmasi';
+        showSpinner = false;
+        if (widget.onRetry != null) {
+          actionWidget = _buildActionButton(
+            label: 'Coba Lagi',
+            icon: SolarIconsOutline.restart,
+            color: accentColor,
+            onPressed: () {
+              HapticService.trigger(MekaarHapticIntent.selection);
+              widget.onRetry!();
+            },
+          );
+        }
+        break;
+
       case E2eeRoomStatus.v1StorageUnavailable:
         iconData = SolarIconsOutline.dangerTriangle;
         accentColor = MekaarColors.frostedWarnOf(context);

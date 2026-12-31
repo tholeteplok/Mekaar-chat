@@ -2275,6 +2275,7 @@ class LocalMessageDatabase {
         await deleteTableIfExists('group_skdm_distributed');
         await deleteTableIfExists(_roomFilterMetaTableName);
         await deleteTableIfExists(_pendingV2ControlTableName);
+        await deleteTableIfExists(_outboundControlResendTableName);
       });
       _deletedRoomGenerations.clear();
       _roomFilterMetaMemory.clear();
@@ -2895,6 +2896,87 @@ class LocalMessageDatabase {
       _pendingV2ControlTableName,
       where: 'control_message_id = ?',
       whereArgs: [controlMessageId],
+    );
+  }
+
+  static const String _outboundControlResendTableName =
+      'outbound_v2_control_resend_meta';
+
+  Future<void> _ensureOutboundControlResendTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_outboundControlResendTableName (
+        control_msg_id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        target_id TEXT NOT NULL,
+        payload_json TEXT,
+        created_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Menyimpan metadata kontrol keluar lokal (TANPA materi kunci rahasia SKDM)
+  /// agar permintaan kirim ulang pada kontrol v2 yang gagal permanen di sisi
+  /// penerima dapat dipenuhi secara idempoten oleh pengirim asli.
+  Future<void> saveOutboundControlResendMeta({
+    required String controlMsgId,
+    required String roomId,
+    required String kind,
+    required String targetId,
+    String? payloadJson,
+    DateTime? createdAtUtc,
+  }) async {
+    if (controlMsgId.isEmpty || roomId.isEmpty || targetId.isEmpty) return;
+    final db = await database;
+    await _ensureOutboundControlResendTable(db);
+    await db.insert(
+      _outboundControlResendTableName,
+      {
+        'control_msg_id': controlMsgId,
+        'room_id': roomId,
+        'kind': kind,
+        'target_id': targetId,
+        'payload_json': kind == 'skdm' ? null : payloadJson,
+        'created_at': (createdAtUtc ?? DateTime.now().toUtc())
+            .toUtc()
+            .toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<
+      ({
+        String controlMsgId,
+        String roomId,
+        String kind,
+        String targetId,
+        String? payloadJson,
+      })?> getOutboundControlResendMeta(String controlMsgId) async {
+    if (controlMsgId.isEmpty) return null;
+    final db = await database;
+    await _ensureOutboundControlResendTable(db);
+    final rows = await db.query(
+      _outboundControlResendTableName,
+      where: 'control_msg_id = ?',
+      whereArgs: [controlMsgId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    final id = r['control_msg_id']?.toString() ?? '';
+    final roomId = r['room_id']?.toString() ?? '';
+    final kind = r['kind']?.toString() ?? '';
+    final targetId = r['target_id']?.toString() ?? '';
+    if (id.isEmpty || roomId.isEmpty || kind.isEmpty || targetId.isEmpty) {
+      return null;
+    }
+    return (
+      controlMsgId: id,
+      roomId: roomId,
+      kind: kind,
+      targetId: targetId,
+      payloadJson: r['payload_json'] as String?,
     );
   }
 }

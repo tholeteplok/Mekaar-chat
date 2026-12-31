@@ -8,8 +8,11 @@ import 'package:logger/logger.dart';
 
 import '../../core/storage/mekaar_secure_storage.dart';
 import '../models/group_sender_key_models.dart';
+import 'e2ee_storage_state.dart';
 import 'group_sender_key_store.dart';
 import 'supabase_service.dart';
+
+export 'e2ee_storage_state.dart';
 
 /// Pengecualian dasar untuk kesalahan kriptografi obrolan grup E2EE.
 class GroupE2eeException implements Exception {
@@ -134,6 +137,20 @@ class GroupE2eeService {
   bool _hasInjectedIdentityKey;
   final Map<String, Future<void>> _chainLocks = {};
 
+  @visibleForTesting
+  FlutterSecureStorage? secureStorageOverrideForTest;
+
+  bool get hasSecureStorageOverride => secureStorageOverrideForTest != null;
+
+  FlutterSecureStorage get _effectiveStorage =>
+      secureStorageOverrideForTest ?? _secureStorage;
+
+  @visibleForTesting
+  void resetForTest() {
+    clearSession();
+    secureStorageOverrideForTest = null;
+  }
+
   /// Serialisasi akses baca-ubah-tulis pada rantai kunci agar tidak korup akibat konkurensi async.
   Future<T> _withChainLock<T>(String lockKey, Future<T> Function() action) async {
     final prev = _chainLocks[lockKey] ?? Future<void>.value();
@@ -173,8 +190,38 @@ class GroupE2eeService {
     return false;
   }
 
+  /// Memeriksa keberadaan seed identitas Ed25519 lokal secara tri-state:
+  /// - [LocalIdentityStorageState.present]: ada & valid (32 byte).
+  /// - [LocalIdentityStorageState.provenAbsent]: terbukti tidak ada (kosong/null).
+  /// - [LocalIdentityStorageState.error]: error baca storage atau data korup.
+  Future<LocalIdentityStorageState> checkLocalEd25519IdentityState({
+    String? userId,
+  }) async {
+    final storageKey = _getStorageKey(userId);
+    final String? raw;
+    try {
+      raw = await _effectiveStorage.read(key: storageKey);
+    } catch (e) {
+      _logger.w('Gagal memeriksa state ed25519 identity key: $e');
+      return LocalIdentityStorageState.error;
+    }
+    if (raw == null || raw.isEmpty) {
+      return LocalIdentityStorageState.provenAbsent;
+    }
+    try {
+      final seed = base64Decode(raw);
+      return seed.length == 32
+          ? LocalIdentityStorageState.present
+          : LocalIdentityStorageState.error;
+    } catch (_) {
+      return LocalIdentityStorageState.error;
+    }
+  }
+
   /// Mengambil atau memuat pasangan kunci identitas Ed25519 persisten dari secure storage.
-  /// Jika belum ada, membuat seed 32-byte acak baru dan menyimpannya secara aman.
+  /// Jika terbukti belum ada (`provenAbsent`), membuat seed 32-byte acak baru dan
+  /// menyimpannya secara aman. Error baca/data korup/gagal tulis bersifat
+  /// fail-closed ([E2eeStorageReadException]) — DILARANG merotasi atau menimpa server.
   Future<SimpleKeyPair> getOrGenerateIdentityKeyPair({String? userId}) async {
     final storageKey = _getStorageKey(userId);
     if (_identityKeyPair != null &&
@@ -182,33 +229,52 @@ class GroupE2eeService {
       return _identityKeyPair!;
     }
 
+    final String? raw;
     try {
-      final raw = await _secureStorage.read(key: storageKey);
-      if (raw != null && raw.isNotEmpty) {
-        final seed = base64Decode(raw);
-        if (seed.length == 32) {
-          _identityKeyPair = await _ed25519.newKeyPairFromSeed(seed);
-          _identityKeyUserId = storageKey;
-          return _identityKeyPair!;
-        }
-      }
+      raw = await _effectiveStorage.read(key: storageKey);
     } catch (e) {
-      _logger.w('Gagal membaca ed25519 identity key dari secure storage: $e');
+      _logger.e('Gagal membaca ed25519 identity key dari secure storage (fail-closed)', error: e);
+      throw E2eeStorageReadException(
+        'Gagal membaca kunci identitas Ed25519 dari penyimpanan aman.',
+        e,
+      );
     }
 
-    // Buat seed 32-byte acak baru
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        final seed = base64Decode(raw);
+        if (seed.length != 32) {
+          throw const FormatException('Panjang seed Ed25519 tidak valid');
+        }
+        _identityKeyPair = await _ed25519.newKeyPairFromSeed(seed);
+        _identityKeyUserId = storageKey;
+        return _identityKeyPair!;
+      } catch (e) {
+        _logger.e('Data ed25519 identity key lokal korup (fail-closed, tidak dirotasi)', error: e);
+        throw E2eeStorageReadException(
+          'Data kunci identitas Ed25519 lokal rusak; tidak dirotasi otomatis.',
+          e,
+        );
+      }
+    }
+
+    // Identitas terbukti tidak ada (provenAbsent): buat seed 32-byte acak baru.
     final seed = Uint8List(32);
     for (int i = 0; i < 32; i++) {
       seed[i] = _secureRandom.nextInt(256);
     }
 
     try {
-      await _secureStorage.write(
+      await _effectiveStorage.write(
         key: storageKey,
         value: base64Encode(seed),
       );
     } catch (e) {
-      _logger.e('Gagal menyimpan ed25519 identity seed ke secure storage: $e');
+      _logger.e('Gagal menyimpan ed25519 identity seed ke secure storage (fail-closed)', error: e);
+      throw E2eeStorageReadException(
+        'Gagal menyimpan kunci identitas Ed25519 baru ke penyimpanan aman.',
+        e,
+      );
     }
 
     _identityKeyPair = await _ed25519.newKeyPairFromSeed(seed);
@@ -237,7 +303,7 @@ class GroupE2eeService {
     _hasInjectedIdentityKey = false;
     final storageKey = _getStorageKey(userId);
     try {
-      await _secureStorage.delete(key: storageKey);
+      await _effectiveStorage.delete(key: storageKey);
     } catch (_) {}
     await getOrGenerateIdentityKeyPair(userId: userId);
   }

@@ -48,6 +48,7 @@ class NewDeviceCleanSlatePorts {
       deleteLocalRoomCallsUpTo;
   final Future<void> Function() ensureIdentity;
   final Future<SharedPreferences> Function()? prefsProvider;
+  final Future<LocalIdentityStorageState> Function()? checkLocalIdentityState;
 
   const NewDeviceCleanSlatePorts({
     required this.fetchAllRoomScopes,
@@ -58,6 +59,7 @@ class NewDeviceCleanSlatePorts {
     required this.deleteLocalRoomCallsUpTo,
     required this.ensureIdentity,
     this.prefsProvider,
+    this.checkLocalIdentityState,
   });
 }
 
@@ -222,6 +224,8 @@ class NewDeviceCleanSlateService {
           E2eeService.instance.ensureIdentity(
             allowDuringPendingCleanSlate: true,
           ),
+      checkLocalIdentityState: () =>
+          E2eeService.instance.checkLocalIdentityState(userId: userId),
     );
 
     return execute(userId: userId, ports: ports);
@@ -237,6 +241,33 @@ class NewDeviceCleanSlateService {
         completed: false,
         errorMessage: 'ID pengguna tidak valid.',
       );
+    }
+
+    // 0. Gerbang tri-state sebelum menyentuh server/riwayat lokal:
+    //    error baca storage TIDAK BOLEH memicu arming atau clean-slate destruktif.
+    if (ports.checkLocalIdentityState != null) {
+      final storageState = await ports.checkLocalIdentityState!();
+      if (storageState == LocalIdentityStorageState.error) {
+        clearOnboardingArmed(userId);
+        return const CleanSlateResult(
+          completed: false,
+          errorMessage:
+              'Penyimpanan kunci perangkat sementara tidak dapat diakses. Riwayat tidak dihapus — coba lagi.',
+        );
+      }
+      final existingPending = await readPendingCleanSlate(
+        userId,
+        prefsProvider: ports.prefsProvider,
+      );
+      if (storageState == LocalIdentityStorageState.present &&
+          existingPending == null) {
+        clearOnboardingArmed(userId);
+        return const CleanSlateResult(
+          completed: false,
+          errorMessage:
+              'Identitas perangkat sudah tersedia sehingga pembersihan riwayat dibatalkan.',
+        );
+      }
     }
 
     markOnboardingArmed(userId);

@@ -9,10 +9,12 @@ import '../../../core/constants/dimensions.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/widgets/custom_card.dart';
+import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../../../main.dart';
 import '../../chat/providers/chat_provider.dart';
@@ -20,36 +22,73 @@ import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../services/new_device_clean_slate_service.dart';
 
+/// Hasil evaluasi tri-state pra-onboarding perangkat baru agar error baca
+/// secure storage tidak pernah disalahartikan sebagai "identitas tidak ada".
+enum NewDeviceOnboardingDecision {
+  notNeeded,
+  showOnboarding,
+  storageErrorBlocked,
+}
+
+/// Dialog terpusat fail-closed sementara saat penyimpanan kunci perangkat tidak
+/// dapat dibaca ketika mengevaluasi onboarding perangkat baru.
+Future<bool> showNewDeviceStorageErrorRetryDialog(BuildContext context) async {
+  final retry = await MekaarDialog.showConfirmation<bool>(
+    context: context,
+    barrierDismissible: false,
+    title: 'Penyimpanan Kunci Belum Siap',
+    message:
+        'Penyimpanan kunci keamanan perangkat sementara tidak dapat diakses. Riwayat obrolan Anda tidak dihapus. Coba lagi untuk melanjutkan.',
+    actions: [
+      ElevatedButton(
+        onPressed: () => Navigator.of(context).pop(true),
+        child: const Text('Coba Lagi'),
+      ),
+    ],
+  );
+  return retry == true;
+}
+
 /// Mengevaluasi apakah akun yang masuk memerlukan alur perangkat baru:
-/// benar bila sesi Master memiliki pending clean slate (resume) ATAU akun lama
-/// (`hasUsername` / `newDeviceLogin`) belum memiliki identitas E2EE lokal.
-Future<bool> shouldShowNewDeviceOnboarding({
+/// - `showOnboarding` bila sesi Master memiliki pending clean slate (resume)
+///   ATAU akun lama (`hasUsername` / `newDeviceLogin`) terbukti tidak memiliki
+///   identitas E2EE lokal (`LocalIdentityStorageState.provenAbsent`).
+/// - `storageErrorBlocked` bila pembacaan kunci lokal X25519 atau Ed25519
+///   gagal/korup (fail-closed tanpa arming maupun clean-slate).
+Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
   required AuthState authState,
   E2eeService? e2ee,
+  GroupE2eeService? groupE2ee,
   NewDeviceCleanSlateService? cleanSlateService,
 }) async {
   final uid = authState.user?.id;
-  if (uid == null || uid.isEmpty) return false;
-  if (authState.isGuestActive) return false;
+  if (uid == null || uid.isEmpty) return NewDeviceOnboardingDecision.notNeeded;
+  if (authState.isGuestActive) return NewDeviceOnboardingDecision.notNeeded;
 
   final slate = cleanSlateService ?? NewDeviceCleanSlateService.instance;
   final hasPending = await slate.hasPendingCleanSlate(uid);
   if (hasPending) {
     slate.markOnboardingArmed(uid);
-    return true;
+    return NewDeviceOnboardingDecision.showOnboarding;
   }
 
   final isExistingAccount =
       (authState.profile?.hasUsername ?? false) || authState.newDeviceLogin;
-  if (!isExistingAccount) return false;
+  if (!isExistingAccount) return NewDeviceOnboardingDecision.notNeeded;
 
   final service = e2ee ?? E2eeService.instance;
-  final hasLocal = await service.hasLocalIdentity(userId: uid);
-  if (!hasLocal) {
-    slate.markOnboardingArmed(uid);
-    return true;
+  final xState = await service.checkLocalIdentityState(userId: uid);
+  final edState = await (groupE2ee ?? GroupE2eeService.instance)
+      .checkLocalEd25519IdentityState(userId: uid);
+  if (xState == LocalIdentityStorageState.error ||
+      edState == LocalIdentityStorageState.error) {
+    return NewDeviceOnboardingDecision.storageErrorBlocked;
   }
-  return false;
+  if (xState == LocalIdentityStorageState.provenAbsent) {
+    slate.markOnboardingArmed(uid);
+    return NewDeviceOnboardingDecision.showOnboarding;
+  }
+  return NewDeviceOnboardingDecision.notNeeded;
 }
 
 /// Layar informasi & panduan alur perangkat baru (clean slate privat & grup).
