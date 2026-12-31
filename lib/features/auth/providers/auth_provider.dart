@@ -605,6 +605,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
         !suspendedDeletion) {
       await _authRepository.deleteAccount(password: password);
     } else {
+      await ActiveCallHangupCoordinator.instance
+          .hangupActiveCallBeforeSignOut();
       await _authRepository.deleteAccountWithVerification(
         password: password,
         googleIdToken: googleIdToken,
@@ -954,6 +956,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     if (allowDecoy) {
       final isDecoy = await _authRepository.validateDecoyPIN(pin);
       if (isDecoy) {
+        if (state.unlockMode != AuthUnlockMode.decoy) {
+          await ActiveCallHangupCoordinator.instance
+              .hangupActiveCallBeforeSignOut();
+        }
         await _authRepository.clearPinLockout();
         await _authRepository.saveUnlockMode('decoy');
         unawaited(PushNotificationService.syncSessionUnlockMode('decoy'));
@@ -972,6 +978,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     final isValid = await _authRepository.validatePIN(pin);
 
     if (isValid) {
+      if (state.unlockMode != AuthUnlockMode.master) {
+        await ActiveCallHangupCoordinator.instance
+            .hangupActiveCallBeforeSignOut();
+      }
       await _authRepository.clearPinLockout();
       await _authRepository.saveUnlockMode('master');
       unawaited(PushNotificationService.syncSessionUnlockMode('master'));

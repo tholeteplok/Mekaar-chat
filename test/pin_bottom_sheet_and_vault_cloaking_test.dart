@@ -29,11 +29,11 @@ class FakePrivateContactRepository extends Fake implements PrivateContactReposit
   Future<Set<String>> getHiddenRoomIds() async => Set.from(inMemoryHiddenRooms);
 
   @override
-  Future<void> syncToNativeVault({
+  Future<bool> syncToNativeVault({
     bool isVaultUnlocked = false,
     List<String>? hiddenRoomIds,
     List<String>? hiddenContactUserIds,
-  }) async {}
+  }) async => true;
 }
 
 void main() {

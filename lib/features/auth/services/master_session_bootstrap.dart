@@ -49,7 +49,8 @@ class MasterSessionBootstrap {
     if (isDuress) {
       unawaited(NotificationService.cancelAllNotifications());
     } else if (isDecoy) {
-      unawaited(NotificationService.cancelIncomingCallNotification());
+      // Tidak memanggil cancelIncomingCallNotification tanpa callId agar tidak
+      // membatalkan seluruh notifikasi sesi baru secara membabi buta.
     }
 
     try {

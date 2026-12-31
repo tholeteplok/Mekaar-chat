@@ -17,43 +17,72 @@ class AlarmService {
       NotificationPreferencesRepository();
   static _ActiveAudio _activeAudio = _ActiveAudio.none;
   static Timer? _sosTimeoutTimer;
+  static String? _activeRingtoneCallId;
+  static int _ringtoneGeneration = 0;
 
   static bool get isPlaying => _activeAudio != _ActiveAudio.none;
   static bool get isCallRingtonePlaying => _activeAudio == _ActiveAudio.call;
   static bool get isSosAlarmPlaying => _activeAudio == _ActiveAudio.sos;
 
-  static Future<void> startCallRingtone() async {
+  static Future<void> startCallRingtone({String? callId}) async {
     if (_activeAudio == _ActiveAudio.call ||
         _activeAudio == _ActiveAudio.sos) {
       return;
     }
 
+    final gen = ++_ringtoneGeneration;
+    final cleanCallId =
+        (callId != null && callId.trim().isNotEmpty) ? callId.trim() : null;
     try {
       final preferences = await _preferencesRepository.load();
       if (!preferences.callSoundEnabled) return;
+      if (gen != _ringtoneGeneration || _activeAudio == _ActiveAudio.sos) {
+        return;
+      }
 
+      _activeRingtoneCallId = cleanCallId;
+      _activeAudio = _ActiveAudio.call;
       await _callPlayer.setReleaseMode(ReleaseMode.loop);
       await _callPlayer.setVolume(0.9);
+      if (gen != _ringtoneGeneration) {
+        await _callPlayer.stop();
+        return;
+      }
       await _callPlayer.play(
         _sourceFor(
           preferences.callSound,
           NotificationPreferences.defaultCallSound,
         ),
       );
-      _activeAudio = _ActiveAudio.call;
     } catch (error) {
+      if (gen == _ringtoneGeneration) {
+        _activeAudio = _ActiveAudio.none;
+        _activeRingtoneCallId = null;
+      }
       _logger.e('AlarmService: Gagal memutar ringtone panggilan: $error');
     }
   }
 
-  static Future<void> stopCallRingtone() async {
-    if (_activeAudio != _ActiveAudio.call) return;
+  static Future<void> stopCallRingtone({String? callId}) async {
+    final cleanCallId =
+        (callId != null && callId.trim().isNotEmpty) ? callId.trim() : null;
+    if (cleanCallId != null &&
+        _activeRingtoneCallId != null &&
+        _activeRingtoneCallId != cleanCallId) {
+      return;
+    }
+    _ringtoneGeneration++;
+    if (_activeAudio != _ActiveAudio.call) {
+      _activeRingtoneCallId = null;
+      return;
+    }
     try {
       await _callPlayer.stop();
     } catch (error) {
       _logger.e('AlarmService: Gagal menghentikan ringtone: $error');
     } finally {
       _activeAudio = _ActiveAudio.none;
+      _activeRingtoneCallId = null;
     }
   }
 

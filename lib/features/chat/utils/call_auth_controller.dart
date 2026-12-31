@@ -428,7 +428,8 @@ class CallAuthSessionCoordinator {
   bool _pinned = false;
   bool _seenAuthEnvelope = false;
 
-  bool get hasSeenAuthEnvelope => _seenAuthEnvelope;
+  bool get hasSeenAuthEnvelope =>
+      _seenAuthEnvelope || CallAuthEnvelopeRegistry.hasSeen(callId);
 
   void markLocalSdpSent() {
     if (_localSdpSigned) {
@@ -465,7 +466,13 @@ class CallAuthSessionCoordinator {
     this.signFn,
     this.verifyFn,
     this.onPinCallAuth,
-  });
+    bool initialSeenAuthEnvelope = false,
+  }) : _seenAuthEnvelope =
+            initialSeenAuthEnvelope || CallAuthEnvelopeRegistry.hasSeen(callId) {
+    if (initialSeenAuthEnvelope) {
+      CallAuthEnvelopeRegistry.markSeen(callId);
+    }
+  }
 
   bool get bothSdpsVerified =>
       mode == CallAuthMode.authenticatedV2 &&
@@ -555,7 +562,10 @@ class CallAuthSessionCoordinator {
   }) async {
     final sdp = data['sdp'];
     final type = data['type'];
-    if (sdp is! String || type is! String || type != expectedRole) {
+    if (sdp is! String ||
+        type is! String ||
+        type != expectedRole ||
+        sdp.trim().isEmpty) {
       return const SdpVerifyResult(
         outcome: SdpVerifyOutcome.rejected,
         error: 'Bentuk SDP atau role tidak cocok',
@@ -565,7 +575,8 @@ class CallAuthSessionCoordinator {
     final rawAuth = data['auth'];
     if (mode == CallAuthMode.legacyUnauthenticated) {
       if (rawAuth != null) {
-        // Envelope hadir pada mode legacy => jangan diabaikan diam-diam.
+        // Envelope hadir pada mode legacy => catat agar tidak turun legacy lagi.
+        CallAuthEnvelopeRegistry.markSeen(callId);
         return const SdpVerifyResult(
           outcome: SdpVerifyOutcome.rejected,
           error: 'Envelope otentikasi tak terduga',
@@ -589,9 +600,10 @@ class CallAuthSessionCoordinator {
     // Mode authenticatedV2:
     if (rawAuth != null) {
       _seenAuthEnvelope = true;
+      CallAuthEnvelopeRegistry.markSeen(callId);
     }
     if (rawAuth == null) {
-      if (_seenAuthEnvelope) {
+      if (_seenAuthEnvelope || CallAuthEnvelopeRegistry.hasSeen(callId)) {
         return const SdpVerifyResult(
           outcome: SdpVerifyOutcome.rejected,
           error: 'SDP polos setelah envelope terotentikasi terlihat ditolak',
@@ -854,6 +866,12 @@ class CallAuthBootstrap {
       localIdentityMatchesBundle = localIdentity != null;
     }
 
+    if (receivedAuthEnvelopePresent) {
+      CallAuthEnvelopeRegistry.markSeen(callId);
+    }
+    final effectiveSeenEnvelope =
+        receivedAuthEnvelopePresent || CallAuthEnvelopeRegistry.hasSeen(callId);
+
     final decision = decideInitialCallAuthMode(
       CallModeDecisionInput(
         flagEnabled: v2Service.isEnabled,
@@ -863,13 +881,15 @@ class CallAuthBootstrap {
         isPeerCallAuthPinned: isPinned,
         localEngineReady: localEngineReady,
         localIdentityMatchesBundle: localIdentityMatchesBundle,
-        receivedAuthEnvelopePresent: receivedAuthEnvelopePresent,
+        receivedAuthEnvelopePresent: effectiveSeenEnvelope,
         trustStorageFailed: trustStorageFailed,
       ),
     );
 
     final allowFirstContactFallback =
-        roomEncryption == CallRoomEncryptionLookup.provedLegacyV1 && !isPinned;
+        roomEncryption == CallRoomEncryptionLookup.provedLegacyV1 &&
+            !isPinned &&
+            !effectiveSeenEnvelope;
 
     final coordinator = CallAuthSessionCoordinator(
       mode: decision.mode,
@@ -883,6 +903,7 @@ class CallAuthBootstrap {
       showKeyChangeWarning: decision.showKeyChangeWarning,
       localIdentity: localIdentity,
       peerBundle: verifiedPeerBundle,
+      initialSeenAuthEnvelope: effectiveSeenEnvelope,
       signFn: (payload) => v2Service.signCallSdpV2Envelope(payload: payload),
       verifyFn: (payload, sig) => v2Service.verifyCallSdpV2Envelope(
         payload: payload,
@@ -901,5 +922,42 @@ class CallAuthBootstrap {
       decision: decision,
       coordinator: coordinator,
     );
+  }
+}
+
+/// Registri in-memory terbatas untuk menyimpan status bahwa envelope
+/// terotentikasi sudah pernah terlihat untuk suatu `callId`, sehingga
+/// pembuatan ulang `CallAuthSessionCoordinator` pada panggilan yang sama
+/// tidak pernah kembali membuka fallback legacy.
+class CallAuthEnvelopeRegistry {
+  CallAuthEnvelopeRegistry._();
+
+  static const int _maxEntries = 256;
+  static final Set<String> _seenCallIds = <String>{};
+
+  static void markSeen(String? callId) {
+    final clean = callId?.trim() ?? '';
+    if (clean.isEmpty) return;
+    if (_seenCallIds.length >= _maxEntries && !_seenCallIds.contains(clean)) {
+      _seenCallIds.remove(_seenCallIds.first);
+    }
+    _seenCallIds.add(clean);
+  }
+
+  static bool hasSeen(String? callId) {
+    final clean = callId?.trim() ?? '';
+    if (clean.isEmpty) return false;
+    return _seenCallIds.contains(clean);
+  }
+
+  static void clear(String? callId) {
+    final clean = callId?.trim() ?? '';
+    if (clean.isEmpty) return;
+    _seenCallIds.remove(clean);
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _seenCallIds.clear();
   }
 }

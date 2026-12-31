@@ -12,10 +12,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/services/locked_notification_policy.dart';
 import '../../core/services/session_visibility_gate.dart';
+import '../../features/chat/providers/call_state_provider.dart';
+import '../../features/chat/providers/private_vault_provider.dart';
+import '../../features/chat/utils/call_ownership_coordinator.dart';
 import 'notification_service.dart';
 import 'opaque_notification_queue_service.dart';
 import 'supabase_service.dart';
 import 'notification_dedup_service.dart';
+import '../repositories/call_repository.dart';
 import '../repositories/device_repository.dart';
 import '../repositories/notification_preferences_repository.dart';
 import '../repositories/private_contact_repository.dart';
@@ -55,7 +59,8 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       final isCallCancelled = callStatus == 'missed' ||
           callStatus == 'ended' ||
           callStatus == 'failed' ||
-          callStatus == 'declined';
+          callStatus == 'declined' ||
+          callStatus == 'busy';
 
       if (isCallCancelled) {
         await NotificationService.cancelIncomingCallNotification(callId: callId);
@@ -101,6 +106,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
               callId: callId,
               callerId: isMasked ? null : callerId,
               allowInAppBanner: false,
+              isMasked: isMasked,
             );
           }
         }
@@ -154,14 +160,20 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         roomId: roomId,
         callId: callId,
         callerId: isMasked ? null : callerId,
-        route: NotificationRoute(
-          type: NotificationRouteType.call,
-          roomId: roomId,
-          callId: callId,
-          callerId: isMasked ? null : callerId,
-          callerName: callerName,
-          callType: callType,
-        ),
+        isMasked: isMasked,
+        route: isMasked
+            ? NotificationRoute(
+                type: NotificationRouteType.call,
+                callId: callId,
+              )
+            : NotificationRoute(
+                type: NotificationRouteType.call,
+                roomId: roomId,
+                callId: callId,
+                callerId: callerId,
+                callerName: callerName,
+                callType: callType,
+              ),
       );
     } else if (type == 'sos') {
       await PushNotificationService._handleIncomingSosPush(
@@ -354,120 +366,10 @@ class PushNotificationService {
         }
         final data = message.data;
         final type = data['type'] as String? ?? 'message';
-        final roomId = data['roomId'] as String? ?? data['room_id'] as String?;
         final sessionMode = await getSessionUnlockMode();
 
         if (type == 'call') {
-          final callStatus = data['status'] as String? ?? 'calling';
-          final callId = (data['callId'] ?? data['call_id'] ?? data['id']) as String?;
-          final isCallCancelled = callStatus == 'missed' ||
-              callStatus == 'ended' ||
-              callStatus == 'failed' ||
-              callStatus == 'declined';
-
-          if (isCallCancelled) {
-            await NotificationService.cancelIncomingCallNotification(
-              callId: callId,
-            );
-            if (callStatus == 'missed' && callId != null && callId.isNotEmpty) {
-              if (await isRoomMuted(roomId)) {
-                return;
-              }
-              final callerId =
-                  data['callerId'] as String? ?? data['caller_id'] as String?;
-              final isVaultRoom = await _isVaultRestricted(
-                roomId: roomId,
-                actorId: callerId,
-              );
-              final lockedEnabled = await getLockedNotificationsEnabledOrNull();
-              final action = LockedNotificationPolicy.evaluate(
-                isLocked: _isAppLocked,
-                lockedNotificationsEnabled: lockedEnabled,
-                kind: LockedNotificationKind.call,
-                isVaultRestricted: isVaultRoom,
-                sessionMode: sessionMode,
-              );
-              if (action != LockedNotificationAction.suppressSilent) {
-                final dedupKey = 'missed_$callId';
-                if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
-                  NotificationDedupService.markNotified(dedupKey);
-                  final callType = data['callType'] as String? ?? 'voice';
-                  final isMasked =
-                      isVaultRoom || action == LockedNotificationAction.showGeneric;
-                  final resolvedCallerName = await resolveLocalCallerName(
-                    roomId: roomId,
-                    callerId: callerId,
-                    isVaultLocked: isMasked,
-                  );
-                  await NotificationService.showMissedCallNotification(
-                    callerName: resolvedCallerName,
-                    callType: callType,
-                    roomId: roomId,
-                    callId: callId,
-                    callerId: isMasked ? null : callerId,
-                  );
-                }
-              }
-            }
-            return;
-          }
-
-          if (await isRoomMuted(roomId)) {
-            return;
-          }
-          final callerId = data['callerId'] as String? ?? data['caller_id'] as String?;
-          final isVaultRoom = await _isVaultRestricted(
-            roomId: roomId,
-            actorId: callerId,
-          );
-          final lockedEnabled = await getLockedNotificationsEnabledOrNull();
-          final callAction = LockedNotificationPolicy.evaluate(
-            isLocked: _isAppLocked,
-            lockedNotificationsEnabled: lockedEnabled,
-            kind: LockedNotificationKind.call,
-            isVaultRestricted: isVaultRoom,
-            sessionMode: sessionMode,
-          );
-          if (callAction == LockedNotificationAction.suppressSilent) {
-            return;
-          }
-          TurnCredentialsService.prewarm();
-
-          // Dedup: cek apakah call sudah dinotifikasi dari jalur Realtime
-          final dedupKey = _getDedupKey(type, data);
-          if (dedupKey != null &&
-              NotificationDedupService.isDuplicate(dedupKey)) {
-            return;
-          }
-          if (dedupKey != null) {
-            NotificationDedupService.markNotified(dedupKey);
-          }
-
-          final callType = data['callType'] as String? ?? 'voice';
-          final isMasked =
-              isVaultRoom || callAction == LockedNotificationAction.showGeneric;
-          final callerName = await resolveLocalCallerName(
-            roomId: roomId,
-            callerId: callerId,
-            isVaultLocked: isMasked,
-            isIncoming: true,
-          );
-
-          await NotificationService.showIncomingCallNotification(
-            callerName: callerName,
-            callType: callType,
-            roomId: roomId,
-            callId: callId,
-            callerId: isMasked ? null : callerId,
-            route: NotificationRoute(
-              type: NotificationRouteType.call,
-              roomId: roomId,
-              callId: callId,
-              callerId: isMasked ? null : callerId,
-              callerName: callerName,
-              callType: callType,
-            ),
-          );
+          await handleForegroundCallPush(data, sessionMode: sessionMode);
         } else if (type == 'sos') {
           await _handleIncomingSosPush(
             data: data,
@@ -668,9 +570,218 @@ class PushNotificationService {
     return 'master';
   }
 
+  static String? _activeCallOwnerToken;
+  static String? _activeOngoingOwnerToken;
+
+  /// Callback opsional dari `CallInvitationListener` agar push foreground
+  /// memeriksa kepemilikan/busy yang sama sebelum notifikasi berdering.
+  static Future<bool> Function(String callId, String? roomId)?
+      foregroundBusyHandler;
+
+  @visibleForTesting
+  static void resetCallTokensForTest() {
+    _activeCallOwnerToken = null;
+    _activeOngoingOwnerToken = null;
+  }
+
+  /// Handler push panggilan foreground yang dapat diuji langsung.
+  /// Memeriksa busy sebelum notifikasi berdering/tampil dan menyamarkan payload.
+  @visibleForTesting
+  static Future<bool> handleForegroundCallPush(
+    Map<String, dynamic> data, {
+    required String sessionMode,
+    Future<void> Function(String callId)? busyWriterOverride,
+    Future<bool> Function(String callId)? isCallRingingOverride,
+  }) async {
+    final roomId = data['roomId'] as String? ?? data['room_id'] as String?;
+    final callStatus = data['status'] as String? ?? 'calling';
+    final callId =
+        (data['callId'] ?? data['call_id'] ?? data['id']) as String?;
+    final isCallCancelled = callStatus == 'missed' ||
+        callStatus == 'ended' ||
+        callStatus == 'failed' ||
+        callStatus == 'declined' ||
+        callStatus == 'busy';
+
+    if (isCallCancelled) {
+      await NotificationService.cancelIncomingCallNotification(
+        callId: callId,
+      );
+      if (callStatus == 'missed' && callId != null && callId.isNotEmpty) {
+        if (await isRoomMuted(roomId)) {
+          return false;
+        }
+        final callerId =
+            data['callerId'] as String? ?? data['caller_id'] as String?;
+        final isVaultRoom = await _isVaultRestricted(
+          roomId: roomId,
+          actorId: callerId,
+        );
+        final lockedEnabled = await getLockedNotificationsEnabledOrNull();
+        final action = LockedNotificationPolicy.evaluate(
+          isLocked: _isAppLocked,
+          lockedNotificationsEnabled: lockedEnabled,
+          kind: LockedNotificationKind.call,
+          isVaultRestricted: isVaultRoom,
+          sessionMode: sessionMode,
+        );
+        if (action != LockedNotificationAction.suppressSilent) {
+          final dedupKey = 'missed_$callId';
+          if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {
+            NotificationDedupService.markNotified(dedupKey);
+            final callType = data['callType'] as String? ?? 'voice';
+            final isMasked =
+                isVaultRoom || action == LockedNotificationAction.showGeneric;
+            final resolvedCallerName = await resolveLocalCallerName(
+              roomId: roomId,
+              callerId: callerId,
+              isVaultLocked: isMasked,
+            );
+            await NotificationService.showMissedCallNotification(
+              callerName: resolvedCallerName,
+              callType: callType,
+              roomId: roomId,
+              callId: callId,
+              callerId: isMasked ? null : callerId,
+              isMasked: isMasked,
+            );
+          }
+        }
+      }
+      return false;
+    }
+
+    // §2: Periksa kepemilikan/busy SEBELUM notifikasi berdering atau tampil.
+    final activeOwner = CallOwnershipCoordinator.instance.activeToken;
+    var isBusy = activeOwner != null &&
+        !activeOwner.matchesTarget(
+          callId: callId,
+          roomId: roomId ?? '',
+          isOutgoing: false,
+        );
+    if (!isBusy &&
+        callId != null &&
+        callId.isNotEmpty &&
+        foregroundBusyHandler != null) {
+      isBusy = await foregroundBusyHandler!(callId, roomId);
+    }
+    if (isBusy) {
+      await NotificationService.cancelIncomingCallNotification(callId: callId);
+      if (callId != null && callId.isNotEmpty) {
+        try {
+          await CallTerminalCoordinator.instance.runOnce(
+            callId: callId,
+            action: () async {
+              final stillRinging = isCallRingingOverride != null
+                  ? await isCallRingingOverride(callId)
+                  : (SupabaseService.isInitialized
+                      ? CallRepository.isCallRecordActivelyBusy(
+                          await CallRepository(SupabaseService().client)
+                              .getCall(callId),
+                        )
+                      : true);
+              if (!stillRinging) return;
+              if (busyWriterOverride != null) {
+                await busyWriterOverride(callId);
+              } else if (SupabaseService.isInitialized) {
+                await CallRepository(SupabaseService().client)
+                    .updateCallStatus(callId, 'busy');
+              }
+            },
+          );
+        } catch (e) {
+          _logger.w('Gagal menulis busy dari push foreground ($callId): $e');
+        }
+      }
+      return false;
+    }
+
+    if (await isRoomMuted(roomId)) {
+      return false;
+    }
+    final callerId = data['callerId'] as String? ?? data['caller_id'] as String?;
+    final isVaultRoom = await _isVaultRestricted(
+      roomId: roomId,
+      actorId: callerId,
+    );
+    final lockedEnabled = await getLockedNotificationsEnabledOrNull();
+    final callAction = LockedNotificationPolicy.evaluate(
+      isLocked: _isAppLocked,
+      lockedNotificationsEnabled: lockedEnabled,
+      kind: LockedNotificationKind.call,
+      isVaultRestricted: isVaultRoom,
+      sessionMode: sessionMode,
+    );
+    if (callAction == LockedNotificationAction.suppressSilent) {
+      return false;
+    }
+    TurnCredentialsService.prewarm();
+
+    final dedupKey = _getDedupKey('call', data);
+    if (dedupKey != null && NotificationDedupService.isDuplicate(dedupKey)) {
+      return false;
+    }
+    if (dedupKey != null) {
+      NotificationDedupService.markNotified(dedupKey);
+    }
+
+    final callType = data['callType'] as String? ?? 'voice';
+    final isMasked =
+        isVaultRoom || callAction == LockedNotificationAction.showGeneric;
+    final callerName = await resolveLocalCallerName(
+      roomId: roomId,
+      callerId: callerId,
+      isVaultLocked: isMasked,
+      isIncoming: true,
+    );
+
+    await NotificationService.showIncomingCallNotification(
+      callerName: callerName,
+      callType: callType,
+      roomId: roomId,
+      callId: callId,
+      callerId: isMasked ? null : callerId,
+      isMasked: isMasked,
+      route: isMasked
+          ? NotificationRoute(
+              type: NotificationRouteType.call,
+              callId: callId,
+            )
+          : NotificationRoute(
+              type: NotificationRouteType.call,
+              roomId: roomId,
+              callId: callId,
+              callerId: callerId,
+              callerName: callerName,
+              callType: callType,
+            ),
+    );
+    return true;
+  }
+
   /// Menyinkronkan bendera status panggilan aktif ke SharedPreferences Dart dan
   /// layer native Android (`AegisNativeBridge.syncCallActive`) untuk mode senyap (T29-2).
-  static Future<void> syncCallActive(bool active) async {
+  /// Bersifat ber-token agar sesi basi tidak menghapus bendera sesi baru.
+  static Future<void> syncCallActive(bool active, {String? ownerToken}) async {
+    final cleanToken = ownerToken?.trim();
+    if (active) {
+      if (cleanToken != null && cleanToken.isNotEmpty) {
+        _activeCallOwnerToken = cleanToken;
+      }
+    } else {
+      if (cleanToken != null &&
+          cleanToken.isNotEmpty &&
+          _activeCallOwnerToken != null &&
+          _activeCallOwnerToken != cleanToken) {
+        return;
+      }
+      if ((cleanToken == null || cleanToken.isEmpty) &&
+          CallOwnershipCoordinator.instance.hasActiveClaim) {
+        return;
+      }
+      _activeCallOwnerToken = null;
+    }
+
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(_prefCallActive, active);
@@ -699,7 +810,12 @@ class PushNotificationService {
     int? connectedAtEpochMs,
     String? peerId,
     bool isVaulted = false,
+    String? ownerToken,
   }) async {
+    final cleanToken = ownerToken?.trim();
+    _activeOngoingOwnerToken = (cleanToken != null && cleanToken.isNotEmpty)
+        ? cleanToken
+        : (callId.isNotEmpty ? callId : null);
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await _callIntentChannel.invokeMethod('startOngoingCallNotification', {
@@ -729,7 +845,15 @@ class PushNotificationService {
     String? peerId,
     bool isVaulted = false,
     bool vaultExplicitlyUnlocked = false,
+    String? ownerToken,
   }) async {
+    final cleanToken = ownerToken?.trim();
+    if (cleanToken != null &&
+        cleanToken.isNotEmpty &&
+        _activeOngoingOwnerToken != null &&
+        _activeOngoingOwnerToken != cleanToken) {
+      return;
+    }
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await _callIntentChannel.invokeMethod('updateOngoingCallNotification', {
@@ -751,7 +875,20 @@ class PushNotificationService {
   }
 
   /// Menghentikan Foreground Service & menghapus notifikasi panggilan berlangsung.
-  static Future<void> stopOngoingCallNotification() async {
+  /// Bersifat ber-token agar sesi basi tidak mematikan ongoing panggilan baru.
+  static Future<void> stopOngoingCallNotification({String? ownerToken}) async {
+    final cleanToken = ownerToken?.trim();
+    if (cleanToken != null &&
+        cleanToken.isNotEmpty &&
+        _activeOngoingOwnerToken != null &&
+        _activeOngoingOwnerToken != cleanToken) {
+      return;
+    }
+    if ((cleanToken == null || cleanToken.isEmpty) &&
+        CallOwnershipCoordinator.instance.hasActiveClaim) {
+      return;
+    }
+    _activeOngoingOwnerToken = null;
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await _callIntentChannel.invokeMethod('stopOngoingCallNotification');
@@ -761,6 +898,59 @@ class PushNotificationService {
         _logger.w('Gagal menghentikan notifikasi panggilan berlangsung: $e');
       }
     }
+  }
+
+  /// Mengambil antrean callId yang ditekan native karena panggilan aktif,
+  /// lalu menulis `busy` via koordinator tunggal bila panggilan masih berdering.
+  static Future<int> consumePendingNativeBusyCalls({
+    Future<List<String>> Function()? fetchBusyIds,
+    Future<Map<String, dynamic>?> Function(String callId)? getCallOverride,
+    Future<void> Function(String callId)? markBusyOverride,
+  }) async {
+    List<String> busyIds;
+    try {
+      if (fetchBusyIds != null) {
+        busyIds = await fetchBusyIds();
+      } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        final raw = await _callIntentChannel
+            .invokeListMethod<String>('consumePendingBusyCallIds');
+        busyIds = raw ?? const <String>[];
+      } else {
+        return 0;
+      }
+    } catch (_) {
+      return 0;
+    }
+    var count = 0;
+    for (final rawId in busyIds) {
+      final callId = rawId.trim();
+      if (callId.isEmpty) continue;
+      try {
+        await CallTerminalCoordinator.instance.runOnce(
+          callId: callId,
+          action: () async {
+            final row = getCallOverride != null
+                ? await getCallOverride(callId)
+                : (SupabaseService.isInitialized
+                    ? await CallRepository(SupabaseService().client)
+                        .getCall(callId)
+                    : null);
+            final status = row?['status'] as String?;
+            if (status != 'calling' && status != 'ringing') return;
+            if (markBusyOverride != null) {
+              await markBusyOverride(callId);
+            } else if (SupabaseService.isInitialized) {
+              await CallRepository(SupabaseService().client)
+                  .updateCallStatus(callId, 'busy');
+            }
+            count++;
+          },
+        );
+      } catch (e) {
+        _logger.w('Gagal sinkronisasi busy native ($callId): $e');
+      }
+    }
+    return count;
   }
 
   /// Menyinkronkan mode unlock sesi ('master', 'decoy', atau 'duress')
@@ -1463,6 +1653,7 @@ class PushNotificationService {
 
   /// Menghapus seluruh state native (prefs vault & peta nama) saat logout/hapus akun (P-05).
   static Future<void> clearNativeNotificationState() async {
+    resetNativeVaultSyncSignatures();
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
         await _callIntentChannel.invokeMethod('clearNativeNotificationState');
@@ -1579,9 +1770,7 @@ class PushNotificationService {
         if (route.isOutgoingCallback) {
           return route.roomId != null && route.callerId != null;
         }
-        return route.callId != null &&
-            route.roomId != null &&
-            route.callerId != null;
+        return route.callId != null && route.callId!.isNotEmpty;
       case NotificationRouteType.sos:
         return route.sessionId != null && route.sessionId!.isNotEmpty;
       case NotificationRouteType.chatRequests:

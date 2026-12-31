@@ -399,7 +399,7 @@ class NotificationService {
         _logger.i(
           'Call notification action: ${isAccept ? "Accept" : "Decline"}, callId: ${route.callId}',
         );
-        cancelIncomingCallNotification();
+        cancelIncomingCallNotification(callId: route.callId);
         _onCallAction?.call(route, accept: isAccept);
         return;
       }
@@ -679,7 +679,7 @@ class NotificationService {
       final route = NotificationRoute.fromPayload(payload);
       final callId = route?.callId;
       if (callId == null || callId.isEmpty) return;
-      await cancelIncomingCallNotification();
+      await cancelIncomingCallNotification(callId: callId);
 
       try {
         if (callDeclineExecutor != null) {
@@ -1002,31 +1002,35 @@ class NotificationService {
     String? callId,
     String? callerId,
     bool allowInAppBanner = true,
+    bool? isMasked,
   }) async {
     final isVideo = callType == 'video';
     final isGenericName = callerName.trim().isEmpty ||
         callerName.trim() == 'Mekaar' ||
         callerName.trim() == 'Panggilan Masuk';
-    final missedTitle = CallHistoryPresenter.missedCallNotificationTitle(
-      isVideo: isVideo,
-    );
+    final effectiveMasked = isMasked ?? isGenericName;
+    final missedTitle = effectiveMasked
+        ? 'Panggilan tak terjawab'
+        : CallHistoryPresenter.missedCallNotificationTitle(
+            isVideo: isVideo,
+          );
     final missedBody = CallHistoryPresenter.missedCallNotificationBody(
-      callerName: callerName,
-      isVideo: isVideo,
-      isMasked: isGenericName,
+      callerName: effectiveMasked ? 'Mekaar' : callerName,
+      isVideo: effectiveMasked ? false : isVideo,
+      isMasked: effectiveMasked,
     );
 
     if (shouldUseInAppBanner(allowInAppBanner: allowInAppBanner)) {
       final route = NotificationRoute(
         type: NotificationRouteType.message,
         roomId: roomId,
-        chatName: isGenericName ? 'Mekaar' : callerName,
-        otherUserId: isGenericName ? null : callerId,
+        chatName: effectiveMasked ? null : callerName,
+        otherUserId: effectiveMasked ? null : callerId,
       );
       MekaarInAppNotificationBanner.show(
         title: missedTitle,
         body: missedBody,
-        avatarInitial: isGenericName
+        avatarInitial: effectiveMasked
             ? 'M'
             : (callerName.isNotEmpty ? callerName[0].toUpperCase() : 'M'),
         onTap: () {
@@ -1056,6 +1060,9 @@ class NotificationService {
         playSound: true,
         enableVibration: true,
         category: AndroidNotificationCategory.missedCall,
+        visibility: effectiveMasked
+            ? NotificationVisibility.secret
+            : NotificationVisibility.private,
         color: const Color(0xFFFF3B30),
       ),
       iOS: const DarwinNotificationDetails(
@@ -1073,8 +1080,8 @@ class NotificationService {
       payload: NotificationRoute(
         type: NotificationRouteType.message,
         roomId: roomId,
-        chatName: callerName,
-        otherUserId: callerId,
+        chatName: effectiveMasked ? null : callerName,
+        otherUserId: effectiveMasked ? null : callerId,
       ).encodePayload(),
       contextLabel: 'notifikasi panggilan tak terjawab',
     );
@@ -1295,21 +1302,42 @@ class NotificationService {
     String? callerId,
     String? callerAvatarUrl,
     NotificationRoute? route,
+    bool? isMasked,
   }) async {
+    final effectiveMasked = isMasked ??
+        (callerName.trim().isEmpty ||
+            callerName.trim() == 'Panggilan Masuk' ||
+            callerName.trim() == 'Mekaar');
+    final safePayloadRoute = effectiveMasked
+        ? NotificationRoute(
+            type: NotificationRouteType.call,
+            callId: callId,
+          )
+        : (route ??
+            NotificationRoute(
+              type: NotificationRouteType.call,
+              roomId: roomId,
+              callId: callId,
+              callerId: callerId,
+              callerName: callerName,
+              callerAvatarUrl: callerAvatarUrl,
+              callType: callType,
+            ));
     if (debugNotificationSink != null) {
       await debugNotificationSink!(<String, dynamic>{
         'kind': 'call',
-        'callerName': callerName,
-        'callType': callType,
-        'roomId': roomId,
+        'callerName': effectiveMasked ? 'Panggilan Masuk' : callerName,
+        'callType': effectiveMasked ? 'voice' : callType,
+        'roomId': effectiveMasked ? null : roomId,
         'callId': callId,
-        'callerId': callerId,
-        'callerAvatarUrl': callerAvatarUrl,
-        'route': route?.toJson(),
+        'callerId': effectiveMasked ? null : callerId,
+        'callerAvatarUrl': effectiveMasked ? null : callerAvatarUrl,
+        'isMasked': effectiveMasked,
+        'route': safePayloadRoute.toJson(),
       });
       return;
     }
-    await AlarmService.startCallRingtone();
+    await AlarmService.startCallRingtone(callId: callId);
     final notificationId = getIncomingCallNotificationId(callId);
     _activeCallNotificationIds.add(notificationId);
     final details = NotificationDetails(
@@ -1321,6 +1349,9 @@ class NotificationService {
         importance: Importance.max,
         priority: Priority.high,
         category: AndroidNotificationCategory.call,
+        visibility: effectiveMasked
+            ? NotificationVisibility.secret
+            : NotificationVisibility.private,
         ongoing: true,
         autoCancel: false,
         playSound: true,
@@ -1351,44 +1382,31 @@ class NotificationService {
     );
     await _safeShowNotification(
       id: notificationId,
-      title: callType == 'video' ? 'Panggilan video masuk' : 'Panggilan masuk',
-      body: callerName,
+      title: effectiveMasked
+          ? 'Panggilan masuk'
+          : (callType == 'video' ? 'Panggilan video masuk' : 'Panggilan masuk'),
+      body: effectiveMasked ? 'Panggilan Masuk' : callerName,
       notificationDetails: details,
-      payload:
-          (route ??
-                  NotificationRoute(
-                    type: NotificationRouteType.call,
-                    roomId: roomId,
-                    callId: callId,
-                    callerId: callerId,
-                    callerName: callerName,
-                    callerAvatarUrl: callerAvatarUrl,
-                    callType: callType,
-                  ))
-              .encodePayload(),
+      payload: safePayloadRoute.encodePayload(),
       contextLabel: 'notifikasi panggilan masuk',
     );
   }
 
   static Future<void> cancelIncomingCallNotification({String? callId}) async {
-    await AlarmService.stopCallRingtone();
-    final resolvedId = getIncomingCallNotificationId(callId);
+    final cleanId = callId?.trim() ?? '';
+    if (cleanId.isEmpty) {
+      // Fail-safe: jangan pernah membatalkan seluruh notifikasi panggilan aktif
+      // bila pemanggil tidak menyertakan callId ber-token.
+      return;
+    }
+    await AlarmService.stopCallRingtone(callId: cleanId);
+    final resolvedId = getIncomingCallNotificationId(cleanId);
     _activeCallNotificationIds.remove(resolvedId);
     await _safeCancelNotification(resolvedId);
-    if (resolvedId != incomingCallNotificationId) {
-      await _safeCancelNotification(incomingCallNotificationId);
-    }
-    if (callId == null || callId.isEmpty) {
-      final tracked = _activeCallNotificationIds.toList();
-      _activeCallNotificationIds.clear();
-      for (final id in tracked) {
-        await _safeCancelNotification(id);
-      }
-    }
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
         await const MethodChannel('com.mekaar.mekaar_chat/call_intent')
-            .invokeMethod('cancelCallNotification', {'callId': callId});
+            .invokeMethod('cancelCallNotification', {'callId': cleanId});
       } catch (_) {}
     }
   }

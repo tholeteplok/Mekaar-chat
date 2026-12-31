@@ -326,10 +326,10 @@ class CallScreen extends ConsumerStatefulWidget {
     this.isMinimized = false,
     this.hideMiniOverlay = false,
     this.ownerId,
-    this.isVaultStatusKnown,
+    this.isVaultStatusKnown = false,
     this.isRoomOrPeerVaulted,
     this.isVaultUnlockedForMaster,
-    this.isVaultMasked = false,
+    this.isVaultMasked = true,
     this.seenIncomingAuthEnvelope = false,
     this.onMinimize,
     this.onMaximize,
@@ -419,12 +419,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
   }
   String? _myUserId;
   String? _avatarUrl;
+  String? _avatarFetchAttemptedPeerId;
   bool _isLoadingAvatar = false;
   bool _isTogglingVideo = false;
+  bool _isTogglingAudio = false;
+  int _videoToggleGeneration = 0;
+  int _audioToggleGeneration = 0;
   bool? _lastSyncedOngoingMasked;
   String? _lastSyncedOngoingName;
   String? _currentCallId;
   String? _effectiveOwnerToken;
+  CallRepository? _cachedCallRepo;
+  ActiveCallIdController? _cachedActiveCallNotifier;
+  ActiveCallOverlayController? _cachedOverlayController;
   RealtimeChannel? _statusChannel;
   Timer? _callTimeoutTimer;
   Timer? _callingHandshakeTimer;
@@ -472,6 +479,15 @@ class _CallScreenState extends ConsumerState<CallScreen>
       _dismissKeyboard();
     }
     _myUserId = ref.read(authProvider).user?.id;
+    try {
+      _cachedCallRepo = ref.read(callRepositoryProvider);
+    } catch (_) {}
+    try {
+      _cachedActiveCallNotifier = ref.read(activeCallIdProvider.notifier);
+    } catch (_) {}
+    try {
+      _cachedOverlayController = ref.read(activeCallOverlayProvider.notifier);
+    } catch (_) {}
     _currentCallId = widget.callId;
     _effectiveOwnerToken = widget.ownerId ??
         CallOwnershipCoordinator.instance.activeToken?.ownerId ??
@@ -597,22 +613,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
       effectiveUnlocked =
           liveTri.isKnown ? liveTri.isUnlockedForMaster : false;
     } else if (widget.isVaultStatusKnown == true) {
-      effectiveKnown = liveTri.isKnown || widget.isVaultMasked == false;
+      effectiveKnown = liveTri.isKnown ? true : true;
       effectiveVaulted = liveTri.isKnown
           ? liveTri.isVaulted
-          : (widget.isRoomOrPeerVaulted ?? widget.isVaultMasked);
+          : (widget.isRoomOrPeerVaulted ?? true);
       effectiveUnlocked = liveTri.isKnown
           ? liveTri.isUnlockedForMaster
-          : (widget.isVaultUnlockedForMaster ?? !widget.isVaultMasked);
+          : (widget.isVaultUnlockedForMaster ?? false);
     } else {
-      // Konstruktor langsung (mis. widget test): pakai status live bila diketahui,
-      // selain itu hormati flag eksplisit widget.isVaultMasked.
-      effectiveKnown = liveTri.isKnown ? true : !widget.isVaultMasked;
-      effectiveVaulted =
-          liveTri.isKnown ? liveTri.isVaulted : widget.isVaultMasked;
-      effectiveUnlocked = liveTri.isKnown
-          ? liveTri.isUnlockedForMaster
-          : !widget.isVaultMasked;
+      // Default fail-closed: unknown/masked sampai sumber tri-state live pasti known.
+      effectiveKnown = liveTri.isKnown;
+      effectiveVaulted = liveTri.isKnown ? liveTri.isVaulted : true;
+      effectiveUnlocked =
+          liveTri.isKnown ? liveTri.isUnlockedForMaster : false;
     }
 
     final mustMaskNow = !effectiveKnown ||
@@ -660,18 +673,25 @@ class _CallScreenState extends ConsumerState<CallScreen>
         peerId: otherUserId,
         isVaulted: identity.isMasked,
         vaultExplicitlyUnlocked: (wasMasked == true) && !identity.isMasked,
+        ownerToken: _effectiveOwnerToken,
       ),
     );
   }
 
   void _loadAvatarIfSafe() {
     if (!_resolveDisplayIdentity().canFetchAvatar) {
+      _avatarFetchAttemptedPeerId = null;
       if (_avatarUrl != null && mounted) {
         setState(() => _avatarUrl = null);
       }
       return;
     }
-    if (_avatarUrl != null || _isLoadingAvatar) return;
+    final otherId = widget.isCaller ? widget.receiverId : widget.callerId;
+    if (_avatarUrl != null ||
+        _isLoadingAvatar ||
+        _avatarFetchAttemptedPeerId == otherId) {
+      return;
+    }
     unawaited(_loadAvatar());
   }
 
@@ -765,20 +785,20 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
         if (!skipDbWrite && callId != null && callId.isNotEmpty) {
           try {
+            final CallRepository repo =
+                _cachedCallRepo ?? ref.read(callRepositoryProvider);
             if (endAsConnectedIfStarted &&
                 (_connectedAt != null || _isConnected)) {
-              await ref
-                  .read(callRepositoryProvider)
-                  .endCall(callId, startedAt: _connectedAt)
-                  .timeout(const Duration(milliseconds: 1500));
+              await repo.endCall(callId, startedAt: _connectedAt);
             } else if (dbStatusIfNotConnected != null &&
                 dbStatusIfNotConnected.isNotEmpty) {
-              await ref
-                  .read(callRepositoryProvider)
-                  .updateCallStatus(callId, dbStatusIfNotConnected)
-                  .timeout(const Duration(milliseconds: 1500));
+              await repo.updateCallStatus(callId, dbStatusIfNotConnected);
             }
-          } catch (_) {}
+          } catch (e) {
+            debugPrint(
+              '[CALL_TERMINAL] Gagal menulis status terminal DB: ${e.runtimeType}',
+            );
+          }
         }
 
         NotificationService.cancelIncomingCallNotification(callId: callId);
@@ -1173,7 +1193,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
     final nextPaused = nextLevel >= CallSenderQualityController.pausedLevel;
     final shouldEnableLocalTrack =
         _isVideoOn && !_isAppInBackground && !nextPaused;
-    for (final track in _signaling?.localStream?.getVideoTracks() ?? []) {
+    for (final track in (_signaling?.localStream?.getVideoTracks() ?? const [])
+        .where(WebRtcSignalingService.isTrackLive)) {
       track.enabled = shouldEnableLocalTrack;
     }
     unawaited(_signaling?.applyVideoQualityLevel(nextLevel));
@@ -1247,17 +1268,17 @@ class _CallScreenState extends ConsumerState<CallScreen>
   void _startCallingHandshakeTimer() {
     _callingHandshakeTimer?.cancel();
     if (!widget.isCaller) return;
-    _callingHandshakeTimer = Timer(const Duration(seconds: 15), () async {
+    _callingHandshakeTimer = Timer(const Duration(seconds: 15), () {
       if (!_isConnected && !_isEnding && !_isDisposed && _callStatus == 'Memanggil...') {
         _diagnosticFailureStage = 'peer_timeout';
-        if (_currentCallId != null) {
-          try {
-            await ref
-                .read(callRepositoryProvider)
-                .updateCallStatus(_currentCallId!, 'missed');
-          } catch (_) {}
-        }
-        _finishCall('Penerima tidak dapat dihubungi');
+        unawaited(
+          _runUnifiedTerminal(
+            statusLabel: 'Penerima tidak dapat dihubungi',
+            sendRemoteHangup: false,
+            dbStatusIfNotConnected: 'missed',
+            skipDbWrite: false,
+          ),
+        );
       }
     });
   }
@@ -1266,17 +1287,17 @@ class _CallScreenState extends ConsumerState<CallScreen>
     _callTimeoutTimer?.cancel();
     // Keputusan T30-5 Opsi (a): dinaikkan dari 30s -> 45s agar penerima sempat
     // memasukkan PIN Vault tanpa membocorkan sinyal penahanan ke sisi pemanggil.
-    _callTimeoutTimer = Timer(const Duration(seconds: 45), () async {
+    _callTimeoutTimer = Timer(const Duration(seconds: 45), () {
       if (!_isConnected && !_isEnding && !_isDisposed) {
         _diagnosticFailureStage = 'peer_timeout';
-        if (_currentCallId != null) {
-          try {
-            await ref
-                .read(callRepositoryProvider)
-                .updateCallStatus(_currentCallId!, 'missed');
-          } catch (_) {}
-        }
-        _finishCall('Tidak dijawab');
+        unawaited(
+          _runUnifiedTerminal(
+            statusLabel: 'Tidak dijawab',
+            sendRemoteHangup: false,
+            dbStatusIfNotConnected: 'missed',
+            skipDbWrite: false,
+          ),
+        );
       }
     });
     if (widget.isCaller) {
@@ -1288,17 +1309,17 @@ class _CallScreenState extends ConsumerState<CallScreen>
   /// Memberi 25 detik tambahan untuk negosiasi SDP + ICE gathering + TURN relay.
   void _startIceConnectionTimer() {
     _callTimeoutTimer?.cancel();
-    _callTimeoutTimer = Timer(const Duration(seconds: 25), () async {
+    _callTimeoutTimer = Timer(const Duration(seconds: 25), () {
       if (!_isConnected && !_isEnding && !_isDisposed) {
         _diagnosticFailureStage = 'ice';
-        if (_currentCallId != null) {
-          try {
-            await ref
-                .read(callRepositoryProvider)
-                .updateCallStatus(_currentCallId!, 'failed');
-          } catch (_) {}
-        }
-        _finishCall('Koneksi panggilan gagal');
+        unawaited(
+          _runUnifiedTerminal(
+            statusLabel: 'Koneksi panggilan gagal',
+            sendRemoteHangup: false,
+            dbStatusIfNotConnected: 'failed',
+            skipDbWrite: false,
+          ),
+        );
       }
     });
   }
@@ -1319,6 +1340,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       if (!mounted || _isDisposed || !_resolveDisplayIdentity().canFetchAvatar) {
         return;
       }
+      _avatarFetchAttemptedPeerId = otherId;
       setState(() {
         _avatarUrl = profileRow?['avatar_url'] as String?;
       });
@@ -1411,18 +1433,17 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _diagnosticFailureStage = 'turn_fetch';
         const abortMessage =
             'Panggilan dibatalkan: server relay tidak tersedia.';
-        if (_currentCallId != null) {
-          unawaited(
-            ref
-                .read(callRepositoryProvider)
-                .updateCallStatus(_currentCallId!, 'failed')
-                .catchError((_) {}),
-          );
-        }
         if (mounted) {
           MekaarSnackbar.error(context, abortMessage);
         }
-        _finishCall(abortMessage);
+        unawaited(
+          _runUnifiedTerminal(
+            statusLabel: abortMessage,
+            sendRemoteHangup: false,
+            dbStatusIfNotConnected: 'failed',
+            skipDbWrite: false,
+          ),
+        );
         return;
       }
       final isRelayOnly = relayDecision == RelayCallDecision.relayEnforced;
@@ -1481,11 +1502,21 @@ class _CallScreenState extends ConsumerState<CallScreen>
               );
           _currentCallId = callRow['id'] as String?;
           if (_currentCallId != null && _currentCallId!.isNotEmpty) {
-            if (widget.ownerId != null && widget.ownerId!.isNotEmpty) {
+            final bindOwner = widget.ownerId ?? _effectiveOwnerToken;
+            if (bindOwner != null && bindOwner.isNotEmpty) {
               CallOwnershipCoordinator.instance.bindCallId(
-                widget.ownerId!,
+                bindOwner,
                 _currentCallId!,
               );
+              try {
+                final ActiveCallOverlayController overlayCtrl =
+                    _cachedOverlayController ??
+                    ref.read(activeCallOverlayProvider.notifier);
+                overlayCtrl.bindCallId(
+                  ownerId: bindOwner,
+                  callId: _currentCallId!,
+                );
+              } catch (_) {}
             }
             if (mounted && _effectiveOwnerToken != null) {
               ref.read(activeCallIdProvider.notifier).setForOwner(
@@ -1493,6 +1524,17 @@ class _CallScreenState extends ConsumerState<CallScreen>
                     callId: _currentCallId!,
                   );
             }
+          }
+          if (_isDisposed || _isEnding) {
+            unawaited(
+              _runUnifiedTerminal(
+                statusLabel: 'Panggilan berakhir',
+                sendRemoteHangup: false,
+                dbStatusIfNotConnected: 'missed',
+                skipDbWrite: false,
+              ),
+            );
+            return;
           }
         } catch (e, st) {
           _diagnosticFailureStage = 'signaling';
@@ -1522,29 +1564,28 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _authCoordinator = bootstrap.coordinator;
         if (bootstrap.decision.mode == CallAuthMode.blocked) {
           _diagnosticFailureStage = 'signaling';
-          if (_currentCallId != null) {
-            unawaited(
-              ref
-                  .read(callRepositoryProvider)
-                  .updateCallStatus(_currentCallId!, 'failed')
-                  .catchError((_) {}),
-            );
-          }
-          _finishCall(
-            bootstrap.decision.userMessage ??
-                'Panggilan tidak dapat diverifikasi.',
+          unawaited(
+            _runUnifiedTerminal(
+              statusLabel: bootstrap.decision.userMessage ??
+                  'Panggilan tidak dapat diverifikasi.',
+              sendRemoteHangup: false,
+              dbStatusIfNotConnected: 'failed',
+              skipDbWrite: false,
+            ),
           );
           return;
         }
       } else {
-        _authCoordinator = CallAuthSessionCoordinator(
-          mode: CallAuthMode.legacyUnauthenticated,
-          myUserId: userId,
-          peerUserId: expectedPeerUserId,
-          roomId: widget.roomId,
-          callId: effectiveCallId,
-          callType: _isVideoCall ? 'video' : 'voice',
+        _diagnosticFailureStage = 'signaling';
+        unawaited(
+          _runUnifiedTerminal(
+            statusLabel: 'Panggilan tidak dapat diverifikasi.',
+            sendRemoteHangup: false,
+            dbStatusIfNotConnected: 'failed',
+            skipDbWrite: false,
+          ),
         );
+        return;
       }
       final signaling = WebRtcSignalingService(
         Supabase.instance.client,
@@ -1586,15 +1627,14 @@ class _CallScreenState extends ConsumerState<CallScreen>
       final hasPermission = await _requestCallPermissions();
       if (!hasPermission) {
         _diagnosticFailureStage = 'permission';
-        if (_currentCallId != null) {
-          unawaited(
-            ref
-                .read(callRepositoryProvider)
-                .updateCallStatus(_currentCallId!, 'failed')
-                .catchError((_) {}),
-          );
-        }
-        _finishCall('Izin mikrofon diperlukan untuk panggilan');
+        unawaited(
+          _runUnifiedTerminal(
+            statusLabel: 'Izin mikrofon diperlukan untuk panggilan',
+            sendRemoteHangup: false,
+            dbStatusIfNotConnected: 'failed',
+            skipDbWrite: false,
+          ),
+        );
         return;
       }
       if (_isDisposed || _isEnding) {
@@ -1666,26 +1706,12 @@ class _CallScreenState extends ConsumerState<CallScreen>
       final failureMessage = error is TimeoutException
           ? 'Gagal mengaktifkan kamera/mikrofon'
           : 'Panggilan gagal disiapkan';
-      // Kirim hangup sebelum status DB menjadi terminal 'failed' (RLS 198).
-      final signaling = _signaling;
-      final userId = _myUserId;
-      if (signaling != null && userId != null && userId.isNotEmpty) {
-        signaling.onHangup = null;
-        try {
-          await signaling
-              .sendHangupSignalBestEffort(userId)
-              .timeout(const Duration(milliseconds: 500));
-        } catch (_) {}
-      }
-      if (_currentCallId != null) {
-        unawaited(
-          ref
-              .read(callRepositoryProvider)
-              .updateCallStatus(_currentCallId!, 'failed')
-              .catchError((_) {}),
-        );
-      }
-      _finishCall(failureMessage);
+      await _runUnifiedTerminal(
+        statusLabel: failureMessage,
+        sendRemoteHangup: true,
+        dbStatusIfNotConnected: 'failed',
+        skipDbWrite: false,
+      );
     }
   }
 
@@ -1889,6 +1915,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
               peerId: otherUserId,
               isVaulted: resolved.isMasked,
               vaultExplicitlyUnlocked: !resolved.isMasked,
+              ownerToken: _effectiveOwnerToken,
             );
           }(),
         );
@@ -1952,6 +1979,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
           sendRemoteHangup: true,
           dbStatusIfNotConnected: 'failed',
           skipDbWrite: false,
+          endAsConnectedIfStarted: true,
         ),
       );
     };
@@ -2175,24 +2203,75 @@ class _CallScreenState extends ConsumerState<CallScreen>
 
   String _localizedCallState(String state) => localizedCallStatusLabel(state);
 
-  void _toggleMute() {
-    if (!_mediaReady || _isEnding) {
+  Future<void> _toggleMute() async {
+    if (!_mediaReady || _isEnding || _isTogglingAudio) {
       return;
     }
-    final audioTracks = _signaling?.localStream?.getAudioTracks() ?? [];
-    if (audioTracks.isEmpty) {
-      return;
+    _isTogglingAudio = true;
+    try {
+      final liveTracks = (_signaling?.localStream?.getAudioTracks() ?? const [])
+          .where(WebRtcSignalingService.isTrackLive)
+          .toList();
+      if (liveTracks.isEmpty) {
+        final opGen = ++_audioToggleGeneration;
+        bool hasMic = await PermissionsHelper.hasMicPermission();
+        if (!hasMic) {
+          hasMic = await PermissionsHelper.requestMic();
+        }
+        if (!mounted || _isDisposed || _isEnding) return;
+        if (!hasMic) {
+          if (mounted) {
+            MekaarSnackbar.warning(
+              context,
+              'Izin mikrofon diperlukan untuk mengaktifkan mikrofon.',
+            );
+          }
+          setState(() => _isMuted = true);
+          _sendCurrentMediaState();
+          return;
+        }
+        final attached =
+            await _signaling?.acquireAndAttachAudioTrack() ?? false;
+        if (!mounted || _isDisposed || _isEnding) return;
+        if (opGen != _audioToggleGeneration) {
+          final liveNow = (_signaling?.localStream?.getAudioTracks() ?? const [])
+              .where(WebRtcSignalingService.isTrackLive)
+              .toList();
+          setState(() => _isMuted = liveNow.isEmpty || !liveNow.first.enabled);
+          _sendCurrentMediaState();
+          return;
+        }
+        setState(() => _isMuted = !attached);
+        if (!attached && mounted) {
+          MekaarSnackbar.info(
+            context,
+            'Gagal mengaktifkan kembali mikrofon.',
+          );
+        }
+        _sendCurrentMediaState();
+        return;
+      }
+      final enabled = !liveTracks.first.enabled;
+      for (final track in liveTracks) {
+        track.enabled = enabled;
+      }
+      final nextMuted = !enabled;
+      if (mounted) {
+        setState(() => _isMuted = nextMuted);
+        HapticService.trigger(MekaarHapticIntent.selection);
+      } else {
+        _isMuted = nextMuted;
+      }
+      _sendCurrentMediaState();
+    } catch (_) {
+      if (mounted && !_isDisposed) {
+        setState(() => _isMuted = true);
+        MekaarSnackbar.error(context, 'Gagal mengubah status mikrofon.');
+      }
+      _sendCurrentMediaState();
+    } finally {
+      _isTogglingAudio = false;
     }
-    final enabled = !audioTracks.first.enabled;
-    for (final track in audioTracks) {
-      track.enabled = enabled;
-    }
-    final nextMuted = !enabled;
-    if (mounted) {
-      setState(() => _isMuted = nextMuted);
-      HapticService.trigger(MekaarHapticIntent.selection);
-    }
-    _sendCurrentMediaState();
   }
 
   Future<void> _onAudioOutputTapped() async {
@@ -2325,9 +2404,10 @@ class _CallScreenState extends ConsumerState<CallScreen>
   void _handleLocalTrackEnded(String kind) {
     if (_isDisposed || _isEnding) return;
     if (kind == 'video') {
+      _videoToggleGeneration++;
       final aliveVideo = _signaling?.localStream
               ?.getVideoTracks()
-              .where((t) => t.enabled)
+              .where(WebRtcSignalingService.isTrackLive)
               .toList() ??
           const [];
       if (aliveVideo.isNotEmpty) return;
@@ -2342,6 +2422,13 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
       _sendCurrentMediaState();
     } else if (kind == 'audio') {
+      _audioToggleGeneration++;
+      final aliveAudio = _signaling?.localStream
+              ?.getAudioTracks()
+              .where(WebRtcSignalingService.isTrackLive)
+              .toList() ??
+          const [];
+      if (aliveAudio.isNotEmpty) return;
       if (mounted) {
         setState(() => _isMuted = true);
       } else {
@@ -2357,8 +2444,11 @@ class _CallScreenState extends ConsumerState<CallScreen>
     }
     _isTogglingVideo = true;
     try {
-      final videoTracks = _signaling?.localStream?.getVideoTracks() ?? [];
-      if (videoTracks.isEmpty) {
+      final liveTracks = (_signaling?.localStream?.getVideoTracks() ?? const [])
+          .where(WebRtcSignalingService.isTrackLive)
+          .toList();
+      if (liveTracks.isEmpty) {
+        final opGen = ++_videoToggleGeneration;
         // Kamera awalnya ditolak atau track berakhir: periksa izin ulang & beri umpan balik jujur.
         bool hasCam = await PermissionsHelper.hasCameraPermission();
         if (!hasCam) {
@@ -2384,6 +2474,17 @@ class _CallScreenState extends ConsumerState<CallScreen>
         final attached =
             await _signaling?.acquireAndAttachVideoTrack() ?? false;
         if (!mounted || _isDisposed || _isEnding) return;
+        if (opGen != _videoToggleGeneration) {
+          final liveNow = (_signaling?.localStream?.getVideoTracks() ?? const [])
+              .where(WebRtcSignalingService.isTrackLive)
+              .toList();
+          setState(() {
+            _isVideoOn = liveNow.isNotEmpty && liveNow.first.enabled;
+            if (!_isVideoOn) _isVideoPausedByWeakSignal = false;
+          });
+          _sendCurrentMediaState();
+          return;
+        }
         if (attached) {
           setState(() {
             _isVideoOn = true;
@@ -2403,7 +2504,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       }
       final enabled = !_isVideoOn;
       if (!enabled) {
-        for (final track in videoTracks) {
+        for (final track in liveTracks) {
           track.enabled = false;
         }
         if (mounted) {
@@ -2432,7 +2533,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         );
       }
       final shouldEnableTracks = !_isAppInBackground;
-      for (final track in videoTracks) {
+      for (final track in liveTracks) {
         track.enabled = shouldEnableTracks;
       }
       if (mounted) {
@@ -2450,6 +2551,12 @@ class _CallScreenState extends ConsumerState<CallScreen>
         _startStatsPolling();
       }
       _sendCurrentMediaState();
+    } catch (_) {
+      if (mounted && !_isDisposed) {
+        setState(() => _isVideoOn = false);
+        MekaarSnackbar.error(context, 'Gagal mengaktifkan kamera.');
+      }
+      _sendCurrentMediaState();
     } finally {
       _isTogglingVideo = false;
     }
@@ -2459,11 +2566,13 @@ class _CallScreenState extends ConsumerState<CallScreen>
     if (!_mediaReady || _isEnding || !_isVideoCall || _isSwitchingCamera) {
       return;
     }
-    final videoTracks = _signaling?.localStream?.getVideoTracks() ?? [];
-    if (videoTracks.isEmpty) return;
+    final liveTracks = (_signaling?.localStream?.getVideoTracks() ?? const [])
+        .where(WebRtcSignalingService.isTrackLive)
+        .toList();
+    if (liveTracks.isEmpty) return;
     _isSwitchingCamera = true;
     try {
-      final isFront = await Helper.switchCamera(videoTracks.first);
+      final isFront = await Helper.switchCamera(liveTracks.first);
       if (mounted) {
         setState(() => _isFrontCamera = isFront);
         HapticService.trigger(MekaarHapticIntent.selection);
@@ -2514,16 +2623,22 @@ class _CallScreenState extends ConsumerState<CallScreen>
   }
 
   void _popOnce() {
-    if (_hasPopped || !mounted) {
+    if (_hasPopped) {
       return;
     }
     _hasPopped = true;
-    setState(() => _allowPop = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+    if (!mounted) {
+      // Tetap tutup sesi overlay ber-token meski widget sudah unmounted.
       if (widget.onCallClosed != null) {
         widget.onCallClosed!();
-      } else if (Navigator.of(context).canPop()) {
+      }
+      return;
+    }
+    setState(() => _allowPop = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (widget.onCallClosed != null) {
+        widget.onCallClosed!();
+      } else if (mounted && Navigator.of(context).canPop()) {
         Navigator.of(context).pop();
       }
     });
@@ -2698,18 +2813,21 @@ class _CallScreenState extends ConsumerState<CallScreen>
     // Reset activeCallIdProvider & ongoing notification hanya bila dimiliki sesi ini.
     final ownerToken = _effectiveOwnerToken;
     try {
-      ref.read(activeCallIdProvider.notifier).clearForOwner(
-            ownerToken,
-            expectedCallId: _currentCallId ?? widget.callId,
-          );
+      final ActiveCallIdController activeNotifier =
+          _cachedActiveCallNotifier ?? ref.read(activeCallIdProvider.notifier);
+      activeNotifier.clearForOwner(
+        ownerToken,
+        expectedCallId: _currentCallId ?? widget.callId,
+      );
     } catch (_) {}
 
     if (ownerToken != null &&
         CallOwnershipCoordinator.instance.isOwnedBy(ownerToken)) {
-      unawaited(PushNotificationService.syncCallActive(false));
-      unawaited(PushNotificationService.stopOngoingCallNotification());
+      unawaited(PushNotificationService.syncCallActive(false, ownerToken: ownerToken));
+      unawaited(PushNotificationService.stopOngoingCallNotification(ownerToken: ownerToken));
       CallOwnershipCoordinator.instance.release(ownerToken);
     }
+    CallAuthEnvelopeRegistry.clear(_currentCallId ?? widget.callId);
     NotificationService.cancelIncomingCallNotification(
       callId: _currentCallId ?? widget.callId,
     );
@@ -2780,14 +2898,26 @@ class _CallScreenState extends ConsumerState<CallScreen>
         // Restore local video tracks when app returns to foreground if video was enabled
         // and not currently paused due to weak signal (tingkat jeda).
         if (_isVideoOn && !_isVideoPausedByWeakSignal) {
-          for (final track in localStream.getVideoTracks()) {
-            track.enabled = true;
+          final liveVideo = localStream
+              .getVideoTracks()
+              .where(WebRtcSignalingService.isTrackLive)
+              .toList();
+          if (liveVideo.isEmpty) {
+            if (mounted) {
+              setState(() => _isVideoOn = false);
+            } else {
+              _isVideoOn = false;
+            }
+          } else {
+            for (final track in liveVideo) {
+              track.enabled = true;
+            }
+            unawaited(
+              _signaling?.applyVideoQualityLevel(
+                _senderQualityController.currentLevel,
+              ),
+            );
           }
-          unawaited(
-            _signaling?.applyVideoQualityLevel(
-              _senderQualityController.currentLevel,
-            ),
-          );
         }
         _sendCurrentMediaState();
         break;
@@ -2800,6 +2930,12 @@ class _CallScreenState extends ConsumerState<CallScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _isDisposed = true;
+    _callingHandshakeTimer?.cancel();
+    _callingHandshakeTimer = null;
+    _callTimeoutTimer?.cancel();
+    _callTimeoutTimer = null;
+    _statusPollingTimer?.cancel();
+    _statusPollingTimer = null;
     _durationTimer?.cancel();
     _durationTimer = null;
     _statsPollTimer?.cancel();
@@ -2813,8 +2949,10 @@ class _CallScreenState extends ConsumerState<CallScreen>
       unawaited(
         _runUnifiedTerminal(
           statusLabel: 'Panggilan berakhir',
-          sendRemoteHangup: false,
-          skipDbWrite: true,
+          sendRemoteHangup: true,
+          skipDbWrite: false,
+          endAsConnectedIfStarted: true,
+          dbStatusIfNotConnected: 'failed',
         ),
       );
     } else {

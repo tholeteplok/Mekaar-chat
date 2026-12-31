@@ -13,6 +13,7 @@ class WakelockService {
   static bool _isEnabled = false;
   static bool _isProximityEnabled = false;
   static String? _activeOwnerToken;
+  static String? _activeProximityOwnerToken;
 
   /// Status apakah wakelock sedang aktif.
   static bool get isEnabled => _isEnabled;
@@ -23,6 +24,13 @@ class WakelockService {
   @visibleForTesting
   static String? get activeOwnerToken => _activeOwnerToken;
 
+  static bool _canAcquireForOwner(String? ownerToken) {
+    if (ownerToken == null || ownerToken.isEmpty) {
+      return _activeOwnerToken == null;
+    }
+    return _activeOwnerToken == null || _activeOwnerToken == ownerToken;
+  }
+
   static bool _canReleaseForOwner(String? ownerToken) {
     if (ownerToken == null || ownerToken.isEmpty) {
       return _activeOwnerToken == null;
@@ -31,7 +39,9 @@ class WakelockService {
   }
 
   /// Mengaktifkan wakelock agar layar tetap menyala dan tidak terkena timeout kunci layar.
+  /// Tidak mencuri token dari pemilik aktif lain.
   static Future<void> enable({String? ownerToken}) async {
+    if (!_canAcquireForOwner(ownerToken)) return;
     if (ownerToken != null && ownerToken.isNotEmpty) {
       _activeOwnerToken = ownerToken;
     }
@@ -74,8 +84,10 @@ class WakelockService {
 
   /// Mengaktifkan proximity screen-off wake lock Android (mematikan layar + sentuh saat dekat telinga).
   static Future<bool> enableProximityScreenOff({String? ownerToken}) async {
+    if (!_canAcquireForOwner(ownerToken)) return false;
     if (ownerToken != null && ownerToken.isNotEmpty) {
       _activeOwnerToken = ownerToken;
+      _activeProximityOwnerToken = ownerToken;
     }
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
     try {
@@ -98,6 +110,12 @@ class WakelockService {
     String? ownerToken,
   }) async {
     if (!_canReleaseForOwner(ownerToken)) return;
+    if (ownerToken != null && ownerToken == _activeProximityOwnerToken) {
+      _activeProximityOwnerToken = null;
+    }
+    if (ownerToken != null && ownerToken == _activeOwnerToken && !_isEnabled) {
+      _activeOwnerToken = null;
+    }
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
       _isProximityEnabled = false;
       return;
@@ -121,5 +139,6 @@ class WakelockService {
     _isEnabled = false;
     _isProximityEnabled = false;
     _activeOwnerToken = null;
+    _activeProximityOwnerToken = null;
   }
 }

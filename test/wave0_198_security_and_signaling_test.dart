@@ -584,11 +584,10 @@ void main() {
         lessThan(callSrc.indexOf('.endCall(callId,')),
       );
       final initCatchIdx = callSrc.indexOf("Panggilan gagal disiapkan");
-      final initCatchBlock = callSrc.substring(initCatchIdx, initCatchIdx + 650);
-      expect(
-        initCatchBlock.indexOf('sendHangupSignalBestEffort'),
-        lessThan(initCatchBlock.indexOf("updateCallStatus(_currentCallId!, 'failed')")),
-      );
+      final initCatchBlock = callSrc.substring(initCatchIdx, initCatchIdx + 320);
+      expect(initCatchBlock, contains('_runUnifiedTerminal('));
+      expect(initCatchBlock, contains('sendRemoteHangup: true'));
+      expect(initCatchBlock, contains("dbStatusIfNotConnected: 'failed'"));
     });
 
     test('Interleaving 4: orang asing menyuntikkan sinyal di tengah panggilan aktif tetap ditolak', () async {

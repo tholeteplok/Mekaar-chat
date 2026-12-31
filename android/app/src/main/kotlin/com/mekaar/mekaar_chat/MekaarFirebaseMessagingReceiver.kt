@@ -109,7 +109,8 @@ class MekaarFirebaseMessagingReceiver : FlutterFirebaseMessagingReceiver() {
                 when (status) {
                     "calling", "ringing" -> {
                         if (AegisNativeBridge.isCallActive(context)) {
-                            AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan kedua dilewati karena panggilan aktif.")
+                            AegisNativeBridge.enqueuePendingBusyCallId(context, callId)
+                            AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan kedua dilewati & diantrekan busy karena panggilan aktif.")
                             return
                         }
                         if (AegisNativeBridge.shouldSuppressPush(context, "call", roomId, callerId)) {
@@ -119,7 +120,7 @@ class MekaarFirebaseMessagingReceiver : FlutterFirebaseMessagingReceiver() {
                         AegisNativeBridge.debugLog(context, TAG, "Menampilkan notifikasi panggilan masuk native")
                         MekaarCallNotificationManager.showIncomingCall(context, data)
                     }
-                    "ended", "declined", "failed" -> {
+                    "ended", "declined", "failed", "busy" -> {
                         AegisNativeBridge.debugLog(context, TAG, "Membatalkan notifikasi panggilan native")
                         MekaarCallNotificationManager.cancelIncomingCall(context, callId)
                     }

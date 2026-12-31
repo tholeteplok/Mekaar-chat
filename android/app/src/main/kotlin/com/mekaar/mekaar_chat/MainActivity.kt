@@ -144,6 +144,9 @@ class MainActivity : FlutterActivity() {
                         val ids = call.argument<List<String>>("ids") ?: emptyList()
                         result.success(AegisNativeBridge.ackOpaquePushEnvelopes(this@MainActivity, ids))
                     }
+                    "consumePendingBusyCallIds" -> {
+                        result.success(AegisNativeBridge.consumePendingBusyCallIds(this@MainActivity))
+                    }
                     "consumePendingDeclinedCalls" -> {
                         val declinedIds = mutableListOf<String>()
                         try {

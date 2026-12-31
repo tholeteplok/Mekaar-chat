@@ -131,46 +131,6 @@ class E2eeKeyTrustService {
           ? 'e2ee_key_trust_v2_${ownerUserId}_$peerUserId'
           : 'e2ee_key_trust_${ownerUserId}_$peerUserId';
 
-  Future<PeerKeyTrustRecord?> _readRecord(
-    String ownerUserId,
-    String peerUserId, {
-    KeyTrustNamespace namespace = KeyTrustNamespace.v1,
-  }) async {
-    final key = _storageKey(ownerUserId, peerUserId, namespace: namespace);
-    try {
-      final secureRaw = await _secureStorage.read(key: key);
-      if (secureRaw != null && secureRaw.isNotEmpty) {
-        final decoded = jsonDecode(secureRaw);
-        if (decoded is Map<String, dynamic>) {
-          final rec = PeerKeyTrustRecord.fromJson(decoded);
-          if (rec.fingerprint.isNotEmpty ||
-              (rec.ed25519Fingerprint?.isNotEmpty ?? false)) {
-            return rec;
-          }
-        }
-      }
-    } catch (_) {}
-
-    // K-09: Lazy migration hanya untuk namespace v1 (jangan menarik catatan v1 ke v2).
-    if (namespace != KeyTrustNamespace.v1) return null;
-    try {
-      final prefs = await SharedPreferences.getInstance();
-      final legacyRaw = prefs.getString(key);
-      if (legacyRaw == null || legacyRaw.isEmpty) return null;
-      final decoded = jsonDecode(legacyRaw);
-      if (decoded is Map<String, dynamic>) {
-        final rec = PeerKeyTrustRecord.fromJson(decoded);
-        if (rec.fingerprint.isNotEmpty ||
-            (rec.ed25519Fingerprint?.isNotEmpty ?? false)) {
-          await _writeRecord(ownerUserId, peerUserId, rec, namespace: namespace);
-          await prefs.remove(key);
-          return rec;
-        }
-      }
-    } catch (_) {}
-    return null;
-  }
-
   Future<void> _writeRecord(
     String ownerUserId,
     String peerUserId,
@@ -238,15 +198,40 @@ class E2eeKeyTrustService {
     final key = _storageKey(cleanOwner, cleanPeer, namespace: namespace);
     try {
       final raw = await _secureStorage.read(key: key);
-      if (raw == null || raw.isEmpty) return null;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) {
-        throw const FormatException('Catatan trust bukan objek JSON');
+      if (raw != null && raw.isNotEmpty) {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) {
+          throw const FormatException('Catatan trust bukan objek JSON');
+        }
+        return PeerKeyTrustRecord.fromJson(decoded);
       }
-      return PeerKeyTrustRecord.fromJson(decoded);
     } catch (e) {
       throw StateError('TRUST_STORAGE_ERROR: $e');
     }
+
+    // K-09: Migrasi lazy hanya untuk namespace v1 (jangan menarik catatan v1 ke v2).
+    if (namespace != KeyTrustNamespace.v1) return null;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final legacyRaw = prefs.getString(key);
+      if (legacyRaw == null || legacyRaw.isEmpty) return null;
+      final decoded = jsonDecode(legacyRaw);
+      if (decoded is Map<String, dynamic>) {
+        final rec = PeerKeyTrustRecord.fromJson(decoded);
+        if (rec.fingerprint.isNotEmpty ||
+            (rec.ed25519Fingerprint?.isNotEmpty ?? false)) {
+          await _writeRecordStrict(
+            cleanOwner,
+            cleanPeer,
+            rec,
+            namespace: namespace,
+          );
+          await prefs.remove(key);
+          return rec;
+        }
+      }
+    } catch (_) {}
+    return null;
   }
 
   Future<void> _writeRecordStrict(
@@ -556,6 +541,7 @@ class E2eeKeyTrustService {
     String? currentEd25519Fingerprint,
     KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) async {
+    const bool persist = true;
     final normalizedFp = currentFingerprint.trim();
     final normalizedEdFp = currentEd25519Fingerprint?.trim();
     final validEdFp =
@@ -572,8 +558,22 @@ class E2eeKeyTrustService {
       );
     }
 
-    final stored =
-        await _readRecord(ownerUserId, peerUserId, namespace: namespace);
+    final PeerKeyTrustRecord? stored;
+    try {
+      stored = await readRecordStrict(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        namespace: namespace,
+      );
+    } catch (_) {
+      // Gagal membaca storage trust: jangan perlakukan sebagai record baru / TOFU.
+      return PeerKeyEvaluation(
+        status: PeerKeyTrustStatus.unverified,
+        currentFingerprint: normalizedFp,
+        shouldShowBanner: false,
+        currentEd25519Fingerprint: validEdFp,
+      );
+    }
     if (stored == null || stored.fingerprint.isEmpty) {
       final storedEdFp = stored?.ed25519Fingerprint;
       final edChanged = validEdFp != null &&
@@ -581,18 +581,23 @@ class E2eeKeyTrustService {
           storedEdFp.isNotEmpty &&
           storedEdFp != validEdFp;
       final effectiveEdFp = edChanged ? storedEdFp : (validEdFp ?? storedEdFp);
-      await _writeRecord(
-        ownerUserId,
-        peerUserId,
-        PeerKeyTrustRecord(
-          fingerprint: normalizedFp,
-          isVerified: false,
-          ed25519Fingerprint: effectiveEdFp,
-          acknowledgedChangedEd25519Fingerprint:
-              stored?.acknowledgedChangedEd25519Fingerprint,
-        ),
-        namespace: namespace,
-      );
+      if (persist) {
+        await _writeRecord(
+          ownerUserId,
+          peerUserId,
+          PeerKeyTrustRecord(
+            fingerprint: normalizedFp,
+            isVerified: false,
+            ed25519Fingerprint: effectiveEdFp,
+            acknowledgedChangedEd25519Fingerprint:
+                stored?.acknowledgedChangedEd25519Fingerprint,
+            callAuthPinned: stored?.callAuthPinned ?? false,
+            maxVerifiedBundleEpoch: stored?.maxVerifiedBundleEpoch,
+            maxVerifiedBundleSerial: stored?.maxVerifiedBundleSerial,
+          ),
+          namespace: namespace,
+        );
+      }
       return PeerKeyEvaluation(
         status: PeerKeyTrustStatus.unverified,
         currentFingerprint: normalizedFp,
@@ -604,26 +609,34 @@ class E2eeKeyTrustService {
       );
     }
 
-    // Evaluasi status Ed25519 tanpa memicu false positive X25519
+    // Evaluasi status Ed25519 tanpa memicu false positive X25519.
+    // Pada namespace v2, backfill Ed25519 tidak ditulis dini dari jalur non-strict
+    // agar record kosong tetap kosong hingga SDP/verifikasi resmi lolos.
     final storedEd = stored.ed25519Fingerprint;
     bool edChanged = false;
     bool edBanner = false;
     if (validEdFp != null) {
       if (storedEd == null || storedEd.isEmpty) {
-        // Pin TOFU Ed25519 pertama kali tanpa mengubah status verifikasi X25519
-        await _writeRecord(
-          ownerUserId,
-          peerUserId,
-          PeerKeyTrustRecord(
-            fingerprint: stored.fingerprint,
-            isVerified: stored.isVerified,
-            verifiedAtUtc: stored.verifiedAtUtc,
-            acknowledgedChangedFingerprint:
-                stored.acknowledgedChangedFingerprint,
-            ed25519Fingerprint: validEdFp,
-          ),
-          namespace: namespace,
-        );
+        if (persist && namespace == KeyTrustNamespace.v1) {
+          await _writeRecord(
+            ownerUserId,
+            peerUserId,
+            PeerKeyTrustRecord(
+              fingerprint: stored.fingerprint,
+              isVerified: stored.isVerified,
+              verifiedAtUtc: stored.verifiedAtUtc,
+              acknowledgedChangedFingerprint:
+                  stored.acknowledgedChangedFingerprint,
+              ed25519Fingerprint: validEdFp,
+              acknowledgedChangedEd25519Fingerprint:
+                  stored.acknowledgedChangedEd25519Fingerprint,
+              callAuthPinned: stored.callAuthPinned,
+              maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
+              maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
+            ),
+            namespace: namespace,
+          );
+        }
       } else if (storedEd != validEdFp) {
         edChanged = true;
         edBanner = stored.acknowledgedChangedEd25519Fingerprint != validEdFp;
@@ -678,8 +691,21 @@ class E2eeKeyTrustService {
       );
     }
 
-    final stored =
-        await _readRecord(ownerUserId, peerUserId, namespace: namespace);
+    final PeerKeyTrustRecord? stored;
+    try {
+      stored = await readRecordStrict(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        namespace: namespace,
+      );
+    } catch (_) {
+      return PeerKeyEvaluation(
+        status: PeerKeyTrustStatus.unverified,
+        currentFingerprint: '',
+        shouldShowBanner: false,
+        currentEd25519Fingerprint: normEd,
+      );
+    }
     if (stored == null) {
       await _writeRecord(
         ownerUserId,
@@ -711,6 +737,11 @@ class E2eeKeyTrustService {
           acknowledgedChangedFingerprint:
               stored.acknowledgedChangedFingerprint,
           ed25519Fingerprint: normEd,
+          acknowledgedChangedEd25519Fingerprint:
+              stored.acknowledgedChangedEd25519Fingerprint,
+          callAuthPinned: stored.callAuthPinned,
+          maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
+          maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
         ),
         namespace: namespace,
       );
@@ -768,8 +799,11 @@ class E2eeKeyTrustService {
     if (ownerUserId.isNotEmpty &&
         peerUserId.isNotEmpty &&
         normalizedFp.isNotEmpty) {
-      final existing =
-          await _readRecord(ownerUserId, peerUserId, namespace: namespace);
+      final existing = await readRecordStrict(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        namespace: namespace,
+      );
       final effectiveEd = validEd ?? existing?.ed25519Fingerprint;
       await _writeRecord(
         ownerUserId,
@@ -779,6 +813,9 @@ class E2eeKeyTrustService {
           isVerified: true,
           verifiedAtUtc: nowUtc,
           ed25519Fingerprint: effectiveEd,
+          callAuthPinned: existing?.callAuthPinned ?? false,
+          maxVerifiedBundleEpoch: existing?.maxVerifiedBundleEpoch,
+          maxVerifiedBundleSerial: existing?.maxVerifiedBundleSerial,
         ),
         namespace: namespace,
       );
@@ -807,8 +844,11 @@ class E2eeKeyTrustService {
     if (ownerUserId.isNotEmpty &&
         peerUserId.isNotEmpty &&
         normalizedFp.isNotEmpty) {
-      final existing =
-          await _readRecord(ownerUserId, peerUserId, namespace: namespace);
+      final existing = await readRecordStrict(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        namespace: namespace,
+      );
       final effectiveEd = validEd ?? existing?.ed25519Fingerprint;
       await _writeRecord(
         ownerUserId,
@@ -817,6 +857,9 @@ class E2eeKeyTrustService {
           fingerprint: normalizedFp,
           isVerified: false,
           ed25519Fingerprint: effectiveEd,
+          callAuthPinned: existing?.callAuthPinned ?? false,
+          maxVerifiedBundleEpoch: existing?.maxVerifiedBundleEpoch,
+          maxVerifiedBundleSerial: existing?.maxVerifiedBundleSerial,
         ),
         namespace: namespace,
       );
@@ -848,8 +891,11 @@ class E2eeKeyTrustService {
         (normalizedFp.isEmpty && validEd == null)) {
       return;
     }
-    final stored =
-        await _readRecord(ownerUserId, peerUserId, namespace: namespace);
+    final stored = await readRecordStrict(
+      ownerUserId: ownerUserId,
+      peerUserId: peerUserId,
+      namespace: namespace,
+    );
     if (stored == null) return;
 
     if (stored.isVerified) {
@@ -866,6 +912,9 @@ class E2eeKeyTrustService {
           ed25519Fingerprint: stored.ed25519Fingerprint,
           acknowledgedChangedEd25519Fingerprint: validEd ??
               stored.acknowledgedChangedEd25519Fingerprint,
+          callAuthPinned: stored.callAuthPinned,
+          maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
+          maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
         ),
         namespace: namespace,
       );
@@ -878,6 +927,9 @@ class E2eeKeyTrustService {
               normalizedFp.isNotEmpty ? normalizedFp : stored.fingerprint,
           isVerified: false,
           ed25519Fingerprint: validEd ?? stored.ed25519Fingerprint,
+          callAuthPinned: stored.callAuthPinned,
+          maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
+          maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
         ),
         namespace: namespace,
       );

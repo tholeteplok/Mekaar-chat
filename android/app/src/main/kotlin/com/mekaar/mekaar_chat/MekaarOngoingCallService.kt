@@ -70,9 +70,15 @@ class MekaarOngoingCallService : Service() {
             vaultExplicitlyUnlocked: Boolean = false,
         ) {
             val sameCall = hasActiveOngoing &&
-                ((!callId.isNullOrBlank() && callId == lastCallId) ||
-                    (!roomId.isNullOrBlank() && roomId == lastRoomId))
-            val effectiveRoomId = if (!roomId.isNullOrBlank()) roomId else lastRoomId
+                !callId.isNullOrBlank() &&
+                callId == lastCallId
+            val effectiveRoomId = if (!roomId.isNullOrBlank()) {
+                roomId
+            } else if (sameCall) {
+                lastRoomId
+            } else {
+                ""
+            }
             val effectivePeerId = if (!peerId.isNullOrBlank()) {
                 peerId
             } else if (sameCall) {
@@ -93,14 +99,16 @@ class MekaarOngoingCallService : Service() {
             }
             val effectiveName = if (effectiveIsVaulted || appLocked) {
                 "Mekaar"
-            } else {
+            } else if (sameCall) {
                 callerName?.takeIf { it.isNotBlank() } ?: lastCallerName
+            } else {
+                callerName?.takeIf { it.isNotBlank() } ?: "Mekaar"
             }
 
-            lastCallId = callId ?: lastCallId
+            lastCallId = if (!callId.isNullOrBlank()) callId else if (sameCall) lastCallId else ""
             lastRoomId = effectiveRoomId
             lastCallerName = effectiveName
-            lastCallType = callType ?: lastCallType
+            lastCallType = if (!callType.isNullOrBlank()) callType else if (sameCall) lastCallType else "voice"
             lastConnectedAtMs = connectedAtEpochMs
             lastPeerId = effectivePeerId
             lastIsVaulted = effectiveIsVaulted

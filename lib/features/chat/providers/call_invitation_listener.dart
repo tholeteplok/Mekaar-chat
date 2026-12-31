@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
@@ -30,22 +31,42 @@ class CallInvitationListener {
   final Ref _ref;
   final Logger _log = Logger();
   final Set<String> _busyRejectedCallIds = <String>{};
+  final Set<String> _busyRejectInFlight = <String>{};
   bool _disposed = false;
 
   @visibleForTesting
   void Function(Map<String, dynamic> args)? debugIncomingCallScreenSink;
 
-  CallInvitationListener(this._ref);
+  CallInvitationListener(this._ref) {
+    PushNotificationService.foregroundBusyHandler = _handleForegroundBusy;
+  }
+
+  Future<bool> _handleForegroundBusy(String incomingCallId, String? roomId) =>
+      _isBusyWithAnotherCall(incomingCallId, roomId ?? '');
 
   Future<void> _rejectIncomingAsBusyOnce(String incomingCallId) async {
-    if (!_busyRejectedCallIds.add(incomingCallId)) return;
+    final cleanId = incomingCallId.trim();
+    if (cleanId.isEmpty) return;
+    if (_busyRejectedCallIds.contains(cleanId) ||
+        !_busyRejectInFlight.add(cleanId)) {
+      return;
+    }
     try {
-      await _ref.read(callRepositoryProvider).updateCallStatus(
-            incomingCallId,
-            'busy',
-          );
+      await CallTerminalCoordinator.instance.runOnce(
+        callId: cleanId,
+        action: () async {
+          await _ref.read(callRepositoryProvider).updateCallStatus(
+                cleanId,
+                'busy',
+              );
+        },
+      );
+      _busyRejectedCallIds.add(cleanId);
     } catch (e) {
+      // Jangan mengunci ID pada kegagalan DB agar percobaan ulang berikutnya tetap berjalan.
       _log.e('[CALL_INVITE] Gagal memperbarui status panggilan ke busy: $e');
+    } finally {
+      _busyRejectInFlight.remove(cleanId);
     }
   }
 
@@ -186,9 +207,10 @@ class CallInvitationListener {
         status == 'busy';
 
     if (isTerminal) {
+      _busyRejectedCallIds.remove(callId);
       final guard = _ref.read(incomingCallPresentationGuardProvider);
       if (!guard.isUnlockingVault) {
-        guard.release(callId);
+        guard.release(callId, ownerToken: 'inc_rt_$callId');
       }
       // 1. Batalkan notifikasi panggilan masuk & hentikan dering seketika
       await NotificationService.cancelIncomingCallNotification(callId: callId);
@@ -483,6 +505,8 @@ class CallInvitationListener {
             'callType': callType,
             'isVaultLocked': effectiveVaultLocked,
             'isVaultStatusKnown': latestVaultTri.isKnown,
+            'isRoomOrPeerVaulted': latestVaultTri.isVaulted,
+            'isVaultUnlockedForMaster': latestVaultTri.isUnlockedForMaster,
             'callerSlot': callerSlot,
           });
         } else {
@@ -495,20 +519,51 @@ class CallInvitationListener {
               '[CALL_INVITE] PERINGATAN: AppNavigator.currentContext bernilai null atau unmounted! '
               'Mencoba via addPostFrameCallback...',
             );
-            WidgetsBinding.instance.addPostFrameCallback((_) {
+            WidgetsBinding.instance.addPostFrameCallback((_) async {
               final activeOwnerNow = CallOwnershipCoordinator.instance.activeToken;
+              final activeCallIdNow = _ref.read(activeCallIdProvider);
+              final lockedNow =
+                  _ref.read(autoLockControllerProvider).isLockScreenActive;
+              final guestNow = _ref.read(authProvider).isGuestActive;
               if (_disposed ||
+                  lockedNow ||
+                  guard.isUnlockingVault ||
                   (activeOwnerNow != null &&
                       !activeOwnerNow.matchesTarget(
                         callId: callId,
                         roomId: roomId,
                         isOutgoing: false,
-                      ))) {
+                      )) ||
+                  (activeCallIdNow != null && activeCallIdNow != callId)) {
+                guard.release(callId, ownerToken: presentationToken);
+                return;
+              }
+              try {
+                final row = await _ref
+                    .read(callRepositoryProvider)
+                    .getCall(callId);
+                final st = row?['status'] as String?;
+                if (st != 'calling' && st != 'ringing') {
+                  guard.release(callId, ownerToken: presentationToken);
+                  unawaited(
+                    NotificationService.cancelIncomingCallNotification(
+                      callId: callId,
+                    ),
+                  );
+                  return;
+                }
+              } catch (_) {}
+              final retryTri = VaultIsolationHelper.evaluateCallVaultTriState(
+                _ref,
+                roomId: roomId,
+                otherUserId: callerId,
+              );
+              if (guestNow && (!retryTri.isKnown || retryTri.isVaulted)) {
                 guard.release(callId, ownerToken: presentationToken);
                 return;
               }
               final retryContext = AppNavigator.currentContext;
-              if (retryContext != null && retryContext.mounted) {
+              if (!_disposed && retryContext != null && retryContext.mounted) {
                 _log.i(
                   '[CALL_INVITE] Membuka IncomingCallScreen (via post-frame retry) untuk callId=$callId (isVaultLocked: $effectiveVaultLocked)',
                 );
@@ -538,6 +593,7 @@ class CallInvitationListener {
           callId: callId,
           callerId: resolvedIncoming.isMasked ? null : callerId,
           callerAvatarUrl: resolvedIncoming.avatarUrl,
+          isMasked: resolvedIncoming.isMasked,
         );
       } catch (e) {
         _log.e('[CALL_INVITE] Gagal menyalakan notifikasi/ringtone panggilan masuk: $e');
@@ -554,6 +610,8 @@ class CallInvitationListener {
 
     // Sinkronkan penolakan panggilan yang sempat dilakukan dari notifikasi native (N-05)
     await NotificationService.consumeAndSyncNativeDeclinedCalls();
+    // Sinkronkan panggilan yang ditekan native karena busy saat panggilan lain aktif (§2)
+    await PushNotificationService.consumePendingNativeBusyCalls();
 
     try {
       final callRepo = _ref.read(callRepositoryProvider);
@@ -569,8 +627,8 @@ class CallInvitationListener {
           return;
         }
       } else {
-        // Jika tidak ada panggilan yang masih aktif, bersihkan notifikasi panggilan masuk lama dari tray
-        await NotificationService.cancelIncomingCallNotification();
+        // Jangan memanggil cancelIncomingCallNotification tanpa callId agar
+        // tidak membatalkan notifikasi panggilan baru yang mungkin aktif.
       }
 
       // 2. Cek apakah ada panggilan tak terjawab yang terjadi saat offline (persempit ke window 5 menit)
@@ -697,6 +755,9 @@ class CallInvitationListener {
 
   void dispose() {
     _disposed = true;
+    if (PushNotificationService.foregroundBusyHandler == _handleForegroundBusy) {
+      PushNotificationService.foregroundBusyHandler = null;
+    }
   }
 }
 

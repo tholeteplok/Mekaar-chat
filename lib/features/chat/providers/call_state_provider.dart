@@ -81,52 +81,85 @@ class CallTerminalCoordinator {
   final Set<String> _completedTokens = <String>{};
   final Map<String, Future<void>> _inFlightByToken = <String, Future<void>>{};
 
-  String _keyFor({String? ownerId, String? callId}) {
+  List<String> _keysFor({String? ownerId, String? callId}) {
+    final keys = <String>[];
     final cleanOwner = ownerId?.trim();
-    if (cleanOwner != null && cleanOwner.isNotEmpty) return 'owner:$cleanOwner';
+    if (cleanOwner != null && cleanOwner.isNotEmpty) {
+      keys.add('owner:$cleanOwner');
+    }
     final cleanCall = callId?.trim();
-    if (cleanCall != null && cleanCall.isNotEmpty) return 'call:$cleanCall';
-    return '';
+    if (cleanCall != null && cleanCall.isNotEmpty) {
+      keys.add('call:$cleanCall');
+    }
+    return keys;
   }
 
   bool isCompleted({String? ownerId, String? callId}) {
-    final key = _keyFor(ownerId: ownerId, callId: callId);
-    return key.isNotEmpty && _completedTokens.contains(key);
+    final keys = _keysFor(ownerId: ownerId, callId: callId);
+    return keys.any(_completedTokens.contains);
   }
 
-  /// Menjalankan aksi terminal tepat sekali untuk pasangan [ownerId]/[callId].
-  /// Pemanggil paralel untuk sesi yang sama menunggu future yang sama.
+  /// Menjalankan aksi terminal tepat sekali untuk pasangan gabungan [ownerId]+[callId].
+  /// Bila decline pra-klaim memakai `callId` lalu accept pasca-klaim memakai `ownerId`,
+  /// keduanya tetap dipetakan sebagai satu terminal yang sama.
+  /// Ditandai selesai HANYA sesudah [action] berhasil (error tidak menelan dan
+  /// tidak mengunci percobaan pemulihan berikutnya).
   Future<void> runOnce({
     String? ownerId,
     String? callId,
     required Future<void> Function() action,
   }) async {
-    final key = _keyFor(ownerId: ownerId, callId: callId);
-    if (key.isEmpty) {
+    final keys = _keysFor(ownerId: ownerId, callId: callId);
+    if (keys.isEmpty) {
       await action();
       return;
     }
-    if (_completedTokens.contains(key)) {
+    if (keys.any(_completedTokens.contains)) {
       return;
     }
-    final existing = _inFlightByToken[key];
-    if (existing != null) {
-      await existing;
-      return;
+    for (final k in keys) {
+      final existing = _inFlightByToken[k];
+      if (existing != null) {
+        await existing;
+        return;
+      }
     }
     final completer = Completer<void>();
-    _inFlightByToken[key] = completer.future;
-    _completedTokens.add(key);
+    completer.future.catchError((_) {});
+    for (final k in keys) {
+      _inFlightByToken[k] = completer.future;
+    }
+    var succeeded = false;
+    Object? caughtError;
+    StackTrace? caughtStack;
     try {
       await action();
+      succeeded = true;
+    } catch (e, st) {
+      caughtError = e;
+      caughtStack = st;
+      rethrow;
     } finally {
-      _inFlightByToken.remove(key);
-      if (!completer.isCompleted) {
-        completer.complete();
+      for (final k in keys) {
+        _inFlightByToken.remove(k);
       }
-      // Batasi memori set completed tanpa kehilangan idempotensi sesi aktif.
-      if (_completedTokens.length > 256) {
-        _completedTokens.remove(_completedTokens.first);
+      if (succeeded) {
+        for (final k in keys) {
+          _completedTokens.add(k);
+        }
+        while (_completedTokens.length > 512) {
+          _completedTokens.remove(_completedTokens.first);
+        }
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      } else {
+        if (!completer.isCompleted) {
+          completer.completeError(
+            caughtError ?? StateError('Terminal call gagal'),
+            caughtStack,
+          );
+        }
       }
     }
   }
@@ -183,22 +216,41 @@ class ActiveCallHangupCoordinator {
     }
   }
 
+  /// Menjalankan seluruh handler hangup & DB terminal sampai selesai sebelum
+  /// JWT dicabut atau mode sesi PIN diubah. Handler baru dibersihkan sesudah
+  /// upaya penuh selesai di `finally`.
   Future<void> hangupActiveCallBeforeSignOut({
-    Duration timeout = const Duration(seconds: 4),
+    Duration? timeout,
   }) async {
+    final entries = List<MapEntry<String, Future<void> Function()>>.from(
+      _handlersByToken.entries,
+    );
+    final legacy = _legacySingleHandler;
     final handlers = <Future<void> Function()>[
-      ..._handlersByToken.values,
-      ?_legacySingleHandler,
+      ...entries.map((e) => e.value),
+      ?legacy,
     ];
-    _handlersByToken.clear();
-    _legacySingleHandler = null;
     if (handlers.isEmpty) return;
     try {
-      await Future.wait(
+      final work = Future.wait(
         handlers.map((h) => h().catchError((_) {})),
-      ).timeout(timeout);
+      );
+      if (timeout != null) {
+        await work.timeout(timeout);
+      } else {
+        await work;
+      }
     } catch (_) {
-      // Best-effort: jangan pernah menghalangi proses logout/pencabutan sesi.
+      // Best-effort: jangan pernah memblokir selamanya bila panggilan gagal total.
+    } finally {
+      for (final e in entries) {
+        if (identical(_handlersByToken[e.key], e.value)) {
+          _handlersByToken.remove(e.key);
+        }
+      }
+      if (identical(_legacySingleHandler, legacy)) {
+        _legacySingleHandler = null;
+      }
     }
   }
 
@@ -216,15 +268,15 @@ class ActiveCallHangupCoordinator {
 class IncomingCallPresentationGuard {
   final Map<String, String> _activeIncomingOwners = <String, String>{};
   final math.Random _rng = math.Random.secure();
-  bool _isUnlockingVault = false;
+  String? _unlockingVaultOwnerToken;
 
-  bool get isUnlockingVault => _isUnlockingVault;
+  bool get isUnlockingVault => _unlockingVaultOwnerToken != null;
 
   bool isShowing(String callId) =>
       callId.isNotEmpty && _activeIncomingOwners.containsKey(callId);
 
   bool tryClaim(String callId, {String? ownerToken}) {
-    if (callId.isEmpty || _isUnlockingVault) return false;
+    if (callId.isEmpty || isUnlockingVault) return false;
     if (_activeIncomingOwners.containsKey(callId)) return false;
     final token = (ownerToken != null && ownerToken.trim().isNotEmpty)
         ? ownerToken.trim()
@@ -238,20 +290,26 @@ class IncomingCallPresentationGuard {
     if (callId.isEmpty) return false;
     final existing = _activeIncomingOwners[callId];
     if (existing == null) return false;
-    if (ownerToken != null && ownerToken.trim().isNotEmpty) {
-      if (existing != ownerToken.trim()) return false;
-    }
+    final cleanToken = ownerToken?.trim() ?? '';
+    if (cleanToken.isEmpty || existing != cleanToken) return false;
     _activeIncomingOwners.remove(callId);
     return true;
   }
 
-  void setUnlockingVault(bool value) {
-    _isUnlockingVault = value;
+  void setUnlockingVault(bool value, {String? ownerToken}) {
+    final cleanToken = ownerToken?.trim() ?? '';
+    if (value) {
+      _unlockingVaultOwnerToken = cleanToken.isNotEmpty ? cleanToken : 'vault_unlock';
+    } else if (cleanToken.isEmpty ||
+        _unlockingVaultOwnerToken == null ||
+        _unlockingVaultOwnerToken == cleanToken) {
+      _unlockingVaultOwnerToken = null;
+    }
   }
 
   void reset() {
     _activeIncomingOwners.clear();
-    _isUnlockingVault = false;
+    _unlockingVaultOwnerToken = null;
   }
 }
 
@@ -298,8 +356,13 @@ class ActiveCallSession {
     this.ownerId,
   });
 
-  ActiveCallSession copyWith({String? ownerId}) => ActiveCallSession(
-        callId: callId,
+  ActiveCallSession copyWith({
+    String? callId,
+    bool? isVaultMasked,
+    String? ownerId,
+  }) =>
+      ActiveCallSession(
+        callId: callId ?? this.callId,
         roomId: roomId,
         chatName: chatName,
         callerId: callerId,
@@ -311,7 +374,7 @@ class ActiveCallSession {
         isVaultStatusKnown: isVaultStatusKnown,
         isRoomOrPeerVaulted: isRoomOrPeerVaulted,
         isVaultUnlockedForMaster: isVaultUnlockedForMaster,
-        isVaultMasked: isVaultMasked,
+        isVaultMasked: isVaultMasked ?? this.isVaultMasked,
         seenIncomingAuthEnvelope: seenIncomingAuthEnvelope,
         ownerId: ownerId ?? this.ownerId,
       );
@@ -398,20 +461,32 @@ class ActiveCallOverlayController
     final ownedSession = session.copyWith(ownerId: resolvedOwnerId);
     final effectivePeerId = ownedSession.peerId ??
         (ownedSession.isCaller ? ownedSession.receiverId : ownedSession.callerId);
-    final isEffectivelyMasked =
-        !ownedSession.isVaultStatusKnown || ownedSession.isVaultMasked;
+    final resolvedIdentity = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.ongoing,
+      rawDisplayName: ownedSession.chatName,
+      isGuestOrDecoy: false,
+      isAppLocked: false,
+      isVaultStatusKnown: ownedSession.isVaultStatusKnown,
+      isRoomOrPeerVaulted: ownedSession.isRoomOrPeerVaulted,
+      isVaultUnlockedForMaster: ownedSession.isVaultUnlockedForMaster,
+    );
+    final isEffectivelyMasked = resolvedIdentity.isMasked;
     _ongoingNotificationOwnerId = resolvedOwnerId ?? ownedSession.sessionKey;
-    unawaited(PushNotificationService.syncCallActive(true));
+    unawaited(
+      PushNotificationService.syncCallActive(
+        true,
+        ownerToken: _ongoingNotificationOwnerId,
+      ),
+    );
     unawaited(
       PushNotificationService.startOngoingCallNotification(
         callId: ownedSession.callId ?? '',
         roomId: ownedSession.roomId,
-        callerName: isEffectivelyMasked
-            ? CallDisplayIdentityResolver.genericCallTitle
-            : ownedSession.chatName,
+        callerName: resolvedIdentity.displayName,
         callType: ownedSession.callType,
         peerId: effectivePeerId,
         isVaulted: isEffectivelyMasked,
+        ownerToken: _ongoingNotificationOwnerId,
       ),
     );
     if (current != null &&
@@ -426,8 +501,20 @@ class ActiveCallOverlayController
       return;
     }
     state = ActiveCallOverlayState(
-      session: ownedSession,
+      session: ownedSession.copyWith(isVaultMasked: isEffectivelyMasked),
       isMinimized: false,
+    );
+  }
+
+  /// Menyinkronkan `callId` nyata sesudah `createCall` selesai pada sesi keluar.
+  void bindCallId({required String ownerId, required String callId}) {
+    final cleanOwner = ownerId.trim();
+    final cleanCallId = callId.trim();
+    if (cleanOwner.isEmpty || cleanCallId.isEmpty) return;
+    final current = state.session;
+    if (current == null || current.ownerId != cleanOwner) return;
+    state = state.copyWith(
+      session: current.copyWith(callId: cleanCallId),
     );
   }
 
@@ -475,9 +562,10 @@ class ActiveCallOverlayController
     final activeNotifToken = current.ownerId ?? current.sessionKey;
     if (_ongoingNotificationOwnerId == null ||
         _ongoingNotificationOwnerId == activeNotifToken) {
+      final stopToken = _ongoingNotificationOwnerId;
       _ongoingNotificationOwnerId = null;
-      unawaited(PushNotificationService.syncCallActive(false));
-      unawaited(PushNotificationService.stopOngoingCallNotification());
+      unawaited(PushNotificationService.syncCallActive(false, ownerToken: stopToken));
+      unawaited(PushNotificationService.stopOngoingCallNotification(ownerToken: stopToken));
     }
     state = const ActiveCallOverlayState();
     return true;

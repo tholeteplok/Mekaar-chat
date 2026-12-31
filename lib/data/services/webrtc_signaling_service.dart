@@ -197,6 +197,8 @@ class WebRtcSignalingService {
   bool _allowLegacyUnauthenticatedTestHarness = false;
   bool _hasSeenIncomingAuthEnvelope = false;
   bool get hasSeenIncomingAuthEnvelope => _hasSeenIncomingAuthEnvelope;
+  int _mediaTrackGeneration = 0;
+  int _candidateFlushGeneration = 0;
   bool _remoteDescriptionSet = false;
   bool _hasCreatedOffer = false;
   bool _hasReceivedAnswer = false;
@@ -421,8 +423,10 @@ class WebRtcSignalingService {
     );
   }
 
-  void _notifyQualityHoldOnce(String reason) {
-    if (_hasNotifiedHoldForCurrentRestart || _isCleaningUp || _isCleanedUp) {
+  void _notifyQualityHoldOnce(String reason, {bool force = false}) {
+    if ((!force && _hasNotifiedHoldForCurrentRestart) ||
+        _isCleaningUp ||
+        _isCleanedUp) {
       return;
     }
     _hasNotifiedHoldForCurrentRestart = true;
@@ -623,11 +627,25 @@ class WebRtcSignalingService {
     }
   }
 
+  /// Memeriksa apakah sebuah track media masih hidup (`readyState != 'ended'`).
+  /// Aman terhadap mock/fake unit test yang belum mengimplementasikan `readyState`.
+  static bool isTrackLive(MediaStreamTrack track) {
+    try {
+      final dynamic dyn = track;
+      final state = dyn.readyState;
+      return state != 'ended';
+    } catch (_) {
+      return true;
+    }
+  }
+
   void _bindSingleTrackEnded(MediaStreamTrack track) {
     try {
       track.onEnded = () {
         if (!_isCleaningUp && !_isCleanedUp) {
-          onLocalTrackEnded?.call(track.kind ?? '');
+          final kind = track.kind ?? '';
+          unawaited(_detachEndedLocalTrack(track, kind));
+          onLocalTrackEnded?.call(kind);
         }
       };
     } catch (_) {
@@ -635,20 +653,59 @@ class WebRtcSignalingService {
     }
   }
 
+  Future<void> _detachEndedLocalTrack(
+    MediaStreamTrack endedTrack,
+    String kind,
+  ) async {
+    final stream = localStream;
+    if (stream != null) {
+      try {
+        await stream.removeTrack(endedTrack);
+      } catch (_) {}
+    }
+    final connection = _peerConnection;
+    if (connection != null && kind.isNotEmpty) {
+      try {
+        final senders = await connection.getSenders();
+        for (final sender in senders) {
+          final senderTrack = sender.track;
+          if (senderTrack != null &&
+              (senderTrack.id == endedTrack.id ||
+                  (senderTrack.kind == kind && !isTrackLive(senderTrack)))) {
+            try {
+              await sender.replaceTrack(null);
+            } catch (_) {}
+          }
+        }
+      } catch (_) {}
+    }
+  }
+
   /// Mencoba memperoleh & memasang track kamera baru saat panggilan video yang
-  /// awalnya berjalan audio-only baru memperoleh izin kamera dari pengguna.
+  /// awalnya berjalan audio-only atau track kamera sebelumnya sudah `ended`.
   Future<bool> acquireAndAttachVideoTrack() async {
     if (_isCleaningUp || _isCleanedUp) return false;
     final stream = localStream;
     final connection = _peerConnection;
     if (stream == null || connection == null) return false;
+    final gen = ++_mediaTrackGeneration;
     try {
+      for (final oldTrack in List<MediaStreamTrack>.from(stream.getVideoTracks())) {
+        if (!isTrackLive(oldTrack)) {
+          try {
+            await stream.removeTrack(oldTrack);
+          } catch (_) {}
+        }
+      }
       final videoConstraints = buildMediaConstraints(videoEnabled: true)['video'];
       final camStream = await navigator.mediaDevices.getUserMedia(
         <String, dynamic>{'audio': false, 'video': videoConstraints},
       );
       final videoTracks = camStream.getVideoTracks();
-      if (videoTracks.isEmpty || _isCleaningUp || _isCleanedUp) {
+      if (videoTracks.isEmpty ||
+          _isCleaningUp ||
+          _isCleanedUp ||
+          gen != _mediaTrackGeneration) {
         for (final t in camStream.getTracks()) {
           try {
             await t.stop();
@@ -662,12 +719,124 @@ class WebRtcSignalingService {
       final newTrack = videoTracks.first;
       _bindSingleTrackEnded(newTrack);
       await stream.addTrack(newTrack);
-      final sender = await connection.addTrack(newTrack, stream);
+      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
+        try {
+          await stream.removeTrack(newTrack);
+        } catch (_) {}
+        try {
+          await newTrack.stop();
+        } catch (_) {}
+        try {
+          await camStream.dispose();
+        } catch (_) {}
+        return false;
+      }
+      RTCRtpSender? existingVideoSender;
+      try {
+        final senders = await connection.getSenders();
+        for (final s in senders) {
+          if (s.track?.kind == 'video' ||
+              (s.track == null && s.senderId.toLowerCase().contains('video'))) {
+            existingVideoSender = s;
+            break;
+          }
+        }
+      } catch (_) {}
+      final sender = existingVideoSender ??
+          await connection.addTrack(newTrack, stream);
+      if (existingVideoSender != null) {
+        await existingVideoSender.replaceTrack(newTrack);
+      }
+      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
+        return false;
+      }
       await _applyVideoCodecPreference(connection, sender);
+      try {
+        await camStream.dispose();
+      } catch (_) {}
       onLocalStream?.call(stream);
       return true;
     } catch (e) {
       debugPrint('⚠️ [WebRTC] Gagal menambah track video pasca-izin: $e');
+      return false;
+    }
+  }
+
+  /// Mencoba memperoleh & memasang ulang track mikrofon baru ketika track audio
+  /// sebelumnya berakhir (`readyState == 'ended'`).
+  Future<bool> acquireAndAttachAudioTrack() async {
+    if (_isCleaningUp || _isCleanedUp) return false;
+    final stream = localStream;
+    final connection = _peerConnection;
+    if (stream == null || connection == null) return false;
+    final gen = ++_mediaTrackGeneration;
+    try {
+      for (final oldTrack in List<MediaStreamTrack>.from(stream.getAudioTracks())) {
+        if (!isTrackLive(oldTrack)) {
+          try {
+            await stream.removeTrack(oldTrack);
+          } catch (_) {}
+        }
+      }
+      final micStream = await navigator.mediaDevices.getUserMedia(
+        <String, dynamic>{'audio': true, 'video': false},
+      );
+      final audioTracks = micStream.getAudioTracks();
+      if (audioTracks.isEmpty ||
+          _isCleaningUp ||
+          _isCleanedUp ||
+          gen != _mediaTrackGeneration) {
+        for (final t in micStream.getTracks()) {
+          try {
+            await t.stop();
+          } catch (_) {}
+        }
+        try {
+          await micStream.dispose();
+        } catch (_) {}
+        return false;
+      }
+      final newTrack = audioTracks.first;
+      _bindSingleTrackEnded(newTrack);
+      await stream.addTrack(newTrack);
+      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
+        try {
+          await stream.removeTrack(newTrack);
+        } catch (_) {}
+        try {
+          await newTrack.stop();
+        } catch (_) {}
+        try {
+          await micStream.dispose();
+        } catch (_) {}
+        return false;
+      }
+      RTCRtpSender? existingAudioSender;
+      try {
+        final senders = await connection.getSenders();
+        for (final s in senders) {
+          if (s.track?.kind == 'audio' ||
+              (s.track == null && s.senderId.toLowerCase().contains('audio'))) {
+            existingAudioSender = s;
+            break;
+          }
+        }
+      } catch (_) {}
+      if (existingAudioSender != null) {
+        await existingAudioSender.replaceTrack(newTrack);
+      } else {
+        await connection.addTrack(newTrack, stream);
+      }
+      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
+        return false;
+      }
+      try {
+        await micStream.dispose();
+      } catch (_) {}
+      onLocalStream?.call(stream);
+      return true;
+    } catch (e) {
+      debugPrint('⚠️ [WebRTC] Gagal menambah track audio pasca-ended: $e');
       return false;
     }
   }
@@ -1356,7 +1525,15 @@ class WebRtcSignalingService {
       );
       return null;
     }
-    if (sdp == null || sdp.isEmpty) {
+    if (sdp == null || sdp.trim().isEmpty) {
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.sdpSigningFailed,
+          isFatal: true,
+          message: 'SDP kosong pada mode panggilan terotentikasi.',
+        ),
+      );
+      onAuthRejected?.call('SDP kosong pada mode panggilan terotentikasi.');
       return null;
     }
     final signedPayload = await coordinator.signOutgoingSdp(
@@ -1514,6 +1691,7 @@ class WebRtcSignalingService {
           if (!isCaller && data != null) {
             if (data['auth'] != null) {
               _hasSeenIncomingAuthEnvelope = true;
+              CallAuthEnvelopeRegistry.markSeen(authCoordinator?.callId);
             }
             final coordinator = authCoordinator;
             if (coordinator == null && !_allowLegacyUnauthenticatedTestHarness) {
@@ -1569,6 +1747,7 @@ class WebRtcSignalingService {
           if (isCaller && data != null) {
             if (data['auth'] != null) {
               _hasSeenIncomingAuthEnvelope = true;
+              CallAuthEnvelopeRegistry.markSeen(authCoordinator?.callId);
             }
             final answerSdp = data['sdp'] as String?;
             final coordinator = authCoordinator;
@@ -1662,23 +1841,24 @@ class WebRtcSignalingService {
                 candUfrag != _remoteIceUfrag;
             if (ufragMismatch) {
               // Kandidat ufrag generasi baru yang tiba mendahului offer restart
-              // ditahan di antrean agar tidak hilang saat offer restart diterapkan.
-              if (_everConnected &&
-                  _pendingCandidates.length < _maxQueuedCandidates &&
+              // selalu ditahan di antrean agar tidak hilang saat offer diterapkan,
+              // baik sesudah maupun sebelum pernah tersambung.
+              if (_pendingCandidates.length < _maxQueuedCandidates &&
                   _pendingCandidateKeys.add(dedupKey)) {
                 _pendingCandidates.add(candidate);
               }
               break;
             }
             if (_remoteDescriptionSet) {
-              if (!_appliedCandidateKeys.add(dedupKey)) {
+              if (_appliedCandidateKeys.contains(dedupKey)) {
                 break;
-              }
-              if (_appliedCandidateKeys.length > _maxQueuedCandidates) {
-                _appliedCandidateKeys.remove(_appliedCandidateKeys.first);
               }
               try {
                 await connection.addCandidate(candidate);
+                _appliedCandidateKeys.add(dedupKey);
+                if (_appliedCandidateKeys.length > _maxQueuedCandidates) {
+                  _appliedCandidateKeys.remove(_appliedCandidateKeys.first);
+                }
               } catch (error) {
                 _emitError(
                   WebRtcSignalingError(
@@ -1768,8 +1948,16 @@ class WebRtcSignalingService {
       return;
     }
 
-    if (_everConnected) {
-      _notifyQualityHoldOnce('remote_ice_restart');
+    final incomingUfrag = _extractIceUfrag(incomingSdp);
+    final isRemoteRestartOffer = _everConnected ||
+        _remoteDescriptionSet ||
+        (incomingUfrag != null &&
+            _remoteIceUfrag != null &&
+            incomingUfrag != _remoteIceUfrag);
+    if (isRemoteRestartOffer) {
+      _totalIceRestartsTriggered++;
+      _lastIceRestartAt = DateTime.now();
+      _notifyQualityHoldOnce('remote_ice_restart', force: true);
       final refreshFn = onRefreshTurnForRestart;
       if (refreshFn == null && !_allowLegacyUnauthenticatedTestHarness) {
         _failIceRestart('Konfigurasi penyegaran relay tidak tersedia');
@@ -1836,12 +2024,15 @@ class WebRtcSignalingService {
     if (connection == null || _pendingCandidates.isEmpty) {
       return;
     }
+    final flushGen = ++_candidateFlushGeneration;
+    final deferredForNextUfrag = <RTCIceCandidate>[];
     // Proses per-item agar kandidat baru yang tiba selama `await addCandidate`
     // tidak pernah terhapus saat buffer dikosongkan.
     while (_pendingCandidates.isNotEmpty &&
         _remoteDescriptionSet &&
         !_isCleaningUp &&
-        !_isCleanedUp) {
+        !_isCleanedUp &&
+        flushGen == _candidateFlushGeneration) {
       final candidate = _pendingCandidates.removeAt(0);
       final candStr = candidate.candidate ?? '';
       final key = _candidateDedupKey(
@@ -1854,16 +2045,18 @@ class WebRtcSignalingService {
       if (_remoteIceUfrag != null &&
           candUfrag != null &&
           candUfrag != _remoteIceUfrag) {
+        deferredForNextUfrag.add(candidate);
         continue;
       }
-      if (!_appliedCandidateKeys.add(key)) {
+      if (_appliedCandidateKeys.contains(key)) {
         continue;
-      }
-      if (_appliedCandidateKeys.length > _maxQueuedCandidates) {
-        _appliedCandidateKeys.remove(_appliedCandidateKeys.first);
       }
       try {
         await connection.addCandidate(candidate);
+        _appliedCandidateKeys.add(key);
+        if (_appliedCandidateKeys.length > _maxQueuedCandidates) {
+          _appliedCandidateKeys.remove(_appliedCandidateKeys.first);
+        }
       } catch (error) {
         _emitError(
           WebRtcSignalingError(
@@ -1873,6 +2066,19 @@ class WebRtcSignalingService {
             cause: error,
           ),
         );
+      }
+    }
+    // Kembalikan kandidat generasi berbeda ke antrean agar tidak hilang.
+    for (final deferred in deferredForNextUfrag) {
+      final candStr = deferred.candidate ?? '';
+      final key = _candidateDedupKey(
+        candStr,
+        deferred.sdpMid,
+        deferred.sdpMLineIndex,
+      );
+      if (_pendingCandidates.length < _maxQueuedCandidates &&
+          _pendingCandidateKeys.add(key)) {
+        _pendingCandidates.add(deferred);
       }
     }
   }

@@ -105,11 +105,11 @@ class _FakePrivateContactRepository implements PrivateContactRepository {
   bool get isVaultCacheReady => true;
 
   @override
-  Future<void> syncToNativeVault({
+  Future<bool> syncToNativeVault({
     bool isVaultUnlocked = false,
     List<String>? hiddenRoomIds,
     List<String>? hiddenContactUserIds,
-  }) async {}
+  }) async => true;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

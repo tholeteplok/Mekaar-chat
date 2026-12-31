@@ -87,7 +87,7 @@ void main() {
       );
     });
 
-    test('cancelIncomingCallNotification(callId) membatalkan ID deterministik maupun ID fallback 7001', () async {
+    test('cancelIncomingCallNotification(callId) hanya membatalkan ID deterministik dan callId null adalah no-op', () async {
       final cancelled = <int>[];
       NotificationService.debugCancelHook = (id) async {
         cancelled.add(id);
@@ -97,11 +97,15 @@ void main() {
       final expectedId =
           NotificationService.getIncomingCallNotificationId(callId);
 
+      await NotificationService.cancelIncomingCallNotification(callId: null);
+      expect(cancelled, isEmpty);
+
       await NotificationService.cancelIncomingCallNotification(callId: callId);
 
+      expect(cancelled, equals([expectedId]));
       expect(
         cancelled,
-        containsAll([expectedId, NotificationService.incomingCallNotificationId]),
+        isNot(contains(NotificationService.incomingCallNotificationId)),
       );
     });
   });

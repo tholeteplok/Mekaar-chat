@@ -201,7 +201,6 @@ void _syncNotificationNameMapIfChanged({
   final sig =
       '${roomEntries.join('|')}#${senderEntries.join('|')}#${mutedEntries.join('|')}#${avatarEntries.join('|')}';
   if (_lastSyncedNameMapSignature == sig) return;
-  _lastSyncedNameMapSignature = sig;
   unawaited(
     PushNotificationService.syncNotificationNameMap(
       roomNames: nameMap.roomNames,
@@ -209,7 +208,9 @@ void _syncNotificationNameMapIfChanged({
       senderNames: nameMap.senderNames,
       mutedRooms: mutedRooms,
       avatarUrls: avatarUrls,
-    ),
+    ).then((_) {
+      _lastSyncedNameMapSignature = sig;
+    }).catchError((_) {}),
   );
 }
 
@@ -228,12 +229,26 @@ void _syncToNativeVaultIfChanged({
   final sig =
       '$isVaultUnlocked|${hiddenRoomIds != null}:$sortedRooms|${hiddenContactUserIds != null}:$sortedContacts';
   if (_lastSyncedVaultSignature == sig) return;
-  _lastSyncedVaultSignature = sig;
-  unawaited(repo.syncToNativeVault(
-    isVaultUnlocked: isVaultUnlocked,
-    hiddenRoomIds: hiddenRoomIds,
-    hiddenContactUserIds: hiddenContactUserIds,
-  ));
+  unawaited(
+    repo
+        .syncToNativeVault(
+          isVaultUnlocked: isVaultUnlocked,
+          hiddenRoomIds: hiddenRoomIds,
+          hiddenContactUserIds: hiddenContactUserIds,
+        )
+        .then((ok) {
+          if (ok) {
+            _lastSyncedVaultSignature = sig;
+          }
+        })
+        .catchError((_) {}),
+  );
+}
+
+/// Mereset cache signature sinkronisasi native saat logout/ganti akun.
+void resetNativeVaultSyncSignatures() {
+  _lastSyncedVaultSignature = null;
+  _lastSyncedNameMapSignature = null;
 }
 
 /// Topologi ringan (roomId -> otherUserId) agar `cloakedRoomIdsProvider`
@@ -323,8 +338,14 @@ final cloakedRoomIdsProvider = Provider<Set<String>>((ref) {
   final repo = ref.read(privateContactRepositoryProvider);
   final contactsAsync = ref.watch(userContactsProvider);
   final roomsAsync = ref.watch(chatRoomsProvider);
+  final contactsFresh = contactsAsync is AsyncData<List<ContactItem>> &&
+      !contactsAsync.isLoading &&
+      !contactsAsync.hasError;
+  final roomsFresh = roomsAsync is AsyncData<List<Map<String, dynamic>>> &&
+      !roomsAsync.isLoading &&
+      !roomsAsync.hasError;
   final isVaultKnowledgeComplete =
-      repo.isVaultCacheReady && contactsAsync.hasValue && roomsAsync.hasValue;
+      repo.isVaultCacheReady && contactsFresh && roomsFresh;
 
   if (isVaultKnowledgeComplete) {
     _syncToNativeVaultIfChanged(
@@ -334,8 +355,8 @@ final cloakedRoomIdsProvider = Provider<Set<String>>((ref) {
       hiddenContactUserIds: cloakedUserIds.toList(),
     );
     _syncNotificationNameMapIfChanged(
-      rooms: roomsAsync.value ?? const <Map<String, dynamic>>[],
-      contacts: contactsAsync.value ?? const <ContactItem>[],
+      rooms: roomsAsync.value,
+      contacts: contactsAsync.value,
       cloakedRoomIds: cloaked,
       cloakedContactIds: cloakedUserIds,
     );
@@ -354,12 +375,12 @@ enum CallVaultStatusState {
 class CallVaultTriState {
   final CallVaultStatusState state;
   final bool isUnlockedForMaster;
-  final int vaultSlot;
+  final int? vaultSlot;
 
   const CallVaultTriState({
     required this.state,
     this.isUnlockedForMaster = false,
-    this.vaultSlot = 1,
+    this.vaultSlot,
   });
 
   static const CallVaultTriState unknown = CallVaultTriState(
@@ -388,7 +409,6 @@ class VaultIsolationHelper {
     Set<String> hiddenRooms = const <String>{};
     Set<String> hiddenUsers = const <String>{};
     AsyncValue<List<ContactItem>>? contactsAsync;
-    bool globalUnlocked = false;
 
     try {
       if (ref is WidgetRef) {
@@ -397,21 +417,18 @@ class VaultIsolationHelper {
         hiddenRooms = ref.read(hiddenRoomIdsProvider);
         hiddenUsers = ref.read(hiddenContactUserIdsProvider);
         contactsAsync = ref.read(userContactsProvider);
-        globalUnlocked = ref.read(privateVaultUnlockedProvider);
       } else if (ref is Ref) {
         repo = ref.read(privateContactRepositoryProvider);
         unlockedSlots = ref.read(unlockedVaultSlotsProvider);
         hiddenRooms = ref.read(hiddenRoomIdsProvider);
         hiddenUsers = ref.read(hiddenContactUserIdsProvider);
         contactsAsync = ref.read(userContactsProvider);
-        globalUnlocked = ref.read(privateVaultUnlockedProvider);
       } else if (ref is ProviderContainer) {
         repo = ref.read(privateContactRepositoryProvider);
         unlockedSlots = ref.read(unlockedVaultSlotsProvider);
         hiddenRooms = ref.read(hiddenRoomIdsProvider);
         hiddenUsers = ref.read(hiddenContactUserIdsProvider);
         contactsAsync = ref.read(userContactsProvider);
-        globalUnlocked = ref.read(privateVaultUnlockedProvider);
       } else {
         return CallVaultTriState.unknown;
       }
@@ -427,8 +444,12 @@ class VaultIsolationHelper {
     final cleanPeerId = otherUserId?.trim() ?? '';
     final contacts = contactsAsync.valueOrNull;
 
+    if (cleanPeerId.isEmpty) {
+      return CallVaultTriState.unknown;
+    }
+
     ContactItem? matchedContact;
-    if (cleanPeerId.isNotEmpty && contacts != null) {
+    if (contacts != null) {
       for (final c in contacts) {
         if (c.contactUserId == cleanPeerId) {
           matchedContact = c;
@@ -437,21 +458,22 @@ class VaultIsolationHelper {
       }
     }
 
-    final resolvedSlot = matchedContact?.vaultSlot ?? knownSlot ?? 1;
-    final isUnlocked = unlockedSlots.contains(resolvedSlot) || globalUnlocked;
+    final int? resolvedSlot = matchedContact?.vaultSlot ?? knownSlot;
+    final bool isSlotUnlocked =
+        resolvedSlot != null && unlockedSlots.contains(resolvedSlot);
 
     if (cleanRoomId.isNotEmpty && hiddenRooms.contains(cleanRoomId)) {
       return CallVaultTriState(
         state: CallVaultStatusState.knownVaulted,
-        isUnlockedForMaster: isUnlocked,
+        isUnlockedForMaster: isSlotUnlocked,
         vaultSlot: resolvedSlot,
       );
     }
 
-    if (cleanPeerId.isNotEmpty && hiddenUsers.contains(cleanPeerId)) {
+    if (hiddenUsers.contains(cleanPeerId)) {
       return CallVaultTriState(
         state: CallVaultStatusState.knownVaulted,
-        isUnlockedForMaster: isUnlocked,
+        isUnlockedForMaster: isSlotUnlocked,
         vaultSlot: resolvedSlot,
       );
     }
@@ -459,15 +481,17 @@ class VaultIsolationHelper {
     if (matchedContact != null && matchedContact.isVaulted) {
       return CallVaultTriState(
         state: CallVaultStatusState.knownVaulted,
-        isUnlockedForMaster:
-            unlockedSlots.contains(matchedContact.vaultSlot) || globalUnlocked,
+        isUnlockedForMaster: unlockedSlots.contains(matchedContact.vaultSlot),
         vaultSlot: matchedContact.vaultSlot,
       );
     }
 
     final cacheReady = repo.isVaultCacheReady;
-    final contactsKnown = cleanPeerId.isEmpty || contactsAsync.hasValue;
-    if (!cacheReady || !contactsKnown) {
+    final nativeSynced = repo.isNativeVaultSynced;
+    final contactsFresh = contactsAsync is AsyncData<List<ContactItem>> &&
+        !contactsAsync.isLoading &&
+        !contactsAsync.hasError;
+    if (!cacheReady || !nativeSynced || !contactsFresh) {
       return CallVaultTriState.unknown;
     }
 

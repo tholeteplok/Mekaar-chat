@@ -247,6 +247,7 @@ void main() {
                 callerId: 'user-normal',
                 callerName: 'Siti',
                 callType: 'voice',
+                isVaultStatusKnown: true,
                 isVaultLocked: false,
               ),
             ),

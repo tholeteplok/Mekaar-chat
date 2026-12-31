@@ -10,20 +10,25 @@ void main() {
       final guard = IncomingCallPresentationGuard();
 
       // Klaim pertama berhasil
-      expect(guard.tryClaim('call-vault-1'), isTrue);
+      expect(guard.tryClaim('call-vault-1', ownerToken: 'tok-1'), isTrue);
       expect(guard.isShowing('call-vault-1'), isTrue);
 
       // Penampil kedua untuk callId sama ditolak
-      expect(guard.tryClaim('call-vault-1'), isFalse);
+      expect(guard.tryClaim('call-vault-1', ownerToken: 'tok-other'), isFalse);
 
       // Selama dialog buka-Vault aktif, call baru tidak boleh men-push rute di atas dialog
       guard.setUnlockingVault(true);
       expect(guard.tryClaim('call-other-2'), isFalse);
 
       guard.setUnlockingVault(false);
-      guard.release('call-vault-1');
+      // Release tanpa token atau dengan token salah ditolak (kontrak token §8)
+      expect(guard.release('call-vault-1'), isFalse);
+      expect(guard.release('call-vault-1', ownerToken: 'tok-wrong'), isFalse);
+      expect(guard.isShowing('call-vault-1'), isTrue);
+
+      expect(guard.release('call-vault-1', ownerToken: 'tok-1'), isTrue);
       expect(guard.isShowing('call-vault-1'), isFalse);
-      expect(guard.tryClaim('call-vault-1'), isTrue);
+      expect(guard.tryClaim('call-vault-1', ownerToken: 'tok-2'), isTrue);
     });
 
     test('T30-1 Struktural: Kedua penampil merujuk incomingCallPresentationGuardProvider & tidak ada jalur push ke-3', () {

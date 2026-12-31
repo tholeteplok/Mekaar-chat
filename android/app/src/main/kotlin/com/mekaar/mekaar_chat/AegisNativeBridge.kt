@@ -317,6 +317,7 @@ object AegisNativeBridge {
         if (getSessionMode(context) == "duress") {
             editor.remove(KEY_HIDDEN_ROOMS)
             editor.remove(KEY_HIDDEN_CONTACTS)
+            editor.putBoolean("vault_synced", false)
             editor.putBoolean(KEY_VAULT_UNLOCKED, false)
             editor.apply()
             debugLog(context, TAG, "Sinkronisasi state native selesai (mode terbatas)")
@@ -328,13 +329,47 @@ object AegisNativeBridge {
         if (hiddenContacts != null) {
             editor.putStringSet(KEY_HIDDEN_CONTACTS, hiddenContacts.toSet())
         }
-        // Fail-closed: jangan tandai vault_synced=true bila daftar null/parsial.
+        // Fail-closed: tandai vault_synced=true HANYA bila kedua daftar lengkap;
+        // sinkronisasi parsial mereset ke false agar tidak memakai status lama.
         if (hiddenRooms != null && hiddenContacts != null) {
             editor.putBoolean("vault_synced", true)
+        } else {
+            editor.putBoolean("vault_synced", false)
         }
         editor.putBoolean(KEY_VAULT_UNLOCKED, isVaultUnlocked)
         editor.apply()
         debugLog(context, TAG, "Sinkronisasi state native sukses")
+    }
+
+    private const val KEY_PENDING_BUSY_CALL_IDS = "pending_busy_call_ids"
+
+    fun enqueuePendingBusyCallId(context: Context, callId: String?) {
+        val clean = callId?.trim().orEmpty()
+        if (clean.isEmpty()) return
+        try {
+            val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            val current = prefs.getStringSet(KEY_PENDING_BUSY_CALL_IDS, emptySet())
+                ?.toMutableSet() ?: mutableSetOf()
+            if (current.size >= 32) {
+                current.remove(current.first())
+            }
+            current.add(clean)
+            prefs.edit().putStringSet(KEY_PENDING_BUSY_CALL_IDS, current).apply()
+        } catch (_: Exception) {}
+    }
+
+    fun consumePendingBusyCallIds(context: Context): List<String> {
+        return try {
+            val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            val current = prefs.getStringSet(KEY_PENDING_BUSY_CALL_IDS, emptySet())
+                ?.toList() ?: emptyList()
+            if (current.isNotEmpty()) {
+                prefs.edit().remove(KEY_PENDING_BUSY_CALL_IDS).apply()
+            }
+            current
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     /**

@@ -44,6 +44,8 @@ import 'package:mekaar_chat/features/sos/screens/sos_active_screen.dart';
 import 'package:mekaar_chat/features/sos/screens/sos_drill_screen.dart';
 import 'package:mekaar_chat/features/sos/screens/video_emergency_screen.dart';
 import 'package:mekaar_chat/features/map/screens/location_map_screen.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
+import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
 import 'package:mekaar_chat/features/chat/utils/call_display_identity_resolver.dart';
 import 'package:mekaar_chat/features/chat/screens/my_qr_screen.dart';
@@ -514,12 +516,25 @@ class _ActiveCallLauncherPageState
       final isRoomOrPeerVaulted = args['isRoomOrPeerVaulted'] as bool? ?? true;
       final isVaultUnlockedForMaster =
           args['isVaultUnlockedForMaster'] as bool? ?? false;
-      final isVaultMasked = !isVaultStatusKnown ||
-          (args['isVaultMasked'] as bool? ?? true);
-      final safeChatName = isVaultMasked
-          ? CallDisplayIdentityResolver.genericCallTitle
-          : (args['chatName'] as String? ??
-              CallDisplayIdentityResolver.genericCallTitle);
+      bool isGuest = false;
+      bool isLocked = false;
+      try {
+        isGuest = ref.read(authProvider).isGuestActive;
+      } catch (_) {}
+      try {
+        isLocked = ref.read(autoLockControllerProvider).isLockScreenActive;
+      } catch (_) {}
+      final resolved = CallDisplayIdentityResolver.resolve(
+        surface: CallDisplaySurface.ongoing,
+        rawDisplayName: args['chatName'] as String?,
+        isGuestOrDecoy: isGuest,
+        isAppLocked: isLocked,
+        isVaultStatusKnown: isVaultStatusKnown,
+        isRoomOrPeerVaulted: isRoomOrPeerVaulted,
+        isVaultUnlockedForMaster: isVaultUnlockedForMaster,
+      );
+      final isVaultMasked = resolved.isMasked;
+      final safeChatName = resolved.displayName;
       ref.read(activeCallOverlayProvider.notifier).startSession(
             ActiveCallSession(
               callId: callId,

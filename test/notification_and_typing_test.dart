@@ -345,6 +345,7 @@ void main() {
               callerName: 'Teman Biasa',
               callerAvatarUrl: null,
               callType: 'voice',
+              isVaultStatusKnown: true,
               isVaultLocked: false,
             ),
           ),

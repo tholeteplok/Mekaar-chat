@@ -257,8 +257,11 @@ Future<void> _initializeSecondaryServices() async {
   ]);
   // Reset pengaman cold-start agar bendera panggilan aktif basi akibat force-close tidak membungkam notifikasi.
   // Dijalankan SEBELUM flushColdStartNotificationRoutes agar tidak menimpa panggilan yang baru diangkat dari cold start.
-  unawaited(PushNotificationService.syncCallActive(false));
-  unawaited(PushNotificationService.stopOngoingCallNotification());
+  if (!CallOwnershipCoordinator.instance.hasActiveClaim) {
+    unawaited(PushNotificationService.syncCallActive(false));
+    unawaited(PushNotificationService.stopOngoingCallNotification());
+  }
+  unawaited(PushNotificationService.consumePendingNativeBusyCalls());
   flushColdStartNotificationRoutes();
 }
 
@@ -536,30 +539,76 @@ void handleNotificationRoute(
       }
     case NotificationRouteType.call:
       final callId = route.callId;
-      final roomId = route.roomId;
-      final callerId = route.callerId;
-      if (roomId == null || callerId == null) return;
-      if (!route.isOutgoingCallback && callId == null) return;
+      String? roomId = route.roomId;
+      String? callerId = route.callerId;
+      String callType = route.callType ?? 'voice';
+      if (route.isOutgoingCallback && (roomId == null || callerId == null)) {
+        return;
+      }
+      if (!route.isOutgoingCallback && (callId == null || callId.isEmpty)) {
+        return;
+      }
 
       bool isVaultStatusKnown = false;
       bool isRoomOrPeerVaulted = true;
       bool isVaultUnlockedForMaster = false;
       bool isVaultLocked = true;
+      bool isAppLockedNow = false;
       bool isDecoyOrGuest = LocalMessageDatabase.instance.isDecoy;
       int callerSlot = 1;
       ProviderContainer? container;
       try {
         container = ProviderScope.containerOf(context, listen: false);
         final gate = container.read(sessionVisibilityGateProvider);
+        try {
+          isAppLockedNow =
+              container.read(autoLockControllerProvider).isLockScreenActive;
+        } catch (_) {}
         var isCallStillRinging = route.isOutgoingCallback;
         if (!route.isOutgoingCallback && callId != null) {
           try {
             final callRow =
                 await CallRepository(SupabaseService().client).getCall(callId);
             final status = callRow?['status'] as String?;
+            roomId ??= callRow?['room_id'] as String?;
+            callerId ??= callRow?['caller_id'] as String?;
+            callType = callRow?['call_type'] as String? ?? callType;
             isCallStillRinging = status == 'calling' || status == 'ringing';
           } catch (_) {
             isCallStillRinging = false;
+          }
+          if (!isCallStillRinging || roomId == null || callerId == null) {
+            unawaited(
+              NotificationService.cancelIncomingCallNotification(
+                callId: callId,
+              ),
+            );
+            return;
+          }
+          // §2: Periksa busy/kepemilikan SEBELUM membuka IncomingCallScreen.
+          final activeOwner = CallOwnershipCoordinator.instance.activeToken;
+          final activeCallId = container.read(activeCallIdProvider);
+          final isBusy = (activeOwner != null &&
+                  !activeOwner.matchesTarget(
+                    callId: callId,
+                    roomId: roomId,
+                    isOutgoing: false,
+                  )) ||
+              (activeCallId != null && activeCallId != callId);
+          if (isBusy) {
+            unawaited(
+              NotificationService.cancelIncomingCallNotification(
+                callId: callId,
+              ),
+            );
+            try {
+              await CallTerminalCoordinator.instance.runOnce(
+                callId: callId,
+                action: () => CallRepository(SupabaseService().client)
+                    .updateCallStatus(callId, 'busy'),
+              );
+            } catch (_) {}
+            return;
           }
         }
         if (NotificationService.resolvePostUnlockNotificationTarget(
@@ -568,8 +617,12 @@ void handleNotificationRoute(
               isCallStillRinging: isCallStillRinging,
             ) !=
             PostUnlockRouteTarget.openRoute) {
-          if (context.mounted) {
-            Navigator.of(context).popUntil((r) => r.isFirst);
+          if (!route.isOutgoingCallback && callId != null) {
+            unawaited(
+              NotificationService.cancelIncomingCallNotification(
+                callId: callId,
+              ),
+            );
           }
           return;
         }
@@ -580,18 +633,16 @@ void handleNotificationRoute(
             isDecoyOrGuest = true;
           }
         } catch (_) {}
-        callerSlot = VaultIsolationHelper.getContactVaultSlot(container, callerId);
-        // Evaluasi tri-state nyata: error baca storage atau set belum siap = UNKNOWN (masked).
+        // Evaluasi tri-state nyata: error baca storage, belum sync native, atau kontak tidak segar = UNKNOWN (masked).
         try {
           final vaultRepo = container.read(privateContactRepositoryProvider);
           final hiddenSets = await vaultRepo.readHiddenSetsStrict();
           final contactsAsync = container.read(userContactsProvider);
           final unlockedSlots = container.read(unlockedVaultSlotsProvider);
-          final globalUnlocked = container.read(privateVaultUnlockedProvider);
           final isHiddenLocal = hiddenSets.hiddenRooms.contains(roomId) ||
               hiddenSets.hiddenContacts.contains(callerId);
           bool isContactVaulted = false;
-          int matchedSlot = callerSlot;
+          int? matchedSlot;
           final contacts = contactsAsync.valueOrNull;
           if (contacts != null) {
             for (final c in contacts) {
@@ -602,13 +653,19 @@ void handleNotificationRoute(
               }
             }
           }
+          if (matchedSlot != null) {
+            callerSlot = matchedSlot;
+          }
+          final contactsFresh = contactsAsync.hasValue &&
+              !contactsAsync.isLoading &&
+              !contactsAsync.hasError;
           if (isHiddenLocal || isContactVaulted) {
             isVaultStatusKnown = true;
             isRoomOrPeerVaulted = true;
             isVaultUnlockedForMaster =
-                unlockedSlots.contains(matchedSlot) || globalUnlocked;
+                matchedSlot != null && unlockedSlots.contains(matchedSlot);
             isVaultLocked = !isVaultUnlockedForMaster;
-          } else if (contactsAsync.hasValue) {
+          } else if (vaultRepo.isNativeVaultSynced && contactsFresh) {
             isVaultStatusKnown = true;
             isRoomOrPeerVaulted = false;
             isVaultUnlockedForMaster = true;
@@ -646,7 +703,7 @@ void handleNotificationRoute(
           surface: CallDisplaySurface.ongoing,
           rawDisplayName: isVaultStatusKnown ? route.callerName : null,
           isGuestOrDecoy: isDecoyOrGuest,
-          isAppLocked: false,
+          isAppLocked: isAppLockedNow,
           isVaultStatusKnown: isVaultStatusKnown,
           isRoomOrPeerVaulted: isRoomOrPeerVaulted,
           isVaultUnlockedForMaster: isVaultUnlockedForMaster,
@@ -661,7 +718,7 @@ void handleNotificationRoute(
         final currentUserId = SupabaseService().currentUserId;
         if (currentUserId == null || currentUserId.isEmpty) return;
         final claim = CallOwnershipCoordinator.instance.tryClaim(
-          roomId: roomId,
+          roomId: roomId!,
           isOutgoing: true,
         );
         if (claim.isBusy) return;
@@ -674,7 +731,7 @@ void handleNotificationRoute(
             'callerId': currentUserId,
             'receiverId': callerId,
             'isCaller': true,
-            'callType': route.callType ?? 'voice',
+            'callType': callType,
             'peerId': callerId,
             'isVaultStatusKnown': isVaultStatusKnown,
             'isRoomOrPeerVaulted': isRoomOrPeerVaulted,
@@ -695,16 +752,17 @@ void handleNotificationRoute(
             ? route.callerAvatarUrl
             : null,
         isGuestOrDecoy: isDecoyOrGuest,
-        isAppLocked: false,
+        isAppLocked: isAppLockedNow,
         isVaultStatusKnown: isVaultStatusKnown,
         isRoomOrPeerVaulted: isRoomOrPeerVaulted,
         isVaultUnlockedForMaster: isVaultUnlockedForMaster,
       );
 
       // Penjaga T30-1: jangan menumpuk IncomingCallScreen kedua bila callId sudah aktif/sedang buka Vault
+      final presentationToken = 'inc_tap_$callId';
       if (container != null) {
         final guard = container.read(incomingCallPresentationGuardProvider);
-        if (!guard.tryClaim(callId!)) {
+        if (!guard.tryClaim(callId!, ownerToken: presentationToken)) {
           return;
         }
       }
@@ -716,14 +774,17 @@ void handleNotificationRoute(
         MaterialPageRoute(
           builder: (_) => IncomingCallScreen(
             callId: callId!,
-            roomId: roomId,
-            callerId: callerId,
+            roomId: roomId!,
+            callerId: callerId!,
             callerName: resolvedIncoming.displayName,
             callerAvatarUrl: resolvedIncoming.avatarUrl,
-            callType: route.callType ?? 'voice',
+            callType: callType,
             isVaultLocked: isVaultLocked,
             isVaultStatusKnown: isVaultStatusKnown,
+            isRoomOrPeerVaulted: isRoomOrPeerVaulted,
+            isVaultUnlockedForMaster: isVaultUnlockedForMaster,
             callerSlot: callerSlot,
+            presentationOwnerToken: presentationToken,
           ),
         ),
       );

@@ -69,19 +69,32 @@ class CallRepository {
       if (existing != null) {
         response = existing;
       } else {
-        final res = await _client
-            .from('calls')
-            .insert({
-              'id': clientCallId,
-              'room_id': roomId,
-              'caller_id': callerId,
-              'receiver_id': receiverId,
-              'call_type': callType,
-              'status': 'ringing',
-            })
-            .select()
-            .single();
-        response = Map<String, dynamic>.from(res);
+        try {
+          final res = await _client
+              .from('calls')
+              .insert({
+                'id': clientCallId,
+                'room_id': roomId,
+                'caller_id': callerId,
+                'receiver_id': receiverId,
+                'call_type': callType,
+                'status': 'ringing',
+              })
+              .select()
+              .single();
+          response = Map<String, dynamic>.from(res);
+        } catch (fallbackErr) {
+          // Rekonsiliasi bila baris clientCallId sebenarnya sudah masuk (mis. 23505)
+          Map<String, dynamic>? reconciled;
+          try {
+            reconciled = await getCall(clientCallId);
+          } catch (_) {}
+          if (reconciled != null) {
+            response = reconciled;
+          } else {
+            rethrow;
+          }
+        }
       }
     }
 
