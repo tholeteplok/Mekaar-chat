@@ -67,9 +67,27 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     super.dispose();
   }
 
+  E2eeRoomStatus? _resolveOwnIdentityBlockerStatus() {
+    final status = E2eeService.instance.identityStatusNotifier.value;
+    if (status.isConflict) return E2eeRoomStatus.v1IdentityConflict;
+    if (status.isStorageError) return E2eeRoomStatus.v1StorageUnavailable;
+    if (status.isPublishPending) return E2eeRoomStatus.v1PublishPending;
+    if (status.isUnconfirmed || status.isServerMissing) {
+      return E2eeRoomStatus.v1IdentityUnconfirmed;
+    }
+    return null;
+  }
+
   void _onV1IdentityStatusChanged() {
-    if (!mounted || _isGroup) return;
-    if (ProtocolV2Service.instance.isEnabled && _encryptionVersion >= 2) {
+    if (!mounted) return;
+    if (!_isGroup &&
+        ProtocolV2Service.instance.isEnabled &&
+        _encryptionVersion >= 2) {
+      return;
+    }
+    if (_isGroup && _encryptionVersion >= 1) {
+      final blocker = _resolveOwnIdentityBlockerStatus();
+      state = blocker ?? E2eeRoomStatus.groupE2eeReady;
       return;
     }
     final status = E2eeService.instance.identityStatusNotifier.value;
@@ -138,7 +156,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
     if (isGroup) {
       if (encryptionVersion >= 1) {
-        state = E2eeRoomStatus.groupE2eeReady;
+        state = _resolveOwnIdentityBlockerStatus() ?? E2eeRoomStatus.groupE2eeReady;
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
@@ -175,7 +193,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
     if (isGroup) {
       if (encryptionVersion >= 1) {
-        state = E2eeRoomStatus.groupE2eeReady;
+        state = _resolveOwnIdentityBlockerStatus() ?? E2eeRoomStatus.groupE2eeReady;
         final uid = SupabaseService().currentUserId;
         unawaited(
           NewDeviceCleanSlateService.instance

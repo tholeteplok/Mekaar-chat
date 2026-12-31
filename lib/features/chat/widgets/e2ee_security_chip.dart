@@ -22,6 +22,7 @@ class E2eeSecurityChip extends StatefulWidget {
   final VoidCallback? onRestore;
   final VoidCallback? onShowSafetyNumber;
   final Duration? autoDismissDelay;
+  final bool isPeerVerified;
 
   const E2eeSecurityChip({
     super.key,
@@ -30,6 +31,7 @@ class E2eeSecurityChip extends StatefulWidget {
     this.onRestore,
     this.onShowSafetyNumber,
     this.autoDismissDelay,
+    this.isPeerVerified = false,
   });
 
   @override
@@ -265,7 +267,9 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
       case E2eeRoomStatus.v2IdentityFrozen:
         iconData = SolarIconsBold.shieldWarning;
         accentColor = MekaarColors.frostedWarnOf(context);
-        message = 'Kunci terverifikasi berubah (Pengiriman dibekukan)';
+        message = widget.isPeerVerified
+            ? 'Kunci terverifikasi berubah (Pengiriman dibekukan)'
+            : 'Kunci keamanan berubah (Pengiriman dibekukan)';
         showSpinner = false;
         final reviewCb = widget.onShowSafetyNumber ?? widget.onRetry;
         if (reviewCb != null) {

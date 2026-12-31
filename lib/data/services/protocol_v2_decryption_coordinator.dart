@@ -21,14 +21,23 @@ class ProtocolV2DecryptionCoordinator {
   final ProtocolV2Service _service;
   final Map<String, Future<void>> _locks = {};
   final Set<String> _inFlightStagedKeys = {};
+  static final Object _heldLockKeysZoneKey = Object();
 
   Future<T> _runSerialized<T>(String lockKey, Future<T> Function() action) async {
+    final held =
+        (Zone.current[_heldLockKeysZoneKey] as Set<String>?) ?? const <String>{};
+    if (held.contains(lockKey)) {
+      return action();
+    }
     final prev = _locks[lockKey] ?? Future<void>.value();
     final completer = Completer<void>();
     _locks[lockKey] = completer.future;
     try {
       await prev;
-      return await action();
+      return await runZoned(
+        action,
+        zoneValues: {_heldLockKeysZoneKey: {...held, lockKey}},
+      );
     } finally {
       if (!completer.isCompleted) {
         completer.complete();

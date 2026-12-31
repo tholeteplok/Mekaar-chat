@@ -1282,6 +1282,7 @@ class ChatBubble extends ConsumerWidget {
           ),
           if (isStalePending &&
               !isMe &&
+              !message.isViewOnce &&
               !alreadyRequestedByMe &&
               onRequestResend != null) ...[
             const SizedBox(height: MekaarSpacing.xs),

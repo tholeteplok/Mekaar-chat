@@ -66,6 +66,15 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
   if (authState.isGuestActive) return NewDeviceOnboardingDecision.notNeeded;
 
   final slate = cleanSlateService ?? NewDeviceCleanSlateService.instance;
+  final service = e2ee ?? E2eeService.instance;
+  final xState = await service.checkLocalIdentityState(userId: uid);
+  final edState = await (groupE2ee ?? GroupE2eeService.instance)
+      .checkLocalEd25519IdentityState(userId: uid);
+  if (xState == LocalIdentityStorageState.error ||
+      edState == LocalIdentityStorageState.error) {
+    return NewDeviceOnboardingDecision.storageErrorBlocked;
+  }
+
   final hasPending = await slate.hasPendingCleanSlate(uid);
   if (hasPending) {
     slate.markOnboardingArmed(uid);
@@ -76,14 +85,6 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
       (authState.profile?.hasUsername ?? false) || authState.newDeviceLogin;
   if (!isExistingAccount) return NewDeviceOnboardingDecision.notNeeded;
 
-  final service = e2ee ?? E2eeService.instance;
-  final xState = await service.checkLocalIdentityState(userId: uid);
-  final edState = await (groupE2ee ?? GroupE2eeService.instance)
-      .checkLocalEd25519IdentityState(userId: uid);
-  if (xState == LocalIdentityStorageState.error ||
-      edState == LocalIdentityStorageState.error) {
-    return NewDeviceOnboardingDecision.storageErrorBlocked;
-  }
   if (xState == LocalIdentityStorageState.provenAbsent) {
     slate.markOnboardingArmed(uid);
     return NewDeviceOnboardingDecision.showOnboarding;

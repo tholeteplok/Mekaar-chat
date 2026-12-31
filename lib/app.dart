@@ -236,8 +236,8 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       unawaited(ref.read(chatRepositoryProvider).reconnectActiveRoomStreams());
     } catch (_) {}
     try {
+      E2eeService.instance.markPostResumeIdentityCheckRequired();
       if (!ref.read(autoLockControllerProvider).isLockScreenActive) {
-        E2eeService.instance.markPostResumeIdentityCheckRequired();
         unawaited(
           E2eeService.instance
               .onForegroundResumeOrConnectivity()

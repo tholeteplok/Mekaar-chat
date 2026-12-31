@@ -79,6 +79,27 @@ class GroupResendMarkerResolver {
         msg.replyToId!.isNotEmpty;
   }
 
+  /// Apakah [message] merupakan sentinel kontrol permanen yang sudah
+  /// diselesaikan oleh balasan pemenuhan/pemulihan non-sentinel dari pengirim
+  /// asli yang mengutip `message.id`.
+  static bool isFulfilledPermanentControlSentinel({
+    required Message message,
+    required List<Message> messages,
+  }) {
+    if (!message.isControlEvent || !message.isPermanentDecryptFailure) {
+      return false;
+    }
+    return messages.any((r) {
+      if (r.id == message.id) return false;
+      if (r.isDeleted || r.isSilentDeleted) return false;
+      if (r.senderId != message.senderId) return false;
+      if (r.replyToId != message.id) return false;
+      if (isResendRequestMessage(r)) return false;
+      if (E2eeSentinelPresenter.isSentinel(r.content)) return false;
+      return r.content.trim().isNotEmpty || (r.mediaUrl?.isNotEmpty ?? false);
+    });
+  }
+
   /// Menyusun peta `originalMessageId -> GroupResendMarkerState` untuk ruang
   /// grup maupun 1:1 (tanpa format wire/protokol baru).
   static Map<String, GroupResendMarkerState> resolve({

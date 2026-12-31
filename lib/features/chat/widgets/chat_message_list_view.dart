@@ -291,7 +291,14 @@ class ChatMessageListView extends ConsumerStatefulWidget {
     bool isGroup = false,
   }) {
     final visibleMessages = messages
-        .where((m) => !GroupResendMarkerResolver.isResendRequestMessage(m))
+        .where(
+          (m) =>
+              !GroupResendMarkerResolver.isResendRequestMessage(m) &&
+              !GroupResendMarkerResolver.isFulfilledPermanentControlSentinel(
+                message: m,
+                messages: messages,
+              ),
+        )
         .toList();
 
     final combinedRaw = <ChatItemEntry>[];
@@ -641,7 +648,12 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
                                 .where(
                                   (m) =>
                                       !GroupResendMarkerResolver
-                                          .isResendRequestMessage(m),
+                                          .isResendRequestMessage(m) &&
+                                      !GroupResendMarkerResolver
+                                          .isFulfilledPermanentControlSentinel(
+                                            message: m,
+                                            messages: rawMessages,
+                                          ),
                                 )
                                 .toList();
 

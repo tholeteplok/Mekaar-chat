@@ -530,8 +530,10 @@ class ChatRepository {
           ProtocolV2Service.instance.isEnabled &&
           ProtocolV2Service.instance.isEngineReady) {
         try {
-          await ProtocolV2Service.instance.refreshPeerIdentityWithBundle(
-            peerUserId,
+          await ProtocolV2DecryptionCoordinator.instance.runPeerSerialized(
+            peerUserId: peerUserId,
+            action: () => ProtocolV2Service.instance
+                .refreshPeerIdentityWithBundle(peerUserId),
           );
         } catch (_) {}
       }
@@ -550,10 +552,52 @@ class ChatRepository {
     }
   }
 
+  final Map<String, String> _pendingNonActiveDirectRetryPeers = {};
+  Timer? _nonActiveDirectRetryTimer;
+
+  @visibleForTesting
+  Set<String> get pendingNonActiveDirectRetryRoomIds =>
+      Set.unmodifiable(_pendingNonActiveDirectRetryPeers.keys);
+
+  void _scheduleNonActiveDirectRetry(String roomId, String peerUserId) {
+    _pendingNonActiveDirectRetryPeers[roomId] = peerUserId;
+    if (_nonActiveDirectRetryTimer?.isActive ?? false) return;
+    _nonActiveDirectRetryTimer = Timer(const Duration(seconds: 5), () {
+      _nonActiveDirectRetryTimer = null;
+      unawaited(retryPendingNonActiveDirectRooms());
+    });
+  }
+
+  /// Mencoba ulang daftar room 1:1 non-aktif yang sempat gagal di tengah batch.
+  Future<void> retryPendingNonActiveDirectRooms({
+    @visibleForTesting String? currentUserIdOverride,
+  }) async {
+    if (LocalMessageDatabase.instance.isDecoy) return;
+    if (_pendingNonActiveDirectRetryPeers.isEmpty) return;
+    final entries = Map<String, String>.from(_pendingNonActiveDirectRetryPeers);
+    for (final entry in entries.entries) {
+      final rid = entry.key;
+      final peerId = entry.value;
+      _pendingNonActiveDirectRetryPeers.remove(rid);
+      if (_activeRoomSyncCallbacks.containsKey(rid)) {
+        unawaited(
+          syncRoomMessagesNow(rid, scheduleFollowUpIfInFlight: true),
+        );
+        continue;
+      }
+      await _retryNonActiveDirectRoomSentinels(
+        rid,
+        peerId,
+        currentUserIdOverride: currentUserIdOverride,
+      );
+    }
+  }
+
   @visibleForTesting
   Future<List<Message>> Function(
     String roomId, {
     DateTime? beforeCreatedAtUtc,
+    String? beforeId,
     int limit,
   })? fetchNonActiveDirectEncryptedBatchOverrideForTest;
 
@@ -570,9 +614,9 @@ class ChatRepository {
       );
 
   /// Mencoba mendekripsi ulang seluruh pesan sentinel/terenkripsi pada room 1:1
-  /// yang sedang tidak dibuka di layar secara berurutan dalam batch terbatas
-  /// (tidak berhenti di 50 pesan) hingga habis atau diinterupsi pembukaan room
-  /// maupun pesan baru.
+  /// yang sedang tidak dibuka di layar secara berurutan dengan keyset pagination
+  /// `(created_at, id)` dalam batch terbatas hingga habis atau diinterupsi
+  /// pembukaan room maupun pesan baru.
   Future<void> _retryNonActiveDirectRoomSentinels(
     String roomId,
     String peerUserId, {
@@ -584,6 +628,7 @@ class ChatRepository {
     final startGen = _roomDecryptGeneration[roomId] ?? 0;
     final seenIds = <String>{};
     DateTime? cursorBeforeUtc;
+    String? cursorBeforeId;
 
     try {
       while (true) {
@@ -602,6 +647,7 @@ class ChatRepository {
           batch = await fetchNonActiveDirectEncryptedBatchOverrideForTest!(
             roomId,
             beforeCreatedAtUtc: cursorBeforeUtc,
+            beforeId: cursorBeforeId,
             limit: batchSize,
           );
         } else {
@@ -610,11 +656,17 @@ class ChatRepository {
               .select()
               .eq('room_id', roomId)
               .eq('is_encrypted', true);
-          if (cursorBeforeUtc != null) {
-            query = query.lt('created_at', cursorBeforeUtc.toIso8601String());
+          if (cursorBeforeUtc != null &&
+              cursorBeforeId != null &&
+              cursorBeforeId.isNotEmpty) {
+            final tsIso = cursorBeforeUtc.toIso8601String();
+            query = query.or(
+              'created_at.lt.$tsIso,and(created_at.eq.$tsIso,id.lt.$cursorBeforeId)',
+            );
           }
           final rows = await query
               .order('created_at', ascending: false)
+              .order('id', ascending: false)
               .limit(batchSize);
           batch = (rows as List)
               .map((e) => Message.fromJson(Map<String, dynamic>.from(e as Map)))
@@ -622,11 +674,17 @@ class ChatRepository {
         }
         if (batch.isEmpty) break;
 
-        DateTime? oldestInBatch;
+        DateTime? oldestTs;
+        String? oldestId;
         for (final m in batch) {
           final ts = m.createdAt.toUtc();
-          if (oldestInBatch == null || ts.isBefore(oldestInBatch)) {
-            oldestInBatch = ts;
+          if (oldestTs == null ||
+              ts.isBefore(oldestTs) ||
+              (ts.isAtSameMomentAs(oldestTs) &&
+                  oldestId != null &&
+                  m.id.compareTo(oldestId) < 0)) {
+            oldestTs = ts;
+            oldestId = m.id;
           }
         }
 
@@ -638,7 +696,10 @@ class ChatRepository {
                   seenIds.add(m.id),
             )
             .toList()
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+          ..sort((a, b) {
+            final cmp = a.createdAt.compareTo(b.createdAt);
+            return cmp != 0 ? cmp : a.id.compareTo(b.id);
+          });
 
         for (final msg in filtered) {
           if ((_roomDecryptGeneration[roomId] ?? 0) != startGen ||
@@ -674,16 +735,22 @@ class ChatRepository {
           }
         }
 
-        if (batch.length < batchSize || oldestInBatch == null) {
+        if (batch.length < batchSize || oldestTs == null || oldestId == null) {
           break;
         }
         if (cursorBeforeUtc != null &&
-            !oldestInBatch.isBefore(cursorBeforeUtc)) {
+            cursorBeforeId != null &&
+            oldestTs.isAtSameMomentAs(cursorBeforeUtc) &&
+            oldestId == cursorBeforeId) {
           break;
         }
-        cursorBeforeUtc = oldestInBatch;
+        cursorBeforeUtc = oldestTs;
+        cursorBeforeId = oldestId;
       }
-    } catch (_) {}
+      _pendingNonActiveDirectRetryPeers.remove(roomId);
+    } catch (_) {
+      _scheduleNonActiveDirectRetry(roomId, peerUserId);
+    }
   }
 
   /// Cooldown throttle pemeriksaan penyusutan anggota grup (KG-02).
@@ -698,6 +765,7 @@ class ChatRepository {
 
   /// Pelacakan idempoten pemenuhan kirim ulang kontrol keluar lokal (tanpa duplikasi).
   final Set<String> _fulfilledOutboundControlResendIds = {};
+  final Set<String> _inFlightOutboundControlResendIds = {};
 
   @visibleForTesting
   Future<
@@ -711,6 +779,34 @@ class ChatRepository {
       loadOutboundControlResendMetaOverrideForTest;
 
   @visibleForTesting
+  Future<bool> Function(String controlMsgId)?
+      hasFulfilledOutboundControlResendOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function(String controlMsgId)?
+      markOutboundControlResendFulfilledOverrideForTest;
+
+  @visibleForTesting
+  Future<bool> Function({
+    required String roomId,
+    required String controlMsgId,
+    required String currentUserId,
+  })? isOwnOutboundControlMessageOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function({
+    required String requesterId,
+    required String currentUserId,
+  })? recoverSharedGroupSkdmForPeerOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function({
+    required String roomId,
+    required String replyToId,
+    required String text,
+  })? sendOutboundControlResendReplyOverrideForTest;
+
+  @visibleForTesting
   Future<void> Function({
     required String roomId,
     required String kind,
@@ -719,8 +815,100 @@ class ChatRepository {
     required String requesterId,
   })? resendOutboundControlOverrideForTest;
 
-  /// Memenuhi permintaan kirim ulang untuk kontrol keluar lokal (SKDM atau
-  /// event *append-only* v2) secara idempoten sekali per `targetControlId`.
+  Future<void> _sendOutboundControlResendReply({
+    required String roomId,
+    required String replyToId,
+    required String text,
+  }) async {
+    if (sendOutboundControlResendReplyOverrideForTest != null) {
+      await sendOutboundControlResendReplyOverrideForTest!(
+        roomId: roomId,
+        replyToId: replyToId,
+        text: text,
+      );
+      return;
+    }
+    await sendMessage(
+      roomId,
+      text,
+      type: MessageType.text,
+      replyToId: replyToId,
+      isGroup: false,
+    );
+  }
+
+  Future<bool> _isOwnOutboundControlMessage({
+    required String roomId,
+    required String controlMsgId,
+    required String currentUserId,
+  }) async {
+    if (isOwnOutboundControlMessageOverrideForTest != null) {
+      return isOwnOutboundControlMessageOverrideForTest!(
+        roomId: roomId,
+        controlMsgId: controlMsgId,
+        currentUserId: currentUserId,
+      );
+    }
+    final row = await _supabaseService.client
+        .from('messages')
+        .select('id, sender_id, is_control_event')
+        .eq('id', controlMsgId)
+        .eq('room_id', roomId)
+        .maybeSingle();
+    if (row == null) return false;
+    return row['sender_id'] == currentUserId && row['is_control_event'] == true;
+  }
+
+  Future<void> _recoverSharedGroupSkdmForPeer({
+    required String requesterId,
+    required String currentUserId,
+  }) async {
+    if (recoverSharedGroupSkdmForPeerOverrideForTest != null) {
+      await recoverSharedGroupSkdmForPeerOverrideForTest!(
+        requesterId: requesterId,
+        currentUserId: currentUserId,
+      );
+      return;
+    }
+    final myRows = await _supabaseService.client
+        .from('room_participants')
+        .select('room_id, rooms!inner(room_type)')
+        .eq('profile_id', currentUserId);
+    final myGroupIds = <String>{};
+    for (final row in (myRows as List)) {
+      final map = row as Map;
+      final room = map['rooms'];
+      final roomType = room is Map ? room['room_type']?.toString() : null;
+      final rid = map['room_id']?.toString() ?? '';
+      if (rid.isNotEmpty && roomType == 'group') {
+        myGroupIds.add(rid);
+      }
+    }
+    if (myGroupIds.isEmpty) return;
+    final peerRows = await _supabaseService.client
+        .from('room_participants')
+        .select('room_id')
+        .eq('profile_id', requesterId)
+        .inFilter('room_id', myGroupIds.toList());
+    for (final row in (peerRows as List)) {
+      final gid = (row as Map)['room_id']?.toString() ?? '';
+      if (gid.isEmpty) continue;
+      try {
+        await GroupKeyDistributionService.instance
+            .distributeSenderKeyToGroupMembers(
+              groupId: gid,
+              currentUserId: currentUserId,
+              memberUserIds: [requesterId],
+              forceResend: true,
+            );
+      } catch (_) {}
+    }
+  }
+
+  /// Memenuhi permintaan kirim ulang untuk kontrol keluar lokal (SKDM, event
+  /// *append-only* v2, maupun kontrol lama tanpa meta lokal pasca-reinstall)
+  /// secara idempoten lintas konkuren dan lintas restart, serta mengirim balasan
+  /// E2EE kutipan agar penanda peminta langsung padam.
   Future<bool> handleIncomingResendRequestIfOutboundControl({
     required String roomId,
     required Message requestMsg,
@@ -734,51 +922,115 @@ class ChatRepository {
     if (targetControlId == null || targetControlId.isEmpty) {
       return false;
     }
+    // Guard sinkron SEBELUM await pertama agar duplikasi konkuren tidak lolos ganda.
     if (_fulfilledOutboundControlResendIds.contains(targetControlId)) {
       return true;
     }
-    final meta = loadOutboundControlResendMetaOverrideForTest != null
-        ? await loadOutboundControlResendMetaOverrideForTest!(targetControlId)
-        : await LocalMessageDatabase.instance
-            .getOutboundControlResendMeta(targetControlId);
-    if (meta == null || meta.roomId != roomId) {
-      return false;
+    if (!_inFlightOutboundControlResendIds.add(targetControlId)) {
+      return true;
     }
-    _fulfilledOutboundControlResendIds.add(targetControlId);
     try {
-      if (resendOutboundControlOverrideForTest != null) {
-        await resendOutboundControlOverrideForTest!(
-          roomId: roomId,
-          kind: meta.kind,
-          targetId: meta.targetId,
-          payloadJson: meta.payloadJson,
-          requesterId: requestMsg.senderId,
-        );
-      } else if (meta.kind == 'v2_append_only' &&
-          meta.payloadJson != null &&
-          meta.payloadJson!.isNotEmpty) {
-        final env = V2AppendOnlyEnvelope.decodeJson(meta.payloadJson!);
-        await _sendV2AppendOnlyControlEvent(
-          roomId: roomId,
-          envelope: env,
-          isGroup: false,
-        );
-      } else if (meta.kind == 'skdm') {
-        await GroupKeyDistributionService.instance
-            .distributeSenderKeyToGroupMembers(
-              groupId: meta.targetId,
-              currentUserId: currentUserId,
-              memberUserIds: [requestMsg.senderId],
-              forceResend: true,
-            );
-      } else {
-        _fulfilledOutboundControlResendIds.remove(targetControlId);
-        return false;
+      final alreadyFulfilled =
+          hasFulfilledOutboundControlResendOverrideForTest != null
+              ? await hasFulfilledOutboundControlResendOverrideForTest!(
+                  targetControlId,
+                )
+              : await LocalMessageDatabase.instance
+                  .hasFulfilledOutboundControlResend(targetControlId);
+      if (alreadyFulfilled) {
+        _fulfilledOutboundControlResendIds.add(targetControlId);
+        return true;
       }
+
+      final meta = loadOutboundControlResendMetaOverrideForTest != null
+          ? await loadOutboundControlResendMetaOverrideForTest!(targetControlId)
+          : await LocalMessageDatabase.instance
+              .getOutboundControlResendMeta(targetControlId);
+
+      String replyText;
+      if (meta != null && meta.roomId == roomId) {
+        if (resendOutboundControlOverrideForTest != null) {
+          await resendOutboundControlOverrideForTest!(
+            roomId: roomId,
+            kind: meta.kind,
+            targetId: meta.targetId,
+            payloadJson: meta.payloadJson,
+            requesterId: requestMsg.senderId,
+          );
+          replyText = meta.kind == 'skdm'
+              ? 'Kunci pesan grup telah dikirim ulang.'
+              : 'Pembaruan pesan telah dikirim ulang.';
+        } else if (meta.kind == 'v2_append_only' &&
+            meta.payloadJson != null &&
+            meta.payloadJson!.isNotEmpty) {
+          final env = V2AppendOnlyEnvelope.decodeJson(meta.payloadJson!);
+          await _sendV2AppendOnlyControlEvent(
+            roomId: roomId,
+            envelope: env,
+            isGroup: false,
+          );
+          replyText = 'Pembaruan pesan telah dikirim ulang.';
+        } else if (meta.kind == 'skdm') {
+          await GroupKeyDistributionService.instance
+              .distributeSenderKeyToGroupMembers(
+                groupId: meta.targetId,
+                currentUserId: currentUserId,
+                memberUserIds: [requestMsg.senderId],
+                forceResend: true,
+              );
+          replyText = 'Kunci pesan grup telah dikirim ulang.';
+        } else {
+          return false;
+        }
+      } else {
+        // Fallback aman untuk kontrol lama (pra-f01fcdf68), meta gagal simpan,
+        // atau perangkat setelah reinstall agar peminta tidak buntu permanen.
+        try {
+          final localMsg = loadLocalMessageOverrideForTest != null
+              ? await loadLocalMessageOverrideForTest!(targetControlId)
+              : await LocalMessageDatabase.instance.getMessage(targetControlId);
+          if (localMsg != null && !localMsg.isControlEvent) {
+            return false;
+          }
+        } catch (_) {}
+        final isOwnControl = await _isOwnOutboundControlMessage(
+          roomId: roomId,
+          controlMsgId: targetControlId,
+          currentUserId: currentUserId,
+        );
+        if (!isOwnControl) {
+          return false;
+        }
+        try {
+          await _recoverSharedGroupSkdmForPeer(
+            requesterId: requestMsg.senderId,
+            currentUserId: currentUserId,
+          );
+        } catch (_) {}
+        replyText =
+            'Pembaruan lama tidak lagi tersedia di perangkat pengirim; sinkronisasi kunci telah diulang.';
+      }
+
+      // P0-2: Balasan E2EE standar yang mengutip targetControlId agar
+      // GroupResendMarkerResolver langsung memadamkan penanda peminta.
+      await _sendOutboundControlResendReply(
+        roomId: roomId,
+        replyToId: targetControlId,
+        text: replyText,
+      );
+
+      if (markOutboundControlResendFulfilledOverrideForTest != null) {
+        await markOutboundControlResendFulfilledOverrideForTest!(targetControlId);
+      } else {
+        await LocalMessageDatabase.instance
+            .markOutboundControlResendFulfilled(targetControlId);
+      }
+      _fulfilledOutboundControlResendIds.add(targetControlId);
       return true;
     } catch (_) {
-      _fulfilledOutboundControlResendIds.remove(targetControlId);
       return false;
+    } finally {
+      _inFlightOutboundControlResendIds.remove(targetControlId);
     }
   }
 
@@ -1289,8 +1541,10 @@ class ChatRepository {
       }
       ({List<int> x25519, List<int> ed25519, String? bundleJson})? peerIdentity;
       try {
-        peerIdentity =
-            await v2Service.fetchPeerIdentityWithBundle(msg.senderId);
+        peerIdentity = await v2Coordinator.runPeerSerialized(
+          peerUserId: msg.senderId,
+          action: () => v2Service.fetchPeerIdentityWithBundle(msg.senderId),
+        );
       } catch (_) {
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
@@ -1422,8 +1676,11 @@ class ChatRepository {
                   firstErrStr.contains('PreKey') ||
                   firstErrStr.contains('PREKEY'));
           if (!shouldRefreshIdentity) rethrow;
-          final refreshed =
-              await v2Service.refreshPeerIdentityWithBundle(msg.senderId);
+          final refreshed = await v2Coordinator.runPeerSerialized(
+            peerUserId: msg.senderId,
+            action: () =>
+                v2Service.refreshPeerIdentityWithBundle(msg.senderId),
+          );
           if (firstErrStr.contains('PEER_IDENTITY_CHANGED') &&
               refreshed != null &&
               !v2Service.isPeerFrozen(msg.senderId) &&
@@ -2120,17 +2377,17 @@ class ChatRepository {
           ? (envelope.payload['session_id'] as String? ?? '')
           : (envelope.payload['target_message_id'] as String? ?? '');
       if (targetId.isNotEmpty) {
-        unawaited(
-          LocalMessageDatabase.instance
-              .saveOutboundControlResendMeta(
-                controlMsgId: insertedId,
-                roomId: roomId,
-                kind: 'v2_append_only',
-                targetId: targetId,
-                payloadJson: rawJson,
-              )
-              .catchError((_) {}),
-        );
+        try {
+          await LocalMessageDatabase.instance.saveOutboundControlResendMeta(
+            controlMsgId: insertedId,
+            roomId: roomId,
+            kind: 'v2_append_only',
+            targetId: targetId,
+            payloadJson: rawJson,
+          );
+        } catch (e) {
+          debugPrint('[ChatRepository] Gagal menyimpan meta kirim ulang kontrol v2: $e');
+        }
       }
     }
   }
@@ -2825,13 +3082,17 @@ class ChatRepository {
   Future<void> reconnectActiveRoomStreams() async {
     if (LocalMessageDatabase.instance.isDecoy) return;
     final roomIds = _activeRoomSyncCallbacks.keys.toList();
-    if (roomIds.isEmpty) return;
-    await Future.wait(
-      roomIds.map(
-        (id) => syncRoomMessagesNow(id, forceResubscribe: true)
-            .catchError((_) {}),
-      ),
-    );
+    if (roomIds.isNotEmpty) {
+      await Future.wait(
+        roomIds.map(
+          (id) => syncRoomMessagesNow(id, forceResubscribe: true)
+              .catchError((_) {}),
+        ),
+      );
+    }
+    if (_pendingNonActiveDirectRetryPeers.isNotEmpty) {
+      await retryPendingNonActiveDirectRooms();
+    }
   }
 
   Future<Set<String>> _getHiddenMessageIds(String userId) async {
@@ -5830,17 +6091,18 @@ class ChatRepository {
             final payload = decoded['payload'];
             final gid = payload is Map ? payload['group_id']?.toString() : null;
             if (gid != null && gid.isNotEmpty) {
-              unawaited(
-                LocalMessageDatabase.instance
+              try {
+                await LocalMessageDatabase.instance
                     .saveOutboundControlResendMeta(
                       controlMsgId: sentMsg.id,
                       roomId: roomId,
                       kind: 'skdm',
                       targetId: gid,
                       payloadJson: null,
-                    )
-                    .catchError((_) {}),
-              );
+                    );
+              } catch (e) {
+                debugPrint('[ChatRepository] Gagal menyimpan meta kirim ulang SKDM: $e');
+              }
             }
           }
         } catch (_) {}

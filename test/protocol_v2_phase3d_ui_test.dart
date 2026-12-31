@@ -34,6 +34,11 @@ void main() {
                 status: E2eeRoomStatus.v2IdentityFrozen,
                 onShowSafetyNumber: () => safetyTapped = true,
               ),
+              E2eeSecurityChip(
+                status: E2eeRoomStatus.v2IdentityFrozen,
+                isPeerVerified: true,
+                onShowSafetyNumber: () => safetyTapped = true,
+              ),
             ],
           ),
         ),
@@ -49,6 +54,10 @@ void main() {
     );
     expect(find.text('Inisialisasi enkripsi v2 gagal'), findsOneWidget);
     expect(
+      find.text('Kunci keamanan berubah (Pengiriman dibekukan)'),
+      findsOneWidget,
+    );
+    expect(
       find.text('Kunci terverifikasi berubah (Pengiriman dibekukan)'),
       findsOneWidget,
     );
@@ -58,7 +67,7 @@ void main() {
     expect(safetyTapped, isTrue);
 
     safetyTapped = false;
-    await tester.tap(find.text('Tinjau'));
+    await tester.tap(find.text('Tinjau').first);
     await tester.pump();
     expect(safetyTapped, isTrue);
 

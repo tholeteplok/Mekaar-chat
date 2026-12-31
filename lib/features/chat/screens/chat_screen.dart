@@ -1233,7 +1233,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             usedV2Identity ? KeyTrustNamespace.v2 : KeyTrustNamespace.v1,
       );
       if (usedV2Identity) {
-        ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
+        final freezeGen =
+            ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
+        await ProtocolV2Service.instance.syncPeerIdentityFreezeStateSerialized(
+          peerId,
+          eval,
+          expectedGeneration: freezeGen,
+        );
       }
       if (eval.hasKeyChanged || eval.shouldShowBanner) {
         unawaited(
@@ -1257,45 +1263,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (peerId == null || peerId.isEmpty || ownerId.isEmpty) return;
 
     if (_isUsingV2KeyTrust && ProtocolV2Service.instance.isEnabled) {
-      final acceptRes = await ProtocolV2Service.instance
-          .acceptVerifiedPeerIdentityChange(
-            peerId,
-            expectedX25519Fingerprint: eval?.currentFingerprint,
-            expectedEd25519Fingerprint: eval?.currentEd25519Fingerprint,
-          );
-      if (!acceptRes.isSuccess) {
-        if (mounted) {
-          MekaarSnackbar.warning(
-            context,
-            acceptRes.errorMessage ??
-                'Perubahan kunci tidak dapat disetujui. Pengiriman tetap dibekukan.',
-          );
-        }
+      // Jangan pernah memanggil acceptVerifiedPeerIdentityChange diam-diam dari
+      // tombol tutup banner atau tanpa eval/sidik jari yang sudah ditampilkan.
+      if (ProtocolV2Service.instance.isPeerFrozen(peerId) ||
+          eval == null ||
+          eval.currentFingerprint.isEmpty) {
+        unawaited(_handleShowSafetyNumber());
         return;
       }
-      await ref.read(chatRepositoryProvider).invalidateDirectRoomKeyAndRetry(
-            roomId: widget.chatId,
-            peerUserId: peerId,
-            refreshV2: true,
-          );
+      await E2eeKeyTrustService.instance.acknowledgeKeyChange(
+        ownerUserId: ownerId,
+        peerUserId: peerId,
+        currentFingerprint: eval.currentFingerprint,
+        currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
+        namespace: KeyTrustNamespace.v2,
+      );
       if (mounted) {
         setState(() {
-          if (eval != null) {
-            _peerKeyTrust = PeerKeyEvaluation(
-              status: eval.status,
-              currentFingerprint:
-                  acceptRes.verifiedX25519Fingerprint ?? eval.currentFingerprint,
-              previousFingerprint: eval.previousFingerprint,
-              verifiedAtUtc: eval.verifiedAtUtc,
-              shouldShowBanner: false,
-              currentEd25519Fingerprint:
-                  acceptRes.verifiedEd25519Fingerprint ??
-                  eval.currentEd25519Fingerprint,
-              previousEd25519Fingerprint: eval.previousEd25519Fingerprint,
-              hasEd25519Changed: eval.hasEd25519Changed,
-              ed25519Verified: eval.ed25519Verified,
-            );
-          }
+          _peerKeyTrust = PeerKeyEvaluation(
+            status: eval.status,
+            currentFingerprint: eval.currentFingerprint,
+            previousFingerprint: eval.previousFingerprint,
+            verifiedAtUtc: eval.verifiedAtUtc,
+            shouldShowBanner: false,
+            currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
+            previousEd25519Fingerprint: eval.previousEd25519Fingerprint,
+            hasEd25519Changed: eval.hasEd25519Changed,
+            ed25519Verified: eval.ed25519Verified,
+          );
         });
       }
       return;
@@ -1921,6 +1916,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       );
       var isVerified = _peerKeyTrust?.isVerified ?? false;
       if (ownerId.isNotEmpty && xFp.isNotEmpty) {
+        final freezeGen =
+            ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
         final eval = await E2eeKeyTrustService.instance.evaluatePeerFingerprint(
           ownerUserId: ownerId,
           peerUserId: peerId,
@@ -1928,7 +1925,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
           namespace: KeyTrustNamespace.v2,
         );
-        ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
+        await ProtocolV2Service.instance.syncPeerIdentityFreezeStateSerialized(
+          peerId,
+          eval,
+          expectedGeneration: freezeGen,
+        );
         isVerified = eval.isVerified;
         if (mounted) {
           setState(() => _peerKeyTrust = eval);
@@ -2678,6 +2679,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             mediaUrl: originalMsg.mediaUrl,
             type: originalMsg.type,
             replyToId: originalMsg.id,
+            autoDeleteHours: _autoDeleteHours,
+            autoDeleteMinutes: _autoDeleteMinutes > 0 ? _autoDeleteMinutes : null,
+            scheduledWipeTargetAt: _scheduledWipeTargetAt,
+            isGroup: _effectiveIsGroup,
           );
     } catch (_) {
       if (!mounted) return;
@@ -3289,6 +3294,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 onShareLiveLocation: _handleShareLiveLocation,
                 onRestoreE2ee: _handleV1IdentityConflictAction,
                 onShowSafetyNumber: _handleShowSafetyNumber,
+                isPeerVerified: _peerKeyTrust?.isVerified == true ||
+                    _peerKeyTrust?.status ==
+                        PeerKeyTrustStatus.changedFromVerified,
                 onHeightChanged: (height) {
                   if ((_bottomAreaHeight.value - height).abs() > 0.5) {
                     _bottomAreaHeight.value = height;
@@ -3839,23 +3847,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           ),
                         ),
                       ),
-                      action: IconButton(
-                        icon: Icon(
-                          SolarIconsOutline.closeCircle,
-                          size: 20,
-                          color: MekaarColors.textMutedOf(context),
-                        ),
-                        tooltip: 'Tutup peringatan',
-                        padding: const EdgeInsets.all(12),
-                        constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
-                        ),
-                        onPressed: () => _confirmAndDismissKeyChangedBanner(
-                          isDanger: isDanger,
-                          onConfirmed: _dismissKeyChangedBanner,
-                        ),
-                      ),
+                      action: isV2PeerFrozen
+                          ? TextButton(
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                                foregroundColor: MekaarColors.sosCoral,
+                              ),
+                              onPressed: openContactKeyInfo,
+                              child: const Text('Tinjau'),
+                            )
+                          : IconButton(
+                              icon: Icon(
+                                SolarIconsOutline.closeCircle,
+                                size: 20,
+                                color: MekaarColors.textMutedOf(context),
+                              ),
+                              tooltip: 'Tutup peringatan',
+                              padding: const EdgeInsets.all(12),
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              onPressed: () =>
+                                  _confirmAndDismissKeyChangedBanner(
+                                    isDanger: isDanger,
+                                    onConfirmed: _dismissKeyChangedBanner,
+                                  ),
+                            ),
                     );
                   } else if (_effectiveIsGroup &&
                       _changedGroupMemberKeys.isNotEmpty) {

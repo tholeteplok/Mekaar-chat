@@ -1099,7 +1099,11 @@ class ProtocolV2Service {
     return false;
   }
 
+  final Map<String, int> _peerFreezeGeneration = {};
+
   void _setPeerFrozen(String peerUserId, bool frozen) {
+    _peerFreezeGeneration[peerUserId] =
+        (_peerFreezeGeneration[peerUserId] ?? 0) + 1;
     final current = frozenVerifiedPeersNotifier.value;
     if (frozen && !current.contains(peerUserId)) {
       frozenVerifiedPeersNotifier.value = {...current, peerUserId};
@@ -1880,25 +1884,32 @@ class ProtocolV2Service {
       peerUserId: peerUserId,
       action: () async {
         final ownerId = _activeUserId;
+        if (ownerId == null || ownerId.isEmpty) {
+          _setPeerFrozen(peerUserId, true);
+          return const VerifiedPeerAcceptResult(
+            status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+            sessionWasReset: false,
+            errorMessage:
+                'Sesi pengguna aktif tidak tersedia untuk menyimpan kepercayaan kunci.',
+          );
+        }
         int? floorEpoch;
         int? floorSerial;
-        if (ownerId != null && ownerId.isNotEmpty) {
-          try {
-            final existingTrust = await _keyTrustService.readRecordStrict(
-              ownerUserId: ownerId,
-              peerUserId: peerUserId,
-              namespace: KeyTrustNamespace.v2,
-            );
-            floorEpoch = existingTrust?.maxVerifiedBundleEpoch;
-            floorSerial = existingTrust?.maxVerifiedBundleSerial;
-          } catch (e) {
-            _setPeerFrozen(peerUserId, true);
-            return VerifiedPeerAcceptResult(
-              status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
-              sessionWasReset: false,
-              errorMessage: 'Penyimpanan kepercayaan kunci gagal dibaca: $e',
-            );
-          }
+        try {
+          final existingTrust = await _keyTrustService.readRecordStrict(
+            ownerUserId: ownerId,
+            peerUserId: peerUserId,
+            namespace: KeyTrustNamespace.v2,
+          );
+          floorEpoch = existingTrust?.maxVerifiedBundleEpoch;
+          floorSerial = existingTrust?.maxVerifiedBundleSerial;
+        } catch (e) {
+          _setPeerFrozen(peerUserId, true);
+          return VerifiedPeerAcceptResult(
+            status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+            sessionWasReset: false,
+            errorMessage: 'Penyimpanan kepercayaan kunci gagal dibaca: $e',
+          );
         }
 
         _peerIdentityCache.remove(peerUserId);
@@ -2023,27 +2034,33 @@ class ProtocolV2Service {
           }
         }
 
-        if (ownerId != null && ownerId.isNotEmpty && freshXFp.isNotEmpty) {
-          try {
-            await _keyTrustService.acceptPeerIdentityAndFloorStrict(
-              ownerUserId: ownerId,
-              peerUserId: peerUserId,
-              currentFingerprint: freshXFp,
-              currentEd25519Fingerprint:
-                  freshEdFp.isNotEmpty ? freshEdFp : null,
-              markAsVerified: markAsVerified,
-              bundleEpoch: verifiedEpoch,
-              bundleSerial: verifiedSerial,
-              namespace: KeyTrustNamespace.v2,
-            );
-          } catch (e) {
-            _setPeerFrozen(peerUserId, true);
-            return VerifiedPeerAcceptResult(
-              status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
-              sessionWasReset: sessionWasReset,
-              errorMessage: 'Gagal memperbarui catatan kepercayaan kunci: $e',
-            );
-          }
+        if (freshXFp.isEmpty) {
+          _setPeerFrozen(peerUserId, true);
+          return const VerifiedPeerAcceptResult(
+            status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+            sessionWasReset: false,
+            errorMessage: 'Sidik jari kunci lawan tidak valid.',
+          );
+        }
+        try {
+          await _keyTrustService.acceptPeerIdentityAndFloorStrict(
+            ownerUserId: ownerId,
+            peerUserId: peerUserId,
+            currentFingerprint: freshXFp,
+            currentEd25519Fingerprint:
+                freshEdFp.isNotEmpty ? freshEdFp : null,
+            markAsVerified: markAsVerified,
+            bundleEpoch: verifiedEpoch,
+            bundleSerial: verifiedSerial,
+            namespace: KeyTrustNamespace.v2,
+          );
+        } catch (e) {
+          _setPeerFrozen(peerUserId, true);
+          return VerifiedPeerAcceptResult(
+            status: VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+            sessionWasReset: sessionWasReset,
+            errorMessage: 'Gagal memperbarui catatan kepercayaan kunci: $e',
+          );
         }
 
         _peerIdentityCache[peerUserId] = (x25519: freshX, ed25519: freshEd);
@@ -2071,6 +2088,31 @@ class ProtocolV2Service {
             eval.shouldShowBanner;
     _setPeerFrozen(peerUserId, shouldFreeze);
   }
+
+  /// Versi serial per-peer untuk sinkronisasi freeze dari UI agar tidak
+  /// berbalapan dengan `acceptVerifiedPeerIdentityChange` atau dekripsi aktif.
+  Future<void> syncPeerIdentityFreezeStateSerialized(
+    String peerUserId,
+    PeerKeyEvaluation eval, {
+    int? expectedGeneration,
+    ProtocolV2DecryptionCoordinator? coordinator,
+  }) {
+    final activeCoordinator =
+        coordinator ?? ProtocolV2DecryptionCoordinator.instance;
+    return activeCoordinator.runPeerSerialized(
+      peerUserId: peerUserId,
+      action: () async {
+        if (expectedGeneration != null &&
+            (_peerFreezeGeneration[peerUserId] ?? 0) != expectedGeneration) {
+          return;
+        }
+        syncPeerIdentityFreezeState(peerUserId, eval);
+      },
+    );
+  }
+
+  int currentPeerFreezeGeneration(String peerUserId) =>
+      _peerFreezeGeneration[peerUserId] ?? 0;
 
   Future<bool> ensurePeerSession({
     required String peerUserId,
@@ -2244,7 +2286,15 @@ class ProtocolV2Service {
   /// JSON bundle bertanda tangan (`SignedIdentityBundle`) untuk verifikasi
   /// kontak pertama di Rust tanpa mengonsumsi one-time prekey.
   Future<({List<int> x25519, List<int> ed25519, String? bundleJson})?>
-      fetchPeerIdentityWithBundle(String peerUserId) async {
+      fetchPeerIdentityWithBundle(String peerUserId) {
+    return ProtocolV2DecryptionCoordinator.instance.runPeerSerialized(
+      peerUserId: peerUserId,
+      action: () => _fetchPeerIdentityWithBundleUnlocked(peerUserId),
+    );
+  }
+
+  Future<({List<int> x25519, List<int> ed25519, String? bundleJson})?>
+      _fetchPeerIdentityWithBundleUnlocked(String peerUserId) async {
     final cached = _peerIdentityCache[peerUserId];
     if (cached != null) {
       return (
@@ -2298,10 +2348,15 @@ class ProtocolV2Service {
 
   /// Membatalkan cache identitas & bundle v2 lawan lalu mengambil ulang dari server.
   Future<({List<int> x25519, List<int> ed25519, String? bundleJson})?>
-      refreshPeerIdentityWithBundle(String peerUserId) async {
-    _peerIdentityCache.remove(peerUserId);
-    _peerSignedBundleCache.remove(peerUserId);
-    return fetchPeerIdentityWithBundle(peerUserId);
+      refreshPeerIdentityWithBundle(String peerUserId) {
+    return ProtocolV2DecryptionCoordinator.instance.runPeerSerialized(
+      peerUserId: peerUserId,
+      action: () async {
+        _peerIdentityCache.remove(peerUserId);
+        _peerSignedBundleCache.remove(peerUserId);
+        return _fetchPeerIdentityWithBundleUnlocked(peerUserId);
+      },
+    );
   }
 
   /// Membatalkan cache identitas v2 lawan dan mengambil ulang dari server (F-8).

@@ -8,9 +8,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/core/utils/group_resend_marker_resolver.dart';
+import 'package:mekaar_chat/core/widgets/bubbles/group_resend_indicator.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
+import 'package:mekaar_chat/data/models/room_participant_preferences.dart';
+import 'package:mekaar_chat/data/repositories/auth_repository.dart';
+import 'package:mekaar_chat/data/repositories/block_repository.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
+import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/data/services/e2ee_key_trust_service.dart';
 import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/data/services/group_e2ee_service.dart';
@@ -21,9 +27,13 @@ import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/screens/new_device_onboarding_screen.dart';
 import 'package:mekaar_chat/features/auth/services/new_device_clean_slate_service.dart';
 import 'package:mekaar_chat/features/auth/services/session_reset_service.dart';
+import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/e2ee_room_status_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/contact_settings_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/e2ee_security_chip.dart';
 import 'package:mekaar_chat/features/chat/widgets/safety_number_sheet.dart';
+import 'package:mekaar_chat/features/settings/providers/block_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' show User;
 
@@ -88,7 +98,18 @@ class _MemStorage extends FlutterSecureStorage {
 class _SimV2Bridge implements ProtocolV2NativeBridge {
   bool failReset = false;
   bool hasSession = false;
+  bool verifyRealEd25519Signature = false;
   int resetCalls = 0;
+  Future<void> Function()? onBeforeDecrypt;
+
+  static List<int> canonicalBundleSignInput(Map<String, dynamic> map) {
+    final id = map['identity'] as Map<String, dynamic>;
+    return utf8.encode(
+      '${map['user_id']}|${map['device_id']}|${map['device_epoch']}|${map['serial']}|'
+      '${base64Encode((id['x25519'] as List).cast<int>())}|'
+      '${base64Encode((id['ed25519'] as List).cast<int>())}',
+    );
+  }
 
   @override
   Future<BigInt> initEngine({
@@ -181,6 +202,9 @@ class _SimV2Bridge implements ProtocolV2NativeBridge {
     required List<int> peerEd25519,
     required String envelopeJson,
   }) async {
+    if (onBeforeDecrypt != null) {
+      await onBeforeDecrypt!();
+    }
     throw StateError('Dekripsi Olm gagal: normal_epoch2');
   }
 
@@ -227,18 +251,33 @@ class _SimV2Bridge implements ProtocolV2NativeBridge {
     final map = jsonDecode(bundleJson) as Map<String, dynamic>;
     final ep = (map['device_epoch'] as num).toInt();
     final ser = (map['serial'] as num).toInt();
+    final id = map['identity'] as Map<String, dynamic>;
+    final xBytes = (id['x25519'] as List).cast<int>();
+    final edBytes = (id['ed25519'] as List).cast<int>();
+    if (verifyRealEd25519Signature) {
+      final sigBytes = (map['signature'] as List).cast<int>();
+      final ok = await Ed25519().verify(
+        canonicalBundleSignInput(map),
+        signature: Signature(
+          sigBytes,
+          publicKey: SimplePublicKey(edBytes, type: KeyPairType.ed25519),
+        ),
+      );
+      if (!ok) {
+        throw StateError('BUNDLE_SIGNATURE_INVALID');
+      }
+    }
     if (ep < minExpectedEpoch ||
         (ep == minExpectedEpoch && ser < minExpectedSerial)) {
       throw StateError('BUNDLE_ROLLBACK_REJECTED');
     }
-    final id = map['identity'] as Map<String, dynamic>;
     return V2VerifiedCallBundle(
       userId: expectedUserId,
       deviceId: map['device_id'] as String,
       deviceEpoch: ep,
       bundleSerial: ser,
-      x25519: (id['x25519'] as List).cast<int>(),
-      ed25519: (id['ed25519'] as List).cast<int>(),
+      x25519: xBytes,
+      ed25519: edBytes,
     );
   }
 
@@ -265,6 +304,8 @@ class _SimV2Transport implements ProtocolV2RemoteTransport {
   int epoch = 2;
   int serial = 2;
   bool strictReturnsNotFound = false;
+  List<int>? customBundleSignature;
+  Future<void> Function()? onBeforeFetch;
 
   Map<String, dynamic> _row(String uid) => {
         'profile_id': uid,
@@ -275,7 +316,8 @@ class _SimV2Transport implements ProtocolV2RemoteTransport {
         'identity_x25519': base64Encode(peerIdentity.x25519),
         'identity_ed25519': base64Encode(peerIdentity.ed25519),
         'pq_pk': base64Encode(List<int>.filled(1184, 3)),
-        'bundle_signature': base64Encode(List<int>.filled(64, 4)),
+        'bundle_signature':
+            base64Encode(customBundleSignature ?? List<int>.filled(64, 4)),
       };
 
   @override
@@ -757,30 +799,37 @@ void main() {
 
     test('retry_v2_room_nonaktif_melewati_50_pesan', () async {
       final repo = ChatRepository(SupabaseService());
+      final sameTs = DateTime.utc(2026, 12, 31, 10, 0);
       final allMsgs = List<Message>.generate(
-        65,
+        75,
         (i) => _msg(
-          id: 'm-$i',
+          id: 'm-${i.toString().padLeft(3, '0')}',
           roomId: 'room-off',
           senderId: 'peer-bob',
           content: 'enc-$i',
-          createdAt: DateTime.utc(2026, 12, 31, 10, i),
+          // Sengaja gunakan created_at IDENTIK melintasi batas batch 50
+          // untuk membuktikan keyset (created_at, id) tidak melewatkan satu pun pesan.
+          createdAt: sameTs,
         ),
       );
       final batchesRequested = <int>[];
       repo.fetchNonActiveDirectEncryptedBatchOverrideForTest = (
         roomId, {
         DateTime? beforeCreatedAtUtc,
+        String? beforeId,
         int limit = 50,
       }) async {
-        final eligible = allMsgs
-            .where(
-              (m) =>
-                  beforeCreatedAtUtc == null ||
-                  m.createdAt.toUtc().isBefore(beforeCreatedAtUtc),
-            )
-            .toList()
-          ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+        final eligible = allMsgs.where((m) {
+          if (beforeCreatedAtUtc == null || beforeId == null) return true;
+          final ts = m.createdAt.toUtc();
+          return ts.isBefore(beforeCreatedAtUtc) ||
+              (ts.isAtSameMomentAs(beforeCreatedAtUtc) &&
+                  m.id.compareTo(beforeId) < 0);
+        }).toList()
+          ..sort((a, b) {
+            final cmp = b.createdAt.compareTo(a.createdAt);
+            return cmp != 0 ? cmp : b.id.compareTo(a.id);
+          });
         final page = eligible.take(limit).toList();
         batchesRequested.add(page.length);
         return page;
@@ -798,8 +847,54 @@ void main() {
         'peer-bob',
         currentUserIdOverride: 'u-alice',
       );
-      expect(batchesRequested, [50, 15]);
-      expect(decryptedIds.length, 65);
+      expect(batchesRequested, [50, 25]);
+      expect(decryptedIds.length, 75);
+      expect(decryptedIds.toSet().length, 75);
+      expect(repo.pendingNonActiveDirectRetryRoomIds, isEmpty);
+    });
+
+    test('retry_nonaktif_error_tengah_menjadwalkan_ulang_dan_berhasil', () async {
+      final repo = ChatRepository(SupabaseService());
+      var failOnce = true;
+      final decryptedIds = <String>[];
+      repo.fetchNonActiveDirectEncryptedBatchOverrideForTest = (
+        roomId, {
+        DateTime? beforeCreatedAtUtc,
+        String? beforeId,
+        int limit = 50,
+      }) async {
+        if (failOnce) {
+          failOnce = false;
+          throw StateError('transient_network_drop');
+        }
+        return [
+          _msg(
+            id: 'm-rec-1',
+            roomId: roomId,
+            senderId: 'peer-bob',
+            content: 'enc-rec-1',
+            createdAt: DateTime.utc(2026, 12, 31, 10, 0),
+          ),
+        ];
+      };
+      repo.decryptDirectOverrideForTest = (roomId, content) async {
+        decryptedIds.add(content);
+        return 'pulih:$content';
+      };
+      repo.loadLocalMessageOverrideForTest = (_) async => null;
+      repo.saveLocalMessageOverrideForTest = (_) async {};
+
+      await repo.retryNonActiveDirectRoomSentinelsForTest(
+        'room-retry',
+        'peer-bob',
+        currentUserIdOverride: 'u-alice',
+      );
+      expect(repo.pendingNonActiveDirectRetryRoomIds, contains('room-retry'));
+      await repo.retryPendingNonActiveDirectRooms(
+        currentUserIdOverride: 'u-alice',
+      );
+      expect(repo.pendingNonActiveDirectRetryRoomIds, isEmpty);
+      expect(decryptedIds, ['enc-rec-1']);
     });
 
     test('kontrol_v2_permanen_tampil_aksiabel', () async {
@@ -1036,29 +1131,50 @@ void main() {
       expect(v2.isPeerFrozen('peer-bob'), isTrue);
     });
 
-    test('interleaving: permintaan kirim ulang kontrol v2 keluar dipenuhi sekali (idempoten)',
+    test('interleaving: permintaan kirim ulang kontrol v2 keluar dipenuhi sekali (idempoten, konkuren, lintas restart) & memadamkan penanda peminta',
         () async {
-      final repo = ChatRepository(SupabaseService());
+      final durableFulfilled = <String>{};
       final resendCalls = <String>[];
-      repo.loadOutboundControlResendMetaOverrideForTest = (id) async => id == 'ctrl-out-1'
-          ? (
-              controlMsgId: 'ctrl-out-1',
-              roomId: 'room-1',
-              kind: 'skdm',
-              targetId: 'grp-1',
-              payloadJson: null,
-            )
-          : null;
-      repo.resendOutboundControlOverrideForTest = ({
-        required String roomId,
-        required String kind,
-        required String targetId,
-        String? payloadJson,
-        required String requesterId,
-      }) async {
-        resendCalls.add('$roomId:$kind:$targetId:$requesterId');
-      };
+      final sentReplies = <({String roomId, String replyToId, String text})>[];
+      final gate = Completer<void>();
 
+      ChatRepository makeRepo() {
+        final r = ChatRepository(SupabaseService());
+        r.hasFulfilledOutboundControlResendOverrideForTest =
+            (id) async => durableFulfilled.contains(id);
+        r.markOutboundControlResendFulfilledOverrideForTest =
+            (id) async => durableFulfilled.add(id);
+        r.loadOutboundControlResendMetaOverrideForTest = (id) async =>
+            id == 'ctrl-out-1'
+                ? (
+                    controlMsgId: 'ctrl-out-1',
+                    roomId: 'room-1',
+                    kind: 'skdm',
+                    targetId: 'grp-1',
+                    payloadJson: null,
+                  )
+                : null;
+        r.resendOutboundControlOverrideForTest = ({
+          required String roomId,
+          required String kind,
+          required String targetId,
+          String? payloadJson,
+          required String requesterId,
+        }) async {
+          await gate.future;
+          resendCalls.add('$roomId:$kind:$targetId:$requesterId');
+        };
+        r.sendOutboundControlResendReplyOverrideForTest = ({
+          required String roomId,
+          required String replyToId,
+          required String text,
+        }) async {
+          sentReplies.add((roomId: roomId, replyToId: replyToId, text: text));
+        };
+        return r;
+      }
+
+      final repo = makeRepo();
       final req1 = _msg(
         id: 'req-a',
         roomId: 'room-1',
@@ -1066,26 +1182,634 @@ void main() {
         content: GroupE2eeService.groupResendRequestText,
         replyToId: 'ctrl-out-1',
         isEncrypted: false,
+        createdAt: DateTime.utc(2026, 12, 31, 12, 0, 1),
       );
       final req2 = req1.copyWith(id: 'req-b');
 
-      expect(
-        await repo.handleIncomingResendRequestIfOutboundControl(
-          roomId: 'room-1',
-          requestMsg: req1,
-          currentUserId: 'u-alice',
-        ),
-        isTrue,
+      // Dua permintaan konkuren: guard sinkron memastikan hanya SATU eksekusi.
+      final f1 = repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'room-1',
+        requestMsg: req1,
+        currentUserId: 'u-alice',
       );
+      final f2 = repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'room-1',
+        requestMsg: req2,
+        currentUserId: 'u-alice',
+      );
+      gate.complete();
+      expect(await f1, isTrue);
+      expect(await f2, isTrue);
+      expect(resendCalls, ['room-1:skdm:grp-1:peer-bob']);
+      expect(sentReplies.length, 1);
+      expect(sentReplies.first.replyToId, 'ctrl-out-1');
+
+      // Simulasi restart aplikasi (instans ChatRepository baru) -> tetap idempoten.
+      final restartedRepo = makeRepo();
       expect(
-        await repo.handleIncomingResendRequestIfOutboundControl(
+        await restartedRepo.handleIncomingResendRequestIfOutboundControl(
           roomId: 'room-1',
           requestMsg: req2,
           currentUserId: 'u-alice',
         ),
         isTrue,
       );
-      expect(resendCalls, ['room-1:skdm:grp-1:peer-bob']);
+      expect(resendCalls.length, 1);
+      expect(sentReplies.length, 1);
+
+      // Di sisi peminta (Bob): sentinel kontrol permanen + request + balasan kutipan Alice
+      // -> penanda padam & sentinel kontrol mati disembunyikan.
+      final ctrlSentinel = _msg(
+        id: 'ctrl-out-1',
+        roomId: 'room-1',
+        senderId: 'u-alice',
+        content: E2eeService.undecryptableSentinel,
+        type: MessageType.system,
+        encryptionVersion: 2,
+        isControlEvent: true,
+        isPermanentDecryptFailure: true,
+        createdAt: DateTime.utc(2026, 12, 31, 12, 0, 0),
+      );
+      final ackReply = _msg(
+        id: 'reply-ack-1',
+        roomId: 'room-1',
+        senderId: 'u-alice',
+        content: sentReplies.first.text,
+        replyToId: sentReplies.first.replyToId,
+        createdAt: DateTime.utc(2026, 12, 31, 12, 0, 2),
+      );
+      final resolvedBefore = GroupResendMarkerResolver.resolve(
+        messages: [ctrlSentinel, req1],
+        currentUserId: 'peer-bob',
+        isGroup: false,
+      );
+      expect(resolvedBefore['ctrl-out-1']?.requestedByMe, isTrue);
+
+      final resolvedAfter = GroupResendMarkerResolver.resolve(
+        messages: [ctrlSentinel, req1, ackReply],
+        currentUserId: 'peer-bob',
+        isGroup: false,
+      );
+      expect(resolvedAfter['ctrl-out-1'], isNull);
+      expect(
+        GroupResendMarkerResolver.isFulfilledPermanentControlSentinel(
+          message: ctrlSentinel,
+          messages: [ctrlSentinel, req1, ackReply],
+        ),
+        isTrue,
+      );
+    });
+
+    test('P0-1: kontrol v2 lama tanpa meta lokal tetap dipulihkan & memadamkan penanda peminta',
+        () async {
+      final durableFulfilled = <String>{};
+      final recovered = <String>[];
+      final sentReplies = <({String roomId, String replyToId, String text})>[];
+      final repo = ChatRepository(SupabaseService());
+      repo.hasFulfilledOutboundControlResendOverrideForTest =
+          (id) async => durableFulfilled.contains(id);
+      repo.markOutboundControlResendFulfilledOverrideForTest =
+          (id) async => durableFulfilled.add(id);
+      repo.loadOutboundControlResendMetaOverrideForTest = (_) async => null;
+      repo.loadLocalMessageOverrideForTest = (_) async => null;
+      repo.isOwnOutboundControlMessageOverrideForTest = ({
+        required String roomId,
+        required String controlMsgId,
+        required String currentUserId,
+      }) async =>
+          controlMsgId == 'ctrl-old-pre-f01' && currentUserId == 'u-alice';
+      repo.recoverSharedGroupSkdmForPeerOverrideForTest = ({
+        required String requesterId,
+        required String currentUserId,
+      }) async {
+        recovered.add('$currentUserId->$requesterId');
+      };
+      repo.sendOutboundControlResendReplyOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String text,
+      }) async {
+        sentReplies.add((roomId: roomId, replyToId: replyToId, text: text));
+      };
+
+      final req = _msg(
+        id: 'req-old-1',
+        roomId: 'room-1',
+        senderId: 'peer-bob',
+        content: GroupE2eeService.groupResendRequestText,
+        replyToId: 'ctrl-old-pre-f01',
+        isEncrypted: false,
+        createdAt: DateTime.utc(2026, 12, 31, 12, 0, 1),
+      );
+      final handled = await repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'room-1',
+        requestMsg: req,
+        currentUserId: 'u-alice',
+      );
+      expect(handled, isTrue);
+      expect(recovered, ['u-alice->peer-bob']);
+      expect(sentReplies.length, 1);
+      expect(sentReplies.first.replyToId, 'ctrl-old-pre-f01');
+      expect(durableFulfilled, contains('ctrl-old-pre-f01'));
+
+      final ctrlSentinel = _msg(
+        id: 'ctrl-old-pre-f01',
+        roomId: 'room-1',
+        senderId: 'u-alice',
+        content: E2eeService.undecryptableSentinel,
+        type: MessageType.system,
+        encryptionVersion: 2,
+        isControlEvent: true,
+        isPermanentDecryptFailure: true,
+        createdAt: DateTime.utc(2026, 12, 31, 12, 0, 0),
+      );
+      final ackReply = _msg(
+        id: 'reply-old-ack',
+        roomId: 'room-1',
+        senderId: 'u-alice',
+        content: sentReplies.first.text,
+        replyToId: sentReplies.first.replyToId,
+        createdAt: DateTime.utc(2026, 12, 31, 12, 0, 2),
+      );
+      expect(
+        GroupResendMarkerResolver.resolve(
+          messages: [ctrlSentinel, req, ackReply],
+          currentUserId: 'peer-bob',
+          isGroup: false,
+        ),
+        isEmpty,
+      );
+    });
+
+    test('P1-1: inspectOwnIdentityFingerprints & resolveIdentityConflict tidak menimpa publishPending Ed25519 menjadi synced',
+        () async {
+      final storage = _MemStorage();
+      final x = X25519();
+      final localKp = await x.newKeyPair();
+      final localPriv = await localKp.extractPrivateKeyBytes();
+      final localPub = base64Encode((await localKp.extractPublicKey()).bytes);
+      final edPub = base64Encode(List<int>.filled(32, 77));
+      storage.data['e2ee_identity_private_v1_u-alice'] = base64Encode(localPriv);
+      storage.data['e2ee_ed25519_pub_pending_v1_u-alice'] = edPub;
+
+      E2eeService.instance.secureStorageOverrideForTest = storage;
+      E2eeService.instance.currentUserIdOverrideForTest = 'u-alice';
+      E2eeService.instance.skipCleanSlateCheckForTest = true;
+      E2eeService.instance.getEd25519PublicKeyB64OverrideForTest =
+          () async => edPub;
+      E2eeService.instance.fetchOwnProfileRowOverrideForTest = (_) async => {
+            'e2ee_public_key': localPub,
+            'ed25519_identity_key': null,
+          };
+      E2eeService.instance.updateOwnProfileRowOverrideForTest = (uid, patch) async {
+        // Simulasikan publish Ed25519 gagal (0 baris / tidak cocok).
+        if (patch.containsKey('ed25519_identity_key')) return null;
+        return {'id': uid, ...patch};
+      };
+
+      final inspected = await E2eeService.instance.inspectOwnIdentityFingerprints(
+        refreshServer: true,
+      );
+      expect(inspected.status, OwnIdentitySyncStatus.publishPending);
+
+      await E2eeService.instance.resolveIdentityConflictByPublishingThisDevice();
+      expect(
+        E2eeService.instance.identityStatusNotifier.value.status,
+        OwnIdentitySyncStatus.publishPending,
+      );
+    });
+
+    test('P1-2: pending clean-slate gagal-tertutup saat Ed25519 error di onboarding & execute',
+        () async {
+      SharedPreferences.setMockInitialValues({
+        NewDeviceCleanSlateService.pendingKeyFor('u-alice'): jsonEncode({
+          'reset_started_at': DateTime.utc(2026, 12, 31).toIso8601String(),
+        }),
+      });
+      final storage = _MemStorage(
+        failReadKeys: {'e2ee_ed25519_identity_seed_v1_u-alice'},
+      );
+      final xStorage = _MemStorage();
+      E2eeService.instance.secureStorageOverrideForTest = xStorage;
+      GroupE2eeService.instance.secureStorageOverrideForTest = storage;
+
+      final decision = await shouldShowNewDeviceOnboarding(
+        authState: AuthState(
+          user: const User(
+            id: 'u-alice',
+            appMetadata: {},
+            userMetadata: {},
+            aud: 'authenticated',
+            createdAt: '2026-12-31T00:00:00Z',
+          ),
+        ),
+      );
+      expect(decision, NewDeviceOnboardingDecision.storageErrorBlocked);
+
+      final execRes = await NewDeviceCleanSlateService.instance.execute(
+        userId: 'u-alice',
+        ports: NewDeviceCleanSlatePorts(
+          checkLocalIdentityState: () async =>
+              LocalIdentityStorageState.provenAbsent,
+          checkLocalEd25519IdentityState: () async =>
+              LocalIdentityStorageState.error,
+          fetchAllRoomScopes: () async => const [],
+          fetchServerTimeStrict: () async => DateTime.utc(2026, 12, 31),
+          markServerRoomReset: (_, _) async =>
+              RoomResetMarkerResult.cleared(DateTime.utc(2026, 12, 31)),
+          deleteLocalRoomMessagesUpTo: (_, _) async {},
+          clearLocalRoomCacheSummaryUpTo: (_, _) async {},
+          deleteLocalRoomCallsUpTo: (_, _) async {},
+          ensureIdentity: () async {},
+        ),
+      );
+      expect(execRes.completed, isFalse);
+      expect(execRes.errorMessage, contains('Riwayat tidak dihapus'));
+    });
+
+    test('P1-3: markPostResumeIdentityCheckRequired saat reconcile pra-resume in-flight memaksa putaran baru',
+        () async {
+      final storage = _MemStorage();
+      final x = X25519();
+      final localKp = await x.newKeyPair();
+      final otherKp = await x.newKeyPair();
+      final localPriv = await localKp.extractPrivateKeyBytes();
+      final localPub = base64Encode((await localKp.extractPublicKey()).bytes);
+      final otherPub = base64Encode((await otherKp.extractPublicKey()).bytes);
+      storage.data['e2ee_identity_private_v1_u-alice'] = base64Encode(localPriv);
+
+      final firstFetchGate = Completer<void>();
+      var fetchCalls = 0;
+      E2eeService.instance.secureStorageOverrideForTest = storage;
+      E2eeService.instance.currentUserIdOverrideForTest = 'u-alice';
+      E2eeService.instance.skipCleanSlateCheckForTest = true;
+      E2eeService.instance.getEd25519PublicKeyB64OverrideForTest = () async => null;
+      E2eeService.instance.fetchOwnProfileRowOverrideForTest = (_) async => {
+            'e2ee_public_key': localPub,
+            'ed25519_identity_key': null,
+          };
+      await E2eeService.instance.ensureIdentity();
+      E2eeService.instance.fetchOwnProfileRowOverrideForTest = (_) async {
+        fetchCalls++;
+        if (fetchCalls == 1) {
+          await firstFetchGate.future;
+          return {'e2ee_public_key': localPub, 'ed25519_identity_key': null};
+        }
+        return {'e2ee_public_key': otherPub, 'ed25519_identity_key': null};
+      };
+
+      final preResume = E2eeService.instance.reconcileOwnIdentityWithServer();
+      await Future<void>.delayed(Duration.zero);
+      // Resume terjadi saat putaran pertama masih in-flight.
+      E2eeService.instance.markPostResumeIdentityCheckRequired();
+      final postResume = E2eeService.instance.reconcileOwnIdentityWithServer(
+        triggeredByResume: true,
+      );
+      firstFetchGate.complete();
+      await preResume;
+      final postStatus = await postResume;
+      expect(fetchCalls, 2);
+      expect(postStatus.isConflict, isTrue);
+    });
+
+    test('P1-10: matriks accept lengkap + ownerId kosong fail-closed + readRecordStrict fail-closed + tanda tangan Ed25519 nyata + re-entrant lock',
+        () async {
+      final ed = Ed25519();
+      final edKp = await ed.newKeyPair();
+      final edPub = (await edKp.extractPublicKey()).bytes;
+      final xBytes = List<int>.filled(32, 10);
+
+      Future<List<int>> signBundle(int epoch, int serial) async {
+        final msg = _SimV2Bridge.canonicalBundleSignInput({
+          'user_id': 'peer-bob',
+          'device_id': 'dev-peer',
+          'device_epoch': epoch,
+          'serial': serial,
+          'identity': {'x25519': xBytes, 'ed25519': edPub},
+        });
+        final sig = await ed.sign(msg, keyPair: edKp);
+        return sig.bytes;
+      }
+
+      final bridge = _SimV2Bridge()..verifyRealEd25519Signature = true;
+      final transport = _SimV2Transport()
+        ..peerIdentity = (x25519: xBytes, ed25519: edPub)
+        ..epoch = 3
+        ..serial = 1
+        ..customBundleSignature = await signBundle(3, 1);
+      final trustStorage = _MemStorage();
+      final trust = E2eeKeyTrustService.forTesting(secureStorage: trustStorage);
+      final v2 = ProtocolV2Service(
+        bridge: bridge,
+        transport: transport,
+        secureStorage: _MemStorage(),
+        keyTrustService: trust,
+      );
+
+      // ownerId kosong -> fail-closed trustStorageFailedRefrozen
+      final emptyOwnerRes = await v2.acceptVerifiedPeerIdentityChange('peer-bob');
+      expect(
+        emptyOwnerRes.status,
+        VerifiedPeerAcceptStatus.trustStorageFailedRefrozen,
+      );
+      expect(v2.isPeerFrozen('peer-bob'), isTrue);
+
+      await v2.ensureInitialized(userId: 'u-alice', dbPath: '/tmp/v2_mat.redb');
+
+      // Tanda tangan Ed25519 palsu -> bundleVerificationFailedRefrozen
+      transport.customBundleSignature = List<int>.filled(64, 9);
+      final badSigRes = await v2.acceptVerifiedPeerIdentityChange('peer-bob');
+      expect(
+        badSigRes.status,
+        VerifiedPeerAcceptStatus.bundleVerificationFailedRefrozen,
+      );
+      expect(v2.isPeerFrozen('peer-bob'), isTrue);
+
+      // Tanda tangan valid tapi mismatch fingerprint -> fingerprintMismatchRefrozen
+      transport.customBundleSignature = await signBundle(3, 1);
+      final mismatchRes = await v2.acceptVerifiedPeerIdentityChange(
+        'peer-bob',
+        expectedX25519Fingerprint: 'DEAD BEEF',
+      );
+      expect(
+        mismatchRes.status,
+        VerifiedPeerAcceptStatus.fingerprintMismatchRefrozen,
+      );
+      expect(v2.isPeerFrozen('peer-bob'), isTrue);
+
+      // Tanda tangan valid & sesi gagal direset -> sessionResetFailedRefrozen
+      bridge.failReset = true;
+      final resetFailRes = await v2.acceptVerifiedPeerIdentityChange('peer-bob');
+      expect(
+        resetFailRes.status,
+        VerifiedPeerAcceptStatus.sessionResetFailedRefrozen,
+      );
+      expect(v2.isPeerFrozen('peer-bob'), isTrue);
+      bridge.failReset = false;
+
+      // Tanda tangan valid -> sukses
+      final preAcceptGen = v2.currentPeerFreezeGeneration('peer-bob');
+      final okRes = await v2.acceptVerifiedPeerIdentityChange('peer-bob');
+      expect(okRes.isSuccess, isTrue);
+      expect(v2.isPeerFrozen('peer-bob'), isFalse);
+
+      // Sinkronisasi freeze basi dengan expectedGeneration pra-accept TIDAK boleh
+      // membekukan ulang peer setelah acceptVerifiedPeerIdentityChange berhasil.
+      await v2.syncPeerIdentityFreezeStateSerialized(
+        'peer-bob',
+        const PeerKeyEvaluation(
+          status: PeerKeyTrustStatus.changedFromVerified,
+          currentFingerprint: 'OLD',
+          previousFingerprint: 'PREV',
+          shouldShowBanner: true,
+        ),
+        expectedGeneration: preAcceptGen,
+      );
+      expect(v2.isPeerFrozen('peer-bob'), isFalse);
+
+      // Interleaving + Zone-reentrancy tanpa deadlock
+      final order = <String>[];
+      final coord = ProtocolV2DecryptionCoordinator(service: v2);
+      await Future.wait([
+        coord.runPeerSerialized(
+          peerUserId: 'peer-bob',
+          action: () async {
+            order.add('a-start');
+            await coord.runPeerSerialized(
+              peerUserId: 'peer-bob',
+              action: () async => order.add('a-nested'),
+            );
+            await Future<void>.delayed(const Duration(milliseconds: 10));
+            order.add('a-end');
+          },
+        ),
+        coord.runPeerSerialized(
+          peerUserId: 'peer-bob',
+          action: () async => order.add('b'),
+        ),
+      ]);
+      expect(order, ['a-start', 'a-nested', 'a-end', 'b']);
+
+      // Error baca trust store -> fail-closed di ensurePeerSession & decryptDirectEnvelope
+      final brokenTrust = E2eeKeyTrustService.forTesting(
+        secureStorage: _MemStorage(
+          failReadKeys: {'e2ee_key_trust_v2_u-alice_peer-bob'},
+        ),
+      );
+      final v2Broken = ProtocolV2Service(
+        bridge: bridge,
+        transport: transport,
+        secureStorage: _MemStorage(),
+        keyTrustService: brokenTrust,
+      );
+      await v2Broken.ensureInitialized(
+        userId: 'u-alice',
+        dbPath: '/tmp/v2_brk.redb',
+      );
+      await expectLater(
+        () => v2Broken.ensurePeerSession(peerUserId: 'peer-bob'),
+        throwsA(isA<StateError>()),
+      );
+      await expectLater(
+        () => v2Broken.decryptDirectEnvelope(
+          messageId: 'msg-trust-err',
+          peerUserId: 'peer-bob',
+          peerX25519: xBytes,
+          peerEd25519: edPub,
+          envelopeJson: jsonEncode({
+            'header': {
+              'v': 2,
+              'sender_id': 'peer-bob',
+              'room_id': 'room-t',
+              'pq_epoch': 1,
+              'olm_is_prekey': false,
+            },
+            'nonce': List<int>.filled(24, 1),
+            'ciphertext': List<int>.filled(32, 2),
+          }),
+          expectedRoomId: 'room-t',
+          expectedSenderId: 'peer-bob',
+        ),
+        throwsA(isA<StateError>()),
+      );
+    });
+
+    testWidgets('widget: E2eeRoomStatusNotifier grup E2EE menghormati status konflik/pending identitas sendiri',
+        (tester) async {
+      final prev = E2eeService.instance.identityStatusNotifier.value;
+      addTearDown(() {
+        E2eeService.instance.identityStatusNotifier.value = prev;
+      });
+      E2eeService.instance.identityStatusNotifier.value =
+          const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.conflictWithServer,
+        localFingerprint: 'AAAA',
+        serverFingerprint: 'BBBB',
+      );
+      final notifier = E2eeRoomStatusNotifier('grp-test-1');
+      addTearDown(notifier.dispose);
+      notifier.configureForRoom(isGroup: true, encryptionVersion: 1);
+      expect(notifier.state, E2eeRoomStatus.v1IdentityConflict);
+
+      E2eeService.instance.identityStatusNotifier.value =
+          const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.publishPending,
+        localFingerprint: 'AAAA',
+      );
+      expect(notifier.state, E2eeRoomStatus.v1PublishPending);
+
+      E2eeService.instance.identityStatusNotifier.value =
+          const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.synced,
+        localFingerprint: 'AAAA',
+        serverFingerprint: 'AAAA',
+      );
+      expect(notifier.state, E2eeRoomStatus.groupE2eeReady);
+      await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    testWidgets('widget: ContactSettingsScreen menampilkan tile konflik v1 & snackbar Coba Lagi saat inspeksi error',
+        (tester) async {
+      tester.view.physicalSize = const Size(430, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final prev = E2eeService.instance.identityStatusNotifier.value;
+      addTearDown(() {
+        E2eeService.instance.identityStatusNotifier.value = prev;
+      });
+      E2eeService.instance.currentUserIdOverrideForTest = 'u-alice';
+      E2eeService.instance.skipCleanSlateCheckForTest = true;
+      E2eeService.instance.getEd25519PublicKeyB64OverrideForTest = () async => null;
+      final kp = await X25519().newKeyPair();
+      final priv = await kp.extractPrivateKeyBytes();
+      E2eeService.instance.secureStorageOverrideForTest = _MemStorage()
+        ..data['e2ee_identity_private_v1_u-alice'] = base64Encode(priv);
+      E2eeService.instance.fetchOwnProfileRowOverrideForTest =
+          (_) async => throw StateError('network_down');
+      E2eeService.instance.identityStatusNotifier.value =
+          const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.conflictWithServer,
+        localFingerprint: 'AAAA BBBB',
+        serverFingerprint: 'CCCC DDDD',
+      );
+
+      final fakeChatRepo = _FakeContactSettingsChatRepo();
+      final fakeBlockRepo = _FakeBlockRepo();
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            authProvider.overrideWith((_) => _FakeAuthNotifier()),
+            chatRepositoryProvider.overrideWithValue(fakeChatRepo),
+            blockRepositoryProvider.overrideWithValue(fakeBlockRepo),
+            userContactsProvider.overrideWith(
+              (ref) => _FakeContactsNotifier(ref),
+            ),
+            chatRoomsProvider.overrideWith(
+              (ref) => _FakeChatRoomsNotifier(fakeChatRepo, ref),
+            ),
+            hiddenRoomIdsProvider.overrideWith(
+              (_) => _FakeHiddenRoomIdsNotifier(),
+            ),
+            hiddenContactUserIdsProvider.overrideWith(
+              (_) => _FakeHiddenContactUserIdsNotifier(),
+            ),
+          ],
+          child: const MaterialApp(
+            home: ContactSettingsScreen(
+              roomId: 'room-cs-1',
+              chatName: 'Bob',
+              chatAvatar: 'B',
+              otherUserId: 'peer-bob',
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final conflictTile = find.byKey(
+        const ValueKey('contact_settings_v1_conflict_tile'),
+      );
+      expect(conflictTile, findsOneWidget);
+      await tester.ensureVisible(conflictTile);
+      await tester.tap(conflictTile);
+      await tester.pumpAndSettle();
+
+      expect(find.text('Coba Lagi'), findsOneWidget);
+    });
+
+    testWidgets('widget: ChatBubble + GroupResendIndicator 1:1 stale normal vs ViewOnce',
+        (tester) async {
+      final staleNormal = _msg(
+        id: 'st-1',
+        roomId: 'room-1',
+        senderId: 'peer-bob',
+        content: GroupE2eeService.pendingKeySentinel,
+        createdAt: DateTime.now().toUtc().subtract(const Duration(minutes: 10)),
+      );
+      final staleViewOnce = _msg(
+        id: 'st-vo-1',
+        roomId: 'room-1',
+        senderId: 'peer-bob',
+        content: GroupE2eeService.pendingKeySentinel,
+        isViewOnce: true,
+        createdAt: DateTime.now().toUtc().subtract(const Duration(minutes: 10)),
+      );
+      final req = _msg(
+        id: 'req-ui-1',
+        roomId: 'room-1',
+        senderId: 'peer-bob',
+        content: GroupE2eeService.groupResendRequestText,
+        replyToId: 'orig-1',
+        isEncrypted: false,
+      );
+      final orig = _msg(
+        id: 'orig-1',
+        roomId: 'room-1',
+        senderId: 'u-alice',
+        content: 'Halo rahasia',
+      );
+      final senderMarkers = GroupResendMarkerResolver.resolve(
+        messages: [orig, req],
+        currentUserId: 'u-alice',
+        isGroup: false,
+      );
+      var tappedResend = false;
+      var tappedApprove = false;
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  ChatBubble(
+                    message: staleNormal,
+                    isMe: false,
+                    onRequestResend: (_) => tappedResend = true,
+                  ),
+                  ChatBubble(
+                    message: staleViewOnce,
+                    isMe: false,
+                    onRequestResend: (_) {},
+                  ),
+                  GroupResendIndicator(
+                    state: senderMarkers['orig-1']!,
+                    isMe: true,
+                    onApproveResend: () => tappedApprove = true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Minta kirim ulang'), findsOneWidget);
+      await tester.tap(find.text('Minta kirim ulang'));
+      expect(tappedResend, isTrue);
+
+      await tester.tap(find.text('Kirim ulang pesan'));
+      expect(tappedApprove, isTrue);
     });
 
     test('interleaving: error storage di tengah clean slate tetap fail-closed',
@@ -1111,6 +1835,112 @@ void main() {
       expect(res.errorMessage, isNotNull);
     });
 
+    test('P1-4 & P1-5: invalidasi berulang pada encryptForRoom fail-closed dan pass-2 stale tidak pernah permanen',
+        () async {
+      final x = X25519();
+      final localKp = await x.newKeyPair();
+      final peerKp = await x.newKeyPair();
+      final peerPub = base64Encode((await peerKp.extractPublicKey()).bytes);
+      const roomId = 'room-inval-1';
+      E2eeService.instance.currentUserIdOverrideForTest = 'u-alice';
+      E2eeService.instance.identityOverrideForTest = localKp;
+      E2eeService.instance.resolvePeerIdOverrideForTest = (_, _) async => 'peer-x';
+      E2eeService.instance.debugForceRefreshCooldownOverride = false;
+      E2eeService.instance.invalidateRoomKey(roomId);
+      // Seed cache agar Pass 1 gagal MAC dan memicu Pass 2.
+      E2eeService.instance.fetchPeerPublicKeyOverrideForTest = (_) async {
+        // Picu invalidasi tepat saat fetch agar hasil tidak pernah dianggap segar.
+        E2eeService.instance.invalidateRoomKey(roomId);
+        return (found: true, publicKeyB64: peerPub);
+      };
+
+      await expectLater(
+        () => E2eeService.instance.encryptForRoom(roomId, 'rahasia'),
+        throwsA(isA<E2eeUnavailableException>()),
+      );
+
+      // Reset override agar dapat menguji pass-2 non-fresh -> non-permanen.
+      E2eeService.instance.fetchPeerPublicKeyOverrideForTest = (_) async =>
+          (found: true, publicKeyB64: peerPub);
+      final validEnv = await E2eeService.instance.encryptForRoom(roomId, 'halo');
+      expect(validEnv, isNotNull);
+      final parsed = jsonDecode(validEnv!) as Map<String, dynamic>;
+      final ctBytes = base64Decode(parsed['ct'] as String);
+      ctBytes[ctBytes.length - 1] ^= 0xFF;
+      final badMacEnv = jsonEncode({
+        'v': 1,
+        'a': E2eeService.algorithmName,
+        'ct': base64Encode(ctBytes),
+      });
+
+      E2eeService.instance.fetchPeerPublicKeyOverrideForTest = (_) async {
+        E2eeService.instance.invalidateRoomKey(roomId);
+        return (found: true, publicKeyB64: peerPub);
+      };
+      final out = await E2eeService.instance.decryptForRoomDetailed(
+        roomId,
+        badMacEnv,
+      );
+      expect(out.isUndecryptable, isTrue);
+      expect(out.isPermanentFailure, isFalse);
+      expect(out.reason, DirectDecryptFailureReason.transient);
+    });
+
+    test('P1-4 concurrent waiters: dua encryptForRoom serentak saat invalidasi tengah jalan keduanya sukses tanpa null',
+        () async {
+      final x = X25519();
+      final localKp = await x.newKeyPair();
+      final peerKp = await x.newKeyPair();
+      final peerPub = base64Encode((await peerKp.extractPublicKey()).bytes);
+      const roomId = 'room-inval-conc';
+      final firstFetchGate = Completer<void>();
+      var fetchCalls = 0;
+
+      E2eeService.instance.currentUserIdOverrideForTest = 'u-alice';
+      E2eeService.instance.identityOverrideForTest = localKp;
+      E2eeService.instance.resolvePeerIdOverrideForTest =
+          (_, _) async => 'peer-conc';
+      E2eeService.instance.debugForceRefreshCooldownOverride = false;
+      E2eeService.instance.invalidateRoomKey(roomId);
+      E2eeService.instance.fetchPeerPublicKeyOverrideForTest = (_) async {
+        fetchCalls++;
+        if (fetchCalls == 1) {
+          await firstFetchGate.future;
+          E2eeService.instance.invalidateRoomKey(roomId);
+        }
+        return (found: true, publicKeyB64: peerPub);
+      };
+
+      final f1 = E2eeService.instance.encryptForRoom(roomId, 'pesan-1');
+      final f2 = E2eeService.instance.encryptForRoom(roomId, 'pesan-2');
+      await Future<void>.delayed(Duration.zero);
+      firstFetchGate.complete();
+
+      final c1 = await f1;
+      final c2 = await f2;
+      expect(c1, isNotNull);
+      expect(c2, isNotNull);
+      expect(c1, contains('"v":1'));
+      expect(c2, contains('"v":1'));
+      expect(fetchCalls, greaterThanOrEqualTo(2));
+
+      final chatScreenSrc = File(
+        'lib/features/chat/screens/chat_screen.dart',
+      ).readAsStringSync();
+      final dismissStart = chatScreenSrc.indexOf(
+        'Future<void> _dismissKeyChangedBanner()',
+      );
+      final dismissEnd = chatScreenSrc.indexOf(
+        'Future<void> _dismissGroupKeyChangedBanner()',
+      );
+      final dismissBody = chatScreenSrc.substring(dismissStart, dismissEnd);
+      expect(
+        dismissBody,
+        isNot(contains('acceptVerifiedPeerIdentityChange(')),
+      );
+      expect(chatScreenSrc, contains("child: const Text('Tinjau')"));
+    });
+
     testWidgets('widget: status E2eeRoomStatus baru tidak pernah isE2ee',
         (tester) async {
       expect(E2eeRoomStatus.v1PublishPending.isE2ee, isFalse);
@@ -1120,4 +1950,77 @@ void main() {
       expect(E2eeRoomStatus.ready.isE2ee, isTrue);
     });
   });
+}
+
+class _FakeContactSettingsChatRepo extends ChatRepository {
+  _FakeContactSettingsChatRepo() : super(SupabaseService());
+
+  @override
+  Future<RoomParticipantPreferences?> getRoomPreferences(String roomId) async =>
+      null;
+
+  @override
+  Future<DateTime?> getLastSeen(String profileId) async => null;
+
+  @override
+  Future<bool> isRoomProtocolV2Active(String roomId) async => false;
+}
+
+class _FakeBlockRepo extends BlockRepository {
+  _FakeBlockRepo() : super(SupabaseService());
+
+  @override
+  Future<bool> isBlocked(String blockedId) async => false;
+}
+
+class _FakeAuthRepo extends AuthRepository {
+  _FakeAuthRepo() : super(SupabaseService());
+}
+
+class _FakeAuthNotifier extends AuthNotifier {
+  _FakeAuthNotifier() : super(_FakeAuthRepo()) {
+    state = AuthState(
+      user: const User(
+        id: 'u-alice',
+        appMetadata: {},
+        userMetadata: {},
+        aud: 'authenticated',
+        createdAt: '2026-12-31T00:00:00Z',
+      ),
+    );
+  }
+}
+
+class _FakeContactsNotifier extends ContactsNotifier {
+  _FakeContactsNotifier(Ref ref) : super(ContactRepository(SupabaseService()), ref) {
+    state = const AsyncValue.data([]);
+  }
+
+  @override
+  Future<void> refreshContacts({bool forceLoading = false}) async {
+    state = const AsyncValue.data([]);
+  }
+}
+
+class _FakeChatRoomsNotifier extends ChatRoomsNotifier {
+  _FakeChatRoomsNotifier(super.repo, super.ref) {
+    state = const AsyncValue.data([]);
+  }
+
+  @override
+  Future<void> refreshRooms({bool forceLoading = false}) async {
+    state = const AsyncValue.data([]);
+  }
+}
+
+class _FakeHiddenRoomIdsNotifier extends HiddenRoomIdsNotifier {
+  _FakeHiddenRoomIdsNotifier() : super(PrivateContactRepository()) {
+    state = const <String>{};
+  }
+}
+
+class _FakeHiddenContactUserIdsNotifier extends HiddenContactUserIdsNotifier {
+  _FakeHiddenContactUserIdsNotifier() : super(PrivateContactRepository()) {
+    state = const <String>{};
+  }
 }

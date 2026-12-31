@@ -2979,4 +2979,53 @@ class LocalMessageDatabase {
       payloadJson: r['payload_json'] as String?,
     );
   }
+
+  static const String _fulfilledOutboundControlResendTableName =
+      'fulfilled_outbound_control_resends';
+
+  Future<void> _ensureFulfilledOutboundControlResendTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_fulfilledOutboundControlResendTableName (
+        control_msg_id TEXT PRIMARY KEY,
+        fulfilled_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Mengecek secara persisten (lintas restart aplikasi) apakah permintaan
+  /// kirim ulang untuk `controlMsgId` sudah pernah dipenuhi oleh perangkat ini.
+  Future<bool> hasFulfilledOutboundControlResend(String controlMsgId) async {
+    if (controlMsgId.isEmpty) return false;
+    final db = await database;
+    await _ensureFulfilledOutboundControlResendTable(db);
+    final rows = await db.query(
+      _fulfilledOutboundControlResendTableName,
+      columns: ['control_msg_id'],
+      where: 'control_msg_id = ?',
+      whereArgs: [controlMsgId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// Mencatat secara persisten bahwa permintaan kirim ulang untuk
+  /// `controlMsgId` telah dipenuhi (mencegah duplikasi pasca restart).
+  Future<void> markOutboundControlResendFulfilled(
+    String controlMsgId, {
+    DateTime? fulfilledAtUtc,
+  }) async {
+    if (controlMsgId.isEmpty) return;
+    final db = await database;
+    await _ensureFulfilledOutboundControlResendTable(db);
+    await db.insert(
+      _fulfilledOutboundControlResendTableName,
+      {
+        'control_msg_id': controlMsgId,
+        'fulfilled_at': (fulfilledAtUtc ?? DateTime.now().toUtc())
+            .toUtc()
+            .toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
 }

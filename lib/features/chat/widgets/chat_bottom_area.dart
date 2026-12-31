@@ -54,6 +54,7 @@ class ChatBottomArea extends ConsumerWidget {
   final ValueChanged<bool>? onEmojiPanelVisibilityChanged;
   final VoidCallback onRestoreE2ee;
   final VoidCallback? onShowSafetyNumber;
+  final bool isPeerVerified;
   final ValueChanged<double>? onHeightChanged;
 
   const ChatBottomArea({
@@ -79,6 +80,7 @@ class ChatBottomArea extends ConsumerWidget {
     this.onEmojiPanelVisibilityChanged,
     required this.onRestoreE2ee,
     this.onShowSafetyNumber,
+    this.isPeerVerified = false,
     this.onHeightChanged,
   });
 
@@ -147,6 +149,7 @@ class ChatBottomArea extends ConsumerWidget {
             .retry(isGroup: isGroup),
         onRestoreE2ee: onRestoreE2ee,
         onShowSafetyNumber: onShowSafetyNumber,
+        isPeerVerified: isPeerVerified,
         controller: textController,
         focusNode: composerFocusNode,
         replyMessage: replyMessage,

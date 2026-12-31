@@ -257,9 +257,12 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
             namespace: trustNamespace,
           );
       if (trustNamespace == KeyTrustNamespace.v2) {
-        ProtocolV2Service.instance.syncPeerIdentityFreezeState(
+        final freezeGen = ProtocolV2Service.instance
+            .currentPeerFreezeGeneration(widget.otherUserId);
+        await ProtocolV2Service.instance.syncPeerIdentityFreezeStateSerialized(
           widget.otherUserId,
           keyTrustEvaluation,
+          expectedGeneration: freezeGen,
         );
       }
       if (keyTrustEvaluation.hasKeyChanged ||

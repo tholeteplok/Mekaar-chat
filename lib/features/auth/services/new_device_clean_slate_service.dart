@@ -6,6 +6,7 @@ import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/supabase_service.dart';
 import '../../chat/providers/chat_provider.dart';
@@ -49,6 +50,8 @@ class NewDeviceCleanSlatePorts {
   final Future<void> Function() ensureIdentity;
   final Future<SharedPreferences> Function()? prefsProvider;
   final Future<LocalIdentityStorageState> Function()? checkLocalIdentityState;
+  final Future<LocalIdentityStorageState> Function()?
+      checkLocalEd25519IdentityState;
 
   const NewDeviceCleanSlatePorts({
     required this.fetchAllRoomScopes,
@@ -60,6 +63,7 @@ class NewDeviceCleanSlatePorts {
     required this.ensureIdentity,
     this.prefsProvider,
     this.checkLocalIdentityState,
+    this.checkLocalEd25519IdentityState,
   });
 }
 
@@ -226,6 +230,10 @@ class NewDeviceCleanSlateService {
           ),
       checkLocalIdentityState: () =>
           E2eeService.instance.checkLocalIdentityState(userId: userId),
+      checkLocalEd25519IdentityState: () =>
+          GroupE2eeService.instance.checkLocalEd25519IdentityState(
+            userId: userId,
+          ),
     );
 
     return execute(userId: userId, ports: ports);
@@ -243,8 +251,20 @@ class NewDeviceCleanSlateService {
       );
     }
 
-    // 0. Gerbang tri-state sebelum menyentuh server/riwayat lokal:
-    //    error baca storage TIDAK BOLEH memicu arming atau clean-slate destruktif.
+    // 0. Gerbang tri-state X25519 & Ed25519 sebelum menyentuh server/riwayat lokal:
+    //    error baca storage TIDAK BOLEH memicu arming atau clean-slate destruktif,
+    //    termasuk saat melanjutkan pending marker yang sudah ter-arming.
+    if (ports.checkLocalEd25519IdentityState != null) {
+      final edState = await ports.checkLocalEd25519IdentityState!();
+      if (edState == LocalIdentityStorageState.error) {
+        clearOnboardingArmed(userId);
+        return const CleanSlateResult(
+          completed: false,
+          errorMessage:
+              'Penyimpanan kunci perangkat sementara tidak dapat diakses. Riwayat tidak dihapus — coba lagi.',
+        );
+      }
+    }
     if (ports.checkLocalIdentityState != null) {
       final storageState = await ports.checkLocalIdentityState!();
       if (storageState == LocalIdentityStorageState.error) {

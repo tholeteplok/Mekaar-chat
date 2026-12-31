@@ -108,6 +108,7 @@ class ChatComposer extends ConsumerStatefulWidget {
   final VoidCallback? onRetryE2ee;
   final VoidCallback? onRestoreE2ee;
   final VoidCallback? onShowSafetyNumber;
+  final bool isPeerVerified;
 
   const ChatComposer({
     super.key,
@@ -139,6 +140,7 @@ class ChatComposer extends ConsumerStatefulWidget {
     this.onRetryE2ee,
     this.onRestoreE2ee,
     this.onShowSafetyNumber,
+    this.isPeerVerified = false,
   });
 
   @override
@@ -2287,6 +2289,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
               onRetry: widget.onRetryE2ee,
               onRestore: widget.onRestoreE2ee,
               onShowSafetyNumber: widget.onShowSafetyNumber,
+              isPeerVerified: widget.isPeerVerified,
               autoDismissDelay: Duration.zero,
             ),
           // ──── Indikator Lawan Bicara Mengetik (Floating Docked di atas Composer) ────
