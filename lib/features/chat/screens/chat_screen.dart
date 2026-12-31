@@ -298,6 +298,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chatId != widget.chatId) {
       _inFlightResendRequestIds.clear();
+      _resolvedChatName = null;
+      _resolvedAvatarInitial = null;
+      _resolvedAvatarUrl = null;
+      _resolvedOtherUserId = null;
+      _avatarUrlResolved = false;
+      _resolveMissingRoomMetadata();
     }
   }
 
@@ -510,6 +516,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   String? _resolvedAvatarInitial;
   String? _resolvedAvatarUrl;
   String? _resolvedOtherUserId;
+  bool _avatarUrlResolved = false;
+
+  String? _normalizeAvatarUrl(dynamic raw) {
+    if (raw is! String) return null;
+    final trimmed = raw.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
 
   String get _effectiveChatName => (_resolvedChatName?.isNotEmpty == true)
       ? _resolvedChatName!
@@ -524,9 +537,51 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   ? _effectiveChatName[0].toUpperCase()
                   : '💬'));
 
-  String? get _effectiveAvatarUrl => _resolvedAvatarUrl ?? widget.chatAvatarUrl;
+  String? get _effectiveAvatarUrl => _avatarUrlResolved
+      ? _resolvedAvatarUrl
+      : (_resolvedAvatarUrl ?? widget.chatAvatarUrl);
   String? get _effectiveOtherUserId =>
       _effectiveIsGroup ? null : (_resolvedOtherUserId ?? widget.otherUserId);
+
+  Future<bool> _applyFreshDirectPeerProfile(String peerId) async {
+    Map<String, dynamic>? profile;
+    try {
+      profile = await ref
+          .read(chatRepositoryProvider)
+          .searchProfileById(peerId);
+    } catch (_) {
+      return false;
+    }
+    if (profile == null || !mounted) return false;
+
+    final name = ProfileNameResolver.fromMap(
+      profile,
+      fallback: 'User',
+    );
+    final avatar = name.isNotEmpty ? name[0].toUpperCase() : 'U';
+    final avatarUrl = _normalizeAvatarUrl(profile['avatar_url']);
+
+    setState(() {
+      _resolvedOtherUserId = peerId;
+      _resolvedChatName = name;
+      _resolvedAvatarInitial = avatar;
+      _resolvedAvatarUrl = avatarUrl;
+      _avatarUrlResolved = true;
+    });
+    _controller.startPresenceHeartbeat();
+    if (widget.chatId != 'room_welcome_mekaar') {
+      unawaited(
+        ref
+            .read(chatRepositoryProvider)
+            .getLastSeen(peerId)
+            .then((ls) {
+              if (mounted) _otherLastSeenNotifier.value = ls;
+            })
+            .catchError((_) {}),
+      );
+    }
+    return true;
+  }
 
   String _getSenderDisplayName(Message? msg) {
     if (msg == null) return '';
@@ -546,6 +601,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     try {
+      String? currentUserId;
+      try {
+        currentUserId =
+            ref.read(authProvider).user?.id ??
+            ref.read(authProvider).profile?.id;
+      } catch (_) {}
+      if (currentUserId == null) {
+        try {
+          currentUserId = Supabase.instance.client.auth.currentUser?.id;
+        } catch (_) {}
+      }
+
       // 1. Coba baca dari state cache chatRoomsProvider di RAM
       final cachedRooms = ref.read(chatRoomsProvider).valueOrNull ?? [];
       final cached = cachedRooms.cast<Map<String, dynamic>?>().firstWhere(
@@ -564,7 +631,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _resolvedOtherUserId = null;
               _resolvedChatName = cached['name'] as String?;
               _resolvedAvatarInitial = cached['avatar'] as String?;
-              _resolvedAvatarUrl = cached['avatarUrl'] as String?;
+              _resolvedAvatarUrl = _normalizeAvatarUrl(cached['avatarUrl']);
             });
             final encVer = cached['encryptionVersion'] as int? ??
                 cached['encryption_version'] as int? ??
@@ -581,7 +648,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           setState(() {
             _resolvedChatName ??= cached['name'] as String?;
             _resolvedAvatarInitial ??= cached['avatar'] as String?;
-            _resolvedAvatarUrl ??= cached['avatarUrl'] as String?;
+            _resolvedAvatarUrl ??= _normalizeAvatarUrl(cached['avatarUrl']);
             _resolvedOtherUserId ??= cached['otherUserId'] as String?;
           });
           if (_resolvedOtherUserId != null) {
@@ -593,18 +660,46 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     .getLastSeen(_resolvedOtherUserId!)
                     .then((ls) {
                       if (mounted) _otherLastSeenNotifier.value = ls;
-                    }),
+                    })
+                    .catchError((_) {}),
               );
             }
           }
+        }
+
+        if (widget.chatId == 'room_welcome_mekaar') {
+          return;
+        }
+
+        // Revalidasi profil peer segar di latar agar cache beracun / avatar
+        // usang (termasuk perubahan ke NULL) ikut diperbarui pada ruang 1:1.
+        final candidatePeerId = _resolvedOtherUserId ?? widget.otherUserId;
+        if (candidatePeerId != null && candidatePeerId.isNotEmpty) {
+          if (currentUserId != null && candidatePeerId == currentUserId) {
+            // Room mandiri: jangan menimpa foto penonton sendiri.
+            return;
+          }
+          await _applyFreshDirectPeerProfile(candidatePeerId);
           return;
         }
       }
 
-      // 2. Fallback query langsung ke Supabase jika belum ada di cache
-      final client = Supabase.instance.client;
-      final currentUserId = client.auth.currentUser?.id;
+      if (widget.chatId == 'room_welcome_mekaar') {
+        return;
+      }
+
+      // 2. Cache miss 1:1 dengan otherUserId diketahui: langsung ambil profil segar
+      if (cached == null &&
+          widget.otherUserId != null &&
+          widget.otherUserId!.isNotEmpty &&
+          (currentUserId == null || widget.otherUserId != currentUserId)) {
+        await _applyFreshDirectPeerProfile(widget.otherUserId!);
+        return;
+      }
+
+      // 3. Fallback query langsung ke Supabase jika belum ada di cache / peerId belum diketahui
       if (currentUserId == null) return;
+      final client = Supabase.instance.client;
 
       // Periksa apakah ini room grup di database
       final roomData = await client
@@ -625,7 +720,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _resolvedChatName = gName;
               _resolvedAvatarInitial = gName[0].toUpperCase();
             }
-            _resolvedAvatarUrl = roomData['avatar_url'] as String?;
+            _resolvedAvatarUrl = _normalizeAvatarUrl(roomData['avatar_url']);
           });
           final encVer = (roomData['encryption_version'] as int?) ?? 0;
           ref
@@ -657,13 +752,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             fallback: 'User',
           );
           final avatar = name.isNotEmpty ? name[0].toUpperCase() : 'U';
-          final avatarUrl = profile['avatar_url'] as String?;
+          final avatarUrl = _normalizeAvatarUrl(profile['avatar_url']);
 
           setState(() {
             _resolvedOtherUserId = otherId;
             _resolvedChatName = name;
             _resolvedAvatarInitial = avatar;
             _resolvedAvatarUrl = avatarUrl;
+            _avatarUrlResolved = true;
           });
           _controller.startPresenceHeartbeat();
           if (widget.chatId != 'room_welcome_mekaar') {
@@ -673,7 +769,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   .getLastSeen(otherId)
                   .then((ls) {
                     if (mounted) _otherLastSeenNotifier.value = ls;
-                  }),
+                  })
+                  .catchError((_) {}),
             );
           }
         }
