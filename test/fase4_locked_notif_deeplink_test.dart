@@ -11,6 +11,7 @@ import 'package:mekaar_chat/data/models/notification_preferences.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
 import 'package:mekaar_chat/data/repositories/contact_repository.dart';
 import 'package:mekaar_chat/data/repositories/notification_preferences_repository.dart';
+import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/data/services/deep_link_service.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
 import 'package:mekaar_chat/data/services/opaque_notification_queue_service.dart';
@@ -207,9 +208,17 @@ void main() {
       vaultedRoomIds: cloakedRooms,
       vaultedUserIds: cloakedUsers,
     );
+    final privateRepo = PrivateContactRepository(
+      secureStorage: _InMemorySecureStorage(),
+    )..setCacheStateForTesting(
+        hiddenRooms: cloakedRooms,
+        hiddenContacts: cloakedUsers,
+        ready: true,
+      );
 
     return ProviderContainer(
       overrides: [
+        privateContactRepositoryProvider.overrideWithValue(privateRepo),
         supabaseServiceProvider.overrideWithValue(_FakeSupabaseService()),
         chatRepositoryProvider.overrideWithValue(
           _FakeChatRepository(<String, Map<String, dynamic>>{
@@ -239,7 +248,7 @@ void main() {
         userContactsProvider.overrideWith((_) => _FakeContactsNotifier()),
         sessionVisibilityGateProvider.overrideWithValue(gate),
         activeRoomIdProvider.overrideWith((_) => null),
-        activeCallIdProvider.overrideWith((_) => null),
+        activeCallIdProvider.overrideWith((_) => ActiveCallIdController()),
       ],
     );
   }
@@ -392,7 +401,7 @@ void main() {
                       secretBody: secretBody,
                     );
                   } else if (kind == 'panggilan') {
-                    expect(sinkEvents.single['callerName'], 'Mekaar');
+                    expect(sinkEvents.single['callerName'], 'Panggilan Masuk');
                     expect(callScreens.length, 1);
                     expectNoLeak(
                       sinkEvents.single,
@@ -448,7 +457,7 @@ void main() {
                     expect(sinkEvents.single['title'], 'Mekaar');
                     expect(sinkEvents.single['body'], 'Pesan baru masuk');
                   } else {
-                    expect(sinkEvents.single['callerName'], 'Mekaar');
+                    expect(sinkEvents.single['callerName'], 'Panggilan Masuk');
                   }
                   expectNoLeak(
                     sinkEvents.single,
@@ -556,7 +565,7 @@ void main() {
       // Layar panggilan tidak boleh menimpa layar PIN; sink hanya generik tanpa nama
       expect(callScreens, isEmpty);
       expect(sinkEvents.length, 1);
-      expect(sinkEvents.single['callerName'], 'Mekaar');
+      expect(sinkEvents.single['callerName'], 'Panggilan Masuk');
       expectNoLeak(
         sinkEvents.single,
         secretName: 'NamaRahasiaInterleaving',

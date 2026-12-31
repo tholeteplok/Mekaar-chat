@@ -315,6 +315,7 @@ void main() {
           includeCachedDynamic: false,
         ),
       );
+      service.enableLegacyUnauthenticatedHarnessForTest();
       service.createPeerConnectionOverride = (_) async => pc;
       service.sendSignalOverride = (_, type, data) async {
         sent.add({'type': type, 'data': data});
@@ -580,7 +581,7 @@ void main() {
       expect(callSrc.contains('_currentCallId ?? widget.roomId'), isFalse);
       expect(
         callSrc.indexOf('sendHangupSignalBestEffort(userId)'),
-        lessThan(callSrc.indexOf('.endCall(_currentCallId!')),
+        lessThan(callSrc.indexOf('.endCall(callId,')),
       );
       final initCatchIdx = callSrc.indexOf("Panggilan gagal disiapkan");
       final initCatchBlock = callSrc.substring(initCatchIdx, initCatchIdx + 650);

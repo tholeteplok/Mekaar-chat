@@ -26,6 +26,7 @@ import '../../../core/routes/app_routes.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/widgets/mika_illustration.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/auto_lock_provider.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../../chat/widgets/private_vault_dialogs.dart';
@@ -433,15 +434,25 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
       return;
     }
+    final vaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
+      ref,
+      roomId: _effectiveRoomId,
+      otherUserId: widget.otherUserId,
+    );
     final resolved = CallDisplayIdentityResolver.resolve(
       surface: CallDisplaySurface.inCall,
       rawDisplayName: widget.chatName,
       isGuestOrDecoy: ref.read(authProvider).isGuestActive,
-      isAppLocked: false,
-      isVaultStatusKnown: true,
-      isRoomOrPeerVaulted: false,
-      isVaultUnlockedForMaster: true,
+      isAppLocked: ref.read(autoLockControllerProvider).isLockScreenActive,
+      isVaultStatusKnown: vaultTri.isKnown,
+      isRoomOrPeerVaulted: vaultTri.isVaulted,
+      isVaultUnlockedForMaster: vaultTri.isUnlockedForMaster,
     );
+    if (resolved.shouldBlockGuestVaultCall) {
+      CallOwnershipCoordinator.instance.release(claim.token?.ownerId);
+      MekaarSnackbar.info(context, 'Panggilan tidak tersedia pada sesi ini.');
+      return;
+    }
     Navigator.pushNamed(
       context,
       AppRoutes.call,
@@ -453,6 +464,9 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
         'isCaller': true,
         'callType': callType,
         'peerId': widget.otherUserId,
+        'isVaultStatusKnown': vaultTri.isKnown,
+        'isRoomOrPeerVaulted': vaultTri.isVaulted,
+        'isVaultUnlockedForMaster': vaultTri.isUnlockedForMaster,
         'isVaultMasked': resolved.isMasked,
         'ownerId': claim.token?.ownerId,
       },

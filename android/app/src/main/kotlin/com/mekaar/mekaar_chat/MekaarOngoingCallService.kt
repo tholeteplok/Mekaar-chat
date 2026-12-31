@@ -67,10 +67,12 @@ class MekaarOngoingCallService : Service() {
             connectedAtEpochMs: Long,
             peerId: String? = null,
             isVaulted: Boolean = false,
+            vaultExplicitlyUnlocked: Boolean = false,
         ) {
             val sameCall = hasActiveOngoing &&
                 ((!callId.isNullOrBlank() && callId == lastCallId) ||
                     (!roomId.isNullOrBlank() && roomId == lastRoomId))
+            val effectiveRoomId = if (!roomId.isNullOrBlank()) roomId else lastRoomId
             val effectivePeerId = if (!peerId.isNullOrBlank()) {
                 peerId
             } else if (sameCall) {
@@ -78,16 +80,27 @@ class MekaarOngoingCallService : Service() {
             } else {
                 ""
             }
+            val nativeLocked = AegisNativeBridge.isRoomVaultLocked(context, effectiveRoomId, effectivePeerId)
+            val appLocked = AegisNativeBridge.isAppLocked(context)
             val effectiveIsVaulted = if (sameCall && lastIsVaulted) {
-                isVaulted || AegisNativeBridge.isRoomVaultLocked(context, roomId, effectivePeerId)
+                if (vaultExplicitlyUnlocked && !isVaulted && !appLocked && !nativeLocked) {
+                    false
+                } else {
+                    true
+                }
             } else {
-                isVaulted
+                isVaulted || nativeLocked
+            }
+            val effectiveName = if (effectiveIsVaulted || appLocked) {
+                "Mekaar"
+            } else {
+                callerName?.takeIf { it.isNotBlank() } ?: lastCallerName
             }
 
-            lastCallId = callId ?: ""
-            lastRoomId = roomId ?: ""
-            lastCallerName = callerName ?: "Mekaar"
-            lastCallType = callType ?: "voice"
+            lastCallId = callId ?: lastCallId
+            lastRoomId = effectiveRoomId
+            lastCallerName = effectiveName
+            lastCallType = callType ?: lastCallType
             lastConnectedAtMs = connectedAtEpochMs
             lastPeerId = effectivePeerId
             lastIsVaulted = effectiveIsVaulted
@@ -95,10 +108,10 @@ class MekaarOngoingCallService : Service() {
 
             val intent = Intent(context, MekaarOngoingCallService::class.java).apply {
                 action = ACTION_START_OR_UPDATE
-                putExtra(EXTRA_CALL_ID, callId ?: "")
-                putExtra(EXTRA_ROOM_ID, roomId ?: "")
-                putExtra(EXTRA_CALLER_NAME, callerName ?: "Mekaar")
-                putExtra(EXTRA_CALL_TYPE, callType ?: "voice")
+                putExtra(EXTRA_CALL_ID, lastCallId)
+                putExtra(EXTRA_ROOM_ID, effectiveRoomId)
+                putExtra(EXTRA_CALLER_NAME, effectiveName)
+                putExtra(EXTRA_CALL_TYPE, lastCallType)
                 putExtra(EXTRA_CONNECTED_AT_MS, connectedAtEpochMs)
                 putExtra(EXTRA_PEER_ID, effectivePeerId)
                 putExtra(EXTRA_IS_VAULTED, effectiveIsVaulted)
@@ -118,10 +131,10 @@ class MekaarOngoingCallService : Service() {
                 try {
                     val notification = MekaarCallNotificationManager.buildOngoingCallNotification(
                         context = context,
-                        callId = callId ?: "",
-                        roomId = roomId ?: "",
-                        rawCallerName = callerName ?: "Mekaar",
-                        callType = callType ?: "voice",
+                        callId = lastCallId,
+                        roomId = effectiveRoomId,
+                        rawCallerName = effectiveName,
+                        callType = lastCallType,
                         connectedAtEpochMs = connectedAtEpochMs,
                         useCallStyle = false,
                         peerId = effectivePeerId,
@@ -159,13 +172,17 @@ class MekaarOngoingCallService : Service() {
             return START_NOT_STICKY
         }
 
-        val callId = intent.getStringExtra(EXTRA_CALL_ID) ?: ""
-        val roomId = intent.getStringExtra(EXTRA_ROOM_ID) ?: ""
-        val callerName = intent.getStringExtra(EXTRA_CALLER_NAME) ?: "Mekaar"
-        val callType = intent.getStringExtra(EXTRA_CALL_TYPE) ?: "voice"
-        val connectedAtMs = intent.getLongExtra(EXTRA_CONNECTED_AT_MS, 0L)
-        val peerId = intent.getStringExtra(EXTRA_PEER_ID) ?: ""
-        val isVaulted = intent.getBooleanExtra(EXTRA_IS_VAULTED, false)
+        val callId = intent.getStringExtra(EXTRA_CALL_ID)?.takeIf { it.isNotBlank() } ?: lastCallId
+        val roomId = intent.getStringExtra(EXTRA_ROOM_ID)?.takeIf { it.isNotBlank() } ?: lastRoomId
+        val callerName = intent.getStringExtra(EXTRA_CALLER_NAME)?.takeIf { it.isNotBlank() } ?: lastCallerName
+        val callType = intent.getStringExtra(EXTRA_CALL_TYPE)?.takeIf { it.isNotBlank() } ?: lastCallType
+        val connectedAtMs = intent.getLongExtra(EXTRA_CONNECTED_AT_MS, lastConnectedAtMs)
+        val peerId = intent.getStringExtra(EXTRA_PEER_ID)?.takeIf { it.isNotBlank() } ?: lastPeerId
+        val isVaulted = if (intent.hasExtra(EXTRA_IS_VAULTED)) {
+            intent.getBooleanExtra(EXTRA_IS_VAULTED, lastIsVaulted)
+        } else {
+            lastIsVaulted
+        }
         keepFallbackNotification = false
 
         val hasMicPermission = ContextCompat.checkSelfPermission(
@@ -236,6 +253,8 @@ class MekaarOngoingCallService : Service() {
                     callType = callType,
                     connectedAtEpochMs = connectedAtMs,
                     useCallStyle = false,
+                    peerId = peerId,
+                    isVaulted = isVaulted,
                 )
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 nm.notify(MekaarCallNotificationManager.ONGOING_CALL_NOTIFICATION_ID, fallback)

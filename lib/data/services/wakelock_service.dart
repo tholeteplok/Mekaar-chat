@@ -12,6 +12,7 @@ class WakelockService {
 
   static bool _isEnabled = false;
   static bool _isProximityEnabled = false;
+  static String? _activeOwnerToken;
 
   /// Status apakah wakelock sedang aktif.
   static bool get isEnabled => _isEnabled;
@@ -19,9 +20,25 @@ class WakelockService {
   /// Status apakah proximity screen-off wakelock sedang aktif.
   static bool get isProximityEnabled => _isProximityEnabled;
 
+  @visibleForTesting
+  static String? get activeOwnerToken => _activeOwnerToken;
+
+  static bool _canReleaseForOwner(String? ownerToken) {
+    if (ownerToken == null || ownerToken.isEmpty) {
+      return _activeOwnerToken == null;
+    }
+    return _activeOwnerToken == null || _activeOwnerToken == ownerToken;
+  }
+
   /// Mengaktifkan wakelock agar layar tetap menyala dan tidak terkena timeout kunci layar.
-  static Future<void> enable() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+  static Future<void> enable({String? ownerToken}) async {
+    if (ownerToken != null && ownerToken.isNotEmpty) {
+      _activeOwnerToken = ownerToken;
+    }
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      _isEnabled = true;
+      return;
+    }
     try {
       final success = await _channel.invokeMethod<bool>('enable');
       if (success == true) {
@@ -33,9 +50,17 @@ class WakelockService {
     }
   }
 
-  /// Menonaktifkan wakelock agar layar kembali mengikuti durasi timeout sistem normal.
-  static Future<void> disable() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+  /// Menonaktifkan wakelock hanya bila [ownerToken] cocok dengan pemilik aktif
+  /// (mencegah cleanup sesi basi mematikan wakelock sesi panggilan baru).
+  static Future<void> disable({String? ownerToken}) async {
+    if (!_canReleaseForOwner(ownerToken)) return;
+    if (ownerToken != null && ownerToken == _activeOwnerToken) {
+      _activeOwnerToken = null;
+    }
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      _isEnabled = false;
+      return;
+    }
     try {
       final success = await _channel.invokeMethod<bool>('disable');
       if (success == true) {
@@ -48,7 +73,10 @@ class WakelockService {
   }
 
   /// Mengaktifkan proximity screen-off wake lock Android (mematikan layar + sentuh saat dekat telinga).
-  static Future<bool> enableProximityScreenOff() async {
+  static Future<bool> enableProximityScreenOff({String? ownerToken}) async {
+    if (ownerToken != null && ownerToken.isNotEmpty) {
+      _activeOwnerToken = ownerToken;
+    }
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
     try {
       final success = await _channel.invokeMethod<bool>('enableProximity');
@@ -63,12 +91,17 @@ class WakelockService {
     }
   }
 
-  /// Melepas proximity screen-off wake lock.
+  /// Melepas proximity screen-off wake lock hanya bila [ownerToken] cocok dengan pemilik aktif.
   /// Jika [waitForNoProximity] true, layar baru menyala setelah ponsel dijauhkan dari telinga.
   static Future<void> disableProximityScreenOff({
     bool waitForNoProximity = false,
+    String? ownerToken,
   }) async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    if (!_canReleaseForOwner(ownerToken)) return;
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      _isProximityEnabled = false;
+      return;
+    }
     try {
       final success = await _channel.invokeMethod<bool>(
         'disableProximity',
@@ -81,5 +114,12 @@ class WakelockService {
     } catch (e) {
       _logger.w('WakelockService: Gagal melepas proximity wakelock: $e');
     }
+  }
+
+  @visibleForTesting
+  static void resetForTest() {
+    _isEnabled = false;
+    _isProximityEnabled = false;
+    _activeOwnerToken = null;
   }
 }

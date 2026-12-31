@@ -21,6 +21,7 @@ enum WebRtcSignalingErrorCode {
   mediaInitFailed,
   signalingStartFailed,
   offerCreationFailed,
+  sdpSigningFailed,
 }
 
 /// Galat signaling WebRTC bertipe dengan flag [isFatal] eksplisit.
@@ -166,6 +167,7 @@ class WebRtcSignalingService {
 
   final List<RTCIceCandidate> _pendingCandidates = <RTCIceCandidate>[];
   final Set<String> _pendingCandidateKeys = <String>{};
+  final Set<String> _appliedCandidateKeys = <String>{};
   final List<Map<String, dynamic>> _myLocalCandidates =
       <Map<String, dynamic>>[];
   final Set<String> _localCandidateKeys = <String>{};
@@ -174,7 +176,7 @@ class WebRtcSignalingService {
   static const int _maxSdpMidLength = 64;
   static const int _maxSdpMLineIndex = 31;
 
-  /// Koordinator otentikasi SDP Gelombang 4 (opsional; null = mode legacy).
+  /// Koordinator otentikasi SDP Gelombang 4 (wajib di produksi; null gagal tertutup).
   CallAuthSessionCoordinator? authCoordinator;
 
   /// Callback saat otentikasi SDP ditolak (fail-closed terminal).
@@ -186,9 +188,15 @@ class WebRtcSignalingService {
   /// Callback saat status verifikasi SDP/SAS terbarui.
   VoidCallback? onAuthStateUpdated;
 
-  /// Callback opsional untuk menyegarkan konfigurasi TURN sebelum ICE restart.
+  /// Callback saat track audio/video lokal berakhir di tengah panggilan (`onEnded`).
+  void Function(String kind)? onLocalTrackEnded;
+
+  /// Callback wajib di produksi untuk menyegarkan konfigurasi TURN sebelum ICE restart.
   /// Mengembalikan true bila konfigurasi baru berhasil diterapkan.
   Future<bool> Function(RTCPeerConnection connection)? onRefreshTurnForRestart;
+  bool _allowLegacyUnauthenticatedTestHarness = false;
+  bool _hasSeenIncomingAuthEnvelope = false;
+  bool get hasSeenIncomingAuthEnvelope => _hasSeenIncomingAuthEnvelope;
   bool _remoteDescriptionSet = false;
   bool _hasCreatedOffer = false;
   bool _hasReceivedAnswer = false;
@@ -313,6 +321,11 @@ class WebRtcSignalingService {
   String? get activeChannelTopic => _activeChannelTopic;
 
   @visibleForTesting
+  void enableLegacyUnauthenticatedHarnessForTest() {
+    _allowLegacyUnauthenticatedTestHarness = true;
+  }
+
+  @visibleForTesting
   void configureSessionForTest({
     required RTCPeerConnection peerConnection,
     required String myUserId,
@@ -320,6 +333,7 @@ class WebRtcSignalingService {
     String? channelTopic,
     String? expectedPeerUserId,
     bool everConnected = true,
+    bool allowLegacyUnauthenticatedTestHarness = true,
   }) {
     _peerConnection = peerConnection;
     _activeUserId = myUserId;
@@ -333,6 +347,16 @@ class WebRtcSignalingService {
     _hasCreatedOffer = isCaller && everConnected;
     _hasReceivedAnswer = isCaller && everConnected;
     _remoteDescriptionSet = everConnected;
+    _allowLegacyUnauthenticatedTestHarness =
+        allowLegacyUnauthenticatedTestHarness;
+  }
+
+  @visibleForTesting
+  int get pendingCandidateCount => _pendingCandidates.length;
+
+  @visibleForTesting
+  void setRemoteIceUfragForTest(String? ufrag) {
+    _remoteIceUfrag = ufrag;
   }
 
   @visibleForTesting
@@ -574,6 +598,7 @@ class WebRtcSignalingService {
         return;
       }
       localStream = acquiredStream;
+      _bindLocalTrackLifecycle(acquiredStream);
       if (onLocalStream != null && localStream != null) {
         onLocalStream!(localStream!);
       }
@@ -589,6 +614,61 @@ class WebRtcSignalingService {
         ),
       );
       rethrow;
+    }
+  }
+
+  void _bindLocalTrackLifecycle(MediaStream stream) {
+    for (final track in stream.getTracks()) {
+      _bindSingleTrackEnded(track);
+    }
+  }
+
+  void _bindSingleTrackEnded(MediaStreamTrack track) {
+    try {
+      track.onEnded = () {
+        if (!_isCleaningUp && !_isCleanedUp) {
+          onLocalTrackEnded?.call(track.kind ?? '');
+        }
+      };
+    } catch (_) {
+      // Aman untuk track tiruan di unit test yang tidak mengimplementasikan onEnded.
+    }
+  }
+
+  /// Mencoba memperoleh & memasang track kamera baru saat panggilan video yang
+  /// awalnya berjalan audio-only baru memperoleh izin kamera dari pengguna.
+  Future<bool> acquireAndAttachVideoTrack() async {
+    if (_isCleaningUp || _isCleanedUp) return false;
+    final stream = localStream;
+    final connection = _peerConnection;
+    if (stream == null || connection == null) return false;
+    try {
+      final videoConstraints = buildMediaConstraints(videoEnabled: true)['video'];
+      final camStream = await navigator.mediaDevices.getUserMedia(
+        <String, dynamic>{'audio': false, 'video': videoConstraints},
+      );
+      final videoTracks = camStream.getVideoTracks();
+      if (videoTracks.isEmpty || _isCleaningUp || _isCleanedUp) {
+        for (final t in camStream.getTracks()) {
+          try {
+            await t.stop();
+          } catch (_) {}
+        }
+        try {
+          await camStream.dispose();
+        } catch (_) {}
+        return false;
+      }
+      final newTrack = videoTracks.first;
+      _bindSingleTrackEnded(newTrack);
+      await stream.addTrack(newTrack);
+      final sender = await connection.addTrack(newTrack, stream);
+      await _applyVideoCodecPreference(connection, sender);
+      onLocalStream?.call(stream);
+      return true;
+    } catch (e) {
+      debugPrint('⚠️ [WebRTC] Gagal menambah track video pasca-izin: $e');
+      return false;
     }
   }
 
@@ -882,6 +962,15 @@ class WebRtcSignalingService {
           code: WebRtcSignalingErrorCode.signalingStartFailed,
           isFatal: true,
           message: 'Identitas lawan panggilan tidak valid',
+        );
+        _emitError(err);
+        throw err;
+      }
+      if (!_allowLegacyUnauthenticatedTestHarness && authCoordinator == null) {
+        final err = WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.sdpSigningFailed,
+          isFatal: true,
+          message: 'Koordinator otentikasi panggilan wajib tersedia.',
         );
         _emitError(err);
         throw err;
@@ -1241,7 +1330,17 @@ class WebRtcSignalingService {
   }) async {
     final coordinator = authCoordinator;
     if (coordinator == null) {
-      return {'sdp': sdp, 'type': type};
+      if (_allowLegacyUnauthenticatedTestHarness) {
+        return {'sdp': sdp, 'type': type};
+      }
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.sdpSigningFailed,
+          isFatal: true,
+          message: 'Koordinator otentikasi panggilan tidak tersedia.',
+        ),
+      );
+      return null;
     }
     if (coordinator.mode == CallAuthMode.legacyUnauthenticated) {
       coordinator.recordLegacyLocalSdp(sdp);
@@ -1250,7 +1349,7 @@ class WebRtcSignalingService {
     if (coordinator.mode == CallAuthMode.blocked) {
       _emitError(
         WebRtcSignalingError(
-          code: WebRtcSignalingErrorCode.offerCreationFailed,
+          code: WebRtcSignalingErrorCode.sdpSigningFailed,
           isFatal: true,
           message: 'Panggilan diblokir oleh kebijakan keamanan.',
         ),
@@ -1267,7 +1366,7 @@ class WebRtcSignalingService {
     if (signedPayload == null) {
       _emitError(
         WebRtcSignalingError(
-          code: WebRtcSignalingErrorCode.offerCreationFailed,
+          code: WebRtcSignalingErrorCode.sdpSigningFailed,
           isFatal: true,
           message: 'Gagal menandatangani SDP panggilan.',
         ),
@@ -1413,7 +1512,14 @@ class WebRtcSignalingService {
 
         case 'offer':
           if (!isCaller && data != null) {
+            if (data['auth'] != null) {
+              _hasSeenIncomingAuthEnvelope = true;
+            }
             final coordinator = authCoordinator;
+            if (coordinator == null && !_allowLegacyUnauthenticatedTestHarness) {
+              onAuthRejected?.call('Koordinator otentikasi panggilan tidak tersedia.');
+              break;
+            }
             SdpVerifyResult? authCheck;
             if (coordinator != null) {
               authCheck = await coordinator.verifyIncomingSdp(
@@ -1461,8 +1567,15 @@ class WebRtcSignalingService {
 
         case 'answer':
           if (isCaller && data != null) {
+            if (data['auth'] != null) {
+              _hasSeenIncomingAuthEnvelope = true;
+            }
             final answerSdp = data['sdp'] as String?;
             final coordinator = authCoordinator;
+            if (coordinator == null && !_allowLegacyUnauthenticatedTestHarness) {
+              onAuthRejected?.call('Koordinator otentikasi panggilan tidak tersedia.');
+              break;
+            }
             SdpVerifyResult? authCheck;
             if (coordinator != null) {
               authCheck = await coordinator.verifyIncomingSdp(
@@ -1496,6 +1609,7 @@ class WebRtcSignalingService {
             _hasReceivedAnswer = true;
             _lastRemoteAnswerSdp = answerSdp;
             _remoteIceUfrag = _extractIceUfrag(answerSdp);
+            _appliedCandidateKeys.clear();
             _recordRemoteSdpFingerprint(answerSdp);
             _remoteDescriptionSet = true;
             if (coordinator != null && authCheck != null && answerSdp != null) {
@@ -1540,20 +1654,28 @@ class WebRtcSignalingService {
             final midStr = rawMid as String?;
             final idxInt = rawIdx as int?;
             final candUfrag = _extractCandidateUfrag(candStr);
-            if (_remoteDescriptionSet &&
-                _remoteIceUfrag != null &&
-                candUfrag != null &&
-                candUfrag != _remoteIceUfrag) {
-              break;
-            }
             final dedupKey = _candidateDedupKey(candStr, midStr, idxInt);
             final candidate = RTCIceCandidate(candStr, midStr, idxInt);
+            final ufragMismatch = _remoteDescriptionSet &&
+                _remoteIceUfrag != null &&
+                candUfrag != null &&
+                candUfrag != _remoteIceUfrag;
+            if (ufragMismatch) {
+              // Kandidat ufrag generasi baru yang tiba mendahului offer restart
+              // ditahan di antrean agar tidak hilang saat offer restart diterapkan.
+              if (_everConnected &&
+                  _pendingCandidates.length < _maxQueuedCandidates &&
+                  _pendingCandidateKeys.add(dedupKey)) {
+                _pendingCandidates.add(candidate);
+              }
+              break;
+            }
             if (_remoteDescriptionSet) {
-              if (_pendingCandidateKeys.contains(dedupKey)) {
+              if (!_appliedCandidateKeys.add(dedupKey)) {
                 break;
               }
-              if (_pendingCandidateKeys.length < _maxQueuedCandidates) {
-                _pendingCandidateKeys.add(dedupKey);
+              if (_appliedCandidateKeys.length > _maxQueuedCandidates) {
+                _appliedCandidateKeys.remove(_appliedCandidateKeys.first);
               }
               try {
                 await connection.addCandidate(candidate);
@@ -1648,12 +1770,25 @@ class WebRtcSignalingService {
 
     if (_everConnected) {
       _notifyQualityHoldOnce('remote_ice_restart');
+      final refreshFn = onRefreshTurnForRestart;
+      if (refreshFn == null && !_allowLegacyUnauthenticatedTestHarness) {
+        _failIceRestart('Konfigurasi penyegaran relay tidak tersedia');
+        return;
+      }
+      if (refreshFn != null) {
+        final refreshed = await refreshFn(connection);
+        if (!refreshed && isRelayOnly) {
+          _failIceRestart('Relay tidak tersedia');
+          return;
+        }
+      }
     }
     await connection.setRemoteDescription(
       RTCSessionDescription(data['sdp'], data['type']),
     );
     _myLocalCandidates.clear();
     _localCandidateKeys.clear();
+    _appliedCandidateKeys.clear();
     _lastRemoteOfferSdp = incomingSdp;
     _remoteIceUfrag = _extractIceUfrag(incomingSdp);
     _recordRemoteSdpFingerprint(incomingSdp);
@@ -1701,14 +1836,31 @@ class WebRtcSignalingService {
     if (connection == null || _pendingCandidates.isEmpty) {
       return;
     }
-    final remaining = <RTCIceCandidate>[];
-    for (final candidate in List<RTCIceCandidate>.from(_pendingCandidates)) {
+    // Proses per-item agar kandidat baru yang tiba selama `await addCandidate`
+    // tidak pernah terhapus saat buffer dikosongkan.
+    while (_pendingCandidates.isNotEmpty &&
+        _remoteDescriptionSet &&
+        !_isCleaningUp &&
+        !_isCleanedUp) {
+      final candidate = _pendingCandidates.removeAt(0);
       final candStr = candidate.candidate ?? '';
+      final key = _candidateDedupKey(
+        candStr,
+        candidate.sdpMid,
+        candidate.sdpMLineIndex,
+      );
+      _pendingCandidateKeys.remove(key);
       final candUfrag = _extractCandidateUfrag(candStr);
       if (_remoteIceUfrag != null &&
           candUfrag != null &&
           candUfrag != _remoteIceUfrag) {
         continue;
+      }
+      if (!_appliedCandidateKeys.add(key)) {
+        continue;
+      }
+      if (_appliedCandidateKeys.length > _maxQueuedCandidates) {
+        _appliedCandidateKeys.remove(_appliedCandidateKeys.first);
       }
       try {
         await connection.addCandidate(candidate);
@@ -1723,9 +1875,6 @@ class WebRtcSignalingService {
         );
       }
     }
-    _pendingCandidates
-      ..clear()
-      ..addAll(remaining);
   }
 
   bool get _isIceRestartPendingOrActive =>
@@ -1927,6 +2076,10 @@ class WebRtcSignalingService {
       if (connection == null || uid == null) return;
 
       final refreshFn = onRefreshTurnForRestart;
+      if (refreshFn == null && !_allowLegacyUnauthenticatedTestHarness) {
+        _failIceRestart('Konfigurasi penyegaran relay tidak tersedia');
+        return;
+      }
       if (refreshFn != null) {
         final refreshed = await refreshFn(connection);
         if (!refreshed && isRelayOnly) {
@@ -2098,9 +2251,11 @@ class WebRtcSignalingService {
     onAuthRejected = null;
     onAuthModeChanged = null;
     onAuthStateUpdated = null;
+    onLocalTrackEnded = null;
 
     _pendingCandidates.clear();
     _pendingCandidateKeys.clear();
+    _appliedCandidateKeys.clear();
     _myLocalCandidates.clear();
     _localCandidateKeys.clear();
     _cachedOffer = null;
@@ -2108,6 +2263,7 @@ class WebRtcSignalingService {
     _deferredOffer = null;
     _deferredOfferUserId = null;
     _deferredOfferAuthResult = null;
+    _hasSeenIncomingAuthEnvelope = false;
     _remoteIceUfrag = null;
     _calleeJoinedAllowed = true;
     _remoteDescriptionSet = false;
@@ -2145,6 +2301,9 @@ class WebRtcSignalingService {
     localStream = null;
     if (local != null) {
       for (final track in local.getTracks()) {
+        try {
+          track.onEnded = null;
+        } catch (_) {}
         try {
           await track.stop();
         } catch (_) {}

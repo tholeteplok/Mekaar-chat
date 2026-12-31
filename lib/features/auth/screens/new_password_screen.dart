@@ -11,6 +11,7 @@ import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../chat/providers/call_state_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/password_change_alert_listener.dart';
 
@@ -84,6 +85,7 @@ class _NewPasswordScreenState extends ConsumerState<NewPasswordScreen> {
   }
 
   Future<void> _performSignOut() async {
+    await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     if (widget.onSignOut != null) {
       await widget.onSignOut!();
       return;

@@ -172,6 +172,7 @@ void main() {
           _FakeSupabaseClient(),
           configuration: WebRtcConfig.buildIceConfiguration(),
         );
+        service.enableLegacyUnauthenticatedHarnessForTest();
         final createdStream = _FakeMediaStream();
         service.createRemoteStreamOverride = (_) async => createdStream;
 
@@ -210,6 +211,7 @@ void main() {
           _FakeSupabaseClient(),
           configuration: WebRtcConfig.buildIceConfiguration(),
         );
+        service.enableLegacyUnauthenticatedHarnessForTest();
         final providedStream = _FakeMediaStream(
           initialTracks: [_FakeMediaStreamTrack(id: 'v-2', kind: 'video')],
         );
@@ -238,6 +240,7 @@ void main() {
           _FakeSupabaseClient(),
           configuration: WebRtcConfig.buildIceConfiguration(),
         );
+        service.enableLegacyUnauthenticatedHarnessForTest();
 
         // Simulasikan kandidat basi sebelum offer dibuat.
         service.addLocalCandidateForTest({'candidate': 'stale-candidate'});

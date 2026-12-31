@@ -179,7 +179,7 @@ void main() {
       expect(controller.state.hasActiveSession, isTrue);
       expect(controller.state.isMinimized, isFalse);
 
-      controller.endSession();
+      controller.endSession(expectedSessionKey: 'sess-1');
       expect(controller.state.hasActiveSession, isFalse);
       controller.dispose();
     });

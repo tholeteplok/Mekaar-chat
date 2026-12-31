@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:uuid/uuid.dart';
 import '../models/call_model.dart';
 import '../services/local_message_database.dart';
 import '../services/push_notification_service.dart';
@@ -39,11 +40,15 @@ class CallRepository {
       );
     }
 
+    // UUID klien tunggal agar fallback insert tidak pernah membuat baris ganda
+    // bila respons jaringan insert pertama gagal namun barisnya sudah masuk di server.
+    final clientCallId = const Uuid().v4();
     Map<String, dynamic> response;
     try {
       final res = await _client
           .from('calls')
           .insert({
+            'id': clientCallId,
             'room_id': roomId,
             'caller_id': callerId,
             'receiver_id': receiverId,
@@ -55,20 +60,37 @@ class CallRepository {
       response = Map<String, dynamic>.from(res);
     } catch (e) {
       debugPrint(
-        '[CallRepository] createCall dengan status "calling" gagal, fallback ke "ringing": $e',
+        '[CallRepository] createCall dengan status "calling" gagal, memeriksa keberadaan baris: $e',
       );
-      final res = await _client
-          .from('calls')
-          .insert({
-            'room_id': roomId,
-            'caller_id': callerId,
-            'receiver_id': receiverId,
-            'call_type': callType,
-            'status': 'ringing',
-          })
-          .select()
-          .single();
-      response = Map<String, dynamic>.from(res);
+      Map<String, dynamic>? existing;
+      try {
+        existing = await getCall(clientCallId);
+      } catch (_) {}
+      if (existing != null) {
+        response = existing;
+      } else {
+        final res = await _client
+            .from('calls')
+            .insert({
+              'id': clientCallId,
+              'room_id': roomId,
+              'caller_id': callerId,
+              'receiver_id': receiverId,
+              'call_type': callType,
+              'status': 'ringing',
+            })
+            .select()
+            .single();
+        response = Map<String, dynamic>.from(res);
+      }
+    }
+
+    final returnedId = (response['id'] as String?)?.trim() ?? '';
+    if (returnedId.isEmpty) {
+      try {
+        await updateCallStatus(clientCallId, 'failed');
+      } catch (_) {}
+      throw StateError('ID panggilan hasil createCall kosong.');
     }
 
     // Dual-dispatch fallback push notification ke penerima panggilan

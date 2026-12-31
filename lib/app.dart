@@ -14,6 +14,7 @@ import 'core/providers/font_provider.dart';
 import 'core/widgets/screen_protection_widgets.dart';
 import 'data/models/contact_model.dart';
 import 'data/repositories/contact_repository.dart';
+import 'data/repositories/private_contact_repository.dart';
 import 'data/repositories/screen_protection_repository.dart';
 import 'features/auth/providers/auth_provider.dart';
 import 'features/auth/providers/auto_lock_provider.dart';
@@ -164,13 +165,18 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     if (!mounted) return;
     try {
       final contactsAsync = ref.read(userContactsProvider);
+      final roomsAsync = ref.read(chatRoomsProvider);
+      final vaultRepo = ref.read(privateContactRepositoryProvider);
       final hiddenUsers = ref.read(hiddenContactUserIdsProvider);
       final hiddenRooms = ref.read(hiddenRoomIdsProvider);
-      final rooms =
-          ref.read(chatRoomsProvider).valueOrNull ??
-          const <Map<String, dynamic>>[];
+      final rooms = roomsAsync.valueOrNull ?? const <Map<String, dynamic>>[];
 
-      final vaultScopeKnown = contactsAsync.hasValue;
+      // Scope parsial (cache vault belum siap/error, kontak atau rooms belum termuat)
+      // tetap dianggap unknown (diagnostik ditahan fail-closed).
+      final vaultScopeKnown =
+          vaultRepo.isVaultCacheReady &&
+          contactsAsync.hasValue &&
+          roomsAsync.hasValue;
       final contacts = contactsAsync.valueOrNull ?? const <ContactItem>[];
 
       final vaultedUserIds = <String>{

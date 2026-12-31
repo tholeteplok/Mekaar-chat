@@ -32,6 +32,16 @@ class PrivateContactRepository {
 
   Set<String>? _cachedHiddenContactUserIds;
   Set<String>? _cachedHiddenRoomIds;
+  bool _isHiddenRoomsLoaded = false;
+  bool _isHiddenContactsLoaded = false;
+  bool _hasStorageLoadError = false;
+
+  /// `true` hanya ketika daftar ruang DAN daftar kontak vault sama-sama selesai
+  /// dimuat dari penyimpanan aman tanpa error.
+  bool get isVaultCacheReady =>
+      _isHiddenRoomsLoaded && _isHiddenContactsLoaded && !_hasStorageLoadError;
+
+  bool get hasStorageLoadError => _hasStorageLoadError;
 
   PrivateContactRepository({FlutterSecureStorage? secureStorage})
       : _secureStorage = secureStorage ?? MekaarSecureStorage.instance;
@@ -67,8 +77,12 @@ class PrivateContactRepository {
       await clearLegacyPasscodeStorageOnce();
       _cachedHiddenContactUserIds = await getHiddenContactUserIds();
       _cachedHiddenRoomIds = await getHiddenRoomIds();
-      unawaited(syncToNativeVault());
-    } catch (_) {}
+      if (isVaultCacheReady) {
+        unawaited(syncToNativeVault());
+      }
+    } catch (_) {
+      _hasStorageLoadError = true;
+    }
   }
 
   /// Getter sinkron untuk cache memori roomId yang disembunyikan (0ms latency, anti-flash)
@@ -79,7 +93,7 @@ class PrivateContactRepository {
 
   /// Dapatkan daftar seluruh ID ruang obrolan yang disembunyikan
   Future<Set<String>> getHiddenRoomIds() async {
-    if (_cachedHiddenRoomIds != null) {
+    if (_cachedHiddenRoomIds != null && _isHiddenRoomsLoaded && !_hasStorageLoadError) {
       return Set<String>.from(_cachedHiddenRoomIds!);
     }
     try {
@@ -88,11 +102,17 @@ class PrivateContactRepository {
         final list = jsonDecode(jsonStr) as List<dynamic>;
         final result = list.map((e) => e.toString()).toSet();
         _cachedHiddenRoomIds = result;
-        return result;
+        _isHiddenRoomsLoaded = true;
+        return Set<String>.from(result);
       }
-    } catch (_) {}
-    _cachedHiddenRoomIds = <String>{};
-    return <String>{};
+      _cachedHiddenRoomIds = <String>{};
+      _isHiddenRoomsLoaded = true;
+      return <String>{};
+    } catch (_) {
+      _hasStorageLoadError = true;
+      _isHiddenRoomsLoaded = false;
+      return <String>{};
+    }
   }
 
   /// Sembunyikan atau batalkan penyembunyian suatu room
@@ -132,7 +152,9 @@ class PrivateContactRepository {
 
   /// Dapatkan daftar seluruh contactUserId yang disembunyikan ke Private Vault
   Future<Set<String>> getHiddenContactUserIds() async {
-    if (_cachedHiddenContactUserIds != null) {
+    if (_cachedHiddenContactUserIds != null &&
+        _isHiddenContactsLoaded &&
+        !_hasStorageLoadError) {
       return Set<String>.from(_cachedHiddenContactUserIds!);
     }
     try {
@@ -141,11 +163,17 @@ class PrivateContactRepository {
         final list = jsonDecode(jsonStr) as List<dynamic>;
         final result = list.map((e) => e.toString()).toSet();
         _cachedHiddenContactUserIds = result;
-        return result;
+        _isHiddenContactsLoaded = true;
+        return Set<String>.from(result);
       }
-    } catch (_) {}
-    _cachedHiddenContactUserIds = <String>{};
-    return <String>{};
+      _cachedHiddenContactUserIds = <String>{};
+      _isHiddenContactsLoaded = true;
+      return <String>{};
+    } catch (_) {
+      _hasStorageLoadError = true;
+      _isHiddenContactsLoaded = false;
+      return <String>{};
+    }
   }
 
   /// Sembunyikan atau batalkan penyembunyian suatu kontak (berbasis contactUserId)
@@ -337,21 +365,71 @@ class PrivateContactRepository {
   }
 
   /// Sinkronisasi daftar vault ke layer native Android untuk penyamaran push 0ms.
+  /// Fail-closed: tidak mengirim/menandai tersinkron bila cache belum lengkap atau error.
   Future<void> syncToNativeVault({
     bool isVaultUnlocked = false,
     List<String>? hiddenRoomIds,
     List<String>? hiddenContactUserIds,
   }) async {
     try {
+      if (!isVaultCacheReady &&
+          (hiddenRoomIds == null || hiddenContactUserIds == null)) {
+        return;
+      }
       final rooms = hiddenRoomIds ??
           (_cachedHiddenRoomIds ?? await getHiddenRoomIds()).toList();
       final contacts = hiddenContactUserIds ??
           (_cachedHiddenContactUserIds ?? await getHiddenContactUserIds()).toList();
+      if (!isVaultCacheReady &&
+          (hiddenRoomIds == null || hiddenContactUserIds == null)) {
+        return;
+      }
       await PushNotificationService.syncVaultState(
         hiddenRoomIds: rooms,
         hiddenContactUserIds: contacts,
         isVaultUnlocked: isVaultUnlocked,
       );
     } catch (_) {}
+  }
+
+  /// Pembacaan ketat tri-state untuk pemanggil non-Riverpod (`main.dart` / push).
+  /// Melempar bila storage gagal dibaca agar pemanggil memperlakukannya sebagai `unknown`.
+  Future<({Set<String> hiddenRooms, Set<String> hiddenContacts})>
+      readHiddenSetsStrict() async {
+    final roomsRaw = await _secureStorage.read(key: _hiddenRoomsKey);
+    final contactsRaw = await _secureStorage.read(key: _hiddenContactsKey);
+    final rooms = <String>{};
+    final contacts = <String>{};
+    if (roomsRaw != null && roomsRaw.isNotEmpty) {
+      final list = jsonDecode(roomsRaw) as List<dynamic>;
+      rooms.addAll(list.map((e) => e.toString()));
+    }
+    if (contactsRaw != null && contactsRaw.isNotEmpty) {
+      final list = jsonDecode(contactsRaw) as List<dynamic>;
+      contacts.addAll(list.map((e) => e.toString()));
+    }
+    _cachedHiddenRoomIds = rooms;
+    _cachedHiddenContactUserIds = contacts;
+    _isHiddenRoomsLoaded = true;
+    _isHiddenContactsLoaded = true;
+    _hasStorageLoadError = false;
+    return (
+      hiddenRooms: Set<String>.from(rooms),
+      hiddenContacts: Set<String>.from(contacts),
+    );
+  }
+
+  /// Menandai cache telah siap atau error untuk pengujian unit tri-state vault.
+  void setCacheStateForTesting({
+    Set<String> hiddenRooms = const <String>{},
+    Set<String> hiddenContacts = const <String>{},
+    bool ready = true,
+    bool hasError = false,
+  }) {
+    _cachedHiddenRoomIds = Set<String>.from(hiddenRooms);
+    _cachedHiddenContactUserIds = Set<String>.from(hiddenContacts);
+    _isHiddenRoomsLoaded = ready;
+    _isHiddenContactsLoaded = ready;
+    _hasStorageLoadError = hasError;
   }
 }

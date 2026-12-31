@@ -285,14 +285,8 @@ final cloakedContactUserIdsProvider = Provider<Set<String>>((ref) {
     }
   }
 
-  // Sinkronisasi status keterbukaan vault & daftar cloaked aktual ke layer native Android (AegisNativeBridge)
-  final repo = ref.read(privateContactRepositoryProvider);
-  _syncToNativeVaultIfChanged(
-    repo: repo,
-    isVaultUnlocked: isAnyUnlocked,
-    hiddenContactUserIds: cloaked.toList(),
-  );
-
+  // Jangan sinkronkan parsial (tanpa hiddenRoomIds) ke native; sinkronisasi penuh
+  // dilakukan di cloakedRoomIdsProvider saat cache vault, kontak, dan rooms lengkap.
   return cloaked;
 });
 
@@ -327,31 +321,161 @@ final cloakedRoomIdsProvider = Provider<Set<String>>((ref) {
   }
 
   final repo = ref.read(privateContactRepositoryProvider);
-  _syncToNativeVaultIfChanged(
-    repo: repo,
-    isVaultUnlocked: isAnyUnlocked,
-    hiddenRoomIds: cloaked.toList(),
-    hiddenContactUserIds: cloakedUserIds.toList(),
-  );
+  final contactsAsync = ref.watch(userContactsProvider);
+  final roomsAsync = ref.watch(chatRoomsProvider);
+  final isVaultKnowledgeComplete =
+      repo.isVaultCacheReady && contactsAsync.hasValue && roomsAsync.hasValue;
 
-  final roomsForNameMap =
-      ref.watch(chatRoomsProvider.select((a) => a.valueOrNull)) ??
-          const <Map<String, dynamic>>[];
-  final contactsForNameMap =
-      ref.watch(userContactsProvider.select((a) => a.valueOrNull)) ??
-          const <ContactItem>[];
-  _syncNotificationNameMapIfChanged(
-    rooms: roomsForNameMap,
-    contacts: contactsForNameMap,
-    cloakedRoomIds: cloaked,
-    cloakedContactIds: cloakedUserIds,
-  );
+  if (isVaultKnowledgeComplete) {
+    _syncToNativeVaultIfChanged(
+      repo: repo,
+      isVaultUnlocked: isAnyUnlocked,
+      hiddenRoomIds: cloaked.toList(),
+      hiddenContactUserIds: cloakedUserIds.toList(),
+    );
+    _syncNotificationNameMapIfChanged(
+      rooms: roomsAsync.value ?? const <Map<String, dynamic>>[],
+      contacts: contactsAsync.value ?? const <ContactItem>[],
+      cloakedRoomIds: cloaked,
+      cloakedContactIds: cloakedUserIds,
+    );
+  }
 
   return cloaked;
 });
 
+/// Status vault tri-state nyata (fail-closed: `unknown` dimasker seperti vault).
+enum CallVaultStatusState {
+  knownVaulted,
+  knownNotVaulted,
+  unknown,
+}
+
+class CallVaultTriState {
+  final CallVaultStatusState state;
+  final bool isUnlockedForMaster;
+  final int vaultSlot;
+
+  const CallVaultTriState({
+    required this.state,
+    this.isUnlockedForMaster = false,
+    this.vaultSlot = 1,
+  });
+
+  static const CallVaultTriState unknown = CallVaultTriState(
+    state: CallVaultStatusState.unknown,
+    isUnlockedForMaster: false,
+  );
+
+  bool get isKnown => state != CallVaultStatusState.unknown;
+  bool get isVaulted => state == CallVaultStatusState.knownVaulted;
+}
+
 /// Helper terpusat untuk evaluasi isolasi status Private Vault (per-slot)
 class VaultIsolationHelper {
+  /// Mengevaluasi status vault tri-state nyata untuk panggilan, rute, notifikasi,
+  /// dan callback riwayat. Hanya mengembalikan `knownNotVaulted` bila cache storage
+  /// lokal selesai dimuat tanpa error DAN `userContactsProvider` memiliki nilai
+  /// (ketika `otherUserId` diketahui).
+  static CallVaultTriState evaluateCallVaultTriState(
+    dynamic ref, {
+    required String? roomId,
+    String? otherUserId,
+    int? knownSlot,
+  }) {
+    PrivateContactRepository? repo;
+    Set<int> unlockedSlots = const <int>{};
+    Set<String> hiddenRooms = const <String>{};
+    Set<String> hiddenUsers = const <String>{};
+    AsyncValue<List<ContactItem>>? contactsAsync;
+    bool globalUnlocked = false;
+
+    try {
+      if (ref is WidgetRef) {
+        repo = ref.read(privateContactRepositoryProvider);
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        hiddenRooms = ref.read(hiddenRoomIdsProvider);
+        hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+        contactsAsync = ref.read(userContactsProvider);
+        globalUnlocked = ref.read(privateVaultUnlockedProvider);
+      } else if (ref is Ref) {
+        repo = ref.read(privateContactRepositoryProvider);
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        hiddenRooms = ref.read(hiddenRoomIdsProvider);
+        hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+        contactsAsync = ref.read(userContactsProvider);
+        globalUnlocked = ref.read(privateVaultUnlockedProvider);
+      } else if (ref is ProviderContainer) {
+        repo = ref.read(privateContactRepositoryProvider);
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        hiddenRooms = ref.read(hiddenRoomIdsProvider);
+        hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+        contactsAsync = ref.read(userContactsProvider);
+        globalUnlocked = ref.read(privateVaultUnlockedProvider);
+      } else {
+        return CallVaultTriState.unknown;
+      }
+    } catch (_) {
+      return CallVaultTriState.unknown;
+    }
+
+    if (repo == null || contactsAsync == null) {
+      return CallVaultTriState.unknown;
+    }
+
+    final cleanRoomId = roomId?.trim() ?? '';
+    final cleanPeerId = otherUserId?.trim() ?? '';
+    final contacts = contactsAsync.valueOrNull;
+
+    ContactItem? matchedContact;
+    if (cleanPeerId.isNotEmpty && contacts != null) {
+      for (final c in contacts) {
+        if (c.contactUserId == cleanPeerId) {
+          matchedContact = c;
+          break;
+        }
+      }
+    }
+
+    final resolvedSlot = matchedContact?.vaultSlot ?? knownSlot ?? 1;
+    final isUnlocked = unlockedSlots.contains(resolvedSlot) || globalUnlocked;
+
+    if (cleanRoomId.isNotEmpty && hiddenRooms.contains(cleanRoomId)) {
+      return CallVaultTriState(
+        state: CallVaultStatusState.knownVaulted,
+        isUnlockedForMaster: isUnlocked,
+        vaultSlot: resolvedSlot,
+      );
+    }
+
+    if (cleanPeerId.isNotEmpty && hiddenUsers.contains(cleanPeerId)) {
+      return CallVaultTriState(
+        state: CallVaultStatusState.knownVaulted,
+        isUnlockedForMaster: isUnlocked,
+        vaultSlot: resolvedSlot,
+      );
+    }
+
+    if (matchedContact != null && matchedContact.isVaulted) {
+      return CallVaultTriState(
+        state: CallVaultStatusState.knownVaulted,
+        isUnlockedForMaster:
+            unlockedSlots.contains(matchedContact.vaultSlot) || globalUnlocked,
+        vaultSlot: matchedContact.vaultSlot,
+      );
+    }
+
+    final cacheReady = repo.isVaultCacheReady;
+    final contactsKnown = cleanPeerId.isEmpty || contactsAsync.hasValue;
+    if (!cacheReady || !contactsKnown) {
+      return CallVaultTriState.unknown;
+    }
+
+    return const CallVaultTriState(
+      state: CallVaultStatusState.knownNotVaulted,
+      isUnlockedForMaster: true,
+    );
+  }
   /// Menentukan apakah kontak tertentu saat ini sedang terselubung / terkunci (cloaked).
   static bool isContactCloaked(
     dynamic ref,

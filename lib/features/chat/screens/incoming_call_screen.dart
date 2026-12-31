@@ -11,11 +11,15 @@ import '../../../core/constants/motion.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
+import '../../../core/utils/permissions.dart';
 import '../../../core/widgets/avatar.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/repositories/call_repository.dart';
+import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/notification_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
+import '../../../data/services/supabase_service.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../../data/services/wakelock_service.dart';
@@ -24,7 +28,10 @@ import '../../auth/providers/auth_provider.dart' hide AuthState;
 import '../../auth/providers/auto_lock_provider.dart';
 import '../providers/call_state_provider.dart';
 import '../providers/chat_provider.dart';
+import '../providers/private_vault_provider.dart';
+import '../utils/call_auth_controller.dart';
 import '../utils/call_display_identity_resolver.dart';
+import '../utils/call_ownership_coordinator.dart';
 import '../widgets/private_vault_dialogs.dart';
 
 /// Mengenali status terminal panggilan masuk.
@@ -64,7 +71,9 @@ class IncomingCallScreen extends ConsumerStatefulWidget {
   final String? callerAvatarUrl;
   final String callType;
   final bool isVaultLocked;
+  final bool isVaultStatusKnown;
   final int callerSlot;
+  final String? presentationOwnerToken;
 
   const IncomingCallScreen({
     super.key,
@@ -75,7 +84,9 @@ class IncomingCallScreen extends ConsumerStatefulWidget {
     this.callerAvatarUrl,
     required this.callType,
     this.isVaultLocked = false,
+    this.isVaultStatusKnown = true,
     this.callerSlot = 1,
+    this.presentationOwnerToken,
   });
 
   @override
@@ -91,13 +102,20 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
   bool _isVaultUnlockedLocally = false;
   bool _isUnlockingVault = false;
   bool _callEndedWhileUnlocking = false;
+  bool _seenIncomingAuthEnvelope = false;
+  bool _handedOffToCallScreen = false;
+  int _slideResetCounter = 0;
+  String? _claimedOwnerId;
+  late final String _incomingToken;
 
   bool get _effectiveVaultLocked =>
-      widget.isVaultLocked && !_isVaultUnlockedLocally;
+      !widget.isVaultStatusKnown ||
+      (widget.isVaultLocked && !_isVaultUnlockedLocally);
 
   @override
   void initState() {
     super.initState();
+    _incomingToken = widget.presentationOwnerToken ?? 'inc_${widget.callId}';
     VideoPlaybackLifecycleService.instance.notifyInterruption(
       VideoInterruptionReason.incomingCall,
     );
@@ -110,13 +128,88 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       );
     } catch (_) {}
     try {
-      unawaited(WakelockService.enable());
+      unawaited(WakelockService.enable(ownerToken: _incomingToken));
     } catch (_) {}
+    ActiveCallHangupCoordinator.instance.registerHangupHandler(
+      _terminateForSignOutOrPinSwitch,
+      ownerToken: _incomingToken,
+    );
     _watchAuthStateForDeviceRevocation();
     _watchCallCancelledByCaller();
     _broadcastDeviceRinging();
     _markCallRingingInDb();
     TurnCredentialsService.prewarm();
+  }
+
+  Future<void> _terminateForSignOutOrPinSwitch() async {
+    if (_handedOffToCallScreen) return;
+    await _runTerminalExit(
+      dbStatus: 'declined',
+      skipDbWrite: false,
+      popScreen: true,
+    );
+  }
+
+  Future<void> _runTerminalExit({
+    String? dbStatus,
+    bool skipDbWrite = false,
+    bool popScreen = true,
+    String? ownerIdOverride,
+    void Function(BuildContext ctx)? afterPop,
+  }) async {
+    final tokenOwner = ownerIdOverride ?? _claimedOwnerId;
+    await CallTerminalCoordinator.instance.runOnce(
+      ownerId: tokenOwner,
+      callId: widget.callId,
+      action: () async {
+        _isResponding = true;
+        ActiveCallHangupCoordinator.instance.unregisterHangupHandler(
+          _terminateForSignOutOrPinSwitch,
+          ownerToken: _incomingToken,
+        );
+        if (!skipDbWrite && dbStatus != null && dbStatus.isNotEmpty) {
+          try {
+            await ref
+                .read(callRepositoryProvider)
+                .updateCallStatus(widget.callId, dbStatus);
+          } catch (_) {}
+        }
+        unawaited(
+          NotificationService.cancelIncomingCallNotification(
+            callId: widget.callId,
+          ),
+        );
+        await _releaseSignalingChannel();
+        if (tokenOwner != null && tokenOwner.isNotEmpty) {
+          try {
+            ref
+                .read(activeCallIdProvider.notifier)
+                .clearForOwner(tokenOwner, expectedCallId: widget.callId);
+          } catch (_) {}
+          CallOwnershipCoordinator.instance.release(tokenOwner);
+          if (_claimedOwnerId == tokenOwner) {
+            _claimedOwnerId = null;
+          }
+        }
+        try {
+          ref.read(incomingCallPresentationGuardProvider).release(
+                widget.callId,
+                ownerToken: _incomingToken,
+              );
+        } catch (_) {}
+        unawaited(WakelockService.disable(ownerToken: _incomingToken));
+        if (popScreen && mounted) {
+          final nav = Navigator.of(context);
+          final ctx = context;
+          try {
+            nav.pop();
+          } catch (_) {}
+          if (afterPop != null && ctx.mounted) {
+            afterPop(ctx);
+          }
+        }
+      },
+    );
   }
 
   void _watchAuthStateForDeviceRevocation() {
@@ -131,13 +224,12 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
   }
 
   Future<void> _handleAuthSignedOut() async {
-    if (!mounted || _isResponding) return;
-    _isResponding = true;
-    NotificationService.cancelIncomingCallNotification(callId: widget.callId);
-    await _releaseSignalingChannel();
-    if (mounted) {
-      Navigator.of(context).maybePop();
-    }
+    if (_handedOffToCallScreen) return;
+    await _runTerminalExit(
+      dbStatus: 'declined',
+      skipDbWrite: false,
+      popScreen: true,
+    );
   }
 
   /// Memperbarui status panggilan di Supabase dari 'calling' -> 'ringing'
@@ -157,6 +249,20 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       _signalingChannel = client.channel(
         channelTopic,
         opts: const RealtimeChannelConfig(private: true),
+      );
+      _signalingChannel!.onBroadcast(
+        event: 'signal',
+        callback: (payload) {
+          try {
+            final sender = payload['sender'] as String?;
+            final data = payload['data'];
+            if (sender == widget.callerId &&
+                data is Map &&
+                data['auth'] != null) {
+              _seenIncomingAuthEnvelope = true;
+            }
+          } catch (_) {}
+        },
       );
 
       void sendRingingSignal() {
@@ -210,9 +316,12 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                   status: newStatus,
                   isUnlockingVault: _isUnlockingVault,
                 )) {
-                  if (mounted) {
-                    Navigator.of(context).pop();
-                  }
+                  unawaited(
+                    _runTerminalExit(
+                      skipDbWrite: true,
+                      popScreen: true,
+                    ),
+                  );
                 } else {
                   _callEndedWhileUnlocking = true;
                 }
@@ -223,30 +332,102 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     } catch (_) {}
   }
 
+  Future<CallRoomEncryptionLookup> _lookupRoomEncryption(String roomId) async {
+    try {
+      final row = await ref
+          .read(supabaseServiceProvider)
+          .client
+          .from('chat_rooms')
+          .select('encryption_version')
+          .eq('id', roomId)
+          .maybeSingle();
+      if (row == null) return CallRoomEncryptionLookup.lookupFailed;
+      final ver = (row['encryption_version'] as num?)?.toInt();
+      if (ver == null) return CallRoomEncryptionLookup.lookupFailed;
+      return ver >= 2
+          ? CallRoomEncryptionLookup.provedV2OrHigher
+          : CallRoomEncryptionLookup.provedLegacyV1;
+    } catch (_) {
+      return CallRoomEncryptionLookup.lookupFailed;
+    }
+  }
+
+  void _resetSlideButtons() {
+    if (!mounted) return;
+    setState(() {
+      _isResponding = false;
+      _slideResetCounter++;
+    });
+  }
+
   Future<void> _acceptCall() async {
     if (_isResponding) return;
 
+    // 1. KLAIM KEPEMILIKAN KOORDINATOR SEBELUM APA PUN.
+    // Accept yang kalah busy tidak menulis status apa pun, tidak menimpa
+    // activeCallIdProvider, dan tidak menutup layar pemenang.
+    final claim = CallOwnershipCoordinator.instance.tryClaim(
+      roomId: widget.roomId,
+      callId: widget.callId,
+      isOutgoing: false,
+    );
+    if (claim.isBusy) {
+      _resetSlideButtons();
+      if (mounted) {
+        MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
+        final nav = Navigator.of(context);
+        if (nav.canPop()) nav.pop();
+      }
+      return;
+    }
+    final ownerId = claim.token!.ownerId;
+    _claimedOwnerId = ownerId;
+
+    // 2. Evaluasi ulang status vault tri-state nyata saat accept.
+    final liveTriState = VaultIsolationHelper.evaluateCallVaultTriState(
+      ref,
+      roomId: widget.roomId,
+      otherUserId: widget.callerId,
+      knownSlot: widget.callerSlot,
+    );
+    final effectiveIsKnown = widget.isVaultStatusKnown && liveTriState.isKnown;
+    final effectiveIsVaulted =
+        !effectiveIsKnown || widget.isVaultLocked || liveTriState.isVaulted;
+    final effectiveUnlocked = effectiveIsKnown &&
+        (_isVaultUnlockedLocally ||
+            (!widget.isVaultLocked && liveTriState.isUnlockedForMaster));
+
     final preAcceptResolved = CallDisplayIdentityResolver.resolve(
       surface: CallDisplaySurface.incoming,
-      rawDisplayName: widget.callerName,
-      rawAvatarUrl: widget.callerAvatarUrl,
+      rawDisplayName: effectiveIsKnown && !effectiveIsVaulted
+          ? widget.callerName
+          : null,
+      rawAvatarUrl: effectiveIsKnown && !effectiveIsVaulted
+          ? widget.callerAvatarUrl
+          : null,
       isGuestOrDecoy: ref.read(authProvider).isGuestActive,
       isAppLocked: false,
-      isVaultStatusKnown: true,
-      isRoomOrPeerVaulted: _effectiveVaultLocked,
-      isVaultUnlockedForMaster: !_effectiveVaultLocked,
+      isVaultStatusKnown: effectiveIsKnown,
+      isRoomOrPeerVaulted: effectiveIsVaulted,
+      isVaultUnlockedForMaster: effectiveUnlocked,
     );
     if (preAcceptResolved.shouldBlockGuestVaultCall) {
-      MekaarSnackbar.info(
-        context,
-        'Panggilan tidak tersedia pada sesi ini.',
+      if (mounted) {
+        MekaarSnackbar.info(
+          context,
+          'Panggilan tidak tersedia pada sesi ini.',
+        );
+      }
+      await _runTerminalExit(
+        dbStatus: 'declined',
+        popScreen: true,
+        ownerIdOverride: ownerId,
       );
-      _declineCall();
       return;
     }
 
     // Jika kontak panggilan berada di vault dan sedang terkunci, minta PIN terlebih dahulu
-    if (_effectiveVaultLocked) {
+    if (effectiveIsKnown && effectiveIsVaulted && !effectiveUnlocked) {
       _isUnlockingVault = true;
       try {
         ref.read(incomingCallPresentationGuardProvider).setUnlockingVault(true);
@@ -271,22 +452,32 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
         } catch (_) {}
       }
 
-      if (!mounted) return;
+      if (!mounted) {
+        CallOwnershipCoordinator.instance.release(ownerId);
+        _claimedOwnerId = null;
+        return;
+      }
       if (!unlocked) {
+        CallOwnershipCoordinator.instance.release(ownerId);
+        _claimedOwnerId = null;
         bool shouldDeferLock = false;
         try {
           shouldDeferLock =
               ref.read(autoLockControllerProvider).consumeDeferredLockRequest();
         } catch (_) {}
         if (_callEndedWhileUnlocking) {
-          NotificationService.cancelIncomingCallNotification(
-            callId: widget.callId,
-          );
           MekaarSnackbar.info(
             context,
             'Panggilan telah berakhir saat Anda membuka kunci.',
           );
-          Navigator.of(context).pop();
+          await _runTerminalExit(
+            skipDbWrite: true,
+            popScreen: true,
+            ownerIdOverride: ownerId,
+          );
+        } else {
+          // Pulihkan tombol slide-up dan TalkBack setelah batal PIN vault.
+          _resetSlideButtons();
         }
         if (shouldDeferLock && mounted) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -296,7 +487,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
             } catch (_) {}
           });
         }
-        return; // Pengguna membatalkan atau PIN salah
+        return;
       }
 
       setState(() {
@@ -316,7 +507,11 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
         latestStatus = row?['status'] as String?;
       } catch (_) {}
 
-      if (!mounted) return;
+      if (!mounted) {
+        CallOwnershipCoordinator.instance.release(ownerId);
+        _claimedOwnerId = null;
+        return;
+      }
       if (isCallTerminalAfterVaultUnlock(
         endedWhileUnlocking: _callEndedWhileUnlocking,
         latestDbStatus: latestStatus,
@@ -326,16 +521,15 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
           shouldDeferLock =
               ref.read(autoLockControllerProvider).consumeDeferredLockRequest();
         } catch (_) {}
-        unawaited(
-          NotificationService.cancelIncomingCallNotification(
-            callId: widget.callId,
-          ),
-        );
         MekaarSnackbar.info(
           context,
           'Panggilan telah berakhir saat Anda membuka kunci.',
         );
-        Navigator.of(context).pop();
+        await _runTerminalExit(
+          skipDbWrite: true,
+          popScreen: true,
+          ownerIdOverride: ownerId,
+        );
         if (shouldDeferLock && mounted) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
             if (!mounted) return;
@@ -353,11 +547,80 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       } catch (_) {}
     }
 
+    if (!mounted) {
+      CallOwnershipCoordinator.instance.release(ownerId);
+      _claimedOwnerId = null;
+      return;
+    }
     setState(() => _isResponding = true);
+    final myUserId = ref.read(authProvider).user?.id ?? '';
+
+    // 3. KEPUTUSAN MODE OTENTIKASI SEBELUM MENULIS 'answered' / MENGIRIM 'joined'.
+    if (SupabaseService.isInitialized && myUserId.isNotEmpty) {
+      final bootstrap = await CallAuthBootstrap.evaluateForCall(
+        myUserId: myUserId,
+        peerUserId: widget.callerId,
+        roomId: widget.roomId,
+        callId: widget.callId,
+        callType: widget.callType == 'video' ? 'video' : 'voice',
+        v2Service: ProtocolV2Service.instance,
+        trustService: E2eeKeyTrustService.instance,
+        lookupRoomEncryption: _lookupRoomEncryption,
+        receivedAuthEnvelopePresent: _seenIncomingAuthEnvelope,
+      );
+      if (bootstrap.decision.mode == CallAuthMode.blocked) {
+        final msg = bootstrap.decision.userMessage ??
+            'Panggilan tidak dapat diverifikasi.';
+        await _runTerminalExit(
+          dbStatus: 'failed',
+          popScreen: true,
+          ownerIdOverride: ownerId,
+          afterPop: (ctx) => MekaarSnackbar.error(ctx, msg),
+        );
+        return;
+      }
+    }
+
+    if (!mounted) {
+      await _runTerminalExit(
+        dbStatus: 'failed',
+        popScreen: false,
+        ownerIdOverride: ownerId,
+      );
+      return;
+    }
+
+    // 4. IZIN MIKROFON SEBELUM MENULIS 'answered' / MENGIRIM 'joined'.
+    bool hasMic = await PermissionsHelper.hasMicPermission();
+    if (!hasMic) {
+      hasMic = await PermissionsHelper.requestMic();
+    }
+    if (!hasMic) {
+      final isPermanent = await PermissionsHelper.isMicPermanentlyDenied();
+      await _runTerminalExit(
+        dbStatus: 'failed',
+        popScreen: true,
+        ownerIdOverride: ownerId,
+        afterPop: (ctx) => MekaarSnackbar.error(
+          ctx,
+          isPermanent
+              ? 'Izin mikrofon diblokir. Aktifkan di Pengaturan untuk menerima panggilan.'
+              : 'Izin mikrofon diperlukan untuk menerima panggilan.',
+          actionLabel: isPermanent ? 'Pengaturan' : null,
+          onAction: isPermanent ? PermissionsHelper.openSettings : null,
+        ),
+      );
+      return;
+    }
+
     HapticService.trigger(MekaarHapticIntent.success);
 
-    // Set active call ID in Riverpod so collision guard protects ongoing call
-    ref.read(activeCallIdProvider.notifier).state = widget.callId;
+    // 5. Hanya setelah klaim + mode + izin mikrofon lolos: ikat activeCallId ber-token
+    // dan tulis 'answered'.
+    ref.read(activeCallIdProvider.notifier).setForOwner(
+          ownerId: ownerId,
+          callId: widget.callId,
+        );
 
     bool markedAnswered = false;
     Object? lastError;
@@ -378,9 +641,13 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
 
     if (!markedAnswered) {
       debugPrint('[CALL_ACCEPT] Gagal memperbarui status answered: $lastError');
-      ref.read(activeCallIdProvider.notifier).state = null;
+      ref
+          .read(activeCallIdProvider.notifier)
+          .clearForOwner(ownerId, expectedCallId: widget.callId);
+      CallOwnershipCoordinator.instance.release(ownerId);
+      _claimedOwnerId = null;
       if (mounted) {
-        setState(() => _isResponding = false);
+        _resetSlideButtons();
         MekaarSnackbar.error(
           context,
           'Gagal menerima panggilan. Periksa koneksi Anda.',
@@ -388,21 +655,40 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       }
       return;
     }
+    _handedOffToCallScreen = true;
+    ActiveCallHangupCoordinator.instance.unregisterHangupHandler(
+      _terminateForSignOutOrPinSwitch,
+      ownerToken: _incomingToken,
+    );
     unawaited(NotificationService.cancelIncomingCallNotification(callId: widget.callId));
     await _releaseSignalingChannel();
 
     if (!mounted) return;
-    final myUserId = ref.read(authProvider).user?.id ?? '';
-
+    final afterVaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
+      ref,
+      roomId: widget.roomId,
+      otherUserId: widget.callerId,
+      knownSlot: widget.callerSlot,
+    );
+    final finalKnown = widget.isVaultStatusKnown && afterVaultTri.isKnown;
+    final finalVaulted =
+        !finalKnown || widget.isVaultLocked || afterVaultTri.isVaulted;
+    final finalUnlocked = finalKnown &&
+        (_isVaultUnlockedLocally ||
+            (!widget.isVaultLocked && afterVaultTri.isUnlockedForMaster));
     final resolvedAfterUnlock = CallDisplayIdentityResolver.resolve(
       surface: CallDisplaySurface.inCall,
-      rawDisplayName: widget.callerName,
-      rawAvatarUrl: widget.callerAvatarUrl,
+      rawDisplayName: finalKnown && (!finalVaulted || finalUnlocked)
+          ? widget.callerName
+          : null,
+      rawAvatarUrl: finalKnown && (!finalVaulted || finalUnlocked)
+          ? widget.callerAvatarUrl
+          : null,
       isGuestOrDecoy: ref.read(authProvider).isGuestActive,
       isAppLocked: false,
-      isVaultStatusKnown: true,
-      isRoomOrPeerVaulted: _effectiveVaultLocked,
-      isVaultUnlockedForMaster: !_effectiveVaultLocked,
+      isVaultStatusKnown: finalKnown,
+      isRoomOrPeerVaulted: finalVaulted,
+      isVaultUnlockedForMaster: finalUnlocked,
     );
     Navigator.pushReplacementNamed(
       context,
@@ -416,7 +702,12 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
         'isCaller': false,
         'callType': widget.callType,
         'peerId': widget.callerId,
+        'isVaultStatusKnown': finalKnown,
+        'isRoomOrPeerVaulted': finalVaulted,
+        'isVaultUnlockedForMaster': finalUnlocked,
         'isVaultMasked': resolvedAfterUnlock.isMasked,
+        'seenAuthEnvelope': _seenIncomingAuthEnvelope,
+        'ownerId': ownerId,
       },
     );
   }
@@ -425,19 +716,12 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     if (_isResponding) return;
     setState(() => _isResponding = true);
     HapticService.trigger(MekaarHapticIntent.destructive);
-
-    final activeId = ref.read(activeCallIdProvider);
-    if (activeId == null || activeId == widget.callId) {
-      ref.read(activeCallIdProvider.notifier).state = null;
-    }
-
-    // Fire & forget background update
-    unawaited(ref.read(callRepositoryProvider).updateCallStatus(widget.callId, 'declined'));
-    unawaited(NotificationService.cancelIncomingCallNotification(callId: widget.callId));
-
-    if (mounted) {
-      Navigator.of(context).pop();
-    }
+    unawaited(
+      _runTerminalExit(
+        dbStatus: 'declined',
+        popScreen: true,
+      ),
+    );
   }
 
   void _showDeclineWithMessageSheet() {
@@ -522,6 +806,10 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
 
   @override
   void dispose() {
+    ActiveCallHangupCoordinator.instance.unregisterHangupHandler(
+      _terminateForSignOutOrPinSwitch,
+      ownerToken: _incomingToken,
+    );
     _authSub?.cancel();
     _authSub = null;
     _ringingBroadcastTimer?.cancel();
@@ -539,21 +827,42 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     }
     _statusChannel = null;
     _signalingChannel = null;
-    NotificationService.cancelIncomingCallNotification();
+    // Cleanup ber-callId/token: jangan hapus notifikasi/klaim milik sesi baru.
+    if (!_handedOffToCallScreen) {
+      if (_claimedOwnerId != null) {
+        CallOwnershipCoordinator.instance.release(_claimedOwnerId);
+        _claimedOwnerId = null;
+      }
+      NotificationService.cancelIncomingCallNotification(callId: widget.callId);
+      unawaited(WakelockService.disable(ownerToken: _incomingToken));
+    }
     try {
-      ref.read(incomingCallPresentationGuardProvider).release(widget.callId);
+      ref.read(incomingCallPresentationGuardProvider).release(
+            widget.callId,
+            ownerToken: _incomingToken,
+          );
       if (_isUnlockingVault) {
         ref.read(incomingCallPresentationGuardProvider).setUnlockingVault(false);
         ref.read(autoLockControllerProvider).setIncomingCallVaultUnlocking(false);
       }
     } catch (_) {}
-    unawaited(WakelockService.disable());
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final isVideo = widget.callType == 'video';
+    final displayIdentity = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.incoming,
+      rawDisplayName: _effectiveVaultLocked ? null : widget.callerName,
+      rawAvatarUrl: _effectiveVaultLocked ? null : widget.callerAvatarUrl,
+      isGuestOrDecoy: ref.read(authProvider).isGuestActive,
+      isAppLocked: false,
+      isVaultStatusKnown: widget.isVaultStatusKnown,
+      isRoomOrPeerVaulted: widget.isVaultLocked,
+      isVaultUnlockedForMaster: !widget.isVaultLocked || _isVaultUnlockedLocally,
+    );
+    final isMasked = displayIdentity.isMasked;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -573,7 +882,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                       // Header Info Panggilan
                       Column(
                         children: [
-                          if (_effectiveVaultLocked)
+                          if (isMasked)
                             Container(
                               width: isCompact ? 68 : 110,
                               height: isCompact ? 68 : 110,
@@ -597,17 +906,13 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                             )
                           else
                             Avatar(
-                              initial: widget.callerName.isNotEmpty
-                                  ? widget.callerName[0].toUpperCase()
-                                  : 'U',
-                              imageUrl: widget.callerAvatarUrl,
+                              initial: displayIdentity.avatarInitial ?? 'M',
+                              imageUrl: displayIdentity.avatarUrl,
                               size: isCompact ? 68 : 110,
                             ),
                           SizedBox(height: isCompact ? 12 : 24),
                           Text(
-                            _effectiveVaultLocked
-                                ? 'Panggilan Masuk'
-                                : widget.callerName,
+                            displayIdentity.displayName,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             textAlign: TextAlign.center,
@@ -617,7 +922,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                               color: Colors.white,
                             ),
                           ),
-                          if (_effectiveVaultLocked) ...[
+                          if (isMasked) ...[
                             const SizedBox(height: 6),
                             Container(
                               padding: const EdgeInsets.symmetric(
@@ -692,7 +997,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                         ],
                       ),
 
-                      if (!_effectiveVaultLocked)
+                      if (!isMasked)
                         Padding(
                           padding: const EdgeInsets.only(top: 12, bottom: 4),
                           child: Semantics(
@@ -748,6 +1053,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                               color: MekaarColors.sosRed,
                               onTrigger: _declineCall,
                               disabled: _isResponding,
+                              resetCounter: _slideResetCounter,
                             ),
 
                             // Slider Terima (Geser ke atas)
@@ -758,6 +1064,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
                               iconColor: MekaarColors.textOnTeal,
                               onTrigger: _acceptCall,
                               disabled: _isResponding,
+                              resetCounter: _slideResetCounter,
                             ),
                           ],
                         ),
@@ -783,6 +1090,7 @@ class _SlideUpCallButton extends StatefulWidget {
   final Color? iconColor;
   final VoidCallback onTrigger;
   final bool disabled;
+  final int resetCounter;
 
   const _SlideUpCallButton({
     required this.label,
@@ -792,6 +1100,7 @@ class _SlideUpCallButton extends StatefulWidget {
     this.iconColor,
     required this.onTrigger,
     required this.disabled,
+    this.resetCounter = 0,
   });
 
   @override
@@ -842,7 +1151,8 @@ class _SlideUpCallButtonState extends State<_SlideUpCallButton>
   @override
   void didUpdateWidget(covariant _SlideUpCallButton oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.disabled && !widget.disabled) {
+    if ((oldWidget.disabled && !widget.disabled) ||
+        oldWidget.resetCounter != widget.resetCounter) {
       _resetSlideState();
     }
   }
@@ -923,7 +1233,7 @@ class _SlideUpCallButtonState extends State<_SlideUpCallButton>
               ? null
               : () {
                   if (!_hasTriggered) {
-                    _hasTriggered = true;
+                    setState(() => _hasTriggered = true);
                     HapticService.trigger(MekaarHapticIntent.warning);
                     widget.onTrigger();
                   }

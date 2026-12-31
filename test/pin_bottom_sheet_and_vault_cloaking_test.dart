@@ -11,6 +11,9 @@ class FakePrivateContactRepository extends Fake implements PrivateContactReposit
   Set<String> inMemoryHiddenRooms = {};
 
   @override
+  bool get isVaultCacheReady => true;
+
+  @override
   Set<String> get cachedHiddenContactUserIds => Set.from(inMemoryHiddenContacts);
 
   @override

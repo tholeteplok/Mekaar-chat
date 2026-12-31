@@ -73,7 +73,7 @@ void main() {
       controller.maximize();
       expect(container.read(activeCallOverlayProvider).isMinimized, isFalse);
 
-      controller.endSession();
+      controller.endSession(expectedSessionKey: 's1');
       state = container.read(activeCallOverlayProvider);
       expect(state.hasActiveSession, isFalse);
       expect(state.isMinimized, isFalse);

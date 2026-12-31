@@ -145,6 +145,7 @@ Future<void> _firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         roomId: roomId,
         callerId: callerId,
         isVaultLocked: isMasked,
+        isIncoming: true,
       );
 
       await NotificationService.showIncomingCallNotification(
@@ -449,6 +450,7 @@ class PushNotificationService {
             roomId: roomId,
             callerId: callerId,
             isVaultLocked: isMasked,
+            isIncoming: true,
           );
 
           await NotificationService.showIncomingCallNotification(
@@ -726,6 +728,7 @@ class PushNotificationService {
     int? connectedAtEpochMs,
     String? peerId,
     bool isVaulted = false,
+    bool vaultExplicitlyUnlocked = false,
   }) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
@@ -737,6 +740,7 @@ class PushNotificationService {
         'connectedAtEpochMs': connectedAtEpochMs ?? 0,
         if (peerId != null && peerId.isNotEmpty) 'peerId': peerId,
         'isVaulted': isVaulted,
+        'vaultExplicitlyUnlocked': vaultExplicitlyUnlocked,
       });
     } catch (e) {
       if (e is! MissingPluginException &&
@@ -1170,19 +1174,22 @@ class PushNotificationService {
     required String? actorId,
   }) async {
     try {
-      final hiddenRooms = await PrivateContactRepository().getHiddenRoomIds();
-      final hiddenContacts =
-          await PrivateContactRepository().getHiddenContactUserIds();
-      if (roomId != null && roomId.isNotEmpty && hiddenRooms.contains(roomId)) {
+      final sets = await PrivateContactRepository().readHiddenSetsStrict();
+      if (roomId != null &&
+          roomId.isNotEmpty &&
+          sets.hiddenRooms.contains(roomId)) {
         return true;
       }
       if (actorId != null &&
           actorId.isNotEmpty &&
-          hiddenContacts.contains(actorId)) {
+          sets.hiddenContacts.contains(actorId)) {
         return true;
       }
-    } catch (_) {}
-    return false;
+      return false;
+    } catch (_) {
+      // Fail-closed: error baca storage vault dianggap restricted (generik).
+      return true;
+    }
   }
 
   /// Menyinkronkan peta nama lokal (hanya untuk ruang & kontak NON-cloaked)
@@ -1400,13 +1407,15 @@ class PushNotificationService {
     );
   }
 
-  /// Menyelesaikan nama pemanggil panggilan secara lokal (peta nama -> `'Mekaar'`).
+  /// Menyelesaikan nama pemanggil panggilan secara lokal (peta nama -> generik).
   static Future<String> resolveLocalCallerName({
     required String? roomId,
     required String? callerId,
     required bool isVaultLocked,
+    bool isIncoming = false,
   }) async {
-    if (isVaultLocked) return 'Mekaar';
+    final fallback = isIncoming ? 'Panggilan Masuk' : 'Mekaar';
+    if (isVaultLocked) return fallback;
     try {
       final prefs = await SharedPreferences.getInstance();
       final roomRaw = prefs.getString(_prefRoomNames);
@@ -1426,7 +1435,7 @@ class PushNotificationService {
         }
       }
     } catch (_) {}
-    return 'Mekaar';
+    return fallback;
   }
 
   /// Sinkronisasi daftar kontak & room rahasia (Vault) ke layer native Android.

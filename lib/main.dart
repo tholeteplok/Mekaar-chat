@@ -541,7 +541,10 @@ void handleNotificationRoute(
       if (roomId == null || callerId == null) return;
       if (!route.isOutgoingCallback && callId == null) return;
 
-      bool isVaultLocked = false;
+      bool isVaultStatusKnown = false;
+      bool isRoomOrPeerVaulted = true;
+      bool isVaultUnlockedForMaster = false;
+      bool isVaultLocked = true;
       bool isDecoyOrGuest = LocalMessageDatabase.instance.isDecoy;
       int callerSlot = 1;
       ProviderContainer? container;
@@ -573,21 +576,61 @@ void handleNotificationRoute(
         TurnCredentialsService.prewarm();
         try {
           final authState = container.read(authProvider);
-          if (authState.isDecoyActive) {
+          if (authState.isDecoyActive || authState.isGuestActive) {
             isDecoyOrGuest = true;
           }
         } catch (_) {}
         callerSlot = VaultIsolationHelper.getContactVaultSlot(container, callerId);
-        final hiddenRooms =
-            await PrivateContactRepository().getHiddenRoomIds();
-        if (hiddenRooms.contains(roomId)) {
-          bool isUnlocked = false;
-          try {
-            isUnlocked = container.read(privateVaultUnlockedProvider);
-          } catch (_) {}
-          isVaultLocked = !isUnlocked;
+        // Evaluasi tri-state nyata: error baca storage atau set belum siap = UNKNOWN (masked).
+        try {
+          final vaultRepo = container.read(privateContactRepositoryProvider);
+          final hiddenSets = await vaultRepo.readHiddenSetsStrict();
+          final contactsAsync = container.read(userContactsProvider);
+          final unlockedSlots = container.read(unlockedVaultSlotsProvider);
+          final globalUnlocked = container.read(privateVaultUnlockedProvider);
+          final isHiddenLocal = hiddenSets.hiddenRooms.contains(roomId) ||
+              hiddenSets.hiddenContacts.contains(callerId);
+          bool isContactVaulted = false;
+          int matchedSlot = callerSlot;
+          final contacts = contactsAsync.valueOrNull;
+          if (contacts != null) {
+            for (final c in contacts) {
+              if (c.contactUserId == callerId && c.isVaulted) {
+                isContactVaulted = true;
+                matchedSlot = c.vaultSlot;
+                break;
+              }
+            }
+          }
+          if (isHiddenLocal || isContactVaulted) {
+            isVaultStatusKnown = true;
+            isRoomOrPeerVaulted = true;
+            isVaultUnlockedForMaster =
+                unlockedSlots.contains(matchedSlot) || globalUnlocked;
+            isVaultLocked = !isVaultUnlockedForMaster;
+          } else if (contactsAsync.hasValue) {
+            isVaultStatusKnown = true;
+            isRoomOrPeerVaulted = false;
+            isVaultUnlockedForMaster = true;
+            isVaultLocked = false;
+          } else {
+            isVaultStatusKnown = false;
+            isRoomOrPeerVaulted = true;
+            isVaultUnlockedForMaster = false;
+            isVaultLocked = true;
+          }
+        } catch (_) {
+          isVaultStatusKnown = false;
+          isRoomOrPeerVaulted = true;
+          isVaultUnlockedForMaster = false;
+          isVaultLocked = true;
         }
-      } catch (_) {}
+      } catch (_) {
+        isVaultStatusKnown = false;
+        isRoomOrPeerVaulted = true;
+        isVaultUnlockedForMaster = false;
+        isVaultLocked = true;
+      }
 
       if (!context.mounted) return;
       if (_shouldDeferRouteForLock(
@@ -601,14 +644,20 @@ void handleNotificationRoute(
       if (route.isOutgoingCallback) {
         final resolved = CallDisplayIdentityResolver.resolve(
           surface: CallDisplaySurface.ongoing,
-          rawDisplayName: route.callerName,
+          rawDisplayName: isVaultStatusKnown ? route.callerName : null,
           isGuestOrDecoy: isDecoyOrGuest,
           isAppLocked: false,
-          isVaultStatusKnown: true,
-          isRoomOrPeerVaulted: isVaultLocked,
-          isVaultUnlockedForMaster: !isVaultLocked,
+          isVaultStatusKnown: isVaultStatusKnown,
+          isRoomOrPeerVaulted: isRoomOrPeerVaulted,
+          isVaultUnlockedForMaster: isVaultUnlockedForMaster,
         );
-        if (resolved.isMasked || isVaultLocked) return;
+        // Callback riwayat nonaktif/ditolak bila vault atau status unknown.
+        if (!isVaultStatusKnown ||
+            isRoomOrPeerVaulted ||
+            resolved.isMasked ||
+            resolved.shouldBlockGuestVaultCall) {
+          return;
+        }
         final currentUserId = SupabaseService().currentUserId;
         if (currentUserId == null || currentUserId.isEmpty) return;
         final claim = CallOwnershipCoordinator.instance.tryClaim(
@@ -627,12 +676,30 @@ void handleNotificationRoute(
             'isCaller': true,
             'callType': route.callType ?? 'voice',
             'peerId': callerId,
+            'isVaultStatusKnown': isVaultStatusKnown,
+            'isRoomOrPeerVaulted': isRoomOrPeerVaulted,
+            'isVaultUnlockedForMaster': isVaultUnlockedForMaster,
             'isVaultMasked': resolved.isMasked,
             'ownerId': claim.token?.ownerId,
           },
         );
         return;
       }
+
+      final resolvedIncoming = CallDisplayIdentityResolver.resolve(
+        surface: CallDisplaySurface.incoming,
+        rawDisplayName: (isVaultStatusKnown && !isVaultLocked)
+            ? route.callerName
+            : null,
+        rawAvatarUrl: (isVaultStatusKnown && !isVaultLocked)
+            ? route.callerAvatarUrl
+            : null,
+        isGuestOrDecoy: isDecoyOrGuest,
+        isAppLocked: false,
+        isVaultStatusKnown: isVaultStatusKnown,
+        isRoomOrPeerVaulted: isRoomOrPeerVaulted,
+        isVaultUnlockedForMaster: isVaultUnlockedForMaster,
+      );
 
       // Penjaga T30-1: jangan menumpuk IncomingCallScreen kedua bila callId sudah aktif/sedang buka Vault
       if (container != null) {
@@ -651,12 +718,11 @@ void handleNotificationRoute(
             callId: callId!,
             roomId: roomId,
             callerId: callerId,
-            callerName: isVaultLocked
-                ? 'Panggilan Masuk'
-                : (route.callerName ?? 'Seseorang'),
-            callerAvatarUrl: isVaultLocked ? null : route.callerAvatarUrl,
+            callerName: resolvedIncoming.displayName,
+            callerAvatarUrl: resolvedIncoming.avatarUrl,
             callType: route.callType ?? 'voice',
             isVaultLocked: isVaultLocked,
+            isVaultStatusKnown: isVaultStatusKnown,
             callerSlot: callerSlot,
           ),
         ),

@@ -16,6 +16,7 @@ import '../../../data/services/push_notification_service.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import 'chat_provider.dart';
 import 'call_state_provider.dart';
+import '../utils/call_display_identity_resolver.dart';
 import '../utils/call_ownership_coordinator.dart';
 import 'private_vault_provider.dart';
 import '../screens/incoming_call_screen.dart';
@@ -28,12 +29,88 @@ import '../screens/incoming_call_screen.dart';
 class CallInvitationListener {
   final Ref _ref;
   final Logger _log = Logger();
+  final Set<String> _busyRejectedCallIds = <String>{};
   bool _disposed = false;
 
   @visibleForTesting
   void Function(Map<String, dynamic> args)? debugIncomingCallScreenSink;
 
   CallInvitationListener(this._ref);
+
+  Future<void> _rejectIncomingAsBusyOnce(String incomingCallId) async {
+    if (!_busyRejectedCallIds.add(incomingCallId)) return;
+    try {
+      await _ref.read(callRepositoryProvider).updateCallStatus(
+            incomingCallId,
+            'busy',
+          );
+    } catch (e) {
+      _log.e('[CALL_INVITE] Gagal memperbarui status panggilan ke busy: $e');
+    }
+  }
+
+  Future<bool> _isBusyWithAnotherCall(
+    String incomingCallId,
+    String incomingRoomId,
+  ) async {
+    final activeOwner = CallOwnershipCoordinator.instance.activeToken;
+    if (activeOwner != null &&
+        !activeOwner.matchesTarget(
+          callId: incomingCallId,
+          roomId: incomingRoomId,
+          isOutgoing: false,
+        )) {
+      _log.w(
+        '[CALL_INVITE] Klaim kepemilikan aktif (${activeOwner.ownerId}) memblokir '
+        'panggilan masuk $incomingCallId (busy).',
+      );
+      await _rejectIncomingAsBusyOnce(incomingCallId);
+      return true;
+    }
+
+    final activeCallId = _ref.read(activeCallIdProvider);
+    if (activeCallId != null && activeCallId != incomingCallId) {
+      bool isActivelyBusy = false;
+      try {
+        final activeRow =
+            await _ref.read(callRepositoryProvider).getCall(activeCallId);
+        isActivelyBusy = CallRepository.isCallRecordActivelyBusy(activeRow);
+      } catch (_) {
+        // Konservatif saat jaringan buruk agar panggilan aktif tidak tertimpa.
+        isActivelyBusy = true;
+      }
+
+      // Cek ulang klaim ownership sesudah await getCall.
+      final ownerAfterAwait = CallOwnershipCoordinator.instance.activeToken;
+      if (ownerAfterAwait != null &&
+          !ownerAfterAwait.matchesTarget(
+            callId: incomingCallId,
+            roomId: incomingRoomId,
+            isOutgoing: false,
+          )) {
+        await _rejectIncomingAsBusyOnce(incomingCallId);
+        return true;
+      }
+
+      if (isActivelyBusy) {
+        _log.w(
+          '[CALL_INVITE] User sedang sibuk dalam panggilan $activeCallId. '
+          'Menolak panggilan masuk $incomingCallId (busy).',
+        );
+        await _rejectIncomingAsBusyOnce(incomingCallId);
+        return true;
+      }
+
+      _log.w(
+        '[CALL_INVITE] activeCallId $activeCallId sudah terminal/basi (zombie); '
+        'membersihkan state bila tidak ada klaim aktif.',
+      );
+      _ref
+          .read(activeCallIdProvider.notifier)
+          .clearVerifiedZombieCallId(zombieCallId: activeCallId);
+    }
+    return false;
+  }
 
   /// Menentukan apakah panggilan masuk harus dibungkam di sesi aktif:
   /// - Duress: bungkam total.
@@ -136,25 +213,13 @@ class CallInvitationListener {
             return;
           }
 
-          final chatRepo = _ref.read(chatRepositoryProvider);
-          String callerName = 'Seseorang';
-          if (callerId != null && callerId.isNotEmpty) {
-            try {
-              final profile = await chatRepo.searchProfileById(callerId);
-              if (profile != null) {
-                callerName = ProfileNameResolver.fromMap(
-                  profile,
-                  fallback: 'Seseorang',
-                );
-              }
-            } catch (_) {}
-          }
-
-          final isVaultLocked = VaultIsolationHelper.isRoomCloaked(
+          final vaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
             _ref,
             roomId: roomId,
             otherUserId: callerId,
           );
+          final isVaultLocked = !vaultTri.isKnown ||
+              (vaultTri.isVaulted && !vaultTri.isUnlockedForMaster);
           final authState = _ref.read(authProvider);
           final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
           final lockedEnabled = _ref
@@ -171,15 +236,40 @@ class CallInvitationListener {
           if (policyAction == LockedNotificationAction.suppressSilent) {
             return;
           }
-          final isMasked =
-              isVaultLocked || policyAction == LockedNotificationAction.showGeneric;
+          final mustMask = isVaultLocked ||
+              policyAction == LockedNotificationAction.showGeneric;
+
+          String? rawCallerName;
+          if (!mustMask && callerId != null && callerId.isNotEmpty) {
+            try {
+              final profile = await _ref
+                  .read(chatRepositoryProvider)
+                  .searchProfileById(callerId);
+              if (profile != null) {
+                rawCallerName = ProfileNameResolver.fromMap(
+                  profile,
+                  fallback: 'Mekaar',
+                );
+              }
+            } catch (_) {}
+          }
+
+          final resolvedMissed = CallDisplayIdentityResolver.resolve(
+            surface: CallDisplaySurface.missed,
+            rawDisplayName: mustMask ? null : rawCallerName,
+            isGuestOrDecoy: authState.isGuestActive,
+            isAppLocked: isLocked,
+            isVaultStatusKnown: vaultTri.isKnown,
+            isRoomOrPeerVaulted: vaultTri.isVaulted,
+            isVaultUnlockedForMaster: vaultTri.isUnlockedForMaster,
+          );
 
           await NotificationService.showMissedCallNotification(
-            callerName: isMasked ? 'Mekaar' : callerName,
+            callerName: resolvedMissed.displayName,
             callType: callType,
             roomId: roomId,
             callId: callId,
-            callerId: isMasked ? null : callerId,
+            callerId: resolvedMissed.isMasked ? null : callerId,
           );
         }
       }
@@ -242,83 +332,19 @@ class CallInvitationListener {
       '🔔 [CALL_INVITE] Validasi lolos: Memproses panggilan masuk $callId dari $callerId',
     );
 
-    // Call Collision Guard (single-flight ownership termasuk setup keluar tanpa callId):
-    final activeOwner = CallOwnershipCoordinator.instance.activeToken;
-    if (activeOwner != null &&
-        !activeOwner.matchesTarget(callId: callId, roomId: roomId)) {
-      _log.w(
-        '[CALL_INVITE] Klaim kepemilikan aktif (${activeOwner.ownerId}) memblokir '
-        'panggilan masuk $callId (busy).',
-      );
-      try {
-        await _ref.read(callRepositoryProvider).updateCallStatus(callId, 'busy');
-      } catch (e) {
-        _log.e('[CALL_INVITE] Gagal memperbarui status panggilan ke busy: $e');
-      }
+    // Call Collision Guard (single-flight ownership termasuk glare satu room saat setup keluar):
+    if (await _isBusyWithAnotherCall(callId, roomId)) {
       return;
     }
 
-    // Call Collision Guard: Jika user sedang aktif dalam panggilan lain yang masih hidup (bukan zombie),
-    // otomatis tolak panggilan baru dengan status 'busy'.
-    final activeCallId = _ref.read(activeCallIdProvider);
-    if (activeCallId != null && activeCallId != callId) {
-      bool isActivelyBusy = false;
-      try {
-        final activeRow = await _ref.read(callRepositoryProvider).getCall(activeCallId);
-        isActivelyBusy = CallRepository.isCallRecordActivelyBusy(activeRow);
-      } catch (_) {
-        // Jika gagal memeriksa DB karena jaringan buruk, tahan conservatively agar panggilan aktif tidak tertimpa
-        isActivelyBusy = true;
-      }
-
-      if (isActivelyBusy) {
-        _log.w(
-          '[CALL_INVITE] User sedang sibuk dalam panggilan $activeCallId. '
-          'Menolak panggilan masuk $callId (busy).',
-        );
-        try {
-          await _ref.read(callRepositoryProvider).updateCallStatus(callId, 'busy');
-        } catch (e) {
-          _log.e('[CALL_INVITE] Gagal memperbarui status panggilan ke busy: $e');
-        }
-        return;
-      }
-
-      _log.w(
-        '[CALL_INVITE] activeCallId $activeCallId sudah terminal/basi (zombie); '
-        'membersihkan state dan memproses panggilan masuk $callId.',
-      );
-      _ref.read(activeCallIdProvider.notifier).state = null;
-    }
-
-    final repo = _ref.read(chatRepositoryProvider);
-    String callerName = 'Panggilan Masuk';
-    String? callerAvatarUrl;
-
-    try {
-      final profile = await repo.searchProfileById(callerId);
-      if (profile != null) {
-        callerName = ProfileNameResolver.fromMap(
-          profile,
-          fallback: 'Seseorang',
-        );
-        callerAvatarUrl = profile['avatar_url'] as String?;
-      }
-    } catch (e) {
-      _log.w('[CALL_INVITE] Gagal memuat profil pemanggil ($callerId): $e');
-    }
-
-    if (await _isRoomMuted(roomId)) {
-      _log.d('[CALL_INVITE] Ruang $roomId dibisukan; lewati dering & notifikasi.');
-      return;
-    }
-
-    // Cek apakah room/caller termasuk kontak Private Vault yang sedang terkunci (terisolasi per-slot)
-    final isVaultLocked = VaultIsolationHelper.isRoomCloaked(
+    // Evaluasi status vault tri-state SEBELUM mengambil profil mentah dari jaringan.
+    final vaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
       _ref,
       roomId: roomId,
       otherUserId: callerId,
     );
+    final isVaultLocked = !vaultTri.isKnown ||
+        (vaultTri.isVaulted && !vaultTri.isUnlockedForMaster);
     final callerSlot = VaultIsolationHelper.getContactVaultSlot(_ref, callerId);
 
     final authState = _ref.read(authProvider);
@@ -337,14 +363,93 @@ class CallInvitationListener {
     if (policyAction == LockedNotificationAction.suppressSilent) {
       return;
     }
+
+    final initialResolved = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.incoming,
+      rawDisplayName: null,
+      isGuestOrDecoy: authState.isGuestActive,
+      isAppLocked: isLocked,
+      isVaultStatusKnown: vaultTri.isKnown,
+      isRoomOrPeerVaulted: vaultTri.isVaulted,
+      isVaultUnlockedForMaster: vaultTri.isUnlockedForMaster,
+    );
+    final isMaskedPreFetch = initialResolved.isMasked ||
+        policyAction == LockedNotificationAction.showGeneric;
+
+    String? rawCallerName;
+    String? rawCallerAvatarUrl;
+    if (!isMaskedPreFetch) {
+      final repo = _ref.read(chatRepositoryProvider);
+      try {
+        final profile = await repo.searchProfileById(callerId);
+        if (profile != null) {
+          rawCallerName = ProfileNameResolver.fromMap(
+            profile,
+            fallback: 'Panggilan Masuk',
+          );
+          rawCallerAvatarUrl = profile['avatar_url'] as String?;
+        }
+      } catch (e) {
+        _log.w('[CALL_INVITE] Gagal memuat profil pemanggil ($callerId): $e');
+      }
+      // Cek ulang busy sesudah await profil.
+      if (_disposed || await _isBusyWithAnotherCall(callId, roomId)) {
+        return;
+      }
+    }
+
+    if (await _isRoomMuted(roomId)) {
+      _log.d('[CALL_INVITE] Ruang $roomId dibisukan; lewati dering & notifikasi.');
+      return;
+    }
+    // Cek ulang busy sesudah await mute sebelum layar/notifikasi ditampilkan.
+    if (_disposed || await _isBusyWithAnotherCall(callId, roomId)) {
+      return;
+    }
+
+    // Re-evaluasi vault & lock sesudah semua await.
+    final latestVaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
+      _ref,
+      roomId: roomId,
+      otherUserId: callerId,
+    );
+    final latestLocked =
+        _ref.read(autoLockControllerProvider).isLockScreenActive;
+    final latestGuest = _ref.read(authProvider).isGuestActive;
+    final latestPolicy = LockedNotificationPolicy.evaluate(
+      isLocked: latestLocked,
+      lockedNotificationsEnabled: _ref
+          .read(notificationPreferencesProvider)
+          .valueOrNull
+          ?.lockedNotificationsEnabled,
+      kind: LockedNotificationKind.call,
+      isVaultRestricted: !latestVaultTri.isKnown ||
+          (latestVaultTri.isVaulted && !latestVaultTri.isUnlockedForMaster),
+      sessionMode: latestGuest ? 'decoy' : 'master',
+    );
+    if (latestPolicy == LockedNotificationAction.suppressSilent) {
+      return;
+    }
+    final forceGeneric =
+        latestPolicy == LockedNotificationAction.showGeneric || isMaskedPreFetch;
+    final resolvedIncoming = CallDisplayIdentityResolver.resolve(
+      surface: CallDisplaySurface.incoming,
+      rawDisplayName: forceGeneric ? null : rawCallerName,
+      rawAvatarUrl: forceGeneric ? null : rawCallerAvatarUrl,
+      isGuestOrDecoy: latestGuest,
+      isAppLocked: latestLocked,
+      isVaultStatusKnown: latestVaultTri.isKnown,
+      isRoomOrPeerVaulted: latestVaultTri.isVaulted,
+      isVaultUnlockedForMaster: latestVaultTri.isUnlockedForMaster,
+    );
+    final effectiveVaultLocked = !latestVaultTri.isKnown ||
+        (latestVaultTri.isVaulted && !latestVaultTri.isUnlockedForMaster);
+
     TurnCredentialsService.prewarm();
 
-    final isMasked =
-        isVaultLocked || policyAction == LockedNotificationAction.showGeneric;
-
     // 1. Layar panggilan masuk tidak pernah menimpa layar PIN (decoupled saat terkunci)
-    if (!isLocked) {
-      void navigateToIncomingScreen(BuildContext ctx) {
+    if (!latestLocked) {
+      void navigateToIncomingScreen(BuildContext ctx, String presentationToken) {
         Navigator.of(ctx).push(
           // PENGECAHAN TRANSISI: layar panggilan masuk sengaja memakai
           // MaterialPageRoute (platform-feel ala dialer OS).
@@ -353,47 +458,63 @@ class CallInvitationListener {
               callId: callId,
               roomId: roomId,
               callerId: callerId,
-              callerName: callerName,
-              callerAvatarUrl: callerAvatarUrl,
+              callerName: resolvedIncoming.displayName,
+              callerAvatarUrl: resolvedIncoming.avatarUrl,
               callType: callType,
-              isVaultLocked: isVaultLocked,
+              isVaultLocked: effectiveVaultLocked,
+              isVaultStatusKnown: latestVaultTri.isKnown,
               callerSlot: callerSlot,
+              presentationOwnerToken: presentationToken,
             ),
           ),
         );
       }
 
       final guard = _ref.read(incomingCallPresentationGuardProvider);
-      if (guard.tryClaim(callId)) {
+      final presentationToken = 'inc_${callId}_${DateTime.now().microsecondsSinceEpoch}';
+      if (guard.tryClaim(callId, ownerToken: presentationToken)) {
         if (debugIncomingCallScreenSink != null) {
           debugIncomingCallScreenSink!(<String, dynamic>{
             'callId': callId,
             'roomId': roomId,
             'callerId': callerId,
-            'callerName': callerName,
+            'callerName': resolvedIncoming.displayName,
+            'callerAvatarUrl': resolvedIncoming.avatarUrl,
             'callType': callType,
-            'isVaultLocked': isVaultLocked,
+            'isVaultLocked': effectiveVaultLocked,
+            'isVaultStatusKnown': latestVaultTri.isKnown,
             'callerSlot': callerSlot,
           });
         } else {
           final context = AppNavigator.currentContext;
           if (context != null && context.mounted) {
-            _log.i('[CALL_INVITE] Membuka IncomingCallScreen untuk callId=$callId (isVaultLocked: $isVaultLocked)');
-            navigateToIncomingScreen(context);
+            _log.i('[CALL_INVITE] Membuka IncomingCallScreen untuk callId=$callId (isVaultLocked: $effectiveVaultLocked)');
+            navigateToIncomingScreen(context, presentationToken);
           } else {
             _log.w(
               '[CALL_INVITE] PERINGATAN: AppNavigator.currentContext bernilai null atau unmounted! '
               'Mencoba via addPostFrameCallback...',
             );
             WidgetsBinding.instance.addPostFrameCallback((_) {
+              final activeOwnerNow = CallOwnershipCoordinator.instance.activeToken;
+              if (_disposed ||
+                  (activeOwnerNow != null &&
+                      !activeOwnerNow.matchesTarget(
+                        callId: callId,
+                        roomId: roomId,
+                        isOutgoing: false,
+                      ))) {
+                guard.release(callId, ownerToken: presentationToken);
+                return;
+              }
               final retryContext = AppNavigator.currentContext;
               if (retryContext != null && retryContext.mounted) {
                 _log.i(
-                  '[CALL_INVITE] Membuka IncomingCallScreen (via post-frame retry) untuk callId=$callId (isVaultLocked: $isVaultLocked)',
+                  '[CALL_INVITE] Membuka IncomingCallScreen (via post-frame retry) untuk callId=$callId (isVaultLocked: $effectiveVaultLocked)',
                 );
-                navigateToIncomingScreen(retryContext);
+                navigateToIncomingScreen(retryContext, presentationToken);
               } else {
-                guard.release(callId);
+                guard.release(callId, ownerToken: presentationToken);
                 _log.e(
                   '[CALL_INVITE] GAGAL TOTAL: Tidak ada context aktif untuk membuka IncomingCallScreen',
                 );
@@ -409,17 +530,14 @@ class CallInvitationListener {
     final notifyDedupKey = 'call_$callId';
     if (!NotificationDedupService.isDuplicate(notifyDedupKey)) {
       NotificationDedupService.markNotified(notifyDedupKey);
-      final notificationCallerName = isMasked ? 'Mekaar' : callerName;
-      final notificationAvatarUrl = isMasked ? null : callerAvatarUrl;
-
       try {
         await NotificationService.showIncomingCallNotification(
-          callerName: notificationCallerName,
+          callerName: resolvedIncoming.displayName,
           callType: callType,
           roomId: roomId,
           callId: callId,
-          callerId: isMasked ? null : callerId,
-          callerAvatarUrl: notificationAvatarUrl,
+          callerId: resolvedIncoming.isMasked ? null : callerId,
+          callerAvatarUrl: resolvedIncoming.avatarUrl,
         );
       } catch (e) {
         _log.e('[CALL_INVITE] Gagal menyalakan notifikasi/ringtone panggilan masuk: $e');
@@ -484,23 +602,13 @@ class CallInvitationListener {
             continue;
           }
 
-          final chatRepo = _ref.read(chatRepositoryProvider);
-          String callerName = 'Seseorang';
-          try {
-            final profile = await chatRepo.searchProfileById(callerId);
-            if (profile != null) {
-              callerName = ProfileNameResolver.fromMap(
-                profile,
-                fallback: 'Seseorang',
-              );
-            }
-          } catch (_) {}
-
-          final isVaultLocked = VaultIsolationHelper.isRoomCloaked(
+          final vaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
             _ref,
             roomId: roomId,
             otherUserId: callerId,
           );
+          final isVaultLocked = !vaultTri.isKnown ||
+              (vaultTri.isVaulted && !vaultTri.isUnlockedForMaster);
           final authState = _ref.read(authProvider);
           final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
           final lockedEnabled = _ref
@@ -517,15 +625,40 @@ class CallInvitationListener {
           if (policyAction == LockedNotificationAction.suppressSilent) {
             continue;
           }
-          final isMasked =
-              isVaultLocked || policyAction == LockedNotificationAction.showGeneric;
+          final mustMask = isVaultLocked ||
+              policyAction == LockedNotificationAction.showGeneric;
+
+          String? rawCallerName;
+          if (!mustMask) {
+            try {
+              final profile = await _ref
+                  .read(chatRepositoryProvider)
+                  .searchProfileById(callerId);
+              if (profile != null) {
+                rawCallerName = ProfileNameResolver.fromMap(
+                  profile,
+                  fallback: 'Mekaar',
+                );
+              }
+            } catch (_) {}
+          }
+
+          final resolvedMissed = CallDisplayIdentityResolver.resolve(
+            surface: CallDisplaySurface.missed,
+            rawDisplayName: mustMask ? null : rawCallerName,
+            isGuestOrDecoy: authState.isGuestActive,
+            isAppLocked: isLocked,
+            isVaultStatusKnown: vaultTri.isKnown,
+            isRoomOrPeerVaulted: vaultTri.isVaulted,
+            isVaultUnlockedForMaster: vaultTri.isUnlockedForMaster,
+          );
 
           await NotificationService.showMissedCallNotification(
-            callerName: isMasked ? 'Mekaar' : callerName,
+            callerName: resolvedMissed.displayName,
             callType: callType,
             roomId: roomId,
             callId: callId,
-            callerId: isMasked ? null : callerId,
+            callerId: resolvedMissed.isMasked ? null : callerId,
           );
         }
       }

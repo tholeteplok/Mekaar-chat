@@ -2541,8 +2541,8 @@ class ProtocolV2Service {
     );
   }
 
-  /// Menyimpan TOFU, lantai anti-rollback, dan pin wajib-terotentikasi sesudah
-  /// bundle DAN SDP peer sama-sama terverifikasi. Gagal storage bersifat fail-closed.
+  /// Menyimpan TOFU, lantai anti-rollback, dan pin wajib-terotentikasi secara atomik
+  /// sesudah bundle DAN SDP peer sama-sama terverifikasi. Gagal storage bersifat fail-closed.
   Future<void> commitVerifiedCallPeerTrustAndPin({
     required String ownerUserId,
     required String peerUserId,
@@ -2554,24 +2554,13 @@ class ProtocolV2Service {
     final ed25519Fp = E2eeService.getPublicKeyFingerprint(
       base64Encode(verifiedBundle.ed25519),
     );
-    await _keyTrustService.evaluatePeerFingerprintStrict(
+    await _keyTrustService.commitVerifiedCallAuthTrustFloorAndPinStrict(
       ownerUserId: ownerUserId,
       peerUserId: peerUserId,
       currentFingerprint: x25519Fp,
       currentEd25519Fingerprint: ed25519Fp,
-      namespace: KeyTrustNamespace.v2,
-      persist: true,
-    );
-    await _keyTrustService.recordVerifiedBundleFloorStrict(
-      ownerUserId: ownerUserId,
-      peerUserId: peerUserId,
       bundleEpoch: verifiedBundle.deviceEpoch,
       bundleSerial: verifiedBundle.bundleSerial,
-      namespace: KeyTrustNamespace.v2,
-    );
-    await _keyTrustService.pinCallAuthStrict(
-      ownerUserId: ownerUserId,
-      peerUserId: peerUserId,
       namespace: KeyTrustNamespace.v2,
     );
   }

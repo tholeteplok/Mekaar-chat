@@ -455,10 +455,16 @@ class CallDiagnosticsCollector {
 
   /// Mengolah daftar [StatsReport] WebRTC dari titik `getStats()` tunggal.
   /// Hanya membaca field teknis aman; field IP/port/URL tidak pernah disimpan.
+  /// Jika [expectedGeneration] berbeda dari generasi aktif (mis. setelah ICE restart),
+  /// sampel basi dibuang agar `selectedPair` yang sudah dikosongkan tidak hidup lagi.
   CallDiagnosticsSnapshot ingestStats(
     List<StatsReport> reports, {
     int? fallbackTimestampMs,
+    int? expectedGeneration,
   }) {
+    if (expectedGeneration != null && expectedGeneration != _statsGeneration) {
+      return _latest;
+    }
     _sessionStartedAt ??= _clock();
     final nowMs = fallbackTimestampMs ?? _clock().millisecondsSinceEpoch;
 

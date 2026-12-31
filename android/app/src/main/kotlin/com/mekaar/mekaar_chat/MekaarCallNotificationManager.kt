@@ -144,12 +144,13 @@ object MekaarCallNotificationManager {
         }
         val isVaultLocked = isAppLocked || AegisNativeBridge.isRoomVaultLocked(context, roomId, callerId)
         val callerName = if (isVaultLocked) {
-            "Mekaar"
+            "Panggilan Masuk"
         } else {
             AegisNativeBridge.resolveRoomName(context, roomId)
                 ?: AegisNativeBridge.resolveSenderName(context, callerId)
-                ?: "Mekaar"
+                ?: "Panggilan Masuk"
         }
+        val isGenericIncoming = isVaultLocked || callerName == "Panggilan Masuk"
 
         val notificationId = getCallNotificationId(callId)
 
@@ -216,7 +217,7 @@ object MekaarCallNotificationManager {
         val builder = NotificationCompat.Builder(context, CALL_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_mekaar)
             .setContentTitle(callerName)
-            .setContentText("$typeLabel masuk...")
+            .setContentText(if (isGenericIncoming) "Panggilan Masuk" else "$typeLabel masuk...")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setColor(0xFF136CFC.toInt())
@@ -337,10 +338,11 @@ object MekaarCallNotificationManager {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val isGenericMissed = isVaultLocked || callerName == "Mekaar"
         val builder = NotificationCompat.Builder(context, MISSED_CALL_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_mekaar)
-            .setContentTitle(missedTitle)
-            .setContentText("$callerName ($typeLabel)")
+            .setContentTitle(if (isGenericMissed) "Mekaar" else missedTitle)
+            .setContentText(if (isGenericMissed) "Mekaar" else "$callerName ($typeLabel)")
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
             .setVisibility(

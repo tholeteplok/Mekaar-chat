@@ -328,7 +328,10 @@ object AegisNativeBridge {
         if (hiddenContacts != null) {
             editor.putStringSet(KEY_HIDDEN_CONTACTS, hiddenContacts.toSet())
         }
-        editor.putBoolean("vault_synced", true)
+        // Fail-closed: jangan tandai vault_synced=true bila daftar null/parsial.
+        if (hiddenRooms != null && hiddenContacts != null) {
+            editor.putBoolean("vault_synced", true)
+        }
         editor.putBoolean(KEY_VAULT_UNLOCKED, isVaultUnlocked)
         editor.apply()
         debugLog(context, TAG, "Sinkronisasi state native sukses")

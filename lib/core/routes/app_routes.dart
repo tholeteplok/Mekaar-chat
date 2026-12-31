@@ -45,6 +45,7 @@ import 'package:mekaar_chat/features/sos/screens/sos_drill_screen.dart';
 import 'package:mekaar_chat/features/sos/screens/video_emergency_screen.dart';
 import 'package:mekaar_chat/features/map/screens/location_map_screen.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
+import 'package:mekaar_chat/features/chat/utils/call_display_identity_resolver.dart';
 import 'package:mekaar_chat/features/chat/screens/my_qr_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/contact_qr_scan_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/contact_settings_screen.dart';
@@ -508,11 +509,22 @@ class _ActiveCallLauncherPageState
       final args = widget.args;
       final callId = args['callId'] as String?;
       final roomId = args['roomId'] as String? ?? '';
+      // Fail-closed: rute tanpa argumen status vault dianggap UNKNOWN (masked).
+      final isVaultStatusKnown = args['isVaultStatusKnown'] as bool? ?? false;
+      final isRoomOrPeerVaulted = args['isRoomOrPeerVaulted'] as bool? ?? true;
+      final isVaultUnlockedForMaster =
+          args['isVaultUnlockedForMaster'] as bool? ?? false;
+      final isVaultMasked = !isVaultStatusKnown ||
+          (args['isVaultMasked'] as bool? ?? true);
+      final safeChatName = isVaultMasked
+          ? CallDisplayIdentityResolver.genericCallTitle
+          : (args['chatName'] as String? ??
+              CallDisplayIdentityResolver.genericCallTitle);
       ref.read(activeCallOverlayProvider.notifier).startSession(
             ActiveCallSession(
               callId: callId,
               roomId: roomId,
-              chatName: args['chatName'] as String? ?? 'Panggilan',
+              chatName: safeChatName,
               callerId: args['callerId'] as String? ?? '',
               receiverId: args['receiverId'] as String? ?? '',
               isCaller: args['isCaller'] as bool? ?? false,
@@ -520,7 +532,12 @@ class _ActiveCallLauncherPageState
               sessionKey:
                   '${callId ?? roomId}_${DateTime.now().microsecondsSinceEpoch}',
               peerId: args['peerId'] as String?,
-              isVaultMasked: args['isVaultMasked'] as bool? ?? false,
+              isVaultStatusKnown: isVaultStatusKnown,
+              isRoomOrPeerVaulted: isRoomOrPeerVaulted,
+              isVaultUnlockedForMaster: isVaultUnlockedForMaster,
+              isVaultMasked: isVaultMasked,
+              seenIncomingAuthEnvelope:
+                  args['seenAuthEnvelope'] as bool? ?? false,
               ownerId: args['ownerId'] as String?,
             ),
           );

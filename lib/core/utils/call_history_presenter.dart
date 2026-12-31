@@ -168,7 +168,17 @@ class CallHistoryPresenter {
   static String missedCallNotificationBody({
     required String callerName,
     required bool isVideo,
-  }) => '$callerName (${typeLabelFor(isVideo: isVideo)})';
+    bool isMasked = false,
+  }) {
+    final clean = callerName.trim();
+    if (isMasked ||
+        clean.isEmpty ||
+        clean == 'Mekaar' ||
+        clean == 'Panggilan Masuk') {
+      return 'Mekaar';
+    }
+    return '$clean (${typeLabelFor(isVideo: isVideo)})';
+  }
 
   static CallHistoryPresentation resolve(
     CallModel call, {

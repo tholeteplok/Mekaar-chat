@@ -263,6 +263,8 @@ class MainActivity : FlutterActivity() {
                         val callType = call.argument<String>("callType")
                         val peerId = call.argument<String>("peerId")
                         val isVaulted = call.argument<Boolean>("isVaulted") ?: false
+                        val vaultExplicitlyUnlocked =
+                            call.argument<Boolean>("vaultExplicitlyUnlocked") ?: false
                         val connectedAtMs =
                             (call.argument<Number>("connectedAtEpochMs"))?.toLong() ?: 0L
                         MekaarOngoingCallService.startOrUpdate(
@@ -274,6 +276,7 @@ class MainActivity : FlutterActivity() {
                             connectedAtEpochMs = connectedAtMs,
                             peerId = peerId,
                             isVaulted = isVaulted,
+                            vaultExplicitlyUnlocked = vaultExplicitlyUnlocked,
                         )
                         result.success(true)
                     }

@@ -97,11 +97,14 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay> {
     } catch (_) {}
   }
 
-  void _handleCallClosed(String roomId) {
+  void _handleCallClosed(ActiveCallSession session) {
     if (!mounted) return;
-    ref.read(activeCallOverlayProvider.notifier).endSession();
-    if (roomId.isNotEmpty) {
-      ref.invalidate(chatCallsProvider(roomId));
+    ref.read(activeCallOverlayProvider.notifier).endSession(
+          expectedOwnerId: session.ownerId,
+          expectedSessionKey: session.sessionKey,
+        );
+    if (session.roomId.isNotEmpty) {
+      ref.invalidate(chatCallsProvider(session.roomId));
       unawaited(
         ref.read(chatRoomsProvider.notifier).refreshRooms(forceLoading: false),
       );
@@ -168,12 +171,16 @@ class _ActiveCallOverlayState extends ConsumerState<ActiveCallOverlay> {
           isMinimized: currentState.isMinimized,
           hideMiniOverlay: hideMiniOverlay,
           ownerId: activeSession.ownerId,
+          isVaultStatusKnown: activeSession.isVaultStatusKnown,
+          isRoomOrPeerVaulted: activeSession.isRoomOrPeerVaulted,
+          isVaultUnlockedForMaster: activeSession.isVaultUnlockedForMaster,
           isVaultMasked: activeSession.isVaultMasked,
+          seenIncomingAuthEnvelope: activeSession.seenIncomingAuthEnvelope,
           onMinimize: () =>
               ref.read(activeCallOverlayProvider.notifier).minimize(),
           onMaximize: () =>
               ref.read(activeCallOverlayProvider.notifier).maximize(),
-          onCallClosed: () => _handleCallClosed(activeSession.roomId),
+          onCallClosed: () => _handleCallClosed(activeSession),
         );
 
         return Stack(

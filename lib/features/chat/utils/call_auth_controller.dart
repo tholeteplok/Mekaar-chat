@@ -734,6 +734,7 @@ class CallAuthSessionCoordinator {
       return;
     }
     final env = verifyResult.envelope;
+    final prevRemoteFps = remoteVerifiedFingerprints;
     remoteVerifiedFingerprints = verifyResult.fingerprintsHex64;
     if (mode == CallAuthMode.legacyUnauthenticated) {
       legacyRemoteFingerprints = verifyResult.fingerprintsHex64;
@@ -744,7 +745,6 @@ class CallAuthSessionCoordinator {
       final prevSdp = _lastRemoteAcceptedSdp;
       final prevAuthJson = _lastRemoteAcceptedAuthJson;
       final prevVerified = _remoteSdpVerified;
-      final prevRemoteFps = remoteVerifiedFingerprints;
       _lastRemoteAcceptedSeq = env.sdpSeq;
       _lastRemoteAcceptedSdp = sdp;
       _lastRemoteAcceptedAuthJson = jsonEncode(env.toJson());

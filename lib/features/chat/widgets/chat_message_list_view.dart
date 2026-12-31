@@ -1100,11 +1100,12 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
       final call = entry.call!;
       final isMe = call.callerId == currentUserId;
       final otherUserId = isMe ? call.receiverId : call.callerId;
-      final isVaulted = VaultIsolationHelper.isRoomOrContactVaulted(
+      final vaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
         ref,
         roomId: widget.chatId,
         otherUserId: otherUserId,
       );
+      final isVaultedOrUnknown = !vaultTri.isKnown || vaultTri.isVaulted;
       final isSelected = widget.selectedCallIds.contains(call.id);
       final callWidget = CallHistoryBubble(
         call: call,
@@ -1113,12 +1114,12 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
         senderName: widget.isGroup && !isMe
             ? widget.participantNames[call.callerId]
             : null,
-        isVaulted: isVaulted,
+        isVaulted: isVaultedOrUnknown,
         isSelected: isSelected,
         isSelectionMode: isSelectionMode,
         onSelectionTap: () => widget.onToggleCallSelection(call.id),
         onSelectionLongPress: () => widget.onCallLongPress(call.id),
-        onCallBack: isVaulted
+        onCallBack: isVaultedOrUnknown
             ? null
             : () => widget.onInitiateCall(call.callType),
       );

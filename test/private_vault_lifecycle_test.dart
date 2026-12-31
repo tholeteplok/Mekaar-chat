@@ -102,6 +102,9 @@ class _FakeHiddenRoomIdsNotifier extends StateNotifier<Set<String>>
 
 class _FakePrivateContactRepository implements PrivateContactRepository {
   @override
+  bool get isVaultCacheReady => true;
+
+  @override
   Future<void> syncToNativeVault({
     bool isVaultUnlocked = false,
     List<String>? hiddenRoomIds,

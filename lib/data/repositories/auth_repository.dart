@@ -372,6 +372,8 @@ class AuthRepository {
       if (statusRow != null && statusRow['is_suspended'] == true) {
         final reason =
             (statusRow['suspension_reason'] as String?)?.trim() ?? '';
+        await ActiveCallHangupCoordinator.instance
+            .hangupActiveCallBeforeSignOut();
         await _supabaseService.client.auth.signOut();
         throw Exception(
           reason.isNotEmpty
@@ -973,6 +975,7 @@ class AuthRepository {
       'mekaar_vault_locked_until',
       '2fa_verified_session',
     ];
+    await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     final failedSteps = <String>[];
     final cleanUserId = userId?.trim();
     if (cleanUserId == null || cleanUserId.isEmpty) {

@@ -318,6 +318,7 @@ void main() {
         channelRetryDelay: const Duration(milliseconds: 5),
         channelSubscribeMaxRetries: 2,
       );
+      failService.enableLegacyUnauthenticatedHarnessForTest();
       failService.createPeerConnectionOverride = (_) async =>
           _FakePeerConnection();
       failService.onError = exhaustedErrors.add;
@@ -496,6 +497,7 @@ void main() {
         channelSubscribeMaxRetries: 2,
         iceRestartAttemptTimeout: const Duration(milliseconds: 200),
       );
+      service.enableLegacyUnauthenticatedHarnessForTest();
       service.createPeerConnectionOverride = (_) async => pc;
       service.onError = errors.add;
       service.onCallStateChange = states.add;

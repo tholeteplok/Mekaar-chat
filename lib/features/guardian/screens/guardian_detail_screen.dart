@@ -21,7 +21,9 @@ import '../../../core/widgets/mekaar_section_header.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/models/guardian_model.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/auto_lock_provider.dart';
 import '../../chat/providers/chat_provider.dart';
+import '../../chat/providers/private_vault_provider.dart';
 import '../../settings/providers/block_provider.dart';
 import '../providers/guardian_provider.dart';
 
@@ -382,15 +384,26 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
         MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
         return;
       }
+      final vaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
+        ref,
+        roomId: roomId,
+        otherUserId: peerId,
+      );
       final resolved = CallDisplayIdentityResolver.resolve(
         surface: CallDisplaySurface.inCall,
         rawDisplayName: widget.guardian.name,
+        rawAvatarUrl: _avatarUrl,
         isGuestOrDecoy: ref.read(authProvider).isGuestActive,
-        isAppLocked: false,
-        isVaultStatusKnown: true,
-        isRoomOrPeerVaulted: false,
-        isVaultUnlockedForMaster: true,
+        isAppLocked: ref.read(autoLockControllerProvider).isLockScreenActive,
+        isVaultStatusKnown: vaultTri.isKnown,
+        isRoomOrPeerVaulted: vaultTri.isVaulted,
+        isVaultUnlockedForMaster: vaultTri.isUnlockedForMaster,
       );
+      if (resolved.shouldBlockGuestVaultCall) {
+        CallOwnershipCoordinator.instance.release(claim.token?.ownerId);
+        MekaarSnackbar.info(context, 'Panggilan tidak tersedia pada sesi ini.');
+        return;
+      }
       Navigator.pushNamed(
         context,
         AppRoutes.call,
@@ -402,6 +415,9 @@ class _GuardianDetailScreenState extends ConsumerState<GuardianDetailScreen> {
           'isCaller': true,
           'callType': 'voice',
           'peerId': peerId,
+          'isVaultStatusKnown': vaultTri.isKnown,
+          'isRoomOrPeerVaulted': vaultTri.isVaulted,
+          'isVaultUnlockedForMaster': vaultTri.isUnlockedForMaster,
           'isVaultMasked': resolved.isMasked,
           'ownerId': claim.token?.ownerId,
         },

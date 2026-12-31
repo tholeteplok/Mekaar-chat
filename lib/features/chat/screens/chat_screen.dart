@@ -11,8 +11,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/constants/colors.dart';
 import '../providers/call_state_provider.dart';
+import '../providers/private_vault_provider.dart';
 import '../utils/call_display_identity_resolver.dart';
 import '../utils/call_ownership_coordinator.dart';
+import '../../auth/providers/auto_lock_provider.dart';
 import '../../../core/constants/motion.dart';
 import '../../../core/theme/chat_preset_resolver.dart';
 import '../../../core/services/haptic_service.dart';
@@ -65,7 +67,6 @@ import '../widgets/chat_forward_sheet.dart';
 import '../widgets/chat_room_privacy_sheet.dart';
 import '../providers/e2ee_room_status_provider.dart';
 import '../../auth/providers/auth_provider.dart';
-import '../../auth/providers/auto_lock_provider.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/models/chat_theme_model.dart';
 import '../../settings/providers/chat_theme_provider.dart';
@@ -2609,15 +2610,26 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
       return;
     }
+    final vaultTri = VaultIsolationHelper.evaluateCallVaultTriState(
+      ref,
+      roomId: widget.chatId,
+      otherUserId: otherId,
+    );
     final resolved = CallDisplayIdentityResolver.resolve(
       surface: CallDisplaySurface.inCall,
       rawDisplayName: _effectiveChatName,
+      rawAvatarUrl: _effectiveAvatarUrl,
       isGuestOrDecoy: ref.read(authProvider).isGuestActive,
-      isAppLocked: false,
-      isVaultStatusKnown: true,
-      isRoomOrPeerVaulted: false,
-      isVaultUnlockedForMaster: true,
+      isAppLocked: ref.read(autoLockControllerProvider).isLockScreenActive,
+      isVaultStatusKnown: vaultTri.isKnown,
+      isRoomOrPeerVaulted: vaultTri.isVaulted,
+      isVaultUnlockedForMaster: vaultTri.isUnlockedForMaster,
     );
+    if (resolved.shouldBlockGuestVaultCall) {
+      CallOwnershipCoordinator.instance.release(claim.token?.ownerId);
+      MekaarSnackbar.info(context, 'Panggilan tidak tersedia pada sesi ini.');
+      return;
+    }
     _pushNamedWithoutActiveRoom(
       AppRoutes.call,
       arguments: {
@@ -2628,6 +2640,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         'isCaller': true,
         'callType': callType,
         'peerId': otherId,
+        'isVaultStatusKnown': vaultTri.isKnown,
+        'isRoomOrPeerVaulted': vaultTri.isVaulted,
+        'isVaultUnlockedForMaster': vaultTri.isUnlockedForMaster,
         'isVaultMasked': resolved.isMasked,
         'ownerId': claim.token?.ownerId,
       },

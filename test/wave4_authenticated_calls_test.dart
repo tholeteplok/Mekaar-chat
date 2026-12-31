@@ -1,14 +1,142 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:mekaar_chat/core/utils/call_e2ee_helper.dart';
+import 'package:mekaar_chat/core/utils/call_history_presenter.dart';
+import 'package:mekaar_chat/core/services/opt_in_diagnostics_service.dart';
+import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
+import 'package:mekaar_chat/data/services/e2ee_key_trust_service.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
+import 'package:mekaar_chat/data/services/wakelock_service.dart';
+import 'package:mekaar_chat/data/services/webrtc_signaling_service.dart';
+import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/call_screen.dart';
+import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
 import 'package:mekaar_chat/features/chat/utils/call_auth_controller.dart';
 import 'package:mekaar_chat/features/chat/utils/call_diagnostics_collector.dart';
 import 'package:mekaar_chat/features/chat/utils/call_display_identity_resolver.dart';
 import 'package:mekaar_chat/features/chat/utils/call_ownership_coordinator.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_e2ee_badge.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _InMemorySecureStorage extends Fake implements FlutterSecureStorage {
+  final Map<String, String> data = <String, String>{};
+  int writeCount = 0;
+  bool failWrites = false;
+  bool failReads = false;
+
+  @override
+  Future<String?> read({
+    required String key,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    if (failReads) throw Exception('READ_FAIL');
+    return data[key];
+  }
+
+  @override
+  Future<void> write({
+    required String key,
+    required String? value,
+    AppleOptions? iOptions,
+    AndroidOptions? aOptions,
+    LinuxOptions? lOptions,
+    WebOptions? webOptions,
+    AppleOptions? mOptions,
+    WindowsOptions? wOptions,
+  }) async {
+    writeCount++;
+    if (failWrites) throw Exception('WRITE_FAIL');
+    if (value == null) {
+      data.remove(key);
+    } else {
+      data[key] = value;
+    }
+  }
+}
+
+class _FakeRtcPc extends Fake implements RTCPeerConnection {
+  final List<RTCIceCandidate> addedCandidates = <RTCIceCandidate>[];
+  Future<void> Function(RTCIceCandidate candidate)? onAddCandidate;
+  int createAnswerCalls = 0;
+  int setRemoteCalls = 0;
+
+  @override
+  Future<void> setRemoteDescription(RTCSessionDescription description) async {
+    setRemoteCalls++;
+  }
+
+  @override
+  Future<void> setLocalDescription(RTCSessionDescription description) async {}
+
+  @override
+  Future<RTCSessionDescription> createAnswer([
+    Map<String, dynamic>? constraints,
+  ]) async {
+    createAnswerCalls++;
+    return RTCSessionDescription(_sampleSdp(), 'answer');
+  }
+
+  @override
+  Future<void> addCandidate(RTCIceCandidate candidate) async {
+    if (onAddCandidate != null) {
+      await onAddCandidate!(candidate);
+    }
+    addedCandidates.add(candidate);
+  }
+
+  @override
+  Future<void> close() async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _FakeLocalTrack extends Fake implements MediaStreamTrack {
+  @override
+  final String? id;
+  @override
+  final String? kind;
+  @override
+  bool enabled = true;
+  @override
+  Function()? onEnded;
+
+  _FakeLocalTrack({required this.id, required this.kind});
+
+  @override
+  Future<void> stop() async {}
+}
+
+class _FakeLocalStream extends Fake implements MediaStream {
+  final List<MediaStreamTrack> tracks;
+  _FakeLocalStream(this.tracks);
+
+  @override
+  List<MediaStreamTrack> getTracks() => tracks;
+
+  @override
+  List<MediaStreamTrack> getVideoTracks() =>
+      tracks.where((t) => t.kind == 'video').toList();
+
+  @override
+  List<MediaStreamTrack> getAudioTracks() =>
+      tracks.where((t) => t.kind == 'audio').toList();
+
+  @override
+  Future<void> dispose() async {}
+}
 
 const String _fpA =
     'aabbccddeeff00112233445566778899aabbccddeeff00112233445566778899';
@@ -326,16 +454,173 @@ void main() {
     });
   });
 
-  group('Gelombang 4 — Diagnostik, Vault, Ownership, Structural Guards', () {
-    test('wave4_candidate_flush_waits_for_authenticated_sdp', () {
-      final src =
-          File('lib/data/services/webrtc_signaling_service.dart').readAsStringSync();
-      expect(src, contains('verifyIncomingSdp('));
-      expect(src, contains('onAuthRejected?.call('));
-      expect(src, contains('_maxQueuedCandidates = 64'));
+  group('Gelombang 4 — Perilaku, Interleaving, Token, & Kriteria Mesin', () {
+    setUp(() {
+      CallOwnershipCoordinator.instance.resetForTest();
+      CallTerminalCoordinator.instance.resetForTest();
+      ActiveCallHangupCoordinator.instance.resetForTest();
+      WakelockService.resetForTest();
     });
 
-    test('wave4_relay_diagnostic_requires_local_relay_pair', () {
+    test('wave4_busy_glare_same_room_during_outgoing_setup_without_call_id', () {
+      final outgoing = CallOwnershipCoordinator.instance.tryClaim(
+        roomId: 'room-same',
+        callId: null,
+        isOutgoing: true,
+      );
+      expect(outgoing.isClaimed, isTrue);
+
+      // Re-tap panggilan keluar yang sama (tanpa callId, arah keluar) tetap same target.
+      final retap = CallOwnershipCoordinator.instance.tryClaim(
+        roomId: 'room-same',
+        callId: null,
+        isOutgoing: true,
+      );
+      expect(retap.isSameTarget, isTrue);
+
+      // Panggilan masuk ber-callId di ROOM YANG SAMA saat setup keluar = glare = BUSY!
+      final incomingSameRoom = CallOwnershipCoordinator.instance.tryClaim(
+        roomId: 'room-same',
+        callId: 'incoming-call-42',
+        isOutgoing: false,
+      );
+      expect(incomingSameRoom.isBusy, isTrue);
+
+      // Panggilan masuk tanpa callId dari arah berlawanan juga BUSY.
+      final incomingOpposite = CallOwnershipCoordinator.instance.tryClaim(
+        roomId: 'room-same',
+        callId: null,
+        isOutgoing: false,
+      );
+      expect(incomingOpposite.isBusy, isTrue);
+
+      expect(
+        CallOwnershipCoordinator.instance.release('wrong-owner'),
+        isFalse,
+      );
+      expect(
+        CallOwnershipCoordinator.instance.release(outgoing.token!.ownerId),
+        isTrue,
+      );
+    });
+
+    test('wave4_tokenized_cleanup_never_clobbers_newer_session', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      // 1. ActiveCallIdController menolak clear tanpa token / token salah termasuk callId null
+      final idNotifier = container.read(activeCallIdProvider.notifier);
+      idNotifier.setForOwner(ownerId: 'owner-2', callId: 'call-2');
+      expect(idNotifier.clearForOwner(null), isFalse);
+      expect(idNotifier.clearForOwner(''), isFalse);
+      expect(idNotifier.clearForOwner('owner-1'), isFalse);
+      expect(container.read(activeCallIdProvider), 'call-2');
+
+      // Zombie cleaner ditolak bila ada klaim aktif
+      CallOwnershipCoordinator.instance.tryClaim(
+        roomId: 'room-2',
+        callId: 'call-2',
+        isOutgoing: true,
+      );
+      expect(
+        idNotifier.clearVerifiedZombieCallId(zombieCallId: 'call-2'),
+        isFalse,
+      );
+      expect(container.read(activeCallIdProvider), 'call-2');
+      expect(idNotifier.clearForOwner('owner-2', expectedCallId: 'call-2'), isTrue);
+      expect(container.read(activeCallIdProvider), isNull);
+
+      // 2. ActiveCallOverlayController.endSession wajib ber-token
+      CallOwnershipCoordinator.instance.resetForTest();
+      final overlay = container.read(activeCallOverlayProvider.notifier);
+      overlay.startSession(
+        const ActiveCallSession(
+          callId: 'call-new',
+          roomId: 'room-new',
+          chatName: 'Mekaar',
+          callerId: 'u1',
+          receiverId: 'u2',
+          isCaller: true,
+          callType: 'voice',
+          sessionKey: 'sess-new',
+          ownerId: 'owner-new',
+          isVaultStatusKnown: false,
+        ),
+      );
+      expect(overlay.endSession(), isFalse);
+      expect(overlay.endSession(expectedOwnerId: 'owner-old'), isFalse);
+      expect(overlay.endSession(expectedSessionKey: 'sess-old'), isFalse);
+      expect(container.read(activeCallOverlayProvider).hasActiveSession, isTrue);
+      expect(
+        overlay.endSession(
+          expectedOwnerId: 'owner-new',
+          expectedSessionKey: 'sess-new',
+        ),
+        isTrue,
+      );
+      expect(container.read(activeCallOverlayProvider).hasActiveSession, isFalse);
+
+      // 3. IncomingCallPresentationGuard ber-token
+      final guard = container.read(incomingCallPresentationGuardProvider);
+      expect(guard.tryClaim('call-x', ownerToken: 'tok-x'), isTrue);
+      expect(guard.release('call-x', ownerToken: 'tok-old'), isFalse);
+      expect(guard.isShowing('call-x'), isTrue);
+      expect(guard.release('call-x', ownerToken: 'tok-x'), isTrue);
+      expect(guard.isShowing('call-x'), isFalse);
+
+      // 4. WakelockService ber-token
+      WakelockService.enable(ownerToken: 'wl-new');
+      WakelockService.disable(ownerToken: 'wl-old');
+      expect(WakelockService.activeOwnerToken, 'wl-new');
+      WakelockService.disable(ownerToken: 'wl-new');
+      expect(WakelockService.activeOwnerToken, isNull);
+    });
+
+    test('wave4_terminal_coordinator_runs_exactly_once_and_hangup_supports_active_plus_ringing', () async {
+      var runs = 0;
+      await Future.wait([
+        CallTerminalCoordinator.instance.runOnce(
+          ownerId: 'owner-term',
+          callId: 'call-term',
+          action: () async {
+            runs++;
+            await Future<void>.delayed(const Duration(milliseconds: 20));
+          },
+        ),
+        CallTerminalCoordinator.instance.runOnce(
+          ownerId: 'owner-term',
+          callId: 'call-term',
+          action: () async {
+            runs++;
+          },
+        ),
+      ]);
+      await CallTerminalCoordinator.instance.runOnce(
+        ownerId: 'owner-term',
+        callId: 'call-term',
+        action: () async => runs++,
+      );
+      expect(runs, 1);
+
+      var activeTerminated = 0;
+      var ringingDeclined = 0;
+      Future<void> activeHandler() async => activeTerminated++;
+      Future<void> ringingHandler() async => ringingDeclined++;
+      ActiveCallHangupCoordinator.instance
+        ..registerHangupHandler(activeHandler, ownerToken: 'active-1')
+        ..registerHangupHandler(ringingHandler, ownerToken: 'ring-1');
+      // Unregister dengan token salah tidak menghapus handler lain
+      ActiveCallHangupCoordinator.instance
+          .unregisterHangupHandler(activeHandler, ownerToken: 'ring-1');
+      expect(ActiveCallHangupCoordinator.instance.hasActiveHandler, isTrue);
+
+      await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
+      expect(activeTerminated, 1);
+      expect(ringingDeclined, 1);
+      expect(ActiveCallHangupCoordinator.instance.hasActiveHandler, isFalse);
+    });
+
+    test('wave4_relay_diagnostic_requires_local_relay_pair_and_rejects_stale_stats_generation', () {
       expect(
         CallDiagnosticsCollector.classifySelectedCandidateType(
           const CallSelectedPairDiagnostics(
@@ -358,70 +643,490 @@ void main() {
         CallDiagnosticsCollector.classifySelectedCandidateType(null),
         'unknown',
       );
-    });
 
-    test('wave4_vault_identity_generic_on_every_call_surface', () {
-      for (final surface in CallDisplaySurface.values) {
-        final resolved = CallDisplayIdentityResolver.resolve(
-          surface: surface,
-          rawDisplayName: 'Rahasia Vault',
-          rawAvatarUrl: 'https://example.com/secret.png',
-          isGuestOrDecoy: true,
-          isAppLocked: false,
-          isVaultStatusKnown: true,
-          isRoomOrPeerVaulted: true,
-          isVaultUnlockedForMaster: false,
-        );
-        expect(resolved.isMasked, isTrue);
-        expect(resolved.canFetchAvatar, isFalse);
-        expect(resolved.avatarUrl, isNull);
-        expect(resolved.avatarInitial, isNull);
-        expect(
-          resolved.displayName,
-          surface == CallDisplaySurface.incoming
-              ? 'Panggilan Masuk'
-              : 'Mekaar',
-        );
-      }
-    });
-
-    test('wave4_double_call_claim_covers_outgoing_setup_without_call_id', () {
-      final first = CallOwnershipCoordinator.instance.tryClaim(
-        roomId: 'room-1',
-        callId: null,
-        isOutgoing: true,
+      final collector = CallDiagnosticsCollector();
+      final genBeforeRestart = collector.currentGeneration;
+      collector.ingestStats(
+        <StatsReport>[
+          StatsReport('lc1', 'local-candidate', 1000, {'candidateType': 'relay'}),
+          StatsReport('rc1', 'remote-candidate', 1000, {'candidateType': 'srflx'}),
+          StatsReport('cp1', 'candidate-pair', 1000, {
+            'selected': true,
+            'localCandidateId': 'lc1',
+            'remoteCandidateId': 'rc1',
+          }),
+        ],
+        expectedGeneration: genBeforeRestart,
       );
-      expect(first.isClaimed, isTrue);
+      expect(collector.latestSnapshot.selectedPair?.localCandidateType, 'relay');
 
-      final second = CallOwnershipCoordinator.instance.tryClaim(
-        roomId: 'room-2',
-        callId: 'call-99',
-        isOutgoing: false,
+      collector.recordIceRestart(totalAttempts: 1, timestamp: DateTime.utc(2026));
+      expect(collector.latestSnapshot.selectedPair, isNull);
+      // Sampel in-flight dari generasi sebelum restart ditolak!
+      collector.ingestStats(
+        <StatsReport>[
+          StatsReport('lc1', 'local-candidate', 1001, {'candidateType': 'relay'}),
+          StatsReport('rc1', 'remote-candidate', 1001, {'candidateType': 'srflx'}),
+          StatsReport('cp1', 'candidate-pair', 1001, {
+            'selected': true,
+            'localCandidateId': 'lc1',
+            'remoteCandidateId': 'rc1',
+          }),
+        ],
+        expectedGeneration: genBeforeRestart,
       );
-      expect(second.isBusy, isTrue);
+      expect(collector.latestSnapshot.selectedPair, isNull);
 
-      expect(
-        CallOwnershipCoordinator.instance.release('wrong-owner'),
-        isFalse,
+      // Scope diagnostik parsial/unknown tidak dianggap known
+      OptInDiagnosticsService.instance.updateExcludedScope(
+        vaultScopeKnown: false,
+        vaultedRoomIds: const {},
+        vaultedUserIds: const {},
       );
       expect(
-        CallOwnershipCoordinator.instance.release(first.token!.ownerId),
+        OptInDiagnosticsService.instance.isRoomExcluded('room-1', peerUserId: 'u1'),
         isTrue,
       );
     });
 
-    test('wave4_slide_cancel_and_failed_accept_reset', () {
-      final src =
-          File('lib/features/chat/screens/incoming_call_screen.dart').readAsStringSync();
-      expect(src, contains('onVerticalDragCancel: _onVerticalDragCancel'));
-      expect(src, contains('_isArmed'));
-      expect(src, contains('_resetSlideState()'));
+    test('wave4_vault_identity_generic_on_every_call_surface_and_missed_has_no_type_suffix', () {
+      for (final isVaultKnown in [false, true]) {
+        for (final surface in CallDisplaySurface.values) {
+          final resolved = CallDisplayIdentityResolver.resolve(
+            surface: surface,
+            rawDisplayName: 'Rahasia Vault',
+            rawAvatarUrl: 'https://example.com/secret.png',
+            isGuestOrDecoy: true,
+            isAppLocked: false,
+            isVaultStatusKnown: isVaultKnown,
+            isRoomOrPeerVaulted: true,
+            isVaultUnlockedForMaster: false,
+          );
+          expect(resolved.isMasked, isTrue);
+          expect(resolved.canFetchAvatar, isFalse);
+          expect(resolved.avatarUrl, isNull);
+          expect(resolved.avatarInitial, isNull);
+          expect(resolved.shouldBlockGuestVaultCall, isTrue);
+          expect(
+            resolved.displayName,
+            surface == CallDisplaySurface.incoming
+                ? 'Panggilan Masuk'
+                : 'Mekaar',
+          );
+        }
+      }
+
+      // Nama generik tidak boleh diberi akhiran jenis panggilan
+      expect(
+        CallHistoryPresenter.missedCallNotificationBody(
+          callerName: 'Mekaar',
+          isVideo: true,
+          isMasked: true,
+        ),
+        'Mekaar',
+      );
+      expect(
+        CallHistoryPresenter.missedCallNotificationBody(
+          callerName: 'Mika',
+          isVideo: false,
+        ),
+        'Mika (Panggilan suara)',
+      );
     });
 
-    test('wave4_camera_denied_initializes_audio_only', () {
-      final src =
-          File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
-      expect(src, contains('initMedia(_isVideoCall && _isVideoOn)'));
+    test('wave4_private_contact_repo_tri_state_fails_closed_on_error', () async {
+      final storage = _InMemorySecureStorage()..failReads = true;
+      final repo = PrivateContactRepository(secureStorage: storage);
+      await repo.getHiddenRoomIds();
+      await repo.getHiddenContactUserIds();
+      expect(repo.isVaultCacheReady, isFalse);
+      expect(repo.hasStorageLoadError, isTrue);
+
+      final container = ProviderContainer(
+        overrides: [
+          privateContactRepositoryProvider.overrideWithValue(repo),
+        ],
+      );
+      addTearDown(container.dispose);
+      final tri = VaultIsolationHelper.evaluateCallVaultTriState(
+        container,
+        roomId: 'room-1',
+        otherUserId: 'peer-1',
+      );
+      expect(tri.state, CallVaultStatusState.unknown);
+      expect(tri.isKnown, isFalse);
+    });
+
+    test('wave4_tofu_backfill_not_written_when_persist_false_and_commit_is_atomic', () async {
+      final storage = _InMemorySecureStorage();
+      final service = E2eeKeyTrustService.forTesting(secureStorage: storage);
+
+      // Seed record tanpa ed25519Fingerprint
+      await service.evaluatePeerFingerprint(
+        ownerUserId: 'me',
+        peerUserId: 'peer',
+        currentFingerprint: 'x-fp-1',
+        namespace: KeyTrustNamespace.v2,
+      );
+      final writesAfterSeed = storage.writeCount;
+
+      // persist: false TIDAK boleh menulis backfill ed25519
+      await service.evaluatePeerFingerprintStrict(
+        ownerUserId: 'me',
+        peerUserId: 'peer',
+        currentFingerprint: 'x-fp-1',
+        currentEd25519Fingerprint: 'ed-fp-1',
+        namespace: KeyTrustNamespace.v2,
+        persist: false,
+      );
+      expect(storage.writeCount, writesAfterSeed);
+      final afterRead = await service.readRecordStrict(
+        ownerUserId: 'me',
+        peerUserId: 'peer',
+        namespace: KeyTrustNamespace.v2,
+      );
+      expect(afterRead?.ed25519Fingerprint, isNull);
+
+      // Atomic commit gagal tulis => tidak ada TOFU/lantai/pin yang tertulis
+      storage.failWrites = true;
+      await expectLater(
+        () => service.commitVerifiedCallAuthTrustFloorAndPinStrict(
+          ownerUserId: 'me',
+          peerUserId: 'brand-new-peer',
+          currentFingerprint: 'x-fp-new',
+          currentEd25519Fingerprint: 'ed-fp-new',
+          bundleEpoch: 2,
+          bundleSerial: 5,
+          namespace: KeyTrustNamespace.v2,
+        ),
+        throwsStateError,
+      );
+      final shouldBeNull = await service.readRecordStrict(
+        ownerUserId: 'me',
+        peerUserId: 'brand-new-peer',
+        namespace: KeyTrustNamespace.v2,
+      );
+      expect(shouldBeNull, isNull);
+
+      // Atomic commit sukses => tepat 1 penulisan untuk TOFU + lantai + pin
+      storage.failWrites = false;
+      final beforeCommitWrites = storage.writeCount;
+      await service.commitVerifiedCallAuthTrustFloorAndPinStrict(
+        ownerUserId: 'me',
+        peerUserId: 'brand-new-peer',
+        currentFingerprint: 'x-fp-new',
+        currentEd25519Fingerprint: 'ed-fp-new',
+        bundleEpoch: 2,
+        bundleSerial: 5,
+        namespace: KeyTrustNamespace.v2,
+      );
+      expect(storage.writeCount, beforeCommitWrites + 1);
+      final saved = await service.readRecordStrict(
+        ownerUserId: 'me',
+        peerUserId: 'brand-new-peer',
+        namespace: KeyTrustNamespace.v2,
+      );
+      expect(saved?.callAuthPinned, isTrue);
+      expect(saved?.maxVerifiedBundleEpoch, 2);
+      expect(saved?.maxVerifiedBundleSerial, 5);
+    });
+
+    test('wave4_pin_rollback_restores_previous_remote_fingerprints_before_overwrite', () async {
+      var shouldFailPin = false;
+      final caller = CallAuthSessionCoordinator(
+        mode: CallAuthMode.authenticatedV2,
+        myUserId: 'alice',
+        peerUserId: 'bob',
+        roomId: 'room-1',
+        callId: 'call-1',
+        callType: 'voice',
+        localIdentity: LocalCallAuthIdentity(
+          userId: 'alice',
+          deviceId: 'dev-a',
+          x25519: List<int>.filled(32, 1),
+          ed25519: List<int>.filled(32, 2),
+          bundleEpoch: 1,
+          bundleSerial: 1,
+        ),
+        signFn: (p) async => _fakeSign(p),
+      );
+      final callee = CallAuthSessionCoordinator(
+        mode: CallAuthMode.authenticatedV2,
+        myUserId: 'bob',
+        peerUserId: 'alice',
+        roomId: 'room-1',
+        callId: 'call-1',
+        callType: 'voice',
+        localIdentity: LocalCallAuthIdentity(
+          userId: 'bob',
+          deviceId: 'dev-b',
+          x25519: List<int>.filled(32, 3),
+          ed25519: List<int>.filled(32, 4),
+          bundleEpoch: 1,
+          bundleSerial: 1,
+        ),
+        peerBundle: V2VerifiedCallBundle(
+          userId: 'alice',
+          deviceId: 'dev-a',
+          deviceEpoch: 1,
+          bundleSerial: 1,
+          x25519: List<int>.filled(32, 1),
+          ed25519: List<int>.filled(32, 2),
+        ),
+        signFn: (p) async => _fakeSign(p),
+        verifyFn: (p, s) async => _fakeVerify(p, s),
+        onPinCallAuth: () async {
+          if (shouldFailPin) throw StateError('PIN_WRITE_FAIL');
+        },
+      );
+
+      callee.remoteVerifiedFingerprints = const [_fpB];
+      shouldFailPin = true;
+      final offer = await caller.signOutgoingSdp(
+        sdp: _sampleSdp(fp1: _fpAColon),
+        role: 'offer',
+      );
+      final v1 = await callee.verifyIncomingSdp(
+        signalSenderId: 'alice',
+        data: offer!,
+        expectedRole: 'offer',
+      );
+      expect(v1.outcome, SdpVerifyOutcome.verifiedNew);
+      await expectLater(
+        () => callee.markRemoteSdpApplied(
+          sdp: _sampleSdp(fp1: _fpAColon),
+          verifyResult: v1,
+        ),
+        throwsStateError,
+      );
+      expect(callee.remoteVerifiedFingerprints, equals(const [_fpB]));
+    });
+
+    test('wave4_signaling_null_coordinator_and_refresh_fail_closed_and_callee_restart_candidates', () async {
+      final dummyClient = SupabaseClient('https://example.supabase.co', 'anon');
+
+      // 1. Default authCoordinator == null gagal tertutup secara struktural
+      final noAuthPc = _FakeRtcPc();
+      final noAuthSig = WebRtcSignalingService(dummyClient);
+      var rejectedReason = '';
+      noAuthSig.onAuthRejected = (r) => rejectedReason = r;
+      noAuthSig.configureSessionForTest(
+        peerConnection: noAuthPc,
+        myUserId: 'bob',
+        isCaller: false,
+        allowLegacyUnauthenticatedTestHarness: false,
+      );
+      await noAuthSig.handleSignalForTest(
+        {
+          'sender': 'alice',
+          'signal_type': 'offer',
+          'data': {'sdp': _sampleSdp(), 'type': 'offer'},
+        },
+        'bob',
+        false,
+      );
+      expect(rejectedReason, isNotEmpty);
+      expect(noAuthPc.setRemoteCalls, 0);
+      await noAuthSig.cleanUp();
+
+      // 2. Callee menerima offer ICE restart: refresh TURN wajib dipanggil dan gagal jujur pada relay-only
+      final relayCalleePc = _FakeRtcPc();
+      var calleeRefreshCalled = 0;
+      String? failedRestartReason;
+      final relayCallee = WebRtcSignalingService(
+        dummyClient,
+        configuration: const {'iceTransportPolicy': 'relay', 'iceServers': []},
+        onRefreshTurnForRestart: (_) async {
+          calleeRefreshCalled++;
+          return false;
+        },
+      );
+      relayCallee.localStream = _FakeLocalStream([
+        _FakeLocalTrack(id: 'a1', kind: 'audio'),
+      ]);
+      relayCallee.onIceRestartFailed = (r) => failedRestartReason = r;
+      relayCallee.configureSessionForTest(
+        peerConnection: relayCalleePc,
+        myUserId: 'bob',
+        isCaller: false,
+        expectedPeerUserId: 'alice',
+        everConnected: true,
+        allowLegacyUnauthenticatedTestHarness: true,
+      );
+      relayCallee.setRemoteIceUfragForTest('oldUfrag');
+      // Kandidat generasi baru tiba SEBELUM offer restart -> tidak dibuang!
+      await relayCallee.handleSignalForTest(
+        {
+          'sender': 'alice',
+          'signal_type': 'candidate',
+          'data': {
+            'candidate': 'candidate:1 1 UDP 2122252543 10.0.0.2 50000 typ relay ufrag newUfrag',
+            'sdpMid': '0',
+            'sdpMLineIndex': 0,
+          },
+        },
+        'bob',
+        false,
+      );
+      expect(relayCallee.pendingCandidateCount, 1);
+
+      await relayCallee.handleSignalForTest(
+        {
+          'sender': 'alice',
+          'signal_type': 'offer',
+          'data': {
+            'sdp': _sampleSdp(extra: 'a=ice-ufrag:newUfrag\r\n'),
+            'type': 'offer',
+          },
+        },
+        'bob',
+        false,
+      );
+      expect(calleeRefreshCalled, 1);
+      expect(failedRestartReason, 'Relay tidak tersedia');
+      expect(relayCalleePc.createAnswerCalls, 0);
+      await relayCallee.cleanUp();
+
+      // 3. Flush tidak menghapus kandidat yang tiba selama await addCandidate & melaporkan error
+      final flushPc = _FakeRtcPc();
+      final errors = <Object>[];
+      final flushSig = WebRtcSignalingService(
+        dummyClient,
+        onRefreshTurnForRestart: (_) async => true,
+      );
+      flushSig.localStream = _FakeLocalStream([
+        _FakeLocalTrack(id: 'a1', kind: 'audio'),
+      ]);
+      flushSig.onError = errors.add;
+      flushSig.sendSignalOverride = (_, _, _) async {};
+      flushSig.configureSessionForTest(
+        peerConnection: flushPc,
+        myUserId: 'bob',
+        isCaller: false,
+        expectedPeerUserId: 'alice',
+        everConnected: true,
+      );
+      flushSig.setRemoteIceUfragForTest('oldUfrag');
+      var injectedDuringAwait = false;
+      flushPc.onAddCandidate = (c) async {
+        if (!injectedDuringAwait) {
+          injectedDuringAwait = true;
+          await flushSig.handleSignalForTest(
+            {
+              'sender': 'alice',
+              'signal_type': 'candidate',
+              'data': {
+                'candidate': 'candidate:2 1 UDP 2122252543 10.0.0.3 50001 typ relay ufrag newUfrag',
+                'sdpMid': '0',
+                'sdpMLineIndex': 0,
+              },
+            },
+            'bob',
+            false,
+          );
+          throw StateError('ADD_CANDIDATE_BOOM');
+        }
+      };
+      await flushSig.handleSignalForTest(
+        {
+          'sender': 'alice',
+          'signal_type': 'candidate',
+          'data': {
+            'candidate': 'candidate:1 1 UDP 2122252543 10.0.0.2 50000 typ relay ufrag newUfrag',
+            'sdpMid': '0',
+            'sdpMLineIndex': 0,
+          },
+        },
+        'bob',
+        false,
+      );
+      await flushSig.handleSignalForTest(
+        {
+          'sender': 'alice',
+          'signal_type': 'offer',
+          'data': {
+            'sdp': _sampleSdp(extra: 'a=ice-ufrag:newUfrag\r\n'),
+            'type': 'offer',
+          },
+        },
+        'bob',
+        false,
+      );
+      expect(flushPc.addedCandidates.length, 1);
+      expect(
+        flushPc.addedCandidates.single.candidate,
+        contains('10.0.0.3'),
+      );
+      expect(
+        errors.any(
+          (e) =>
+              e is WebRtcSignalingError &&
+              e.code == WebRtcSignalingErrorCode.addCandidateFailed,
+        ),
+        isTrue,
+      );
+      await flushSig.cleanUp();
+    });
+
+    testWidgets('wave4_masked_pip_and_unknown_call_and_incoming_hide_real_identity', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: CallFloatingPipView(
+              isVideoCall: false,
+              chatName: 'Mekaar',
+              avatarInitial: null,
+              isMasked: true,
+              statusText: '00:12',
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Mekaar'), findsOneWidget);
+      expect(find.text('M'), findsNothing);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: IncomingCallScreen(
+              callId: 'c-unk',
+              roomId: 'r-unk',
+              callerId: 'u-unk',
+              callerName: 'Rahasia Vault',
+              callType: 'voice',
+              isVaultLocked: false,
+              isVaultStatusKnown: false,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Panggilan Masuk'), findsOneWidget);
+      expect(find.text('Rahasia Vault'), findsNothing);
+      expect(find.text('Tolak dengan pesan'), findsNothing);
+
+      await tester.pumpWidget(
+        const ProviderScope(
+          child: MaterialApp(
+            home: CallScreen(
+              callId: 'c-route-unk',
+              roomId: 'r-route-unk',
+              chatName: 'Rahasia Vault',
+              callerId: 'u1',
+              receiverId: 'u2',
+              isCaller: true,
+              callType: 'voice',
+              isVaultStatusKnown: false,
+              isVaultMasked: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Mekaar'), findsOneWidget);
+      expect(find.text('Rahasia Vault'), findsNothing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
 
     test('SAS 8 emoji simetris dan berbeda antar mode legacy vs v2', () {
@@ -461,7 +1166,6 @@ void main() {
       expect(legacy.length, 8);
       expect(a, isNot(equals(legacy)));
 
-      // SAS legacy berubah bila fingerprint kedua salah satu pihak berubah.
       final legacyWithSecond = CallE2eeHelper.computeLegacyCallSasEmojis(
         callId: 'call-1',
         userId1: 'alice',
@@ -546,40 +1250,8 @@ void main() {
       expect(seqs, equals([0, 1]));
     });
 
-    test('penjaga struktural wiring produksi Gelombang 4', () {
-      final callScreenSrc =
-          File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
-      expect(callScreenSrc, contains('CallAuthBootstrap.evaluateForCall('));
-      expect(callScreenSrc, contains('authCoordinator: _authCoordinator'));
-      expect(
-        callScreenSrc,
-        contains('onRefreshTurnForRestart: _refreshTurnConfigurationForRestart'),
-      );
-      expect(callScreenSrc, contains('CallOwnershipCoordinator.instance.bindCallId('));
-      expect(callScreenSrc, contains('computeAuthenticatedCallSasEmojis('));
-      expect(callScreenSrc, contains('computeLegacyCallSasEmojis('));
-      expect(callScreenSrc, contains("failureStage = 'turn_fetch'".replaceAll('failureStage', '_diagnosticFailureStage')));
-      expect(callScreenSrc, contains('peerId: otherUserId'));
-      expect(callScreenSrc, contains('isVaulted: resolved.isMasked'));
-      expect(callScreenSrc, contains('deferJoinedUntilMediaReady: true'));
-      expect(callScreenSrc, contains('signaling.announceCalleeJoined('));
-
-      for (final entity in Directory('lib').listSync(recursive: true)) {
-        if (entity is! File || !entity.path.endsWith('.dart')) continue;
-        final src = entity.readAsStringSync();
-        expect(
-          src.contains('mekaar-v2-sdp-dtls-v1'),
-          isFalse,
-          reason: 'Domain lama masih ada di ${entity.path}',
-        );
-      }
-    });
-
-    test('penjaga struktural perbaikan lanjutan Gelombang 4 end-to-end', () {
-      final callScreenSrc =
-          File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
-      expect(callScreenSrc, isNot(contains('?? widget.roomId')));
-
+    test('kriteria_mesin_grep_produksi_gelombang4', () {
+      // 1. Tidak ada hardcode status vault aman pada pemanggil rute
       for (final routeCaller in [
         'lib/main.dart',
         'lib/features/chat/screens/incoming_call_screen.dart',
@@ -587,35 +1259,70 @@ void main() {
         'lib/features/chat/screens/contact_settings_screen.dart',
         'lib/features/guardian/screens/guardian_detail_screen.dart',
       ]) {
+        final src = File(routeCaller).readAsStringSync();
         expect(
-          File(routeCaller).readAsStringSync(),
-          contains("'isVaultMasked':"),
-          reason: '$routeCaller wajib mengisi isVaultMasked dari resolver',
+          src,
+          isNot(contains('isRoomOrPeerVaulted: false')),
+          reason: '$routeCaller tidak boleh hardcode isRoomOrPeerVaulted: false',
+        );
+        expect(
+          src,
+          isNot(contains('isVaultUnlockedForMaster: true')),
+          reason: '$routeCaller tidak boleh hardcode isVaultUnlockedForMaster: true',
         );
       }
 
+      // 2. Urutan accept penerima: klaim -> mode -> izin mic -> answered
       final incomingSrc =
           File('lib/features/chat/screens/incoming_call_screen.dart')
               .readAsStringSync();
-      expect(incomingSrc, contains('shouldBlockGuestVaultCall'));
+      final acceptStart = incomingSrc.indexOf('Future<void> _acceptCall()');
+      final acceptBody = incomingSrc.substring(acceptStart);
+      final claimIdx = acceptBody.indexOf('CallOwnershipCoordinator.instance.tryClaim(');
+      final modeIdx = acceptBody.indexOf('CallAuthBootstrap.evaluateForCall(');
+      final micIdx = acceptBody.indexOf('PermissionsHelper.requestMic()');
+      final answeredIdx = acceptBody.indexOf("updateCallStatus(widget.callId, 'answered')");
+      expect(claimIdx, greaterThan(0));
+      expect(modeIdx, greaterThan(claimIdx));
+      expect(micIdx, greaterThan(modeIdx));
+      expect(answeredIdx, greaterThan(micIdx));
+      expect(incomingSrc, contains('receivedAuthEnvelopePresent: _seenIncomingAuthEnvelope'));
 
-      final listenerSrc =
-          File('lib/features/chat/providers/call_invitation_listener.dart')
-              .readAsStringSync();
-      expect(listenerSrc, contains('CallOwnershipCoordinator.instance.activeToken'));
+      // 3. CallScreen tanpa kode mati createCall kedua, pakai expectedGeneration, onLocalTrackEnded, dan displayIdentity
+      final callScreenSrc =
+          File('lib/features/chat/screens/call_screen.dart').readAsStringSync();
+      expect(RegExp(r'\.createCall\(').allMatches(callScreenSrc).length, 1);
+      expect(callScreenSrc, isNot(contains('?? widget.roomId')));
+      expect(callScreenSrc, contains('expectedGeneration: statsGen'));
+      expect(callScreenSrc, contains('signaling.onLocalTrackEnded = _handleLocalTrackEnded'));
+      expect(callScreenSrc, contains('receivedAuthEnvelopePresent: widget.seenIncomingAuthEnvelope'));
+      expect(callScreenSrc, contains('displayIdentity.displayName'));
 
+      // 4. WebRTC signaling memasang track.onEnded, sdpSigningFailed, & native vault_synced ketat
       final sigSrc =
-          File('lib/data/services/webrtc_signaling_service.dart')
-              .readAsStringSync();
-      expect(sigSrc, contains('recordLegacyLocalSdp('));
-      expect(sigSrc, contains('markLocalSdpSent()'));
+          File('lib/data/services/webrtc_signaling_service.dart').readAsStringSync();
+      expect(sigSrc, contains('track.onEnded ='));
+      expect(sigSrc, contains('WebRtcSignalingErrorCode.sdpSigningFailed'));
 
-      final authSrc =
-          File('lib/features/auth/providers/auth_provider.dart')
-              .readAsStringSync();
-      final logoutIdx = authSrc.indexOf('Future<void> logout() async');
-      final logoutBody = authSrc.substring(logoutIdx, logoutIdx + 300);
-      expect(logoutBody, contains('hangupActiveCallBeforeSignOut()'));
+      final bridgeKt = File(
+        'android/app/src/main/kotlin/com/mekaar/mekaar_chat/AegisNativeBridge.kt',
+      ).readAsStringSync();
+      expect(bridgeKt, contains('if (hiddenRooms != null && hiddenContacts != null)'));
+
+      final appSrc = File('lib/app.dart').readAsStringSync();
+      expect(appSrc, contains('vaultRepo.isVaultCacheReady'));
+
+      // 5. Nol endSession(), nol domain lama, nol activeCallIdProvider.notifier).state = null di lib/
+      for (final entity in Directory('lib').listSync(recursive: true)) {
+        if (entity is! File || !entity.path.endsWith('.dart')) continue;
+        final src = entity.readAsStringSync();
+        expect(src.contains('mekaar-v2-sdp-dtls-v1'), isFalse,
+            reason: 'Domain lama masih ada di ${entity.path}');
+        expect(src.contains('.endSession()'), isFalse,
+            reason: 'endSession() tanpa token masih ada di ${entity.path}');
+        expect(src.contains('activeCallIdProvider.notifier).state = null'), isFalse,
+            reason: 'Reset activeCallIdProvider tanpa token masih ada di ${entity.path}');
+      }
     });
 
     test('badge penerima menunggu markLocalSdpSent, plain SDP pasca envelope ditolak, dan rollback gagal pin', () async {
@@ -677,14 +1384,12 @@ void main() {
       expect(v1.outcome, SdpVerifyOutcome.verifiedNew);
       expect(coord.hasSeenAuthEnvelope, isTrue);
 
-      // Gagal pin melempar dan me-rollback state verifikasi.
       await expectLater(
         () => coord.markRemoteSdpApplied(sdp: _sampleSdp(), verifyResult: v1),
         throwsStateError,
       );
       expect(coord.bothSdpsVerified, isFalse);
 
-      // SDP polos sesudah envelope terlihat ditolak (tidak turun ke legacy).
       final plainAfterEnv = await coord.verifyIncomingSdp(
         signalSenderId: 'alice',
         data: {'sdp': _sampleSdp(), 'type': 'offer'},
@@ -692,7 +1397,6 @@ void main() {
       );
       expect(plainAfterEnv.outcome, SdpVerifyOutcome.rejected);
 
-      // Retransmisi offer yang sama sesudah storage pulih berhasil.
       failPin = false;
       final vRetry = await coord.verifyIncomingSdp(
         signalSenderId: 'alice',
@@ -702,7 +1406,6 @@ void main() {
       expect(vRetry.outcome, SdpVerifyOutcome.verifiedNew);
       await coord.markRemoteSdpApplied(sdp: _sampleSdp(), verifyResult: vRetry);
 
-      // Badge penerima tetap false sebelum markLocalSdpSent().
       await coord.signOutgoingSdp(sdp: _sampleSdp(), role: 'answer');
       expect(coord.bothSdpsVerified, isFalse);
       coord.markLocalSdpSent();

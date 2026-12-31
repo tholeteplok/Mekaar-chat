@@ -41,7 +41,7 @@ void main() {
   Widget buildTestApp(UpdateDownloadState initialDownloadState) {
     return ProviderScope(
       overrides: [
-        activeCallIdProvider.overrideWith((ref) => null),
+        activeCallIdProvider.overrideWith((ref) => ActiveCallIdController()),
         sosProvider.overrideWith((ref) => _FakeSosNotifier()),
         updateDownloadProvider.overrideWith(
           (ref) => _TestUpdateDownloadController(

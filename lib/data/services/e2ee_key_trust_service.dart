@@ -321,22 +321,24 @@ class E2eeKeyTrustService {
     bool edChanged = false;
     bool edBanner = false;
     if (storedEd == null || storedEd.isEmpty) {
-      await _writeRecordStrict(
-        cleanOwner,
-        cleanPeer,
-        PeerKeyTrustRecord(
-          fingerprint: stored.fingerprint,
-          isVerified: stored.isVerified,
-          verifiedAtUtc: stored.verifiedAtUtc,
-          acknowledgedChangedFingerprint:
-              stored.acknowledgedChangedFingerprint,
-          ed25519Fingerprint: normalizedEdFp,
-          callAuthPinned: stored.callAuthPinned,
-          maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
-          maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
-        ),
-        namespace: namespace,
-      );
+      if (persist) {
+        await _writeRecordStrict(
+          cleanOwner,
+          cleanPeer,
+          PeerKeyTrustRecord(
+            fingerprint: stored.fingerprint,
+            isVerified: stored.isVerified,
+            verifiedAtUtc: stored.verifiedAtUtc,
+            acknowledgedChangedFingerprint:
+                stored.acknowledgedChangedFingerprint,
+            ed25519Fingerprint: normalizedEdFp,
+            callAuthPinned: stored.callAuthPinned,
+            maxVerifiedBundleEpoch: stored.maxVerifiedBundleEpoch,
+            maxVerifiedBundleSerial: stored.maxVerifiedBundleSerial,
+          ),
+          namespace: namespace,
+        );
+      }
     } else if (storedEd != normalizedEdFp) {
       edChanged = true;
       edBanner = stored.acknowledgedChangedEd25519Fingerprint != normalizedEdFp;
@@ -371,6 +373,96 @@ class E2eeKeyTrustService {
       previousEd25519Fingerprint: edChanged ? storedEd : null,
       hasEd25519Changed: edChanged,
       ed25519Verified: stored.isVerified && !edChanged,
+    );
+  }
+
+  /// Menyimpan TOFU, lantai anti-rollback `(epoch, serial)`, dan pin wajib-v2
+  /// (`callAuthPinned = true`) secara ATOMIK dalam **satu** penulisan storage.
+  /// Bila penulisan gagal, tidak ada TOFU maupun lantai yang tertinggal tertulis.
+  Future<void> commitVerifiedCallAuthTrustFloorAndPinStrict({
+    required String ownerUserId,
+    required String peerUserId,
+    required String currentFingerprint,
+    required String currentEd25519Fingerprint,
+    required int bundleEpoch,
+    required int bundleSerial,
+    KeyTrustNamespace namespace = KeyTrustNamespace.v2,
+  }) async {
+    final cleanOwner = ownerUserId.trim();
+    final cleanPeer = peerUserId.trim();
+    final normalizedFp = currentFingerprint.trim();
+    final normalizedEdFp = currentEd25519Fingerprint.trim();
+    if (cleanOwner.isEmpty ||
+        cleanPeer.isEmpty ||
+        normalizedFp.isEmpty ||
+        normalizedEdFp.isEmpty) {
+      throw StateError(
+        'TRUST_STORAGE_ERROR: parameter commit trust panggilan kosong',
+      );
+    }
+    if (bundleEpoch < 1 || bundleSerial < 1) {
+      throw StateError('TRUST_STORAGE_ERROR: epoch/serial bundle tidak valid');
+    }
+
+    final stored = await readRecordStrict(
+      ownerUserId: cleanOwner,
+      peerUserId: cleanPeer,
+      namespace: namespace,
+    );
+
+    if (stored == null) {
+      await _writeRecordStrict(
+        cleanOwner,
+        cleanPeer,
+        PeerKeyTrustRecord(
+          fingerprint: normalizedFp,
+          isVerified: false,
+          ed25519Fingerprint: normalizedEdFp,
+          callAuthPinned: true,
+          maxVerifiedBundleEpoch: bundleEpoch,
+          maxVerifiedBundleSerial: bundleSerial,
+        ),
+        namespace: namespace,
+      );
+      return;
+    }
+
+    final x25519Changed = stored.fingerprint != normalizedFp;
+    final storedEd = stored.ed25519Fingerprint;
+    final edChanged = storedEd != null &&
+        storedEd.isNotEmpty &&
+        storedEd != normalizedEdFp;
+    if (stored.isVerified && (x25519Changed || edChanged)) {
+      throw StateError(
+        'TRUST_STORAGE_ERROR: identitas terverifikasi berubah saat commit pin',
+      );
+    }
+
+    final curEpoch = stored.maxVerifiedBundleEpoch ?? 0;
+    final curSerial = stored.maxVerifiedBundleSerial ?? 0;
+    final isHigher = bundleEpoch > curEpoch ||
+        (bundleEpoch == curEpoch && bundleSerial > curSerial);
+    final nextEpoch = isHigher ? bundleEpoch : curEpoch;
+    final nextSerial = isHigher ? bundleSerial : curSerial;
+
+    await _writeRecordStrict(
+      cleanOwner,
+      cleanPeer,
+      PeerKeyTrustRecord(
+        fingerprint: stored.fingerprint,
+        isVerified: stored.isVerified,
+        verifiedAtUtc: stored.verifiedAtUtc,
+        acknowledgedChangedFingerprint: stored.acknowledgedChangedFingerprint,
+        ed25519Fingerprint: (storedEd == null || storedEd.isEmpty)
+            ? normalizedEdFp
+            : storedEd,
+        acknowledgedChangedEd25519Fingerprint:
+            stored.acknowledgedChangedEd25519Fingerprint,
+        callAuthPinned: true,
+        maxVerifiedBundleEpoch: nextEpoch > 0 ? nextEpoch : bundleEpoch,
+        maxVerifiedBundleSerial: nextSerial > 0 ? nextSerial : bundleSerial,
+      ),
+      namespace: namespace,
     );
   }
 

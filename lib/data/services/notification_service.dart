@@ -1004,27 +1004,31 @@ class NotificationService {
     bool allowInAppBanner = true,
   }) async {
     final isVideo = callType == 'video';
+    final isGenericName = callerName.trim().isEmpty ||
+        callerName.trim() == 'Mekaar' ||
+        callerName.trim() == 'Panggilan Masuk';
     final missedTitle = CallHistoryPresenter.missedCallNotificationTitle(
       isVideo: isVideo,
     );
     final missedBody = CallHistoryPresenter.missedCallNotificationBody(
       callerName: callerName,
       isVideo: isVideo,
+      isMasked: isGenericName,
     );
 
     if (shouldUseInAppBanner(allowInAppBanner: allowInAppBanner)) {
       final route = NotificationRoute(
         type: NotificationRouteType.message,
         roomId: roomId,
-        chatName: callerName,
-        otherUserId: callerId,
+        chatName: isGenericName ? 'Mekaar' : callerName,
+        otherUserId: isGenericName ? null : callerId,
       );
       MekaarInAppNotificationBanner.show(
         title: missedTitle,
         body: missedBody,
-        avatarInitial: callerName.isNotEmpty
-            ? callerName[0].toUpperCase()
-            : 'U',
+        avatarInitial: isGenericName
+            ? 'M'
+            : (callerName.isNotEmpty ? callerName[0].toUpperCase() : 'M'),
         onTap: () {
           _onNotificationTap?.call(route);
         },

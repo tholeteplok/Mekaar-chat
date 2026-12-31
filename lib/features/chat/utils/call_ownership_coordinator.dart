@@ -27,14 +27,31 @@ class CallOwnershipToken {
         isOutgoing: isOutgoing,
       );
 
-  bool matchesTarget({String? callId, required String roomId}) {
-    if (callId != null &&
-        callId.isNotEmpty &&
-        this.callId != null &&
-        this.callId!.isNotEmpty) {
-      return this.callId == callId;
+  bool matchesTarget({
+    String? callId,
+    required String roomId,
+    bool? isOutgoing,
+  }) {
+    final cleanIncomingCallId =
+        (callId != null && callId.trim().isNotEmpty) ? callId.trim() : null;
+    final cleanCurrentCallId =
+        (this.callId != null && this.callId!.trim().isNotEmpty)
+            ? this.callId!.trim()
+            : null;
+    if (cleanCurrentCallId != null && cleanIncomingCallId != null) {
+      return cleanCurrentCallId == cleanIncomingCallId;
     }
-    return this.roomId == roomId;
+    // Glare satu room: bila salah satu sudah punya callId dan yang lain belum
+    // (mis. setup panggilan keluar tanpa callId saat panggilan masuk tiba di room
+    // yang sama), JANGAN jatuh ke kecocokan roomId.
+    if (cleanCurrentCallId != null || cleanIncomingCallId != null) {
+      return false;
+    }
+    // Bila keduanya belum ber-callId, hanya cocok untuk re-tap keluar pada arah sama.
+    if (isOutgoing != null && this.isOutgoing != isOutgoing) {
+      return false;
+    }
+    return this.roomId == roomId.trim();
   }
 }
 
@@ -82,7 +99,11 @@ class CallOwnershipCoordinator {
     final current = _activeToken;
 
     if (current != null) {
-      if (current.matchesTarget(callId: cleanCallId, roomId: cleanRoomId)) {
+      if (current.matchesTarget(
+        callId: cleanCallId,
+        roomId: cleanRoomId,
+        isOutgoing: isOutgoing,
+      )) {
         return CallOwnershipClaimResult(
           status: CallOwnershipClaimStatus.alreadyActiveSameTarget,
           token: current,

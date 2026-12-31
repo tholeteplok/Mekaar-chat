@@ -434,8 +434,10 @@ class ContactsNotifier extends StateNotifier<AsyncValue<List<ContactItem>>> {
         );
       }).toList();
 
+      if (!mounted) return;
       state = AsyncValue.data(hydrated);
     } catch (e, st) {
+      if (!mounted) return;
       if (!state.hasValue) {
         state = AsyncValue.error(e, st);
       }
