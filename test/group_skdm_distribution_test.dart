@@ -638,7 +638,8 @@ void main() {
 
       // Simulasikan state sebelum aplikasi ditutup: Bob punya sender key dan penanda persisten {Alice, Bob, Charlie}
       await customBobE2ee.generateSenderKey(testGroupId, keyId: 1);
-      await customBobStore.saveLastKnownMemberIds(testGroupId, [aliceId, bobId, charlieId]);
+      await customBobStore.recordDistributionIntent(testGroupId, 1, [aliceId, charlieId]);
+      await customBobStore.confirmDistributionSent(testGroupId, 1, [aliceId, charlieId]);
 
       // Buat state dummy untuk Charlie di storage Bob
       await customBobStore.saveSenderState(
@@ -683,9 +684,10 @@ void main() {
       final newOurKey = await customBobStore.getOurSenderKey(testGroupId);
       expect(newOurKey!.keyId, equals(2));
 
-      // Penanda persisten di database lokal harus terupdate ke {Alice, Bob}
-      final persistedMembers = await customBobStore.getLastKnownMemberIds(testGroupId);
-      expect(persistedMembers, equals([aliceId, bobId]));
+      // Ledger kunci baru hanya memuat pemegang aktif (Alice) — Charlie tidak ada.
+      final newLedger = await customBobStore.getHolderLedger(testGroupId, newOurKey.keyId);
+      expect(newLedger.sent, equals({aliceId}));
+      expect(newLedger.holders, isNot(contains(charlieId)));
 
       // Pemanggilan kedua dengan daftar yang sama bersifat idempoten (tidak rekey lagi)
       final secondCheck = await newBobDistributor.checkAndRekeyIfMembershipShrunk(

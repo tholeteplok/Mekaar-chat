@@ -75,11 +75,8 @@ void main() {
             updatedAt: ts,
           ),
         );
-        await store.saveLastKnownMemberIds(
-          groupId,
-          [oldMemberId, otherOldPeer],
-        );
-        await store.markMembersDistributed(groupId, 1, [otherOldPeer]);
+        await store.recordDistributionIntent(groupId, 1, [otherOldPeer]);
+        await store.confirmDistributionSent(groupId, 1, [otherOldPeer]);
 
         // R1b: Meski penanda lokal belum memuat member-c, kirim grup tetap
         // mengambil daftar anggota aktif segar dan mendistribusikan ke member-c.
@@ -98,7 +95,8 @@ void main() {
           distributeToMembers: (peers) async {
             distributeCalls++;
             distributedTargets.addAll(peers);
-            await store.markMembersDistributed(groupId, 1, peers);
+            await store.recordDistributionIntent(groupId, 1, peers);
+            await store.confirmDistributionSent(groupId, 1, peers);
           },
         );
         expect(ranFreshCheck, isTrue);

@@ -84,8 +84,9 @@ class SkdmDistributionReport {
   final List<String> succeededMemberIds;
   final List<String> frozenMemberIds;
   final List<String> failedMemberIds;
+  final List<String> deniedMemberIds;
   final bool identityPublished;
-  final bool markerPersistFailed;
+  final bool ledgerPersistFailed;
 
   const SkdmDistributionReport({
     required this.attempted,
@@ -94,18 +95,19 @@ class SkdmDistributionReport {
     this.succeededMemberIds = const [],
     this.frozenMemberIds = const [],
     this.failedMemberIds = const [],
+    this.deniedMemberIds = const [],
     this.identityPublished = true,
-    this.markerPersistFailed = false,
+    this.ledgerPersistFailed = false,
   });
 
   bool get allSucceeded =>
       identityPublished &&
-      !markerPersistFailed &&
+      !ledgerPersistFailed &&
       failed == 0 &&
       frozenMemberIds.isEmpty;
   bool get hasAnyFailure =>
       !identityPublished ||
-      markerPersistFailed ||
+      ledgerPersistFailed ||
       failed > 0 ||
       frozenMemberIds.isNotEmpty;
 }
@@ -160,7 +162,6 @@ class GroupKeyDistributionService {
   final Future<bool> Function(
       String groupId, String senderId, String currentUserId)? _membershipVerifier;
 
-  final Map<String, List<String>> _lastKnownMemberIdsCache = {};
   final Map<String, String> _identityKeyCache = {};
   final Map<String, String> _publishedIdentityKeyCache = {};
   final Map<String, DateTime> _publishedIdentityKeyCacheAt = {};
@@ -208,7 +209,6 @@ class GroupKeyDistributionService {
 
   /// Membersihkan seluruh cache in-memory saat pengguna logout.
   void clearSession() {
-    _lastKnownMemberIdsCache.clear();
     _identityKeyCache.clear();
     _publishedIdentityKeyCache.clear();
     _publishedIdentityKeyCacheAt.clear();
@@ -304,30 +304,6 @@ class GroupKeyDistributionService {
       _logger.w('Gagal memverifikasi keanggotaan aktif grup $groupId (transient): ${e.runtimeType}');
       return null;
     }
-  }
-
-  /// Menggabungkan pemegang sender key aktif (penanda lama ∪ pengirim ∪ sudah
-  /// terdistribusi untuk [keyId] ∪ [newlySucceeded]) lalu menyimpannya secara
-  /// persisten agar penghapusan penerima parsial tetap memicu rekeying shrink.
-  Future<void> _mergeAndSaveActiveKeyHoldersMarker({
-    required String groupId,
-    required String currentUserId,
-    required int keyId,
-    required Iterable<String> newlySucceeded,
-  }) async {
-    final existing = _lastKnownMemberIdsCache[groupId] ??
-        await _senderKeyStore.getLastKnownMemberIds(groupId);
-    final distributedForKey =
-        await _senderKeyStore.getDistributedMemberIds(groupId, keyId);
-    final merged = <String>{
-      ...?existing,
-      currentUserId,
-      ...distributedForKey,
-      ...newlySucceeded,
-    }.toList()
-      ..sort();
-    await _senderKeyStore.saveLastKnownMemberIds(groupId, merged);
-    _lastKnownMemberIdsCache[groupId] = merged;
   }
 
   /// Hook pengujian untuk mensimulasikan keberhasilan/kegagalan publikasi
@@ -868,42 +844,80 @@ class GroupKeyDistributionService {
   /// Saat keanggotaan menyusut dan pengguna saat ini masih berada di grup:
   /// Picu rekeying otomatis (keyId + 1), hapus state mantan anggota,
   /// dan distribusikan sender key baru ke anggota yang tersisa.
-  /// Penanda himpunan anggota terakhir dipersistensikan di SenderKeyStore untuk
-  /// mendeteksi penyusutan yang terjadi saat aplikasi sedang tertutup (offline).
+  /// M2: Pemegang sender key aktif diturunkan hanya dari ledger `(groupId, keyId)`
+  /// (`intent ∪ sent`) ∪ `{currentUserId}`.
   Future<bool> checkAndRekeyIfMembershipShrunk({
     required String groupId,
     required String currentUserId,
     required List<String> currentMemberIds,
   }) async {
+    // M2/M4: Daftar kosong (fetch kosong/transient) jangan clear/rotasi/distribusi.
+    if (currentMemberIds.isEmpty) {
+      return false;
+    }
     if (!currentMemberIds.contains(currentUserId)) {
-      _lastKnownMemberIdsCache.remove(groupId);
       await _senderKeyStore.clearGroup(groupId);
       return false;
     }
 
-    final sortedCurrent = List<String>.from(currentMemberIds)..sort();
-    List<String>? previous = _lastKnownMemberIdsCache[groupId];
-    previous ??= await _senderKeyStore.getLastKnownMemberIds(groupId);
+    final sortedCurrent = currentMemberIds.toSet().toList()..sort();
+    final existingKey = await _senderKeyStore.getOurSenderKey(groupId);
 
-    // Jika belum ada riwayat sebelumnya, inisialisasi cache & database persisten lalu selesai.
-    if (previous == null) {
-      _lastKnownMemberIdsCache[groupId] = sortedCurrent;
-      await _senderKeyStore.saveLastKnownMemberIds(groupId, sortedCurrent);
-      return false;
+    // M4: Kunci lama wajib cutover -> rotasi & distribusi ke seluruh anggota aktif saat ini.
+    if (existingKey != null && existingKey.ledgerCutoverRequired) {
+      try {
+        final nextKeyId = GroupE2eeService.nextRotationKeyId(existingKey.keyId);
+        await _groupE2eeService.generateSenderKey(groupId, keyId: nextKeyId);
+        final activePeers =
+            sortedCurrent.where((id) => id != currentUserId).toList();
+        if (activePeers.isEmpty) return true;
+        final report = await distributeSenderKeyToGroupMembersDetailed(
+          groupId: groupId,
+          currentUserId: currentUserId,
+          memberUserIds: activePeers,
+          forceResend: true,
+        );
+        return report.allSucceeded;
+      } catch (e) {
+        _logger.e('Gagal melakukan cutover sender key grup $groupId: $e');
+        return false;
+      }
     }
 
-    // Deteksi apakah ada anggota yang hilang dari daftar sebelumnya (membership shrink)
-    final removedMembers = previous.where((id) => !sortedCurrent.contains(id)).toList();
-    if (removedMembers.isNotEmpty) {
-      _logger.w('Deteksi pengurangan anggota di grup $groupId: $removedMembers. Memulai rekeying pengamat pasif...');
+    final Set<String> previous;
+    if (existingKey == null) {
+      previous = <String>{currentUserId};
+    } else {
       try {
-        final remainingMembers = sortedCurrent.where((id) => id != currentUserId).toList();
+        final ledger = await _senderKeyStore.getHolderLedger(
+          groupId,
+          existingKey.keyId,
+        );
+        previous = <String>{currentUserId, ...ledger.holders};
+      } catch (e) {
+        _logger.w(
+          'Gagal membaca ledger pemegang untuk deteksi shrink grup $groupId: ${e.runtimeType}',
+        );
+        return false;
+      }
+    }
+
+    // Deteksi apakah ada pemegang yang hilang dari daftar anggota saat ini (membership shrink)
+    final removedMembers =
+        previous.where((id) => !sortedCurrent.contains(id)).toList();
+    if (removedMembers.isNotEmpty) {
+      _logger.w(
+        'Deteksi pengurangan anggota di grup $groupId: $removedMembers. '
+        'Memulai rekeying pengamat pasif...',
+      );
+      try {
+        final remainingMembers =
+            sortedCurrent.where((id) => id != currentUserId).toList();
         for (final removedId in removedMembers) {
           await _senderKeyStore.deleteSenderStatesForSender(groupId, removedId);
         }
 
-        // Jalankan rekeying sender key kita
-        final existingKey = await _senderKeyStore.getOurSenderKey(groupId);
+        // Jalankan rekeying sender key kita (saveOurSenderKey atomik membuang baris ledger keyId lama).
         final nextKeyId = GroupE2eeService.nextRotationKeyId(existingKey?.keyId);
         await _groupE2eeService.generateSenderKey(
           groupId,
@@ -911,8 +925,6 @@ class GroupKeyDistributionService {
         );
 
         if (remainingMembers.isNotEmpty) {
-          // D1g / D2b: gunakan jalur kanonis distributeSenderKeyToGroupMembersDetailed
-          // yang mengecek identityPublished & keanggotaan aktif per target sebelum kirim.
           final report = await distributeSenderKeyToGroupMembersDetailed(
             groupId: groupId,
             currentUserId: currentUserId,
@@ -923,17 +935,16 @@ class GroupKeyDistributionService {
             _logger.w(
               'Rekeying pengamat pasif grup $groupId belum tuntas '
               '(identityPublished=${report.identityPublished}, '
-              'succeeded=${report.succeeded}, failed=${report.failed}); '
-              'penanda anggota tidak dimajukan.',
+              'succeeded=${report.succeeded}, failed=${report.failed}, '
+              'ledgerPersistFailed=${report.ledgerPersistFailed}).',
             );
             return false;
           }
         }
 
-        // Penanda hanya dimajukan setelah rekey dan seluruh distribusi berhasil
-        _lastKnownMemberIdsCache[groupId] = sortedCurrent;
-        await _senderKeyStore.saveLastKnownMemberIds(groupId, sortedCurrent);
-        _logger.i('Rekeying pengamat pasif berhasil untuk grup $groupId (keyId: $nextKeyId)');
+        _logger.i(
+          'Rekeying pengamat pasif berhasil untuk grup $groupId (keyId: $nextKeyId)',
+        );
         return true;
       } catch (e) {
         _logger.e('Gagal melakukan rekeying pengamat pasif: $e');
@@ -941,7 +952,7 @@ class GroupKeyDistributionService {
       }
     } else {
       final addedMembers = sortedCurrent
-          .where((id) => !previous!.contains(id) && id != currentUserId)
+          .where((id) => !previous.contains(id) && id != currentUserId)
           .toList();
       if (addedMembers.isNotEmpty) {
         try {
@@ -954,8 +965,8 @@ class GroupKeyDistributionService {
           if (!report.allSucceeded) {
             _logger.w(
               'Distribusi SKDM ke anggota baru $addedMembers grup $groupId belum tuntas '
-              '(identityPublished=${report.identityPublished}, failed=${report.failed}); '
-              'penanda anggota tidak dimajukan.',
+              '(identityPublished=${report.identityPublished}, failed=${report.failed}, '
+              'ledgerPersistFailed=${report.ledgerPersistFailed}).',
             );
             return false;
           }
@@ -966,8 +977,6 @@ class GroupKeyDistributionService {
           return false;
         }
       }
-      _lastKnownMemberIdsCache[groupId] = sortedCurrent;
-      await _senderKeyStore.saveLastKnownMemberIds(groupId, sortedCurrent);
       return false;
     }
   }
@@ -1036,34 +1045,74 @@ class GroupKeyDistributionService {
     required String currentUserId,
     required List<String> memberUserIds,
     bool forceResend = false,
+    bool forceServerCheck = false,
   }) async {
-    final ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(groupId);
-    final alreadyDistributed = forceResend
-        ? <String>{}
-        : await _senderKeyStore.getDistributedMemberIds(groupId, ourRecord.keyId);
+    final uniqueTargets =
+        memberUserIds.where((id) => id != currentUserId).toSet().toList();
 
-    final pendingTargets = memberUserIds
-        .where((id) => id != currentUserId && !alreadyDistributed.contains(id))
-        .toList();
+    // 1. Ambil/generate kunci; cutover bila kunci lama dari sebelum migrasi v13 (M4).
+    var ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(groupId);
+    if (ourRecord.ledgerCutoverRequired) {
+      try {
+        final nextKeyId = GroupE2eeService.nextRotationKeyId(ourRecord.keyId);
+        ourRecord = await _groupE2eeService.generateSenderKey(
+          groupId,
+          keyId: nextKeyId,
+        );
+      } catch (e) {
+        _logger.e('Gagal melakukan cutover sender key grup $groupId: $e');
+        return SkdmDistributionReport(
+          attempted: uniqueTargets.length,
+          succeeded: 0,
+          failed: uniqueTargets.length,
+          failedMemberIds: List.unmodifiable(uniqueTargets),
+          identityPublished: true,
+          ledgerPersistFailed: true,
+        );
+      }
+    }
 
-    // R1a: Selalu periksa identitas Ed25519 terbit SEBELUM jalan pintas target kosong.
+    // 2. R1a: Selalu periksa identitas Ed25519 terbit SEBELUM jalan pintas target kosong.
     final built = await _buildSignedSkdmWithPublishStatus(
       ourRecord,
       currentUserId,
+      forceServerCheck: forceServerCheck,
     );
-    // D1: Jangan pernah mengirim SKDM sebelum ed25519_identity_key terbit di server.
     if (!built.identityPublished) {
       _logger.w(
         'Distribusi SKDM grup $groupId ditahan: ed25519_identity_key belum terbit di server.',
       );
       return SkdmDistributionReport(
-        attempted: pendingTargets.length,
+        attempted: uniqueTargets.length,
         succeeded: 0,
-        failed: pendingTargets.length,
-        failedMemberIds: List.unmodifiable(pendingTargets),
+        failed: uniqueTargets.length,
+        failedMemberIds: List.unmodifiable(uniqueTargets),
         identityPublished: false,
       );
     }
+
+    // 3. M1: Baca ledger; gagal baca = tidak kirim ke siapa pun, laporan gagal jujur.
+    final SenderKeyHolderLedger ledger;
+    try {
+      ledger = await _senderKeyStore.getHolderLedger(groupId, ourRecord.keyId);
+    } catch (e) {
+      _logger.w(
+        'Distribusi SKDM grup $groupId ditahan: gagal membaca ledger (${e.runtimeType}).',
+      );
+      return SkdmDistributionReport(
+        attempted: uniqueTargets.length,
+        succeeded: 0,
+        failed: uniqueTargets.length,
+        failedMemberIds: List.unmodifiable(uniqueTargets),
+        identityPublished: true,
+        ledgerPersistFailed: true,
+      );
+    }
+
+    // 4. M3: Penerima `sent` dilewati pada distribusi biasa; `intent` dikirim ulang.
+    final pendingTargets = forceResend
+        ? uniqueTargets
+        : uniqueTargets.where((id) => !ledger.sent.contains(id)).toList();
 
     if (pendingTargets.isEmpty) {
       return const SkdmDistributionReport(
@@ -1083,9 +1132,10 @@ class GroupKeyDistributionService {
     final newlyDistributed = <String>[];
     final frozenMemberIds = <String>[];
     final failedMemberIds = <String>[];
+    final deniedMemberIds = <String>[];
+    var ledgerPersistFailed = false;
     for (final memberId in pendingTargets) {
-      // D2a: Verifikasi ulang keanggotaan aktif pengirim & penerima segera
-      // sebelum kirim per target (fail-closed bila gagal/bukan anggota aktif).
+      // 5a. D2a/R3: Verifikasi keanggotaan aktif segar (tri-state) sebelum intent/kirim.
       final isAuthorized = await _verifyBothActiveGroupMembersDetailed(
         groupId,
         memberId,
@@ -1103,6 +1153,7 @@ class GroupKeyDistributionService {
         continue;
       }
       if (!isAuthorized) {
+        deniedMemberIds.add(memberId);
         failedMemberIds.add(memberId);
         _logger.w(
           'PCS BLOCK: Distribusi SKDM ke $memberId grup $groupId dibatalkan karena bukan anggota aktif.',
@@ -1110,19 +1161,30 @@ class GroupKeyDistributionService {
         continue;
       }
 
+      // 5b. M1: Tulis intent durabel SEBELUM SKDM keluar.
       try {
-        // Dapatkan atau buat kanal obrolan 1:1 langsung
-        final directRoomId = await _chatRepository.createRoom(memberId, 'normal');
+        await _senderKeyStore.recordDistributionIntent(
+          groupId,
+          ourRecord.keyId,
+          [memberId],
+        );
+      } catch (e) {
+        ledgerPersistFailed = true;
+        failedMemberIds.add(memberId);
+        _logger.w(
+          'Distribusi SKDM ke $memberId dibatalkan: gagal menulis intent ledger (${e.runtimeType}).',
+        );
+        continue;
+      }
 
-        // Kirim sebagai pesan sistem terenkripsi E2EE 1:1
+      try {
+        final directRoomId = await _chatRepository.createRoom(memberId, 'normal');
         await _chatRepository.sendMessage(
           directRoomId,
           controlPayload,
           type: MessageType.system,
           isGroup: false,
         );
-        newlyDistributed.add(memberId);
-        _logger.d('SKDM terkirim ke anggota $memberId untuk grup $groupId (keyId: ${ourRecord.keyId}, ctr: ${ourRecord.counter})');
       } on ProtocolV2IdentityFreezeException {
         frozenMemberIds.add(memberId);
         _recordResult(
@@ -1132,32 +1194,30 @@ class GroupKeyDistributionService {
         _logger.w(
           'Distribusi SKDM ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
         );
+        continue;
       } catch (e) {
         failedMemberIds.add(memberId);
         _logger.w('Gagal mendistribusikan SKDM ke anggota $memberId: $e');
+        continue;
       }
-    }
 
-    var markerPersistFailed = false;
-    if (newlyDistributed.isNotEmpty) {
-      await _senderKeyStore.markMembersDistributed(
-        groupId,
-        ourRecord.keyId,
-        newlyDistributed,
-      );
-      // R4a: Catat penerima berhasil (termasuk saat distribusi parsial) ke penanda
-      // pemegang sender key aktif agar penghapusannya tetap memicu rekey shrink.
+      // 5c. M3: Konfirmasi intent -> sent. Gagal konfirmasi = penerima tetap intent, laporan gagal.
       try {
-        await _mergeAndSaveActiveKeyHoldersMarker(
-          groupId: groupId,
-          currentUserId: currentUserId,
-          keyId: ourRecord.keyId,
-          newlySucceeded: newlyDistributed,
+        await _senderKeyStore.confirmDistributionSent(
+          groupId,
+          ourRecord.keyId,
+          [memberId],
+        );
+        newlyDistributed.add(memberId);
+        _logger.d(
+          'SKDM terkirim ke anggota $memberId untuk grup $groupId '
+          '(keyId: ${ourRecord.keyId}, ctr: ${ourRecord.counter})',
         );
       } catch (e) {
-        markerPersistFailed = true;
+        ledgerPersistFailed = true;
+        failedMemberIds.add(memberId);
         _logger.w(
-          'Gagal menyimpan penanda pemegang sender key grup $groupId: ${e.runtimeType}',
+          'SKDM terkirim ke $memberId tetapi gagal konfirmasi ledger (${e.runtimeType}).',
         );
       }
     }
@@ -1169,8 +1229,9 @@ class GroupKeyDistributionService {
       succeededMemberIds: List.unmodifiable(newlyDistributed),
       frozenMemberIds: List.unmodifiable(frozenMemberIds),
       failedMemberIds: List.unmodifiable(failedMemberIds),
+      deniedMemberIds: List.unmodifiable(deniedMemberIds),
       identityPublished: true,
-      markerPersistFailed: markerPersistFailed,
+      ledgerPersistFailed: ledgerPersistFailed,
     );
   }
 
@@ -1400,105 +1461,53 @@ class GroupKeyDistributionService {
           );
         }
 
-        // Requester meminta kunci aktif kita untuk grup tersebut
-        final ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(req.groupId);
-        final built = await _buildSignedSkdmWithPublishStatus(
-          ourRecord,
-          currentUserId,
+        // M6: Auto-reply merutekan ke satu-satunya jalur kirim SKDM (detailed, intent-first).
+        final report = await distributeSenderKeyToGroupMembersDetailed(
+          groupId: req.groupId,
+          currentUserId: currentUserId,
+          memberUserIds: [senderId],
+          forceResend: true,
           forceServerCheck: true,
         );
-        // D1c: Jangan kirim SKDM dan jangan tandai processed bila ed25519_identity_key belum terbit.
-        if (!built.identityPublished) {
-          _logger.w(
-            'Auto-reply SKDM ke $senderId grup ${req.groupId} ditahan: '
-            'ed25519_identity_key belum terbit di server.',
+        if (report.allSucceeded) {
+          _skReplyCooldown[replyCooldownKey] = now;
+          _logger.i(
+            'Auto-reply SKDM dikirimkan balik ke $senderId untuk grup ${req.groupId}',
           );
           return _recordResult(
-            SystemControlProcessOutcome.transientFailure,
-            SkdmFailureReason.identityKeyMissing,
+            SystemControlProcessOutcome.processed,
+            SkdmFailureReason.none,
           );
         }
-
-        // D2c: Verifikasi ulang keanggotaan aktif kedua pihak segera sebelum kirim
-        // untuk menutup celah TOCTOU sesudah await build/publish.
-        final recheckAuthorized = await _verifyBothActiveGroupMembersDetailed(
-          req.groupId,
-          senderId,
-          currentUserId,
-        );
-        if (recheckAuthorized == null) {
-          return _recordResult(
-            SystemControlProcessOutcome.transientFailure,
-            SkdmFailureReason.membershipCheckTransient,
-          );
-        }
-        if (!recheckAuthorized) {
-          _logger.w(
-            'PCS BLOCK: Auto-reply SKDM ke $senderId grup ${req.groupId} dibatalkan '
-            'saat cek ulang sebelum kirim.',
-          );
+        if (report.deniedMemberIds.contains(senderId)) {
           return _recordResult(
             SystemControlProcessOutcome.permanentReject,
             SkdmFailureReason.membershipDenied,
           );
         }
-
-        final replyPayload = jsonEncode({
-          'type': controlTypeSkdm,
-          'payload': built.skdm.toJson(),
-        });
-
-        try {
-          final directRoomId = await _chatRepository.createRoom(senderId, 'normal');
-          await _chatRepository.sendMessage(
-            directRoomId,
-            replyPayload,
-            type: MessageType.system,
-            isGroup: false,
+        if (!report.identityPublished) {
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.identityKeyMissing,
           );
-        } on ProtocolV2IdentityFreezeException {
-          _logger.w(
-            'Balasan SKDM ke $senderId tertahan: identitas v2 terverifikasi berubah (frozen).',
-          );
+        }
+        if (report.frozenMemberIds.isNotEmpty) {
           return _recordResult(
             SystemControlProcessOutcome.transientFailure,
             SkdmFailureReason.peerIdentityFrozen,
           );
-        } catch (e) {
-          _logger.w('Gagal mengirim balasan SKDM ke $senderId: ${e.runtimeType}');
-          return _recordResult(
-            SystemControlProcessOutcome.transientFailure,
-            SkdmFailureReason.sendFailed,
-          );
         }
-        await _senderKeyStore.markMembersDistributed(
-          req.groupId,
-          ourRecord.keyId,
-          [senderId],
-        );
-        // R4e: Catat penerima auto-reply berhasil ke penanda pemegang sender key aktif.
-        try {
-          await _mergeAndSaveActiveKeyHoldersMarker(
-            groupId: req.groupId,
-            currentUserId: currentUserId,
-            keyId: ourRecord.keyId,
-            newlySucceeded: [senderId],
-          );
-        } catch (e) {
-          _logger.w(
-            'Gagal menyimpan penanda pemegang sender key sesudah auto-reply '
-            'grup ${req.groupId}: ${e.runtimeType}',
-          );
+        if (report.ledgerPersistFailed) {
           return _recordResult(
             SystemControlProcessOutcome.transientFailure,
             SkdmFailureReason.unexpectedError,
           );
         }
-        _skReplyCooldown[replyCooldownKey] = now;
-        _logger.i('Auto-reply SKDM dikirimkan balik ke $senderId untuk grup ${req.groupId}');
         return _recordResult(
-          SystemControlProcessOutcome.processed,
-          SkdmFailureReason.none,
+          SystemControlProcessOutcome.transientFailure,
+          _lastFailureReason == SkdmFailureReason.membershipCheckTransient
+              ? SkdmFailureReason.membershipCheckTransient
+              : SkdmFailureReason.sendFailed,
         );
       }
 

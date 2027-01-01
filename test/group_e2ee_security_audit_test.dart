@@ -310,16 +310,15 @@ void main() {
     });
 
     test('T3: clearAll dan clearSession menghapus seluruh jejak store & distributor', () async {
-      await aliceStore.saveLastKnownMemberIds(groupId, [aliceId, bobId]);
-      await aliceStore.markMembersDistributed(groupId, 1, [bobId]);
       await aliceE2ee.generateSenderKey(groupId, keyId: 1);
+      await aliceStore.recordDistributionIntent(groupId, 1, [bobId]);
+      await aliceStore.confirmDistributionSent(groupId, 1, [bobId]);
 
       await aliceStore.clearAll();
       aliceE2ee.clearSession();
 
       expect(await aliceStore.getOurSenderKey(groupId), isNull);
-      expect(await aliceStore.getLastKnownMemberIds(groupId), isNull);
-      expect(await aliceStore.getDistributedMemberIds(groupId, 1), isEmpty);
+      expect((await aliceStore.getHolderLedger(groupId, 1)).holders, isEmpty);
     });
   });
 }

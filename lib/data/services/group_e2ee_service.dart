@@ -380,6 +380,7 @@ class GroupE2eeService {
       counter: 0,
       createdAt: now,
       updatedAt: now,
+      ledgerCutoverRequired: false,
     );
 
     await _store.saveOurSenderKey(record);
@@ -609,6 +610,11 @@ class GroupE2eeService {
     }
     return _withChainLock('enc:$groupId', () async {
       final currentKey = await _getOrGenerateOurSenderKeyUnlocked(groupId);
+      if (currentKey.ledgerCutoverRequired) {
+        throw StateError(
+          'Sender key grup $groupId memerlukan cutover ledger sebelum enkripsi.',
+        );
+      }
 
     // 1. Derivasi Message Key (32 bytes) dari Chain Key saat ini
     final msgSecretKey = await _hkdf.deriveKey(

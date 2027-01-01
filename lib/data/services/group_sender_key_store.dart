@@ -7,6 +7,18 @@ import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../models/group_sender_key_models.dart';
 import 'local_message_database.dart';
 
+/// Snapshot satu sumber kebenaran ledger pemegang sender key `(groupId, keyId)`.
+/// [holders] = seluruh baris `intent ∪ sent`; [sent] = subset yang sudah dikonfirmasi `sent`.
+class SenderKeyHolderLedger {
+  final Set<String> holders;
+  final Set<String> sent;
+
+  const SenderKeyHolderLedger({
+    required this.holders,
+    required this.sent,
+  });
+}
+
 /// Kontrak penyimpanan state sender key kriptografi grup (Chain Key, Skipped Keys, Counter).
 abstract class SenderKeyStore {
   /// Menyimpan atau memperbarui sender key milik kita sendiri untuk grup tertentu.
@@ -66,22 +78,26 @@ abstract class SenderKeyStore {
   /// Membersihkan skipped keys yang sudah kedaluwarsa.
   Future<void> purgeExpiredSkippedKeys([DateTime? now]);
 
-  /// Mengambil daftar ID anggota terakhir yang diketahui untuk suatu grup secara persisten.
-  /// Digunakan untuk mendeteksi penyusutan keanggotaan (membership shrink) bahkan setelah aplikasi di-restart.
-  Future<List<String>?> getLastKnownMemberIds(String groupId);
-
-  /// Menyimpan daftar ID anggota terakhir yang diketahui untuk suatu grup secara persisten.
-  Future<void> saveLastKnownMemberIds(String groupId, List<String> memberIds);
-
-  /// Mengambil himpunan ID anggota yang sudah menerima SKDM untuk (groupId, keyId).
-  Future<Set<String>> getDistributedMemberIds(String groupId, int keyId);
-
-  /// Menandai anggota tertentu telah menerima SKDM untuk (groupId, keyId).
-  Future<void> markMembersDistributed(
+  /// Mencatat baris ledger `(groupId, keyId, memberId, delivery_state='intent')`
+  /// secara durabel SEBELUM SKDM dikirim (M1). Baris `sent` yang sudah ada tidak
+  /// diturunkan menjadi `intent`. Melempar pada kegagalan tulis.
+  Future<void> recordDistributionIntent(
     String groupId,
     int keyId,
     Iterable<String> memberIds,
   );
+
+  /// Mengonfirmasi baris ledger `intent` -> `sent` sesudah SKDM berhasil dikirim (M3).
+  /// Baris yang tidak ada dianggap pelanggaran intent-first (melempar error, bukan insert diam-diam).
+  Future<void> confirmDistributionSent(
+    String groupId,
+    int keyId,
+    Iterable<String> memberIds,
+  );
+
+  /// Membaca ledger pemegang `(groupId, keyId)` — mengembalikan [SenderKeyHolderLedger]
+  /// dengan `holders` (`intent ∪ sent`) dan `sent`. Melempar pada kegagalan baca.
+  Future<SenderKeyHolderLedger> getHolderLedger(String groupId, int keyId);
 
   /// Menyimpan beberapa state sender key terakhir per `(groupId, senderId)`
   /// berdasarkan kebaruan `updated_at DESC`; state dengan [keepKeyId] tidak dibuang.
@@ -140,8 +156,7 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   final Map<String, SenderKeyRecord> _ourKeys = {};
   final Map<String, SenderKeyState> _senderStates = {};
   final Map<String, SkippedMessageKey> _skippedKeys = {};
-  final Map<String, List<String>> _persistedMemberIds = {};
-  final Map<String, Set<String>> _distributedMembers = {};
+  final Map<String, Map<String, String>> _ledgerStates = {};
   final Set<String> _terminalControlIds = {};
   final Map<String, QuarantinedSkdmCandidate> _quarantinedCandidates = {};
 
@@ -175,6 +190,10 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   @override
   Future<void> saveOurSenderKey(SenderKeyRecord record) async {
     _ourKeys[record.groupId] = record;
+    // M5: Buang baris ledger keyId lain secara atomik agar reuse keyId tidak menghidupkan pemegang lama.
+    _ledgerStates.removeWhere(
+      (k, _) => k.startsWith('${record.groupId}:') && k != '${record.groupId}:${record.keyId}',
+    );
   }
 
   @override
@@ -233,36 +252,63 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   Future<void> clearGroup(String groupId) async {
     await deleteOurSenderKey(groupId);
     await deleteSenderStatesForGroup(groupId);
-    _persistedMemberIds.remove(groupId);
-    _distributedMembers.removeWhere((k, _) => k.startsWith('$groupId:'));
+    _ledgerStates.removeWhere((k, _) => k.startsWith('$groupId:'));
   }
 
   @override
-  Future<List<String>?> getLastKnownMemberIds(String groupId) async {
-    final list = _persistedMemberIds[groupId];
-    return list != null ? List<String>.from(list) : null;
-  }
-
-  @override
-  Future<void> saveLastKnownMemberIds(String groupId, List<String> memberIds) async {
-    final sorted = List<String>.from(memberIds)..sort();
-    _persistedMemberIds[groupId] = sorted;
-  }
-
-  @override
-  Future<Set<String>> getDistributedMemberIds(String groupId, int keyId) async {
-    final set = _distributedMembers['$groupId:$keyId'];
-    return set != null ? Set<String>.from(set) : <String>{};
-  }
-
-  @override
-  Future<void> markMembersDistributed(
+  Future<void> recordDistributionIntent(
     String groupId,
     int keyId,
     Iterable<String> memberIds,
   ) async {
-    final set = _distributedMembers.putIfAbsent('$groupId:$keyId', () => <String>{});
-    set.addAll(memberIds);
+    final ids = memberIds.toList();
+    if (ids.isEmpty) return;
+    final map =
+        _ledgerStates.putIfAbsent('$groupId:$keyId', () => <String, String>{});
+    for (final memberId in ids) {
+      if (map[memberId] == 'sent') continue;
+      map[memberId] = 'intent';
+    }
+  }
+
+  @override
+  Future<void> confirmDistributionSent(
+    String groupId,
+    int keyId,
+    Iterable<String> memberIds,
+  ) async {
+    final ids = memberIds.toList();
+    if (ids.isEmpty) return;
+    final map = _ledgerStates['$groupId:$keyId'];
+    for (final memberId in ids) {
+      if (map == null || !map.containsKey(memberId)) {
+        throw StateError(
+          'Pelanggaran intent-first: baris ledger tidak ditemukan '
+          'untuk ($groupId, $keyId, $memberId).',
+        );
+      }
+    }
+    for (final memberId in ids) {
+      map![memberId] = 'sent';
+    }
+  }
+
+  @override
+  Future<SenderKeyHolderLedger> getHolderLedger(
+    String groupId,
+    int keyId,
+  ) async {
+    final map = _ledgerStates['$groupId:$keyId'];
+    if (map == null || map.isEmpty) {
+      return const SenderKeyHolderLedger(holders: <String>{}, sent: <String>{});
+    }
+    final holders = <String>{};
+    final sent = <String>{};
+    map.forEach((memberId, state) {
+      holders.add(memberId);
+      if (state == 'sent') sent.add(memberId);
+    });
+    return SenderKeyHolderLedger(holders: holders, sent: sent);
   }
 
   @override
@@ -470,8 +516,7 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     _ourKeys.clear();
     _senderStates.clear();
     _skippedKeys.clear();
-    _persistedMemberIds.clear();
-    _distributedMembers.clear();
+    _ledgerStates.clear();
     _terminalControlIds.clear();
     _quarantinedCandidates.clear();
   }
@@ -487,7 +532,6 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   static const String tableOurKeys = 'group_sender_keys';
   static const String tableSenderStates = 'group_sender_states';
   static const String tableSkippedKeys = 'group_skipped_keys';
-  static const String tableMembershipTracker = 'group_membership_tracker';
   static const String tableSkdmDistributed = 'group_skdm_distributed';
   static const String tableProcessedControls = 'group_processed_controls';
   static const String tableSkdmQuarantine = 'group_skdm_quarantine';
@@ -509,7 +553,8 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         signing_pub_key TEXT NOT NULL,
         counter INTEGER NOT NULL,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        ledger_cutover_required INTEGER NOT NULL DEFAULT 0
       )
     ''');
 
@@ -539,18 +584,12 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
     ''');
 
     await db.execute('''
-      CREATE TABLE IF NOT EXISTS $tableMembershipTracker (
-        group_id TEXT PRIMARY KEY,
-        member_ids TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      )
-    ''');
-
-    await db.execute('''
       CREATE TABLE IF NOT EXISTS $tableSkdmDistributed (
         group_id TEXT NOT NULL,
         key_id INTEGER NOT NULL,
         member_id TEXT NOT NULL,
+        delivery_state TEXT NOT NULL DEFAULT 'sent'
+          CHECK (delivery_state IN ('intent','sent')),
         distributed_at TEXT NOT NULL,
         PRIMARY KEY (group_id, key_id, member_id)
       )
@@ -596,20 +635,29 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
     try {
       final db = await _db;
       final seed = await record.signingKeyPair.extractPrivateKeyBytes();
-      await db.insert(
-        tableOurKeys,
-        {
-          'group_id': record.groupId,
-          'key_id': record.keyId,
-          'chain_key': base64Encode(record.chainKey),
-          'signing_seed': base64Encode(seed),
-          'signing_pub_key': base64Encode(record.signingPublicKeyBytes),
-          'counter': record.counter,
-          'created_at': record.createdAt.toIso8601String(),
-          'updated_at': record.updatedAt.toIso8601String(),
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      await db.transaction((txn) async {
+        await txn.insert(
+          tableOurKeys,
+          {
+            'group_id': record.groupId,
+            'key_id': record.keyId,
+            'chain_key': base64Encode(record.chainKey),
+            'signing_seed': base64Encode(seed),
+            'signing_pub_key': base64Encode(record.signingPublicKeyBytes),
+            'counter': record.counter,
+            'created_at': record.createdAt.toIso8601String(),
+            'updated_at': record.updatedAt.toIso8601String(),
+            'ledger_cutover_required': record.ledgerCutoverRequired ? 1 : 0,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        // M5: Buang baris ledger keyId lama secara atomik dalam transaksi yang sama.
+        await txn.delete(
+          tableSkdmDistributed,
+          where: 'group_id = ? AND key_id != ?',
+          whereArgs: [record.groupId, record.keyId],
+        );
+      });
     } catch (e) {
       _logger.e('Gagal menyimpan our sender key: $e');
       rethrow;
@@ -642,6 +690,8 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         counter: row['counter'] as int,
         createdAt: DateTime.parse(row['created_at'] as String),
         updatedAt: DateTime.parse(row['updated_at'] as String),
+        ledgerCutoverRequired:
+            ((row['ledger_cutover_required'] as int?) ?? 0) == 1,
       );
     } catch (e) {
       _logger.w('Gagal membaca our sender key untuk grup $groupId: $e');
@@ -794,11 +844,6 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       await deleteOurSenderKey(groupId);
       await deleteSenderStatesForGroup(groupId);
       await db.delete(
-        tableMembershipTracker,
-        where: 'group_id = ?',
-        whereArgs: [groupId],
-      );
-      await db.delete(
         tableSkdmDistributed,
         where: 'group_id = ?',
         whereArgs: [groupId],
@@ -809,87 +854,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   }
 
   @override
-  Future<List<String>?> getLastKnownMemberIds(String groupId) async {
-    try {
-      final db = await _db;
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS $tableMembershipTracker (
-          group_id TEXT PRIMARY KEY,
-          member_ids TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        )
-      ''');
-      final rows = await db.query(
-        tableMembershipTracker,
-        where: 'group_id = ?',
-        whereArgs: [groupId],
-        limit: 1,
-      );
-      if (rows.isEmpty) return null;
-      final raw = rows.first['member_ids'] as String;
-      final list = (jsonDecode(raw) as List).cast<String>();
-      return list;
-    } catch (e) {
-      _logger.w('Gagal membaca last known member IDs untuk grup $groupId: $e');
-      return null;
-    }
-  }
-
-  @override
-  Future<void> saveLastKnownMemberIds(String groupId, List<String> memberIds) async {
-    try {
-      final db = await _db;
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS $tableMembershipTracker (
-          group_id TEXT PRIMARY KEY,
-          member_ids TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        )
-      ''');
-      final sorted = List<String>.from(memberIds)..sort();
-      await db.insert(
-        tableMembershipTracker,
-        {
-          'group_id': groupId,
-          'member_ids': jsonEncode(sorted),
-          'updated_at': DateTime.now().toIso8601String(),
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
-    } catch (e) {
-      _logger.e('Gagal menyimpan last known member IDs untuk grup $groupId: $e');
-      rethrow;
-    }
-  }
-
-  @override
-  Future<Set<String>> getDistributedMemberIds(String groupId, int keyId) async {
-    try {
-      final db = await _db;
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS $tableSkdmDistributed (
-          group_id TEXT NOT NULL,
-          key_id INTEGER NOT NULL,
-          member_id TEXT NOT NULL,
-          distributed_at TEXT NOT NULL,
-          PRIMARY KEY (group_id, key_id, member_id)
-        )
-      ''');
-      final rows = await db.query(
-        tableSkdmDistributed,
-        columns: ['member_id'],
-        where: 'group_id = ? AND key_id = ?',
-        whereArgs: [groupId, keyId],
-      );
-      return rows.map((r) => r['member_id'] as String).toSet();
-    } catch (e) {
-      _logger.w('Gagal membaca distributed members ($groupId, $keyId): $e');
-      return <String>{};
-    }
-  }
-
-  @override
-  Future<void> markMembersDistributed(
+  Future<void> recordDistributionIntent(
     String groupId,
     int keyId,
     Iterable<String> memberIds,
@@ -898,32 +863,90 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
     if (ids.isEmpty) return;
     try {
       final db = await _db;
-      await db.execute('''
-        CREATE TABLE IF NOT EXISTS $tableSkdmDistributed (
-          group_id TEXT NOT NULL,
-          key_id INTEGER NOT NULL,
-          member_id TEXT NOT NULL,
-          distributed_at TEXT NOT NULL,
-          PRIMARY KEY (group_id, key_id, member_id)
-        )
-      ''');
       final now = DateTime.now().toUtc().toIso8601String();
-      final batch = db.batch();
-      for (final memberId in ids) {
-        batch.insert(
-          tableSkdmDistributed,
-          {
-            'group_id': groupId,
-            'key_id': keyId,
-            'member_id': memberId,
-            'distributed_at': now,
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
-      }
-      await batch.commit(noResult: true);
+      await db.transaction((txn) async {
+        for (final memberId in ids) {
+          // M1/M3: INSERT OR IGNORE agar baris 'sent' yang sudah ada tidak diturunkan.
+          await txn.insert(
+            tableSkdmDistributed,
+            {
+              'group_id': groupId,
+              'key_id': keyId,
+              'member_id': memberId,
+              'delivery_state': 'intent',
+              'distributed_at': now,
+            },
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+        }
+      });
     } catch (e) {
-      _logger.w('Gagal menandai distributed members ($groupId, $keyId): $e');
+      _logger.e('Gagal mencatat intent ledger ($groupId, $keyId): $e');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> confirmDistributionSent(
+    String groupId,
+    int keyId,
+    Iterable<String> memberIds,
+  ) async {
+    final ids = memberIds.toList();
+    if (ids.isEmpty) return;
+    try {
+      final db = await _db;
+      final now = DateTime.now().toUtc().toIso8601String();
+      await db.transaction((txn) async {
+        for (final memberId in ids) {
+          final updated = await txn.update(
+            tableSkdmDistributed,
+            {
+              'delivery_state': 'sent',
+              'distributed_at': now,
+            },
+            where: 'group_id = ? AND key_id = ? AND member_id = ?',
+            whereArgs: [groupId, keyId, memberId],
+          );
+          if (updated == 0) {
+            throw StateError(
+              'Pelanggaran intent-first: baris ledger tidak ditemukan '
+              'untuk ($groupId, $keyId, $memberId).',
+            );
+          }
+        }
+      });
+    } catch (e) {
+      _logger.e('Gagal mengonfirmasi sent ledger ($groupId, $keyId): $e');
+      rethrow;
+    }
+  }
+
+  @override
+  Future<SenderKeyHolderLedger> getHolderLedger(
+    String groupId,
+    int keyId,
+  ) async {
+    try {
+      final db = await _db;
+      final rows = await db.query(
+        tableSkdmDistributed,
+        columns: ['member_id', 'delivery_state'],
+        where: 'group_id = ? AND key_id = ?',
+        whereArgs: [groupId, keyId],
+      );
+      final holders = <String>{};
+      final sent = <String>{};
+      for (final row in rows) {
+        final memberId = row['member_id'] as String;
+        final state = row['delivery_state'] as String? ?? 'sent';
+        holders.add(memberId);
+        if (state == 'sent') sent.add(memberId);
+      }
+      return SenderKeyHolderLedger(holders: holders, sent: sent);
+    } catch (e) {
+      _logger.e('Gagal membaca ledger pemegang ($groupId, $keyId): $e');
+      rethrow;
     }
   }
 
@@ -1359,7 +1382,6 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       await db.delete(tableOurKeys);
       await db.delete(tableSenderStates);
       await db.delete(tableSkippedKeys);
-      await db.delete(tableMembershipTracker);
       try {
         await db.delete(tableSkdmDistributed);
       } catch (_) {}

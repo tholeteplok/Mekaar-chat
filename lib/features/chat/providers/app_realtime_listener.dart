@@ -437,7 +437,7 @@ class AppRealtimeListener {
         '(room=$roomId, profile=$profileId, '
         'identityPublished=${report.identityPublished}, '
         'succeeded=${report.succeeded}, failed=${report.failed}, '
-        'markerPersistFailed=${report.markerPersistFailed})',
+        'ledgerPersistFailed=${report.ledgerPersistFailed})',
       );
     }
     return report;

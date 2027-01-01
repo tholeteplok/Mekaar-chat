@@ -28,6 +28,10 @@ class SenderKeyRecord {
   /// Waktu terakhir sender key ini diperbarui/digunakan
   final DateTime updatedAt;
 
+  /// True bila kunci ini berasal dari sebelum migrasi ledger lokal v13 dan wajib
+  /// dirotasi sebelum dipakai mengenkripsi atau didistribusikan ulang (M4).
+  final bool ledgerCutoverRequired;
+
   const SenderKeyRecord({
     required this.groupId,
     required this.keyId,
@@ -37,6 +41,7 @@ class SenderKeyRecord {
     required this.counter,
     required this.createdAt,
     required this.updatedAt,
+    this.ledgerCutoverRequired = false,
   });
 
   SenderKeyRecord copyWith({
@@ -46,6 +51,7 @@ class SenderKeyRecord {
     List<int>? signingPublicKeyBytes,
     int? counter,
     DateTime? updatedAt,
+    bool? ledgerCutoverRequired,
   }) {
     return SenderKeyRecord(
       groupId: groupId,
@@ -57,6 +63,8 @@ class SenderKeyRecord {
       counter: counter ?? this.counter,
       createdAt: createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      ledgerCutoverRequired:
+          ledgerCutoverRequired ?? this.ledgerCutoverRequired,
     );
   }
 }

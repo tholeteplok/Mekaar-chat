@@ -1225,39 +1225,69 @@ class ChatRepository {
         ),
       );
     }
+    return aggregateSharedGroupSkdmReports(
+      groupIds: sharedGroupIds,
+      requesterId: requesterId,
+      distributeForGroup: (gid) => GroupKeyDistributionService.instance
+          .distributeSenderKeyToGroupMembersDetailed(
+            groupId: gid,
+            currentUserId: currentUserId,
+            memberUserIds: [requesterId],
+            forceResend: true,
+          ),
+    );
+  }
+
+  /// M3: Agregator laporan fallback grup bersama — menggabungkan seluruh field
+  /// kegagalan termasuk `identityPublished` (AND), `ledgerPersistFailed` (OR),
+  /// dan `succeededMemberIds`.
+  @visibleForTesting
+  static Future<({int sharedGroupCount, SkdmDistributionReport report})>
+      aggregateSharedGroupSkdmReports({
+    required Iterable<String> groupIds,
+    required String requesterId,
+    required Future<SkdmDistributionReport> Function(String groupId)
+        distributeForGroup,
+  }) async {
+    final ids = groupIds.toList();
     var attempted = 0;
     var succeeded = 0;
     var failed = 0;
+    final succeededIds = <String>{};
     final frozenIds = <String>{};
     final failedIds = <String>{};
-    for (final gid in sharedGroupIds) {
+    var identityPublished = true;
+    var ledgerPersistFailed = false;
+    for (final gid in ids) {
       try {
-        final r = await GroupKeyDistributionService.instance
-            .distributeSenderKeyToGroupMembersDetailed(
-              groupId: gid,
-              currentUserId: currentUserId,
-              memberUserIds: [requesterId],
-              forceResend: true,
-            );
+        final r = await distributeForGroup(gid);
         attempted += r.attempted;
         succeeded += r.succeeded;
         failed += r.failed;
+        succeededIds.addAll(r.succeededMemberIds);
         frozenIds.addAll(r.frozenMemberIds);
         failedIds.addAll(r.failedMemberIds);
+        identityPublished = identityPublished && r.identityPublished;
+        ledgerPersistFailed = ledgerPersistFailed || r.ledgerPersistFailed;
       } catch (_) {
         attempted += 1;
         failed += 1;
         failedIds.add(requesterId);
+        identityPublished = false;
+        ledgerPersistFailed = true;
       }
     }
     return (
-      sharedGroupCount: sharedGroupIds.length,
+      sharedGroupCount: ids.length,
       report: SkdmDistributionReport(
         attempted: attempted,
         succeeded: succeeded,
         failed: failed,
+        succeededMemberIds: succeededIds.toList(),
         frozenMemberIds: frozenIds.toList(),
         failedMemberIds: failedIds.toList(),
+        identityPublished: identityPublished,
+        ledgerPersistFailed: ledgerPersistFailed,
       ),
     );
   }
@@ -3274,14 +3304,14 @@ class ChatRepository {
       throw StateError(
         'Distribusi sender key grup belum tuntas '
         '(failed=${report.failed}, frozen=${report.frozenMemberIds.length}, '
-        'markerPersistFailed=${report.markerPersistFailed}).',
+        'ledgerPersistFailed=${report.ledgerPersistFailed}).',
       );
     }
   }
 
-  /// R1b/R4b: Selalu mengambil daftar anggota aktif segar dan menjalankan
-  /// distribusi (termasuk bila peer kosong agar cek identitas selalu berjalan).
-  /// Penanda penuh hanya disimpan sesudah [distributeToMembers] berhasil tuntas.
+  /// M2: Selalu mengambil daftar anggota aktif segar dan menjalankan
+  /// distribusi (tanpa penanda terpisah). Fetch kosong atau tanpa pengirim =
+  /// throw transient sebelum distribusi/enkripsi.
   @visibleForTesting
   static Future<bool> ensureSenderKeyDistributedBeforeEncrypt({
     required String roomId,
@@ -3291,10 +3321,14 @@ class ChatRepository {
     required Future<void> Function(List<String> memberIds) distributeToMembers,
   }) async {
     final memberIds = await fetchActiveMemberIds();
+    if (memberIds.isEmpty || !memberIds.contains(currentUserId)) {
+      throw StateError(
+        'Daftar anggota grup aktif kosong atau tidak memuat pengirim; '
+        'distribusi dan enkripsi ditunda.',
+      );
+    }
     final peers = memberIds.where((id) => id != currentUserId).toList();
     await distributeToMembers(peers);
-    // D1e/R1b: Penanda anggota terakhir penuh hanya dimajukan SESUDAH distribusi tuntas.
-    await store.saveLastKnownMemberIds(roomId, memberIds);
     return true;
   }
 
@@ -7120,6 +7154,8 @@ class ChatRepository {
         if (userId == null) {
           throw Exception('Sesi pengguna tidak aktif untuk enkripsi ulang grup.');
         }
+        // M4: Jalankan ensure-distribusi sebelum enkripsi ulang edit agar kunci cutover dirotasi dulu.
+        await _ensureSenderKeyDistributedToGroupMembers(msgRoomId, userId);
         final groupEnvelope = await GroupE2eeService.instance.encryptGroupMessage(
           groupId: msgRoomId,
           senderId: userId,
@@ -8612,7 +8648,7 @@ class ChatRepository {
           '[ChatRepository] Distribusi SKDM awal grup belum tuntas '
           '(room=$groupId, identityPublished=${report.identityPublished}, '
           'succeeded=${report.succeeded}, failed=${report.failed}, '
-          'markerPersistFailed=${report.markerPersistFailed})',
+          'ledgerPersistFailed=${report.ledgerPersistFailed})',
         );
       }
       return report;
@@ -8652,7 +8688,7 @@ class ChatRepository {
           '[ChatRepository] Distribusi SKDM ke anggota baru belum tuntas '
           '(room=$roomId, identityPublished=${report.identityPublished}, '
           'succeeded=${report.succeeded}, failed=${report.failed}, '
-          'markerPersistFailed=${report.markerPersistFailed})',
+          'ledgerPersistFailed=${report.ledgerPersistFailed})',
         );
       }
       return report;

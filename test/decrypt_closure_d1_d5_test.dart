@@ -162,7 +162,7 @@ void main() {
     expect(repo.sentMessages, isEmpty);
     final record = await store.getOurSenderKey('grp-d1c');
     expect(
-      await store.getDistributedMemberIds('grp-d1c', record!.keyId),
+      (await store.getHolderLedger('grp-d1c', record!.keyId)).holders,
       isNot(contains('bob')),
     );
   });
@@ -185,7 +185,7 @@ void main() {
       threw = true;
     }
     expect(threw, isTrue);
-    expect(await store.getLastKnownMemberIds('grp-d1e'), isNull);
+    expect(await store.getOurSenderKey('grp-d1e'), isNull);
   });
 
   test('rotate_and_rekey_identity_unpublished_not_recorded_success', () async {
@@ -202,7 +202,8 @@ void main() {
 
     const groupId = 'grp-d1fgi';
     await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.saveLastKnownMemberIds(groupId, ['alice', 'bob', 'carol']);
+    await store.recordDistributionIntent(groupId, 1, ['bob', 'carol']);
+    await store.confirmDistributionSent(groupId, 1, ['bob', 'carol']);
 
     // 1. D1f: rotateAndDistributeSenderKey wajib throw dan tidak mengirim SKDM.
     await expectLater(
@@ -215,7 +216,8 @@ void main() {
     );
     expect(repo.sentMessages, isEmpty);
 
-    // 2. D1g: shrink rekey gagal -> return false, marker anggota tidak maju.
+    // 2. D1g: shrink rekey gagal -> return false, tidak ada pemegang baru di ledger.
+    final keyAfterRotate = await store.getOurSenderKey(groupId);
     final shrunk = await service.checkAndRekeyIfMembershipShrunk(
       groupId: groupId,
       currentUserId: 'alice',
@@ -224,12 +226,14 @@ void main() {
     expect(shrunk, isFalse);
     expect(repo.sentMessages, isEmpty);
     expect(
-      await store.getLastKnownMemberIds(groupId),
-      ['alice', 'bob', 'carol'],
+      (await store.getHolderLedger(groupId, keyAfterRotate!.keyId)).holders,
+      isEmpty,
     );
 
-    // 3. D1i: anggota baru ditambahkan namun unpublished -> marker tidak maju.
-    await store.saveLastKnownMemberIds(groupId, ['alice', 'bob']);
+    // 3. D1i: anggota baru ditambahkan namun unpublished -> tidak ada intent/sent untuk dave.
+    final activeKey = await store.getOurSenderKey(groupId);
+    await store.recordDistributionIntent(groupId, activeKey!.keyId, ['bob']);
+    await store.confirmDistributionSent(groupId, activeKey.keyId, ['bob']);
     final addedRes = await service.checkAndRekeyIfMembershipShrunk(
       groupId: groupId,
       currentUserId: 'alice',
@@ -237,7 +241,10 @@ void main() {
     );
     expect(addedRes, isFalse);
     expect(repo.sentMessages, isEmpty);
-    expect(await store.getLastKnownMemberIds(groupId), ['alice', 'bob']);
+    expect(
+      (await store.getHolderLedger(groupId, activeKey.keyId)).holders,
+      {'bob'},
+    );
 
     // 4. D1h: rekeyGroupOnMembershipChange mengembalikan report gagal jujur.
     final rekeyReport = await service.rekeyGroupOnMembershipChange(
@@ -281,9 +288,9 @@ void main() {
     expect(report.failedMemberIds, contains('carol'));
     expect(repo.sentMessages.length, 1);
     expect(repo.sentMessages.first.roomId, 'direct_bob');
-    final distributed = await store.getDistributedMemberIds(groupId, record.keyId);
-    expect(distributed, contains('bob'));
-    expect(distributed, isNot(contains('carol')));
+    final ledger = await store.getHolderLedger(groupId, record.keyId);
+    expect(ledger.sent, contains('bob'));
+    expect(ledger.holders, isNot(contains('carol')));
   });
 
   test('skdm_auto_reply_membership_rechecked_before_send', () async {

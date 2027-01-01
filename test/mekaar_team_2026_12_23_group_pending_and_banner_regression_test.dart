@@ -268,13 +268,13 @@ void main() {
           memberUserIds: const ['bob'],
         );
 
-        // Message was sent best-effort, but bob must NOT be marked distributed
-        expect(repo.sentMessages, hasLength(1));
-        final distributed = await store.getDistributedMemberIds(
+        // D1/M1: identitas belum terbit -> 0 SKDM dikirim & ledger kosong.
+        expect(repo.sentMessages, isEmpty);
+        final ledger = await store.getHolderLedger(
           groupId,
           record.keyId,
         );
-        expect(distributed, isNot(contains('bob')));
+        expect(ledger.holders, isNot(contains('bob')));
       },
     );
 
@@ -294,15 +294,19 @@ void main() {
           if (request.url.path.endsWith('/public_profiles')) {
             if (serverEd25519Key == null) {
               return http.Response(
-                'null',
+                '[]',
                 200,
                 headers: {'content-type': 'application/json'},
+                request: request,
               );
             }
             return http.Response(
-              jsonEncode({'ed25519_identity_key': serverEd25519Key}),
+              jsonEncode([
+                {'ed25519_identity_key': serverEd25519Key},
+              ]),
               200,
               headers: {'content-type': 'application/json'},
+              request: request,
             );
           }
           if (request.url.path.endsWith('/profiles') &&
@@ -310,18 +314,31 @@ void main() {
             patchCount++;
             final body = jsonDecode(request.body) as Map<String, dynamic>;
             serverEd25519Key = body['ed25519_identity_key'] as String?;
+            final acceptHeader = request.headers.entries
+                .firstWhere(
+                  (e) => e.key.toLowerCase() == 'accept',
+                  orElse: () => const MapEntry('', ''),
+                )
+                .value;
+            final isSingle =
+                acceptHeader.contains('application/vnd.pgrst.object+json');
+            final payload = isSingle
+                ? {'ed25519_identity_key': serverEd25519Key}
+                : [
+                    {'ed25519_identity_key': serverEd25519Key},
+                  ];
             return http.Response(
-              jsonEncode([
-                {'ed25519_identity_key': serverEd25519Key},
-              ]),
+              jsonEncode(payload),
               200,
               headers: {'content-type': 'application/json'},
+              request: request,
             );
           }
           return http.Response(
             '[]',
             200,
             headers: {'content-type': 'application/json'},
+            request: request,
           );
         });
 
@@ -452,8 +469,9 @@ void main() {
           currentUserId: 'alice',
           rawContent: reqJson,
         );
-        expect(repo.sentMessages, hasLength(1));
-        expect(await store.getDistributedMemberIds(groupId, 1), isEmpty);
+        // D1/M1: identitas belum terbit -> 0 SKDM dikirim & ledger kosong.
+        expect(repo.sentMessages, isEmpty);
+        expect((await store.getHolderLedger(groupId, 1)).holders, isEmpty);
 
         // Immediate second request retries without waiting 15s and succeeds
         dist.identityKeyPublisherOverrideForTest = (_, _) async => true;
@@ -462,9 +480,9 @@ void main() {
           currentUserId: 'alice',
           rawContent: reqJson,
         );
-        expect(repo.sentMessages, hasLength(2));
+        expect(repo.sentMessages, hasLength(1));
         expect(
-          await store.getDistributedMemberIds(groupId, 1),
+          (await store.getHolderLedger(groupId, 1)).sent,
           contains('bob'),
         );
       },

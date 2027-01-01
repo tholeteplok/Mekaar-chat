@@ -36,7 +36,7 @@ class LocalMessageDatabase {
   static const String _groupSkdmQuarantineTableName = 'group_skdm_quarantine';
   static const String _roomFilterMetaTableName = 'room_filter_metadata';
   static const String _pendingV2ControlTableName = 'pending_v2_control_events';
-  static const int _dbVersion = 12;
+  static const int _dbVersion = 13;
   static const int _sqlInChunkSize = 500;
   bool _ftsAvailable = true;
 
@@ -276,6 +276,9 @@ class LocalMessageDatabase {
           }
           if (oldVersion < 12) {
             await _ensurePendingV2ControlEventsTable(db);
+          }
+          if (oldVersion < 13) {
+            await migrateToLedgerV13(db);
           }
         },
       );
@@ -617,6 +620,56 @@ class LocalMessageDatabase {
     ''');
   }
 
+  /// Migrasi lokal v12 -> v13 (M4/M5): dijalankan dalam satu transaksi `onUpgrade`.
+  /// Menambahkan `ledger_cutover_required` (menandai seluruh kunci lama = 1),
+  /// menambahkan `delivery_state` pada ledger (baris lama default `'sent'`),
+  /// dan menghapus tabel penanda lama `group_membership_tracker`.
+  static Future<void> migrateToLedgerV13(DatabaseExecutor db) async {
+    final keyCols =
+        await db.rawQuery('PRAGMA table_info($_groupSenderKeysTableName)');
+    if (keyCols.isNotEmpty) {
+      final hasCutoverCol = keyCols.any(
+        (c) => c['name'] == 'ledger_cutover_required',
+      );
+      if (!hasCutoverCol) {
+        await db.execute(
+          'ALTER TABLE $_groupSenderKeysTableName '
+          'ADD COLUMN ledger_cutover_required INTEGER NOT NULL DEFAULT 0',
+        );
+      }
+      await db.execute(
+        'UPDATE $_groupSenderKeysTableName SET ledger_cutover_required = 1',
+      );
+    }
+
+    final ledgerCols =
+        await db.rawQuery('PRAGMA table_info(group_skdm_distributed)');
+    if (ledgerCols.isEmpty) {
+      await db.execute('''
+        CREATE TABLE IF NOT EXISTS group_skdm_distributed (
+          group_id TEXT NOT NULL,
+          key_id INTEGER NOT NULL,
+          member_id TEXT NOT NULL,
+          delivery_state TEXT NOT NULL DEFAULT 'sent'
+            CHECK (delivery_state IN ('intent','sent')),
+          distributed_at TEXT NOT NULL,
+          PRIMARY KEY (group_id, key_id, member_id)
+        )
+      ''');
+    } else {
+      final hasStateCol = ledgerCols.any((c) => c['name'] == 'delivery_state');
+      if (!hasStateCol) {
+        await db.execute(
+          'ALTER TABLE group_skdm_distributed '
+          "ADD COLUMN delivery_state TEXT NOT NULL DEFAULT 'sent' "
+          "CHECK (delivery_state IN ('intent','sent'))",
+        );
+      }
+    }
+
+    await db.execute('DROP TABLE IF EXISTS group_membership_tracker');
+  }
+
   Future<void> _createGroupSenderKeyTables(Database db) async {
     await db.execute('''
       CREATE TABLE IF NOT EXISTS $_groupSenderKeysTableName (
@@ -627,7 +680,8 @@ class LocalMessageDatabase {
         signing_pub_key TEXT NOT NULL,
         counter INTEGER NOT NULL,
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        ledger_cutover_required INTEGER NOT NULL DEFAULT 0
       )
     ''');
 
@@ -653,6 +707,18 @@ class LocalMessageDatabase {
         message_key TEXT NOT NULL,
         expires_at TEXT NOT NULL,
         PRIMARY KEY (group_id, sender_id, key_id, counter)
+      )
+    ''');
+
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS group_skdm_distributed (
+        group_id TEXT NOT NULL,
+        key_id INTEGER NOT NULL,
+        member_id TEXT NOT NULL,
+        delivery_state TEXT NOT NULL DEFAULT 'sent'
+          CHECK (delivery_state IN ('intent','sent')),
+        distributed_at TEXT NOT NULL,
+        PRIMARY KEY (group_id, key_id, member_id)
       )
     ''');
 

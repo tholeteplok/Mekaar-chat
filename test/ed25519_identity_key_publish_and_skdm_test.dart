@@ -58,7 +58,7 @@ void main() {
 
   group('ed25519_identity_key_publish_and_skdm', () {
     test(
-      'tidak menandai markMembersDistributed saat publikasi ed25519_identity_key gagal, dan menandai setelah berhasil',
+      'tidak mencatat ledger saat publikasi ed25519_identity_key gagal, dan mencatat sent setelah berhasil',
       () async {
         final store = InMemorySenderKeyStore();
         final e2ee = GroupE2eeService(store: store);
@@ -76,7 +76,7 @@ void main() {
 
         final record = await e2ee.generateSenderKey(groupId, keyId: 1);
 
-        // 1. Gagal publish ed25519_identity_key -> D1: 0 SKDM dikirim & bob TIDAK ditandai distributed
+        // 1. Gagal publish ed25519_identity_key -> D1/M1: 0 SKDM dikirim & ledger kosong
         service.identityKeyPublisherOverrideForTest = (_, _) async => false;
         await service.distributeSenderKeyToGroupMembers(
           groupId: groupId,
@@ -84,13 +84,13 @@ void main() {
           memberUserIds: const [bob],
         );
         expect(repo.sentCount, 0);
-        final distAfterFail = await store.getDistributedMemberIds(
+        final distAfterFail = await store.getHolderLedger(
           groupId,
           record.keyId,
         );
-        expect(distAfterFail, isNot(contains(bob)));
+        expect(distAfterFail.holders, isNot(contains(bob)));
 
-        // 2. Publish ed25519_identity_key berhasil -> SKDM dikirim & bob ditandai distributed
+        // 2. Publish ed25519_identity_key berhasil -> SKDM dikirim & bob tercatat sent di ledger
         service.identityKeyPublisherOverrideForTest = (_, _) async => true;
         await service.distributeSenderKeyToGroupMembers(
           groupId: groupId,
@@ -98,11 +98,11 @@ void main() {
           memberUserIds: const [bob],
         );
         expect(repo.sentCount, 1);
-        final distAfterSuccess = await store.getDistributedMemberIds(
+        final distAfterSuccess = await store.getHolderLedger(
           groupId,
           record.keyId,
         );
-        expect(distAfterSuccess, contains(bob));
+        expect(distAfterSuccess.sent, contains(bob));
       },
     );
 

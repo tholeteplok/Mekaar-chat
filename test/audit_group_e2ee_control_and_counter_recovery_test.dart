@@ -637,7 +637,7 @@ void main() {
 
         expect(svc.lastFailureReason, SkdmFailureReason.peerIdentityFrozen);
         expect(
-          await store.getDistributedMemberIds('grp-frozen', 1),
+          (await store.getHolderLedger('grp-frozen', 1)).sent,
           isNot(contains('bob')),
         );
       },

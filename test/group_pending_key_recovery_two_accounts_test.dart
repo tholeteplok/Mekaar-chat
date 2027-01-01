@@ -373,7 +373,8 @@ void main() {
         Future<void> distribute(List<String> peers) async {
           distributeCalls++;
           final rec = await e2eeA.getOrGenerateOurSenderKey(groupId);
-          await storeA.markMembersDistributed(groupId, rec.keyId, peers);
+          await storeA.recordDistributionIntent(groupId, rec.keyId, peers);
+          await storeA.confirmDistributionSent(groupId, rec.keyId, peers);
         }
 
         // Pesan ke-1: fetch anggota + distribusi dijalankan sebelum enkripsi

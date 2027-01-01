@@ -2599,7 +2599,7 @@ void main() {
       expect(report.allSucceeded, isFalse);
       final ourKey = await groupE2ee.getOrGenerateOurSenderKey('grp-unpub-1');
       expect(
-        await store.getDistributedMemberIds('grp-unpub-1', ourKey.keyId),
+        (await store.getHolderLedger('grp-unpub-1', ourKey.keyId)).holders,
         isEmpty,
       );
     });

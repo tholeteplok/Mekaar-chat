@@ -78,7 +78,8 @@ void main() {
 
     const groupId = 'grp-r1a';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.markMembersDistributed(groupId, rec.keyId, ['bob']);
+    await store.recordDistributionIntent(groupId, rec.keyId, ['bob']);
+    await store.confirmDistributionSent(groupId, rec.keyId, ['bob']);
 
     // Tidak ada pending target (bob sudah terdistribusi), tapi identitas belum terbit.
     final report = await service.distributeSenderKeyToGroupMembersDetailed(
@@ -115,8 +116,8 @@ void main() {
 
     const groupId = 'grp-r1b-fast';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.saveLastKnownMemberIds(groupId, const ['alice', 'bob']);
-    await store.markMembersDistributed(groupId, rec.keyId, const ['bob']);
+    await store.recordDistributionIntent(groupId, rec.keyId, const ['bob']);
+    await store.confirmDistributionSent(groupId, rec.keyId, const ['bob']);
 
     var encryptCalls = 0;
     Future<void> sendGroupMessageSimulated() async {
@@ -156,16 +157,16 @@ void main() {
 
     const groupId = 'grp-r1b-new';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
-    // Penanda lama hanya memuat alice & bob, dan bob sudah terdistribusi.
-    await store.saveLastKnownMemberIds(groupId, const ['alice', 'bob']);
-    await store.markMembersDistributed(groupId, rec.keyId, const ['bob']);
+    // Ledger lama hanya memuat bob (sent).
+    await store.recordDistributionIntent(groupId, rec.keyId, const ['bob']);
+    await store.confirmDistributionSent(groupId, rec.keyId, const ['bob']);
 
     var encryptCalls = 0;
     await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
       roomId: groupId,
       currentUserId: 'alice',
       store: store,
-      // carol sudah bergabung di server di luar penanda lokal.
+      // carol sudah bergabung di server di luar ledger lokal.
       fetchActiveMemberIds: () async => const ['alice', 'bob', 'carol'],
       distributeToMembers: (peers) =>
           ChatRepository.distributeOrThrowForGroupSend(
@@ -179,14 +180,9 @@ void main() {
 
     expect(encryptCalls, 1);
     expect(repo.sentMessages.map((m) => m.roomId).toList(), ['direct_carol']);
-    expect(
-      await store.getDistributedMemberIds(groupId, rec.keyId),
-      containsAll(['bob', 'carol']),
-    );
-    expect(
-      await store.getLastKnownMemberIds(groupId),
-      ['alice', 'bob', 'carol'],
-    );
+    final ledger = await store.getHolderLedger(groupId, rec.keyId);
+    expect(ledger.sent, containsAll(['bob', 'carol']));
+    expect(ledger.holders, {'bob', 'carol'});
   });
 
   test('add_group_participants_marker_not_advanced_before_distribution_success',
@@ -203,7 +199,8 @@ void main() {
 
     const groupId = 'grp-r2a';
     await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.saveLastKnownMemberIds(groupId, const ['alice', 'bob']);
+    await store.recordDistributionIntent(groupId, 1, const ['bob']);
+    await store.confirmDistributionSent(groupId, 1, const ['bob']);
 
     final failedReport = await ChatRepository.distributeToAddedGroupParticipants(
       distributionService: service,
@@ -214,9 +211,9 @@ void main() {
     expect(failedReport.identityPublished, isFalse);
     expect(failedReport.hasAnyFailure, isTrue);
     expect(repo.sentMessages, isEmpty);
-    expect(await store.getLastKnownMemberIds(groupId), ['alice', 'bob']);
+    expect((await store.getHolderLedger(groupId, 1)).holders, {'bob'});
 
-    // Saat identitas terbit, percobaan ulang mengirim ke carol dan mencatat penanda.
+    // Saat identitas terbit, percobaan ulang mengirim ke carol dan mencatat ledger.
     service.identityKeyPublisherOverrideForTest = (_, _) async => true;
     final okReport = await ChatRepository.distributeToAddedGroupParticipants(
       distributionService: service,
@@ -227,10 +224,7 @@ void main() {
     expect(okReport.allSucceeded, isTrue);
     expect(okReport.succeededMemberIds, ['carol']);
     expect(repo.sentMessages.map((m) => m.roomId).toList(), ['direct_carol']);
-    expect(
-      await store.getLastKnownMemberIds(groupId),
-      ['alice', 'bob', 'carol'],
-    );
+    expect((await store.getHolderLedger(groupId, 1)).sent, {'bob', 'carol'});
   });
 
   test('realtime_new_member_marker_not_advanced_before_distribution_success',
@@ -247,9 +241,10 @@ void main() {
 
     const groupId = 'grp-r2b';
     await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.saveLastKnownMemberIds(groupId, const ['alice', 'bob']);
+    await store.recordDistributionIntent(groupId, 1, const ['bob']);
+    await store.confirmDistributionSent(groupId, 1, const ['bob']);
 
-    // Event realtime #1 saat identitas belum terbit -> penanda TIDAK boleh maju.
+    // Event realtime #1 saat identitas belum terbit -> ledger TIDAK boleh maju.
     final r1 = await AppRealtimeListener.syncRealtimeNewGroupMember(
       roomId: groupId,
       profileId: 'carol',
@@ -259,7 +254,7 @@ void main() {
     expect(r1.identityPublished, isFalse);
     expect(r1.hasAnyFailure, isTrue);
     expect(repo.sentMessages, isEmpty);
-    expect(await store.getLastKnownMemberIds(groupId), ['alice', 'bob']);
+    expect((await store.getHolderLedger(groupId, 1)).holders, {'bob'});
 
     // Event realtime #2 sesudah identitas terbit -> tidak early-return, langsung mengirim.
     service.identityKeyPublisherOverrideForTest = (_, _) async => true;
@@ -272,10 +267,7 @@ void main() {
     expect(r2.allSucceeded, isTrue);
     expect(r2.succeededMemberIds, ['carol']);
     expect(repo.sentMessages.map((m) => m.roomId).toList(), ['direct_carol']);
-    expect(
-      await store.getLastKnownMemberIds(groupId),
-      ['alice', 'bob', 'carol'],
-    );
+    expect((await store.getHolderLedger(groupId, 1)).sent, {'bob', 'carol'});
   });
 
   test('membership_query_empty_rows_is_transient_not_permanent', () async {
@@ -427,8 +419,10 @@ void main() {
     expect(report.hasAnyFailure, isTrue);
     expect(report.succeededMemberIds, ['bob']);
     expect(report.failedMemberIds, ['carol']);
-    // bob (penerima berhasil) tercatat, carol (gagal) TIDAK tercatat.
-    expect(await store.getLastKnownMemberIds(groupId), ['alice', 'bob']);
+    // bob (penerima berhasil) tercatat sent di ledger, carol (gagal) TIDAK tercatat.
+    final ledger = await store.getHolderLedger(groupId, rec1.keyId);
+    expect(ledger.sent, {'bob'});
+    expect(ledger.holders, contains('bob'));
 
     // Saat bob dikeluarkan, shrink terdeteksi dan memicu rekey ke keyId baru.
     repo.failRooms.clear();
@@ -456,7 +450,7 @@ void main() {
 
     const groupId = 'grp-r4c';
     final rec1 = await e2ee.generateSenderKey(groupId, keyId: 1);
-    expect(await store.getLastKnownMemberIds(groupId), isNull);
+    expect((await store.getHolderLedger(groupId, rec1.keyId)).holders, isEmpty);
 
     final report = await ChatRepository.distributeAfterCreateGroup(
       distributionService: service,
@@ -467,7 +461,9 @@ void main() {
     expect(report.hasAnyFailure, isTrue);
     expect(report.succeededMemberIds, ['bob']);
     expect(report.failedMemberIds, ['carol']);
-    expect(await store.getLastKnownMemberIds(groupId), ['alice', 'bob']);
+    final ledger = await store.getHolderLedger(groupId, rec1.keyId);
+    expect(ledger.sent, {'bob'});
+    expect(ledger.holders, contains('bob'));
 
     // Pengeluaran bob memicu rekey meski awalnya tanpa penanda & distribusi parsial.
     repo.failRooms.clear();
