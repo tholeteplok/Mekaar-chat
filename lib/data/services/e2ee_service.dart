@@ -12,7 +12,6 @@ import '../../core/constants/strings.dart';
 import '../../core/storage/mekaar_secure_storage.dart';
 
 import 'e2ee_key_trust_service.dart';
-import 'e2ee_storage_state.dart';
 import 'supabase_service.dart';
 import '../../features/auth/services/new_device_clean_slate_service.dart';
 import 'group_e2ee_service.dart';
@@ -595,7 +594,6 @@ class E2eeService {
       // 3. Identitas lokal benar-benar tidak ada (perangkat baru / instal ulang):
       _logger.i('Identitas lokal tidak ditemukan; membuat identitas E2EE device-only baru.');
       await _generateAndPublishIdentity(userId);
-      _isFreshKey = true;
       _ensureIdentityCompleter!.complete();
     } catch (e) {
       _ensureIdentityCompleter?.completeError(e);
@@ -781,7 +779,9 @@ class E2eeService {
       }
     }
 
-    if (xPendingMatches) {
+    final shouldForceXPublish = xPendingMatches ||
+        (_isFreshKey && identityStatusNotifier.value.isPublishPending);
+    if (shouldForceXPublish) {
       await _publishPublicKeyIfNeeded(
         force: true,
         knownEd25519PubB64: ed25519PubB64,
@@ -820,25 +820,45 @@ class E2eeService {
     String userId, {
     bool rethrowOnFailure = false,
   }) async {
+    bool privateKeySaved = false;
     try {
       _logger.w('Generating new E2EE identity for user $userId');
-      _identity = await _x25519.newKeyPair();
-      final privBytes = await _identity!.extractPrivateKeyBytes();
-      final pub = await _identity!.extractPublicKey();
+      final candidateIdentity = await _x25519.newKeyPair();
+      final privBytes = await candidateIdentity.extractPrivateKeyBytes();
+      final pub = await candidateIdentity.extractPublicKey();
       final pubB64 = base64Encode(pub.bytes);
+
+      // D4a: Tulis kunci privat ke secure storage SEBELUM memasang state in-memory.
       await _effectiveStorage.write(
         key: _storageKeyFor(userId),
         value: base64Encode(privBytes),
       );
-      // Simpan penanda persisten SEBELUM publish jaringan agar restart sesudah
-      // publish gagal tetap mengulang publish kunci segar (bukan terjebak guard).
-      await _effectiveStorage.write(
-        key: _publishPendingKeyFor(userId),
-        value: pubB64,
-      );
-      _logger.i('Successfully generated and saved new E2EE identity');
+      privateKeySaved = true;
+
+      _identity = candidateIdentity;
       _identityPublicB64 = pubB64;
       _isFreshKey = true;
+
+      // Simpan penanda persisten SEBELUM publish jaringan agar restart sesudah
+      // publish gagal tetap mengulang publish kunci segar (bukan terjebak guard).
+      try {
+        await _effectiveStorage.write(
+          key: _publishPendingKeyFor(userId),
+          value: pubB64,
+        );
+      } catch (e) {
+        _logger.w('Gagal menulis penanda publishPending untuk $userId', error: e);
+        identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.publishPending,
+          localFingerprint: getPublicKeyFingerprint(pubB64),
+          errorMessage:
+              'Identitas lokal tersimpan; penanda sinkronisasi tertunda dan akan dicoba ulang.',
+        );
+        if (rethrowOnFailure) rethrow;
+        return;
+      }
+
+      _logger.i('Successfully generated and saved new E2EE identity');
       identityStatusNotifier.value = OwnIdentityFingerprintStatus(
         status: OwnIdentitySyncStatus.publishPending,
         localFingerprint: getPublicKeyFingerprint(pubB64),
@@ -848,6 +868,16 @@ class E2eeService {
         rethrowOnFailure: rethrowOnFailure,
       );
     } catch (e) {
+      if (!privateKeySaved) {
+        // D4a/D4c: Jangan biarkan kandidat gagal meracuni state identitas.
+        _identity = null;
+        _identityPublicB64 = null;
+        _isFreshKey = false;
+        identityStatusNotifier.value = OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.storageError,
+          errorMessage: 'Gagal menyimpan kunci identitas perangkat.',
+        );
+      }
       _logger.e('Gagal generate dan mempublikasikan identitas', error: e);
       if (rethrowOnFailure) rethrow;
     }

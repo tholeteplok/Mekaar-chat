@@ -625,6 +625,7 @@ void main() {
           senderKeyStore: store,
           groupE2eeService: e2ee,
           chatRepository: repo,
+          membershipVerifier: (_, _, _) async => true,
         );
         svc.identityKeyPublisherOverrideForTest = (_, _) async => true;
 

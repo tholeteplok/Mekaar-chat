@@ -2180,6 +2180,7 @@ void main() {
         chatRepository: fakeRepo,
         senderKeyStore: skStore,
         identityKeyResolver: (_) async => base64Encode(List<int>.filled(32, 9)),
+        membershipVerifier: (_, _, _) async => true,
       );
       final frozenRep = await dist.distributeSenderKeyToGroupMembersDetailed(
         groupId: 'grp-real-1',

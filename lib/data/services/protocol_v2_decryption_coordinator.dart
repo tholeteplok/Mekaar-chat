@@ -25,20 +25,27 @@ class ProtocolV2DecryptionCoordinator {
 
   Future<T> _runSerialized<T>(String lockKey, Future<T> Function() action) async {
     final held =
-        (Zone.current[_heldLockKeysZoneKey] as Set<String>?) ?? const <String>{};
-    if (held.contains(lockKey)) {
+        (Zone.current[_heldLockKeysZoneKey] as Map<String, _LockOwnershipToken>?) ??
+            const <String, _LockOwnershipToken>{};
+    final existingToken = held[lockKey];
+    if (existingToken != null && existingToken.active) {
       return action();
     }
     final prev = _locks[lockKey] ?? Future<void>.value();
     final completer = Completer<void>();
     _locks[lockKey] = completer.future;
+    _LockOwnershipToken? ownToken;
     try {
       await prev;
+      ownToken = _LockOwnershipToken();
       return await runZoned(
         action,
-        zoneValues: {_heldLockKeysZoneKey: {...held, lockKey}},
+        zoneValues: {_heldLockKeysZoneKey: {...held, lockKey: ownToken}},
       );
     } finally {
+      if (ownToken != null) {
+        ownToken.active = false;
+      }
       if (!completer.isCompleted) {
         completer.complete();
       }
@@ -156,4 +163,8 @@ class ProtocolV2DecryptionCoordinator {
     }
     return processed;
   }
+}
+
+class _LockOwnershipToken {
+  bool active = true;
 }

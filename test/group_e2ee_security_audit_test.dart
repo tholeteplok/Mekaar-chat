@@ -146,7 +146,7 @@ void main() {
             gid == groupId &&
             activeMembers.contains(senderId) &&
             activeMembers.contains(currentUserId),
-      );
+      )..identityKeyPublisherOverrideForTest = (_, _) async => true;
 
       await aliceE2ee.generateSenderKey(groupId, keyId: 1);
 
@@ -281,6 +281,7 @@ void main() {
         groupE2eeService: aliceE2ee,
         chatRepository: fakeRepo,
         senderKeyStore: aliceStore,
+        membershipVerifier: (_, _, _) async => true,
       )..identityKeyPublisherOverrideForTest = (_, _) async => true;
 
       await aliceDist.distributeSenderKeyToGroupMembers(

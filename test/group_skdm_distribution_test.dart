@@ -115,19 +115,19 @@ void main() {
       chatRepository: fakeRepo,
       senderKeyStore: aliceStore,
       membershipVerifier: (_, _, _) async => true,
-    );
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
     bobDistributor = GroupKeyDistributionService(
       groupE2eeService: bobE2ee,
       chatRepository: fakeRepo,
       senderKeyStore: bobStore,
       membershipVerifier: (_, _, _) async => true,
-    );
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
     charlieDistributor = GroupKeyDistributionService(
       groupE2eeService: charlieE2ee,
       chatRepository: fakeRepo,
       senderKeyStore: charlieStore,
       membershipVerifier: (_, _, _) async => true,
-    );
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
 
     aliceDistributor.cacheUserIdentityKey(aliceId, aliceIdentityKeyB64);
     aliceDistributor.cacheUserIdentityKey(bobId, bobIdentityKeyB64);
@@ -660,7 +660,8 @@ void main() {
         groupE2eeService: customBobE2ee,
         chatRepository: fakeRepo,
         senderKeyStore: customBobStore,
-      );
+        membershipVerifier: (_, _, _) async => true,
+      )..identityKeyPublisherOverrideForTest = (_, _) async => true;
 
       // Pengambilan daftar anggota saat ini dari server: Charlie sudah tidak ada (dikeluarkan saat Bob offline)
       final currentMembers = [aliceId, bobId];

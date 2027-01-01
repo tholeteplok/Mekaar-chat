@@ -831,7 +831,13 @@ class ChatRepository {
     required String roomId,
     required Message requestMsg,
     required String currentUserId,
+    int? expectedEpoch,
   }) {
+    if (expectedEpoch != null &&
+        expectedEpoch != _outboundControlResendSessionEpoch) {
+      return;
+    }
+    final scheduledEpoch = _outboundControlResendSessionEpoch;
     final reqId = requestMsg.id;
     final nextAttempt = (_outboundControlResendRetryAttempts[reqId] ?? 0) + 1;
     if (nextAttempt > maxOutboundControlResendRetryAttempts) {
@@ -848,6 +854,7 @@ class ChatRepository {
     final delaySec = 5 * (1 << (nextAttempt - 1));
     _outboundControlResendRetryTimer = Timer(Duration(seconds: delaySec), () {
       _outboundControlResendRetryTimer = null;
+      if (scheduledEpoch != _outboundControlResendSessionEpoch) return;
       unawaited(retryPendingOutboundControlResends());
     });
   }
@@ -856,12 +863,14 @@ class ChatRepository {
   Future<void> retryPendingOutboundControlResends() async {
     if (LocalMessageDatabase.instance.isDecoy) return;
     if (_pendingRetryOutboundControlResends.isEmpty) return;
+    final startEpoch = _outboundControlResendSessionEpoch;
     if (isAppLockedCheck?.call() == true) {
       if (!(_outboundControlResendRetryTimer?.isActive ?? false)) {
         _outboundControlResendRetryTimer = Timer(
           const Duration(seconds: 10),
           () {
             _outboundControlResendRetryTimer = null;
+            if (startEpoch != _outboundControlResendSessionEpoch) return;
             unawaited(retryPendingOutboundControlResends());
           },
         );
@@ -873,6 +882,12 @@ class ChatRepository {
       ({String roomId, Message requestMsg, String currentUserId})
     >.from(_pendingRetryOutboundControlResends);
     for (final entry in entries.entries) {
+      // D3a: hentikan item lama berikutnya bila logout/clear/lock terjadi di tengah loop.
+      if (startEpoch != _outboundControlResendSessionEpoch ||
+          isAppLockedCheck?.call() == true ||
+          LocalMessageDatabase.instance.isDecoy) {
+        return;
+      }
       final reqId = entry.key;
       final item = entry.value;
       _pendingRetryOutboundControlResends.remove(reqId);
@@ -1427,6 +1442,7 @@ class ChatRepository {
                       roomId: roomId,
                       requestMsg: requestMsg,
                       currentUserId: currentUserId,
+                      expectedEpoch: startEpoch,
                     );
                     return false;
                   }
@@ -1488,6 +1504,7 @@ class ChatRepository {
                 roomId: roomId,
                 requestMsg: requestMsg,
                 currentUserId: currentUserId,
+                expectedEpoch: startEpoch,
               );
               return false;
             }
@@ -1561,6 +1578,7 @@ class ChatRepository {
               roomId: roomId,
               requestMsg: requestMsg,
               currentUserId: currentUserId,
+              expectedEpoch: startEpoch,
             );
             return false;
           }
@@ -1579,6 +1597,7 @@ class ChatRepository {
                 roomId: roomId,
                 requestMsg: requestMsg,
                 currentUserId: currentUserId,
+                expectedEpoch: startEpoch,
               );
               return false;
             }
@@ -1637,6 +1656,7 @@ class ChatRepository {
           roomId: roomId,
           requestMsg: requestMsg,
           currentUserId: currentUserId,
+          expectedEpoch: startEpoch,
         );
       }
       return false;
@@ -3207,11 +3227,12 @@ class ChatRepository {
     }
 
     final memberIds = await fetchActiveMemberIds();
-    await store.saveLastKnownMemberIds(roomId, memberIds);
     final peers = memberIds.where((id) => id != currentUserId).toList();
     if (peers.isNotEmpty) {
       await distributeToMembers(peers);
     }
+    // D1e: Penanda anggota terakhir hanya dimajukan SESUDAH distribusi berhasil.
+    await store.saveLastKnownMemberIds(roomId, memberIds);
     return true;
   }
 
@@ -3220,30 +3241,40 @@ class ChatRepository {
     String roomId,
     String currentUserId,
   ) async {
-    try {
-      await ensureSenderKeyDistributedBeforeEncrypt(
-        roomId: roomId,
-        currentUserId: currentUserId,
-        store: SqlCipherSenderKeyStore.instance,
-        fetchActiveMemberIds: () async {
-          final membersResp = await _supabaseService.client
-              .from('room_participants')
-              .select('profile_id')
-              .eq('room_id', roomId)
-              .isFilter('deleted_at', null);
-          return (membersResp as List)
-              .map((r) => r['profile_id'] as String)
-              .toList();
-        },
-        distributeToMembers: (memberIds) =>
-            GroupKeyDistributionService.instance
-                .distributeSenderKeyToGroupMembers(
+    await ensureSenderKeyDistributedBeforeEncrypt(
+      roomId: roomId,
+      currentUserId: currentUserId,
+      store: SqlCipherSenderKeyStore.instance,
+      fetchActiveMemberIds: () async {
+        final membersResp = await _supabaseService.client
+            .from('room_participants')
+            .select('profile_id')
+            .eq('room_id', roomId)
+            .isFilter('deleted_at', null);
+        return (membersResp as List)
+            .map((r) => r['profile_id'] as String)
+            .toList();
+      },
+      distributeToMembers: (memberIds) async {
+        final report = await GroupKeyDistributionService.instance
+            .distributeSenderKeyToGroupMembersDetailed(
           groupId: roomId,
           currentUserId: currentUserId,
           memberUserIds: memberIds,
-        ),
-      );
-    } catch (_) {}
+        );
+        if (!report.identityPublished) {
+          throw StateError(
+            'Identitas Ed25519 belum terbit di server; pengiriman pesan grup ditunda.',
+          );
+        }
+        if (report.hasAnyFailure) {
+          throw StateError(
+            'Distribusi sender key grup belum tuntas '
+            '(failed=${report.failed}, frozen=${report.frozenMemberIds.length}).',
+          );
+        }
+      },
+    );
   }
 
   void _handleGroupSignatureFailure({
@@ -6593,22 +6624,20 @@ class ChatRepository {
           final ourRecord =
               await GroupE2eeService.instance.getOrGenerateOurSenderKey(roomId);
           if (GroupE2eeService.needsKeyRotation(ourRecord)) {
-            try {
-              final membersResp = await _supabaseService.client
-                  .from('room_participants')
-                  .select('profile_id')
-                  .eq('room_id', roomId)
-                  .isFilter('deleted_at', null);
-              final memberIds = (membersResp as List)
-                  .map((r) => r['profile_id'] as String)
-                  .toList();
-              await GroupKeyDistributionService.instance
-                  .rotateAndDistributeSenderKey(
-                groupId: roomId,
-                currentUserId: userId,
-                memberUserIds: memberIds,
-              );
-            } catch (_) {}
+            final membersResp = await _supabaseService.client
+                .from('room_participants')
+                .select('profile_id')
+                .eq('room_id', roomId)
+                .isFilter('deleted_at', null);
+            final memberIds = (membersResp as List)
+                .map((r) => r['profile_id'] as String)
+                .toList();
+            await GroupKeyDistributionService.instance
+                .rotateAndDistributeSenderKey(
+              groupId: roomId,
+              currentUserId: userId,
+              memberUserIds: memberIds,
+            );
           }
 
           // Wajib distribusikan sender key SEBELUM enkripsi pesan grup pertama
@@ -8561,7 +8590,12 @@ class ChatRepository {
             '[ChatRepository] Gagal distribusi SKDM ke anggota baru '
             '(room=$roomId): ${e.runtimeType}',
           );
-          return 0;
+          return const SkdmDistributionReport(
+            attempted: 0,
+            succeeded: 0,
+            failed: 0,
+            identityPublished: false,
+          );
         }),
       );
     }
@@ -8595,12 +8629,22 @@ class ChatRepository {
               .where((id) => id != userId && id != profileId)
               .toList();
           unawaited(
-            GroupKeyDistributionService.instance.rekeyGroupOnMembershipChange(
-              groupId: roomId,
-              currentUserId: userId,
-              remainingMemberIds: remainingIds,
-              excludedMemberId: profileId,
-            ),
+            GroupKeyDistributionService.instance
+                .rekeyGroupOnMembershipChange(
+                  groupId: roomId,
+                  currentUserId: userId,
+                  remainingMemberIds: remainingIds,
+                  excludedMemberId: profileId,
+                )
+                .then((report) {
+                  if (report.hasAnyFailure) {
+                    debugPrint(
+                      'Rekeying grup $roomId pasca-hapus anggota belum tuntas '
+                      '(identityPublished=${report.identityPublished}, '
+                      'failed=${report.failed}).',
+                    );
+                  }
+                }),
           );
         } catch (_) {}
       }

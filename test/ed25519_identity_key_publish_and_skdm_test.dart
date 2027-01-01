@@ -67,6 +67,7 @@ void main() {
           senderKeyStore: store,
           groupE2eeService: e2ee,
           chatRepository: repo,
+          membershipVerifier: (_, _, _) async => true,
         );
 
         const groupId = 'group-181';
@@ -75,28 +76,28 @@ void main() {
 
         final record = await e2ee.generateSenderKey(groupId, keyId: 1);
 
-        // 1. Gagal publish ed25519_identity_key -> bob TIDAK boleh ditandai distributed
+        // 1. Gagal publish ed25519_identity_key -> D1: 0 SKDM dikirim & bob TIDAK ditandai distributed
         service.identityKeyPublisherOverrideForTest = (_, _) async => false;
         await service.distributeSenderKeyToGroupMembers(
           groupId: groupId,
           currentUserId: alice,
           memberUserIds: const [bob],
         );
-        expect(repo.sentCount, 1);
+        expect(repo.sentCount, 0);
         final distAfterFail = await store.getDistributedMemberIds(
           groupId,
           record.keyId,
         );
         expect(distAfterFail, isNot(contains(bob)));
 
-        // 2. Publish ed25519_identity_key berhasil -> bob ditandai distributed
+        // 2. Publish ed25519_identity_key berhasil -> SKDM dikirim & bob ditandai distributed
         service.identityKeyPublisherOverrideForTest = (_, _) async => true;
         await service.distributeSenderKeyToGroupMembers(
           groupId: groupId,
           currentUserId: alice,
           memberUserIds: const [bob],
         );
-        expect(repo.sentCount, 2);
+        expect(repo.sentCount, 1);
         final distAfterSuccess = await store.getDistributedMemberIds(
           groupId,
           record.keyId,
