@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:logger/logger.dart';
@@ -22,6 +24,7 @@ class SosTeardownCoordinator {
       MethodChannel('com.mekaar.mekaar_chat/call_intent');
 
   static const String pendingSosQueueKey = 'pending_sos_queue';
+  static const String terminalNoticePrefKey = 'sos_terminal_notice_v1';
   static const String cancelEpochPrefKey = 'sos_cancel_epoch_v1';
   static const String cancelledGenerationsPrefKey =
       'sos_cancelled_generations_v1';
@@ -37,6 +40,14 @@ class SosTeardownCoordinator {
       cancelNativeOverrideForTest;
 
   @visibleForTesting
+  Future<void> Function({
+    String? userId,
+    String? generation,
+    Iterable<String>? generations,
+    int? cancelEpoch,
+  })? cancelNativeBatchOverrideForTest;
+
+  @visibleForTesting
   Future<SharedPreferences> Function()? prefsOverrideForTest;
 
   @visibleForTesting
@@ -44,6 +55,7 @@ class SosTeardownCoordinator {
     _notifierResetHandler = null;
     _inMemoryCancelEpoch = 0;
     cancelNativeOverrideForTest = null;
+    cancelNativeBatchOverrideForTest = null;
     prefsOverrideForTest = null;
   }
 
@@ -104,9 +116,10 @@ class SosTeardownCoordinator {
     return false;
   }
 
-  /// Menaikkan epoch batal persisten & mencatat tombstone [generation] opsional.
-  Future<int> bumpCancelEpochAndRecordTombstone({
-    String? generation,
+  /// Menaikkan epoch batal persisten secara monotonik & mencatat tombstone
+  /// seluruh [generations] yang diberikan.
+  Future<int> bumpCancelEpochAndRecordTombstones({
+    Iterable<String> generations = const [],
     SharedPreferences? prefs,
   }) async {
     final p = prefs ?? await _getPrefsOrNull();
@@ -115,14 +128,20 @@ class SosTeardownCoordinator {
       return _inMemoryCancelEpoch;
     }
     final current = await readPersistedCancelEpoch(prefs: p);
-    final nextEpoch = current + 1;
+    final nextEpoch = math.max(current, _inMemoryCancelEpoch) + 1;
     _inMemoryCancelEpoch = nextEpoch;
     await p.setInt(cancelEpochPrefKey, nextEpoch);
-    if (generation != null && generation.isNotEmpty) {
+    final validGens = generations
+        .map((g) => g.trim())
+        .where((g) => g.isNotEmpty)
+        .toList(growable: false);
+    if (validGens.isNotEmpty) {
       final existing =
           List<String>.from(p.getStringList(cancelledGenerationsPrefKey) ?? []);
-      existing.remove(generation);
-      existing.add(generation);
+      for (final generation in validGens) {
+        existing.remove(generation);
+        existing.add(generation);
+      }
       final trimmed = existing.length > maxCancelledGenerations
           ? existing.sublist(existing.length - maxCancelledGenerations)
           : existing;
@@ -131,16 +150,55 @@ class SosTeardownCoordinator {
     return nextEpoch;
   }
 
+  /// Menaikkan epoch batal persisten & mencatat tombstone [generation] opsional.
+  Future<int> bumpCancelEpochAndRecordTombstone({
+    String? generation,
+    SharedPreferences? prefs,
+  }) {
+    return bumpCancelEpochAndRecordTombstones(
+      generations:
+          (generation != null && generation.isNotEmpty) ? [generation] : const [],
+      prefs: prefs,
+    );
+  }
+
   /// Membatalkan job & vault native Android beserta tombstone opsional.
   Future<void> cancelNativeOfflineFlush({
+    String? userId,
     String? generation,
+    Iterable<String>? generations,
     int? cancelEpoch,
     bool rethrowOnError = false,
   }) async {
+    final genList = <String>{
+      if (generation != null && generation.isNotEmpty) generation,
+      if (generations != null)
+        ...generations.map((g) => g.trim()).where((g) => g.isNotEmpty),
+    }.toList(growable: false);
+    final batchOverride = cancelNativeBatchOverrideForTest;
+    if (batchOverride != null) {
+      try {
+        await batchOverride(
+          userId: userId,
+          generation: generation,
+          generations: genList.isEmpty ? null : genList,
+          cancelEpoch: cancelEpoch,
+        );
+      } on MissingPluginException {
+        // Kanal native tidak tersedia di lingkungan headless/test.
+      } catch (e) {
+        if (rethrowOnError) rethrow;
+        _logger.w('cancelNativeOfflineFlush batch override warning: $e');
+      }
+      return;
+    }
     final override = cancelNativeOverrideForTest;
     if (override != null) {
       try {
-        await override(generation: generation, cancelEpoch: cancelEpoch);
+        await override(
+          generation: generation,
+          cancelEpoch: cancelEpoch,
+        );
       } on MissingPluginException {
         // Kanal native tidak tersedia di lingkungan headless/test.
       } catch (e) {
@@ -152,8 +210,10 @@ class SosTeardownCoordinator {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await _workChannel.invokeMethod('cancelSosOfflineFlush', {
+        if (userId != null && userId.isNotEmpty) 'userId': userId,
         if (generation != null && generation.isNotEmpty)
           'generation': generation,
+        if (genList.isNotEmpty) 'generations': genList,
         if (cancelEpoch != null) 'cancelEpoch': cancelEpoch,
       });
     } on MissingPluginException {
@@ -166,10 +226,12 @@ class SosTeardownCoordinator {
 
   /// Teardown SOS menyeluruh untuk seluruh jalur keluar sesi / ganti akun.
   ///
-  /// Bila [rethrowOnError] bernilai `true` (misal pada `deleteAccount` local wipe),
-  /// kegagalan dilempar kembali agar masuk ke daftar `failedSteps`.
+  /// Bila [expectedUserId] diisi, hanya antrean/vault/notice milik pengguna itu
+  /// (serta entri legacy tanpa pemilik) yang dibersihkan agar teardown lambat
+  /// akun lama tidak menghapus data akun baru yang sudah login.
   Future<void> teardownOnSessionExit({
     required String reason,
+    String? expectedUserId,
     bool rethrowOnError = false,
   }) async {
     final errors = <Object>[];
@@ -185,7 +247,7 @@ class SosTeardownCoordinator {
       }
     }
 
-    // 2. Naikkan cancel epoch persisten + kumpulkan seluruh generation di antrean.
+    // 2. Naikkan cancel epoch persisten + kumpulkan seluruh generation relevan.
     int? nextEpoch;
     final queueGenerations = <String>[];
     SharedPreferences? prefs;
@@ -197,23 +259,29 @@ class SosTeardownCoordinator {
         } catch (_) {}
         final queue = prefs.getStringList(pendingSosQueueKey) ?? const [];
         for (final entry in queue) {
-          final genMatch = RegExp(r'"generation"\s*:\s*"([^"]+)"').firstMatch(entry);
+          if (expectedUserId != null && expectedUserId.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(entry);
+              if (decoded is Map<String, dynamic>) {
+                final entryOwner = (decoded['userId'] as String? ?? '').trim();
+                if (entryOwner.isNotEmpty && entryOwner != expectedUserId) {
+                  continue;
+                }
+              }
+            } catch (_) {}
+          }
+          final genMatch =
+              RegExp(r'"generation"\s*:\s*"([^"]+)"').firstMatch(entry);
           final gen = genMatch?.group(1);
           if (gen != null && gen.isNotEmpty) {
             queueGenerations.add(gen);
           }
         }
       }
-      if (queueGenerations.isEmpty) {
-        nextEpoch = await bumpCancelEpochAndRecordTombstone(prefs: prefs);
-      } else {
-        for (final gen in queueGenerations) {
-          nextEpoch = await bumpCancelEpochAndRecordTombstone(
-            generation: gen,
-            prefs: prefs,
-          );
-        }
-      }
+      nextEpoch = await bumpCancelEpochAndRecordTombstones(
+        generations: queueGenerations,
+        prefs: prefs,
+      );
     } on MissingPluginException {
       // Abaikan di lingkungan headless/test tanpa plugin prefs.
     } catch (e) {
@@ -221,11 +289,12 @@ class SosTeardownCoordinator {
       _logger.w('SOS teardown epoch warning ($reason): $e');
     }
 
-    // 3. Batalkan job & hapus vault terenkripsi native Android secara global
-    // (generation: null) agar logout/wipe selalu membersihkan seluruh generasi.
+    // 3. Batalkan job & hapus vault terenkripsi native Android.
     try {
       await cancelNativeOfflineFlush(
+        userId: expectedUserId,
         generation: null,
+        generations: queueGenerations,
         cancelEpoch: nextEpoch ?? (_inMemoryCancelEpoch + 1),
         rethrowOnError: rethrowOnError,
       );
@@ -234,11 +303,48 @@ class SosTeardownCoordinator {
       _logger.w('SOS teardown native cancel warning ($reason): $e');
     }
 
-    // 4. Hapus antrean SOS offline lokal.
+    // 4. Hapus antrean SOS offline lokal (bersyarat expectedUserId bila diberikan).
     try {
       prefs ??= await _getPrefsOrNull();
       if (prefs != null) {
-        await prefs.remove(pendingSosQueueKey);
+        if (expectedUserId != null && expectedUserId.isNotEmpty) {
+          final queue = prefs.getStringList(pendingSosQueueKey) ?? const [];
+          final kept = <String>[];
+          for (final entry in queue) {
+            try {
+              final decoded = jsonDecode(entry);
+              if (decoded is Map<String, dynamic>) {
+                final entryOwner = (decoded['userId'] as String? ?? '').trim();
+                if (entryOwner.isNotEmpty && entryOwner != expectedUserId) {
+                  kept.add(entry);
+                }
+              }
+            } catch (_) {}
+          }
+          if (kept.isEmpty) {
+            await prefs.remove(pendingSosQueueKey);
+          } else {
+            await prefs.setStringList(pendingSosQueueKey, kept);
+          }
+
+          final rawNotice = prefs.getString(terminalNoticePrefKey);
+          if (rawNotice != null && rawNotice.isNotEmpty) {
+            try {
+              final decoded = jsonDecode(rawNotice);
+              final noticeUid = decoded is Map<String, dynamic>
+                  ? (decoded['userId'] as String? ?? '').trim()
+                  : '';
+              if (noticeUid.isEmpty || noticeUid == expectedUserId) {
+                await prefs.remove(terminalNoticePrefKey);
+              }
+            } catch (_) {
+              await prefs.remove(terminalNoticePrefKey);
+            }
+          }
+        } else {
+          await prefs.remove(pendingSosQueueKey);
+          await prefs.remove(terminalNoticePrefKey);
+        }
       }
     } on MissingPluginException {
       // Abaikan di lingkungan headless/test tanpa plugin prefs.

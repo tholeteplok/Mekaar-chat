@@ -37,6 +37,7 @@ import 'data/services/notification_service.dart';
 import 'core/navigation/app_navigator.dart';
 import 'core/widgets/active_call_overlay.dart';
 import 'core/widgets/mekaar_update_overlay.dart';
+import 'features/sos/widgets/sos_terminal_notice_overlay.dart';
 
 class MekaarApp extends ConsumerStatefulWidget {
   const MekaarApp({super.key});
@@ -584,8 +585,10 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
                       child: ExcludeSemantics(
                         excluding: hideContent,
                         child: ActiveCallOverlay(
-                          child: MekaarUpdateOverlay(
-                            child: currentChild,
+                          child: SosTerminalNoticeOverlay(
+                            child: MekaarUpdateOverlay(
+                              child: currentChild,
+                            ),
                           ),
                         ),
                       ),

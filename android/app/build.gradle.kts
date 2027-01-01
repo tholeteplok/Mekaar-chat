@@ -123,4 +123,6 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation(platform("com.google.firebase:firebase-bom:35.2.0"))
     implementation("com.google.firebase:firebase-messaging")
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

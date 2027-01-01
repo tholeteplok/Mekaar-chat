@@ -1,0 +1,156 @@
+package com.mekaar.mekaar_chat
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.io.ObjectOutputStream
+import java.util.Base64
+
+class SosOfflineFlushPolicyTest {
+
+    @Test
+    fun staleGenerationCancel_doesNotWipeNewerVaultOrBumpEpoch() {
+        val newerVault = SosOfflineFlushPolicy.VaultSnapshot(
+            userId = "u-alice",
+            generation = "gen-2",
+            cancelEpoch = 5L,
+            expiresAtMs = 999999L
+        )
+        val decision = SosOfflineFlushPolicy.evaluateCancel(
+            currentVault = newerVault,
+            cancelUserId = "u-alice",
+            cancelGeneration = "gen-1",
+            cancelGenerations = listOf("gen-1"),
+            cancelEpoch = 3L,
+            ownerStoredEpoch = 5L,
+            globalStoredEpoch = 0L,
+            existingCancelledGenerations = emptySet()
+        )
+        assertFalse(decision.updateOwnerEpoch)
+        assertEquals(5L, decision.nextOwnerEpoch)
+        assertFalse(decision.shouldClearVault)
+        assertFalse(decision.shouldCancelJob)
+        assertTrue(decision.updatedCancelledGenerations.contains("gen-1"))
+    }
+
+    @Test
+    fun ownerATeardownCancel_doesNotWipeOwnerBVault() {
+        val vaultB = SosOfflineFlushPolicy.VaultSnapshot(
+            userId = "u-bob",
+            generation = "gen-b1",
+            cancelEpoch = 1L,
+            expiresAtMs = 999999L
+        )
+        val decision = SosOfflineFlushPolicy.evaluateCancel(
+            currentVault = vaultB,
+            cancelUserId = "u-alice",
+            cancelGeneration = null,
+            cancelGenerations = listOf("gen-a1", "gen-a2"),
+            cancelEpoch = 4L,
+            ownerStoredEpoch = 2L,
+            globalStoredEpoch = 0L,
+            existingCancelledGenerations = emptySet()
+        )
+        assertTrue(decision.updateOwnerEpoch)
+        assertEquals(4L, decision.nextOwnerEpoch)
+        assertFalse(decision.shouldClearVault)
+        assertFalse(decision.shouldCancelJob)
+        assertTrue(decision.updatedCancelledGenerations.containsAll(listOf("gen-a1", "gen-a2")))
+    }
+
+    @Test
+    fun scheduleCas_rejectsOlderGenerationOverwritingNewerVault() {
+        val existing = SosOfflineFlushPolicy.VaultSnapshot(
+            userId = "u-alice",
+            generation = "gen-new",
+            cancelEpoch = 10L,
+            expiresAtMs = 2000L
+        )
+        val staleIncoming = SosOfflineFlushPolicy.VaultSnapshot(
+            userId = "u-alice",
+            generation = "gen-old",
+            cancelEpoch = 9L,
+            expiresAtMs = 2000L
+        )
+        assertFalse(
+            SosOfflineFlushPolicy.shouldAcceptSchedule(
+                existingVault = existing,
+                incoming = staleIncoming,
+                nowMs = 1000L,
+                ownerStoredEpoch = 0L,
+                globalStoredEpoch = 0L,
+                cancelledGenerations = emptySet()
+            )
+        )
+    }
+
+    @Test
+    fun vaultCasClear_refusesToClearReplacedVault() {
+        val vaultB = SosOfflineFlushPolicy.VaultSnapshot(
+            userId = "u-bob",
+            generation = "gen-b1",
+            cancelEpoch = 2L,
+            expiresAtMs = 5000L
+        )
+        assertFalse(
+            SosOfflineFlushPolicy.shouldClearVaultFor(
+                currentVault = vaultB,
+                expectedUserId = "u-alice",
+                expectedGeneration = "gen-a1"
+            )
+        )
+        assertTrue(
+            SosOfflineFlushPolicy.shouldClearVaultFor(
+                currentVault = vaultB,
+                expectedUserId = "u-bob",
+                expectedGeneration = "gen-b1"
+            )
+        )
+    }
+
+    @Test
+    fun multiGenerationClear_removesFlushedAndPreservesNewerAndOtherOwner() {
+        val entries = listOf(
+            JSONObject().put("userId", "u-alice").put("generation", "gen-1").put("cancelEpoch", 1L),
+            JSONObject().put("userId", "u-alice").put("generation", "gen-2").put("cancelEpoch", 1L),
+            JSONObject().put("userId", "u-alice").put("generation", "gen-3").put("cancelEpoch", 2L),
+            JSONObject().put("userId", "u-bob").put("generation", "gen-b1").put("cancelEpoch", 1L)
+        )
+        val remaining = SosOfflineFlushPolicy.filterRemainingQueueEntries(
+            entries = entries,
+            flushedUserId = "u-alice",
+            flushedGenerations = setOf("gen-1", "gen-2")
+        ) { _, _, _ -> false }
+        assertEquals(2, remaining.size)
+        assertEquals("gen-3", remaining[0].getString("generation"))
+        assertEquals("u-bob", remaining[1].getString("userId"))
+    }
+
+    @Test
+    fun flutterStringListCodec_roundTripsOisAndJsonPrefixAndRejectsDisallowedClass() {
+        val item1 = JSONObject().put("userId", "u-alice").put("generation", "gen-1").toString()
+        val encoded = SosOfflineFlushPolicy.encodeFlutterStringList(listOf(item1))
+        val parsedOis = SosOfflineFlushPolicy.parsePendingQueueEntries(encoded)
+        assertEquals(1, parsedOis.size)
+        assertEquals("gen-1", parsedOis[0].getString("generation"))
+
+        val jsonPrefixed = SosOfflineFlushPolicy.FLUTTER_JSON_LIST_PREFIX +
+            org.json.JSONArray(listOf(item1)).toString()
+        val parsedJson = SosOfflineFlushPolicy.parsePendingQueueEntries(jsonPrefixed)
+        assertEquals(1, parsedJson.size)
+        assertEquals("gen-1", parsedJson[0].getString("generation"))
+
+        // Disallowed class in OIS stream must fail closed (empty list).
+        val baos = ByteArrayOutputStream()
+        ObjectOutputStream(baos).use { oos ->
+            oos.writeObject(java.util.HashMap<String, String>())
+            oos.flush()
+        }
+        val badPayload = SosOfflineFlushPolicy.FLUTTER_STRING_LIST_PREFIX +
+            Base64.getEncoder().encodeToString(baos.toByteArray())
+        assertTrue(SosOfflineFlushPolicy.parsePendingQueueEntries(badPayload).isEmpty())
+    }
+}

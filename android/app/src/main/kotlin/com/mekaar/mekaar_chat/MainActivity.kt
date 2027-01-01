@@ -242,15 +242,28 @@ class MainActivity : FlutterActivity() {
                     "scheduleSosOfflineFlush" -> {
                         val rawArgs = call.arguments as? Map<*, *>
                         val payloadJson = rawArgs?.let { org.json.JSONObject(it).toString() }
-                        SosOfflineFlushJobService.schedule(this@MainActivity, payloadJson)
-                        result.success(true)
+                        val scheduleRes =
+                            SosOfflineFlushJobService.schedule(this@MainActivity, payloadJson)
+                        result.success(
+                            mapOf(
+                                "scheduled" to scheduleRes.scheduled,
+                                "persisted" to scheduleRes.persisted,
+                                "error" to scheduleRes.error
+                            )
+                        )
                     }
                     "cancelSosOfflineFlush" -> {
+                        val userId = call.argument<String>("userId")
                         val generation = call.argument<String>("generation")
+                        val generations = call.argument<List<*>>("generations")
+                            ?.mapNotNull { it as? String }
+                            ?: emptyList()
                         val cancelEpoch = (call.argument<Number>("cancelEpoch"))?.toLong()
                         SosOfflineFlushJobService.cancel(
                             this@MainActivity,
+                            userId = userId,
                             generation = generation,
+                            generations = generations,
                             cancelEpoch = cancelEpoch
                         )
                         result.success(true)
