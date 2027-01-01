@@ -2111,7 +2111,7 @@ class ProtocolV2Service {
       peerUserId: peerUserId,
       action: () async {
         if (expectedGeneration != null &&
-            (_peerFreezeGeneration[peerUserId] ?? 0) != expectedGeneration) {
+            currentPeerFreezeGeneration(peerUserId) != expectedGeneration) {
           return;
         }
         syncPeerIdentityFreezeState(peerUserId, eval);

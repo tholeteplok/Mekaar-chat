@@ -2,13 +2,23 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mekaar_chat/data/services/database_key_service.dart';
+import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/features/chat/providers/e2ee_room_status_provider.dart';
 
 void main() {
   group('Langkah 3 — Pre-v2 Security Hardening', () {
     test(
-      'E2eeRoomStatusNotifier mengenali encryptionVersion >= 1 (termasuk v2) sebagai groupE2eeReady',
+      'E2eeRoomStatusNotifier mengenali encryptionVersion >= 1 (termasuk v2) sebagai groupE2eeReady saat identitas synced',
       () {
+        final prevStatus = E2eeService.instance.identityStatusNotifier.value;
+        E2eeService.instance.identityStatusNotifier.value =
+            const OwnIdentityFingerprintStatus(
+              status: OwnIdentitySyncStatus.synced,
+            );
+        addTearDown(() {
+          E2eeService.instance.identityStatusNotifier.value = prevStatus;
+        });
+
         final notifier = E2eeRoomStatusNotifier('room-test-v2');
         addTearDown(notifier.dispose);
 

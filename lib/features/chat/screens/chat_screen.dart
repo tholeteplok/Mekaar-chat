@@ -77,6 +77,43 @@ import '../../../data/repositories/call_repository.dart';
 export '../widgets/chat_swipe_action_wrapper.dart';
 export '../widgets/chat_message_list_view.dart';
 
+/// Fail-closed guard untuk penutupan banner perubahan kunci tanpa verifikasi.
+/// Memblokir dismiss bila evaluasi kosong/basi, sidik jari berubah dari status
+/// terverifikasi (X25519 atau Ed25519), peer sedang dibekukan, atau catatan
+/// kepercayaan yang tersimpan berstatus terverifikasi / call-auth pinned.
+@visibleForTesting
+bool shouldBlockKeyBannerDismiss({
+  required PeerKeyEvaluation? eval,
+  required PeerKeyTrustRecord? storedRecord,
+  bool isPeerFrozen = false,
+}) {
+  if (isPeerFrozen) return true;
+  if (eval == null || eval.currentFingerprint.isEmpty) return true;
+  if (eval.isVerified ||
+      eval.status == PeerKeyTrustStatus.changedFromVerified) {
+    return true;
+  }
+  if (eval.ed25519Verified && eval.hasEd25519Changed) return true;
+  if (storedRecord != null) {
+    if (storedRecord.isVerified) return true;
+    final storedEd = storedRecord.ed25519Fingerprint;
+    if (storedRecord.callAuthPinned &&
+        storedEd != null &&
+        storedEd.isNotEmpty &&
+        eval.currentEd25519Fingerprint != null &&
+        eval.currentEd25519Fingerprint!.isNotEmpty &&
+        storedEd != eval.currentEd25519Fingerprint) {
+      return true;
+    }
+    if (storedRecord.callAuthPinned &&
+        storedRecord.fingerprint.isNotEmpty &&
+        storedRecord.fingerprint != eval.currentFingerprint) {
+      return true;
+    }
+  }
+  return false;
+}
+
 class ChatScreen extends ConsumerStatefulWidget {
   final String chatId;
   final String chatName;
@@ -1272,18 +1309,37 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     if (_isUsingV2KeyTrust && ProtocolV2Service.instance.isEnabled) {
       // Jangan pernah memanggil acceptVerifiedPeerIdentityChange diam-diam dari
-      // tombol tutup banner atau mengakui changedFromVerified tanpa verifikasi.
-      if (ProtocolV2Service.instance.isPeerFrozen(peerId) ||
-          eval == null ||
-          eval.currentFingerprint.isEmpty ||
-          eval.status == PeerKeyTrustStatus.changedFromVerified) {
+      // tombol tutup banner atau mengakui perubahan kunci terverifikasi/Ed25519
+      // tanpa verifikasi eksplisit.
+      PeerKeyTrustRecord? storedRecord;
+      try {
+        storedRecord = await E2eeKeyTrustService.instance.readRecordStrict(
+          ownerUserId: ownerId,
+          peerUserId: peerId,
+          namespace: KeyTrustNamespace.v2,
+        );
+      } catch (_) {
+        if (mounted) {
+          MekaarSnackbar.error(
+            context,
+            'Gagal memeriksa status verifikasi kunci. Coba lagi.',
+          );
+        }
+        return;
+      }
+      if (!mounted) return;
+      if (shouldBlockKeyBannerDismiss(
+        eval: eval,
+        storedRecord: storedRecord,
+        isPeerFrozen: ProtocolV2Service.instance.isPeerFrozen(peerId),
+      )) {
         unawaited(_handleShowSafetyNumber());
         return;
       }
       await E2eeKeyTrustService.instance.acknowledgeKeyChange(
         ownerUserId: ownerId,
         peerUserId: peerId,
-        currentFingerprint: eval.currentFingerprint,
+        currentFingerprint: eval!.currentFingerprint,
         currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
         namespace: KeyTrustNamespace.v2,
       );
@@ -2622,6 +2678,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       inFlightRequestedMessageIds: _inFlightResendRequestIds,
     );
     if (markers[msg.id]?.requestedByMe == true) return;
+    if (msg.autoDeleteAt != null &&
+        !msg.autoDeleteAt!.toUtc().isAfter(DateTime.now().toUtc())) {
+      MekaarSnackbar.info(
+        context,
+        'Pesan sudah kedaluwarsa dan tidak dapat diminta kirim ulang.',
+      );
+      return;
+    }
 
     setState(() {
       _inFlightResendRequestIds.add(msg.id);
@@ -2632,6 +2696,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             GroupE2eeService.groupResendRequestText,
             type: MessageType.text,
             replyToId: msg.id,
+            autoDeleteHours: _autoDeleteHours,
+            autoDeleteMinutes: _autoDeleteMinutes > 0 ? _autoDeleteMinutes : null,
+            scheduledWipeTargetAt: _scheduledWipeTargetAt,
+            maxAutoDeleteAtUtc: msg.autoDeleteAt,
+            isGroup: _effectiveIsGroup,
           );
     } catch (_) {
       if (!mounted) return;

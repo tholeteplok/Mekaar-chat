@@ -800,13 +800,102 @@ class ChatRepository {
   /// agar polling 12 detik tidak memblokir UI 1.2 detik terus-menerus.
   final Map<String, DateTime> _lastPendingKeySyncAttempt = {};
 
-  /// Pelacakan idempoten pemenuhan kirim ulang kontrol keluar lokal per `requestMsg.id`.
+  /// Pelacakan idempoten pemenuhan kirim ulang kontrol keluar lokal per sesi+pengguna+requestId.
   final Map<String, Future<bool>> _inFlightOutboundControlResendFutures = {};
+  int _outboundControlResendSessionEpoch = 0;
+
+  /// Antrean retry terjadwal untuk kegagalan sementara kirim ulang kontrol keluar.
+  final Map<String, ({String roomId, Message requestMsg, String currentUserId})>
+      _pendingRetryOutboundControlResends = {};
+  final Map<String, int> _outboundControlResendRetryAttempts = {};
+  Timer? _outboundControlResendRetryTimer;
+  static const int maxOutboundControlResendRetryAttempts = 5;
+
+  /// Throttle fallback SKDM recovery per peer untuk mencegah spam RPC/kunci.
+  final Map<String, DateTime> _lastFallbackSkdmRecoveryAtByPeer = {};
+  static const Duration fallbackSkdmRecoveryCooldown = Duration(seconds: 60);
+
+  @visibleForTesting
+  Set<String> get pendingOutboundControlResendRetryIds =>
+      Set.unmodifiable(_pendingRetryOutboundControlResends.keys);
+
+  @visibleForTesting
+  int outboundControlResendRetryAttemptCount(String requestId) =>
+      _outboundControlResendRetryAttempts[requestId] ?? 0;
+
+  @visibleForTesting
+  int get outboundControlResendSessionEpochForTest =>
+      _outboundControlResendSessionEpoch;
+
+  void _scheduleOutboundControlResendRetry({
+    required String roomId,
+    required Message requestMsg,
+    required String currentUserId,
+  }) {
+    final reqId = requestMsg.id;
+    final nextAttempt = (_outboundControlResendRetryAttempts[reqId] ?? 0) + 1;
+    if (nextAttempt > maxOutboundControlResendRetryAttempts) {
+      _pendingRetryOutboundControlResends.remove(reqId);
+      return;
+    }
+    _outboundControlResendRetryAttempts[reqId] = nextAttempt;
+    _pendingRetryOutboundControlResends[reqId] = (
+      roomId: roomId,
+      requestMsg: requestMsg,
+      currentUserId: currentUserId,
+    );
+    if (_outboundControlResendRetryTimer?.isActive ?? false) return;
+    final delaySec = 5 * (1 << (nextAttempt - 1));
+    _outboundControlResendRetryTimer = Timer(Duration(seconds: delaySec), () {
+      _outboundControlResendRetryTimer = null;
+      unawaited(retryPendingOutboundControlResends());
+    });
+  }
+
+  /// Mencoba ulang antrean kirim ulang kontrol keluar yang gagal sementara.
+  Future<void> retryPendingOutboundControlResends() async {
+    if (LocalMessageDatabase.instance.isDecoy) return;
+    if (_pendingRetryOutboundControlResends.isEmpty) return;
+    if (isAppLockedCheck?.call() == true) {
+      if (!(_outboundControlResendRetryTimer?.isActive ?? false)) {
+        _outboundControlResendRetryTimer = Timer(
+          const Duration(seconds: 10),
+          () {
+            _outboundControlResendRetryTimer = null;
+            unawaited(retryPendingOutboundControlResends());
+          },
+        );
+      }
+      return;
+    }
+    final entries = Map<
+      String,
+      ({String roomId, Message requestMsg, String currentUserId})
+    >.from(_pendingRetryOutboundControlResends);
+    for (final entry in entries.entries) {
+      final reqId = entry.key;
+      final item = entry.value;
+      _pendingRetryOutboundControlResends.remove(reqId);
+      await handleIncomingResendRequestIfOutboundControl(
+        roomId: item.roomId,
+        requestMsg: item.requestMsg,
+        currentUserId: item.currentUserId,
+      );
+    }
+  }
 
   /// Membersihkan seluruh status memori kirim ulang kontrol & retry room non-aktif
   /// (dipanggil saat logout/hapus akun bersama `LocalMessageDatabase.clearAll`).
+  /// Epoch dinaikkan dan map `_inFlightOutboundControlResendFutures` sengaja
+  /// TIDAK di-clear agar future sesi lama terisolasi dan membatalkan dirinya
+  /// sendiri sebelum menulis DB / mengirim jaringan.
   void clearOutboundControlResendMemoryState() {
-    _inFlightOutboundControlResendFutures.clear();
+    ++_outboundControlResendSessionEpoch;
+    _pendingRetryOutboundControlResends.clear();
+    _outboundControlResendRetryAttempts.clear();
+    _outboundControlResendRetryTimer?.cancel();
+    _outboundControlResendRetryTimer = null;
+    _lastFallbackSkdmRecoveryAtByPeer.clear();
     _pendingNonActiveDirectRetryPeers.clear();
     _nonActiveDirectRetryAttempts.clear();
     _inFlightNonActiveDirectRetryRooms.clear();
@@ -852,7 +941,15 @@ class ChatRepository {
     required String replyToId,
     required String senderId,
     required DateTime sinceUtc,
+    String? expectedContent,
   })? hasOutboundReplySinceOverrideForTest;
+
+  @visibleForTesting
+  Future<bool> Function({
+    required String groupId,
+    required String currentUserId,
+    required String peerUserId,
+  })? areBothActiveGroupMembersOverrideForTest;
 
   @visibleForTesting
   Future<bool> Function({
@@ -896,13 +993,96 @@ class ChatRepository {
       );
       return;
     }
+    DateTime? autoDeleteAt;
+    try {
+      final prefs = await getRoomPreferences(roomId);
+      final hours = prefs?.disappearingOverrideHours;
+      if (hours != null && hours > 0) {
+        autoDeleteAt = DateTime.now().toUtc().add(Duration(hours: hours));
+      }
+    } catch (_) {}
     await sendMessage(
       roomId,
       text,
       type: MessageType.text,
       replyToId: replyToId,
+      autoDeleteAt: autoDeleteAt,
       isGroup: false,
     );
+  }
+
+  Future<bool> _areBothActiveGroupMembers({
+    required String groupId,
+    required String currentUserId,
+    required String peerUserId,
+  }) async {
+    if (groupId.isEmpty || currentUserId.isEmpty || peerUserId.isEmpty) {
+      return false;
+    }
+    if (areBothActiveGroupMembersOverrideForTest != null) {
+      return areBothActiveGroupMembersOverrideForTest!(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        peerUserId: peerUserId,
+      );
+    }
+    final rows = await _supabaseService.client
+        .from('room_participants')
+        .select('profile_id')
+        .eq('room_id', groupId)
+        .inFilter('profile_id', [currentUserId, peerUserId])
+        .isFilter('deleted_at', null);
+    final activeIds = <String>{
+      for (final row in (rows as List))
+        if (((row as Map)['profile_id']?.toString() ?? '').isNotEmpty)
+          row['profile_id'].toString(),
+    };
+    return activeIds.contains(currentUserId) && activeIds.contains(peerUserId);
+  }
+
+  bool _isSemanticallyValidV2AppendOnlyMeta(
+    V2AppendOnlyEnvelope env, {
+    required DateTime nowUtc,
+  }) {
+    final p = env.payload;
+    switch (env.type) {
+      case V2AppendOnlyEventType.edit:
+        final targetId = p['target_message_id'];
+        final newBody = p['new_body'];
+        final editedAtMs = p['edited_at_ms'];
+        return targetId is String &&
+            targetId.isNotEmpty &&
+            newBody is String &&
+            editedAtMs is int &&
+            editedAtMs > 0;
+      case V2AppendOnlyEventType.reaction:
+        final targetId = p['target_message_id'];
+        final emoji = p['emoji'];
+        final remove = p['remove'];
+        return targetId is String &&
+            targetId.isNotEmpty &&
+            emoji is String &&
+            emoji.isNotEmpty &&
+            remove is bool;
+      case V2AppendOnlyEventType.liveLocationUpdate:
+        final sessionId = p['session_id'];
+        final lat = p['lat'];
+        final lng = p['lng'];
+        final expiresAtMs = p['expires_at_ms'];
+        if (sessionId is! String || sessionId.isEmpty) return false;
+        if (lat is! num || !lat.isFinite || lat < -90 || lat > 90) return false;
+        if (lng is! num || !lng.isFinite || lng < -180 || lng > 180) {
+          return false;
+        }
+        if (expiresAtMs is! int ||
+            expiresAtMs <= nowUtc.millisecondsSinceEpoch) {
+          return false;
+        }
+        return true;
+      case V2AppendOnlyEventType.text:
+      case V2AppendOnlyEventType.media:
+        return false;
+    }
   }
 
   Future<bool> _isOwnOutboundControlMessage({
@@ -1071,6 +1251,7 @@ class ChatRepository {
     required String replyToId,
     required String senderId,
     required DateTime sinceUtc,
+    String? expectedContent,
   }) {
     if (hasOutboundReplySinceOverrideForTest != null) {
       return hasOutboundReplySinceOverrideForTest!(
@@ -1078,6 +1259,7 @@ class ChatRepository {
         replyToId: replyToId,
         senderId: senderId,
         sinceUtc: sinceUtc,
+        expectedContent: expectedContent,
       );
     }
     return LocalMessageDatabase.instance.hasOutboundReplyToMessageSince(
@@ -1085,13 +1267,14 @@ class ChatRepository {
       replyToId: replyToId,
       senderId: senderId,
       sinceUtc: sinceUtc,
+      expectedContent: expectedContent,
     );
   }
 
   /// Memenuhi permintaan kirim ulang untuk kontrol keluar lokal (SKDM, event
   /// *append-only* v2, maupun fallback jujur untuk kontrol lama/meta korup)
-  /// secara idempoten per `requestMsg.id` dengan state machine lokal durabel
-  /// (`in_progress` -> `control_sent` -> `completed`).
+  /// secara idempoten per `epoch:currentUserId:requestMsg.id` dengan state
+  /// machine lokal durabel (`in_progress` -> `control_sent` -> `completed`).
   Future<bool> handleIncomingResendRequestIfOutboundControl({
     required String roomId,
     required Message requestMsg,
@@ -1107,9 +1290,11 @@ class ChatRepository {
         requestMsg.id.isEmpty) {
       return Future.value(false);
     }
-    // Single-flight per requestMsg.id: pemanggil konkuren kedua MENUNGGU hasil
-    // asli pertama (bukan menerima true prematur saat gagal).
-    final existing = _inFlightOutboundControlResendFutures[requestMsg.id];
+    final startEpoch = _outboundControlResendSessionEpoch;
+    final flightKey = '$startEpoch:$currentUserId:${requestMsg.id}';
+    // Single-flight per epoch+user+requestMsg.id: pemanggil konkuren kedua
+    // MENUNGGU hasil asli pertama (bukan menerima true prematur saat gagal).
+    final existing = _inFlightOutboundControlResendFutures[flightKey];
     if (existing != null) return existing;
 
     final future = _executeOutboundControlResendRequest(
@@ -1117,14 +1302,15 @@ class ChatRepository {
       requestMsg: requestMsg,
       targetControlId: targetControlId,
       currentUserId: currentUserId,
+      startEpoch: startEpoch,
     );
-    _inFlightOutboundControlResendFutures[requestMsg.id] = future;
+    _inFlightOutboundControlResendFutures[flightKey] = future;
     future.whenComplete(() {
       if (identical(
-        _inFlightOutboundControlResendFutures[requestMsg.id],
+        _inFlightOutboundControlResendFutures[flightKey],
         future,
       )) {
-        _inFlightOutboundControlResendFutures.remove(requestMsg.id);
+        _inFlightOutboundControlResendFutures.remove(flightKey);
       }
     });
     return future;
@@ -1135,19 +1321,32 @@ class ChatRepository {
     required Message requestMsg,
     required String targetControlId,
     required String currentUserId,
+    required int startEpoch,
   }) async {
     final requestId = requestMsg.id;
     String currentStatus = 'none';
+    var permanentReject = false;
+    bool isSessionStale() => startEpoch != _outboundControlResendSessionEpoch;
+
     try {
+      if (isSessionStale()) return false;
       final existingState = await _getResendRequestState(requestId);
+      if (isSessionStale()) return false;
       if (existingState != null) {
+        if (existingState.controlMsgId != targetControlId) {
+          permanentReject = true;
+          return false;
+        }
         if (existingState.status == 'completed') {
+          _pendingRetryOutboundControlResends.remove(requestId);
+          _outboundControlResendRetryAttempts.remove(requestId);
           return true;
         }
         currentStatus = existingState.status;
       }
 
       if (currentStatus == 'none') {
+        if (isSessionStale()) return false;
         // Durable-first: gagal baca/tulis DB -> fail-closed tanpa mengirim apa pun.
         await _upsertResendRequestState(
           requestMsgId: requestId,
@@ -1157,14 +1356,19 @@ class ChatRepository {
         currentStatus = 'in_progress';
       }
 
+      if (isSessionStale()) return false;
+      final nowUtc = DateTime.now().toUtc();
+
       // Resolve metadata & apakah perlu jalur fallback jujur.
       final meta = loadOutboundControlResendMetaOverrideForTest != null
           ? await loadOutboundControlResendMetaOverrideForTest!(targetControlId)
           : await LocalMessageDatabase.instance
               .getOutboundControlResendMeta(targetControlId);
+      if (isSessionStale()) return false;
 
       String? replyText;
       var metaHandled = false;
+      var targetUnavailable = false;
 
       if (meta != null && meta.roomId == roomId) {
         if (meta.kind == 'v2_append_only') {
@@ -1176,41 +1380,89 @@ class ChatRepository {
               parsedEnv = null;
             }
           }
-          if (parsedEnv != null) {
-            metaHandled = true;
-            if (currentStatus != 'control_sent') {
-              if (resendOutboundControlOverrideForTest != null) {
-                final rep = await resendOutboundControlOverrideForTest!(
-                  roomId: roomId,
-                  kind: meta.kind,
-                  targetId: meta.targetId,
-                  payloadJson: meta.payloadJson,
-                  requesterId: requestMsg.senderId,
-                );
-                if (rep.hasAnyFailure) {
-                  await _deleteResendRequestState(requestId);
-                  return false;
-                }
-              } else {
-                await _sendV2AppendOnlyControlEvent(
-                  roomId: roomId,
-                  envelope: parsedEnv,
-                  isGroup: false,
-                );
+          if (parsedEnv != null &&
+              _isSemanticallyValidV2AppendOnlyMeta(
+                parsedEnv,
+                nowUtc: nowUtc,
+              )) {
+            final targetMsgId =
+                parsedEnv.payload['target_message_id'] as String?;
+            if (targetMsgId != null && targetMsgId.isNotEmpty) {
+              Message? localTarget;
+              try {
+                localTarget = loadLocalMessageOverrideForTest != null
+                    ? await loadLocalMessageOverrideForTest!(targetMsgId)
+                    : await LocalMessageDatabase.instance
+                        .getMessage(targetMsgId);
+              } catch (_) {
+                localTarget = null;
               }
-              await _upsertResendRequestState(
-                requestMsgId: requestId,
-                controlMsgId: targetControlId,
-                status: 'control_sent',
-              );
-              currentStatus = 'control_sent';
+              if (isSessionStale()) return false;
+              if (localTarget != null &&
+                  (localTarget.isDeleted ||
+                      localTarget.isSilentDeleted ||
+                      (localTarget.autoDeleteAt != null &&
+                          !localTarget.autoDeleteAt!
+                              .toUtc()
+                              .isAfter(nowUtc)))) {
+                targetUnavailable = true;
+              }
             }
-            replyText =
-                GroupResendMarkerResolver.controlAppendOnlyResentReplyText;
+            if (!targetUnavailable) {
+              metaHandled = true;
+              if (currentStatus != 'control_sent') {
+                if (isSessionStale()) return false;
+                if (resendOutboundControlOverrideForTest != null) {
+                  final rep = await resendOutboundControlOverrideForTest!(
+                    roomId: roomId,
+                    kind: meta.kind,
+                    targetId: meta.targetId,
+                    payloadJson: meta.payloadJson,
+                    requesterId: requestMsg.senderId,
+                  );
+                  if (isSessionStale()) return false;
+                  if (rep.hasAnyFailure) {
+                    await _deleteResendRequestState(requestId);
+                    _scheduleOutboundControlResendRetry(
+                      roomId: roomId,
+                      requestMsg: requestMsg,
+                      currentUserId: currentUserId,
+                    );
+                    return false;
+                  }
+                } else {
+                  await _sendV2AppendOnlyControlEvent(
+                    roomId: roomId,
+                    envelope: parsedEnv,
+                    isGroup: false,
+                  );
+                }
+                if (isSessionStale()) return false;
+                await _upsertResendRequestState(
+                  requestMsgId: requestId,
+                  controlMsgId: targetControlId,
+                  status: 'control_sent',
+                );
+                currentStatus = 'control_sent';
+              }
+              replyText =
+                  GroupResendMarkerResolver.controlAppendOnlyResentReplyText;
+            }
           }
         } else if (meta.kind == 'skdm') {
           metaHandled = true;
           if (currentStatus != 'control_sent') {
+            final bothActive = await _areBothActiveGroupMembers(
+              groupId: meta.targetId,
+              currentUserId: currentUserId,
+              peerUserId: requestMsg.senderId,
+            );
+            if (isSessionStale()) return false;
+            if (!bothActive) {
+              await _deleteResendRequestState(requestId);
+              permanentReject = true;
+              return false;
+            }
             final SkdmDistributionReport report;
             if (resendOutboundControlOverrideForTest != null) {
               report = await resendOutboundControlOverrideForTest!(
@@ -1229,8 +1481,14 @@ class ChatRepository {
                     forceResend: true,
                   );
             }
+            if (isSessionStale()) return false;
             if (report.hasAnyFailure) {
               await _deleteResendRequestState(requestId);
+              _scheduleOutboundControlResendRetry(
+                roomId: roomId,
+                requestMsg: requestMsg,
+                currentUserId: currentUserId,
+              );
               return false;
             }
             await _upsertResendRequestState(
@@ -1244,45 +1502,12 @@ class ChatRepository {
         }
       }
 
-      if (!metaHandled) {
-        // Fallback jujur untuk kontrol lama (pra-f01fcdf68), meta absen, atau
-        // meta korup (kind tak dikenal / payload rusak).
-        try {
-          final localMsg = loadLocalMessageOverrideForTest != null
-              ? await loadLocalMessageOverrideForTest!(targetControlId)
-              : await LocalMessageDatabase.instance.getMessage(targetControlId);
-          if (localMsg != null && !localMsg.isControlEvent) {
-            await _deleteResendRequestState(requestId);
-            return false;
-          }
-        } catch (_) {}
-        final isOwnControl = await _isOwnOutboundControlMessage(
-          roomId: roomId,
-          controlMsgId: targetControlId,
-          currentUserId: currentUserId,
-        );
-        if (!isOwnControl) {
-          await _deleteResendRequestState(requestId);
-          return false;
-        }
-
-        final recovery = await _recoverSharedGroupSkdmForPeer(
-          requesterId: requestMsg.senderId,
-          currentUserId: currentUserId,
-        );
-        if (recovery.sharedGroupCount > 0) {
-          if (recovery.report.hasAnyFailure) {
-            // Non-terminal: jangan klaim berhasil & jangan tandai completed.
-            await _deleteResendRequestState(requestId);
-            return false;
-          }
-          replyText = GroupResendMarkerResolver
-              .controlMetaMissingSkdmResyncedReplyText;
-        } else {
-          replyText = GroupResendMarkerResolver
-              .controlMetaMissingUnavailableReplyText;
-        }
+      if (targetUnavailable) {
+        metaHandled = true;
+        replyText =
+            GroupResendMarkerResolver.controlMetaMissingUnavailableReplyText;
         if (currentStatus != 'control_sent') {
+          if (isSessionStale()) return false;
           await _upsertResendRequestState(
             requestMsgId: requestId,
             controlMsgId: targetControlId,
@@ -1292,32 +1517,127 @@ class ChatRepository {
         }
       }
 
+      if (!metaHandled) {
+        // Fallback jujur untuk kontrol lama (pra-f01fcdf68), meta absen, atau
+        // meta korup/kedaluwarsa (kind tak dikenal / payload rusak).
+        if (currentStatus == 'control_sent:fallback_skdm') {
+          replyText = GroupResendMarkerResolver
+              .controlMetaMissingSkdmResyncedReplyText;
+        } else if (currentStatus == 'control_sent:fallback_unavailable' ||
+            currentStatus == 'control_sent') {
+          replyText = GroupResendMarkerResolver
+              .controlMetaMissingUnavailableReplyText;
+        } else {
+          try {
+            final localMsg = loadLocalMessageOverrideForTest != null
+                ? await loadLocalMessageOverrideForTest!(targetControlId)
+                : await LocalMessageDatabase.instance
+                    .getMessage(targetControlId);
+            if (isSessionStale()) return false;
+            if (localMsg != null && !localMsg.isControlEvent) {
+              await _deleteResendRequestState(requestId);
+              permanentReject = true;
+              return false;
+            }
+          } catch (_) {}
+          final isOwnControl = await _isOwnOutboundControlMessage(
+            roomId: roomId,
+            controlMsgId: targetControlId,
+            currentUserId: currentUserId,
+          );
+          if (isSessionStale()) return false;
+          if (!isOwnControl) {
+            await _deleteResendRequestState(requestId);
+            permanentReject = true;
+            return false;
+          }
+
+          final lastRecovery =
+              _lastFallbackSkdmRecoveryAtByPeer[requestMsg.senderId];
+          if (lastRecovery != null &&
+              nowUtc.difference(lastRecovery) < fallbackSkdmRecoveryCooldown) {
+            await _deleteResendRequestState(requestId);
+            _scheduleOutboundControlResendRetry(
+              roomId: roomId,
+              requestMsg: requestMsg,
+              currentUserId: currentUserId,
+            );
+            return false;
+          }
+          _lastFallbackSkdmRecoveryAtByPeer[requestMsg.senderId] = nowUtc;
+
+          final recovery = await _recoverSharedGroupSkdmForPeer(
+            requesterId: requestMsg.senderId,
+            currentUserId: currentUserId,
+          );
+          if (isSessionStale()) return false;
+          if (recovery.sharedGroupCount > 0) {
+            if (recovery.report.hasAnyFailure) {
+              // Non-terminal: jangan klaim berhasil & jangan tandai completed.
+              await _deleteResendRequestState(requestId);
+              _scheduleOutboundControlResendRetry(
+                roomId: roomId,
+                requestMsg: requestMsg,
+                currentUserId: currentUserId,
+              );
+              return false;
+            }
+            replyText = GroupResendMarkerResolver
+                .controlMetaMissingSkdmResyncedReplyText;
+            currentStatus = 'control_sent:fallback_skdm';
+          } else {
+            replyText = GroupResendMarkerResolver
+                .controlMetaMissingUnavailableReplyText;
+            currentStatus = 'control_sent:fallback_unavailable';
+          }
+          if (isSessionStale()) return false;
+          await _upsertResendRequestState(
+            requestMsgId: requestId,
+            controlMsgId: targetControlId,
+            status: currentStatus,
+          );
+        }
+      }
+
+      if (isSessionStale()) return false;
       // Deduplikasi balasan pasca-crash sebelum mengirim balasan kutipan.
       final alreadyReplied = await _hasOutboundReplySince(
         roomId: roomId,
         replyToId: targetControlId,
         senderId: currentUserId,
         sinceUtc: requestMsg.createdAt.toUtc(),
+        expectedContent: replyText!,
       );
+      if (isSessionStale()) return false;
       if (!alreadyReplied) {
         await _sendOutboundControlResendReply(
           roomId: roomId,
           replyToId: targetControlId,
-          text: replyText!,
+          text: replyText,
         );
       }
 
+      if (isSessionStale()) return false;
       await _upsertResendRequestState(
         requestMsgId: requestId,
         controlMsgId: targetControlId,
         status: 'completed',
       );
+      _pendingRetryOutboundControlResends.remove(requestId);
+      _outboundControlResendRetryAttempts.remove(requestId);
       return true;
     } catch (_) {
-      if (currentStatus == 'in_progress') {
+      if (!isSessionStale() && currentStatus == 'in_progress') {
         try {
           await _deleteResendRequestState(requestId);
         } catch (_) {}
+      }
+      if (!isSessionStale() && !permanentReject) {
+        _scheduleOutboundControlResendRetry(
+          roomId: roomId,
+          requestMsg: requestMsg,
+          currentUserId: currentUserId,
+        );
       }
       return false;
     }
@@ -3386,6 +3706,9 @@ class ChatRepository {
     }
     if (_pendingNonActiveDirectRetryPeers.isNotEmpty) {
       await retryPendingNonActiveDirectRooms();
+    }
+    if (_pendingRetryOutboundControlResends.isNotEmpty) {
+      await retryPendingOutboundControlResends();
     }
   }
 

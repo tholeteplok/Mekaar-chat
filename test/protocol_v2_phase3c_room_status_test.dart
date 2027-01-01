@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
 import 'package:mekaar_chat/features/chat/providers/e2ee_room_status_provider.dart';
 
@@ -33,6 +34,15 @@ void main() {
   });
 
   test('configureForRoom grup tetap memakai path v1/standar', () {
+    final prevStatus = E2eeService.instance.identityStatusNotifier.value;
+    E2eeService.instance.identityStatusNotifier.value =
+        const OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.synced,
+        );
+    addTearDown(() {
+      E2eeService.instance.identityStatusNotifier.value = prevStatus;
+    });
+
     ProtocolV2Service.instance.protocolV2EnabledOverride = true;
     final notifier = E2eeRoomStatusNotifier('group-v2-test');
     addTearDown(notifier.dispose);

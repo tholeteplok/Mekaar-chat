@@ -83,6 +83,7 @@ class SkdmDistributionReport {
   final int failed;
   final List<String> frozenMemberIds;
   final List<String> failedMemberIds;
+  final bool identityPublished;
 
   const SkdmDistributionReport({
     required this.attempted,
@@ -90,10 +91,13 @@ class SkdmDistributionReport {
     required this.failed,
     this.frozenMemberIds = const [],
     this.failedMemberIds = const [],
+    this.identityPublished = true,
   });
 
-  bool get allSucceeded => failed == 0 && frozenMemberIds.isEmpty;
-  bool get hasAnyFailure => failed > 0 || frozenMemberIds.isNotEmpty;
+  bool get allSucceeded =>
+      identityPublished && failed == 0 && frozenMemberIds.isEmpty;
+  bool get hasAnyFailure =>
+      !identityPublished || failed > 0 || frozenMemberIds.isNotEmpty;
 }
 
 /// Hasil terstruktur pemrosesan pesan kontrol sistem E2EE beserta alasan aman.
@@ -1014,20 +1018,32 @@ class GroupKeyDistributionService {
       }
     }
 
-    if (newlyDistributed.isNotEmpty) {
-      if (built.identityPublished) {
-        await _senderKeyStore.markMembersDistributed(
-          groupId,
-          ourRecord.keyId,
-          newlyDistributed,
-        );
-      } else {
+    if (!built.identityPublished) {
+      if (newlyDistributed.isNotEmpty) {
         _logger.w(
           'SKDM terkirim ke ${newlyDistributed.length} anggota grup $groupId, '
-          'tetapi tidak ditandai terdistribusi karena ed25519_identity_key '
-          'belum terbit di server.',
+          'tetapi tidak ditandai terdistribusi maupun sukses karena '
+          'ed25519_identity_key belum terbit di server.',
         );
       }
+      return SkdmDistributionReport(
+        attempted: pendingTargets.length,
+        succeeded: 0,
+        failed: pendingTargets.length,
+        frozenMemberIds: List.unmodifiable(frozenMemberIds),
+        failedMemberIds: List.unmodifiable(
+          <String>{...failedMemberIds, ...newlyDistributed}.toList(),
+        ),
+        identityPublished: false,
+      );
+    }
+
+    if (newlyDistributed.isNotEmpty) {
+      await _senderKeyStore.markMembersDistributed(
+        groupId,
+        ourRecord.keyId,
+        newlyDistributed,
+      );
     }
 
     return SkdmDistributionReport(
@@ -1036,6 +1052,7 @@ class GroupKeyDistributionService {
       failed: frozenMemberIds.length + failedMemberIds.length,
       frozenMemberIds: List.unmodifiable(frozenMemberIds),
       failedMemberIds: List.unmodifiable(failedMemberIds),
+      identityPublished: true,
     );
   }
 

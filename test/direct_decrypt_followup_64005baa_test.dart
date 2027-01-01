@@ -23,6 +23,7 @@ import 'package:mekaar_chat/data/services/group_e2ee_service.dart';
 import 'package:mekaar_chat/data/services/group_key_distribution_service.dart';
 import 'package:mekaar_chat/data/services/group_sender_key_store.dart';
 import 'package:mekaar_chat/data/services/local_message_database.dart';
+import 'package:mekaar_chat/data/services/protocol_v2_control_events.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_decryption_coordinator.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
@@ -33,6 +34,8 @@ import 'package:mekaar_chat/features/auth/services/session_reset_service.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/e2ee_room_status_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
+import 'package:mekaar_chat/features/chat/screens/chat_screen.dart'
+    show shouldBlockKeyBannerDismiss;
 import 'package:mekaar_chat/features/chat/screens/contact_settings_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_bottom_area.dart';
 import 'package:mekaar_chat/features/chat/widgets/chat_composer.dart';
@@ -1147,6 +1150,13 @@ void main() {
 
       ChatRepository makeRepo() {
         final r = ChatRepository(SupabaseService());
+        addTearDown(r.clearOutboundControlResendMemoryState);
+        r.areBothActiveGroupMembersOverrideForTest = ({
+          required String groupId,
+          required String currentUserId,
+          required String peerUserId,
+        }) async =>
+            true;
         r.getOutboundControlResendRequestStateOverrideForTest =
             (reqId) async => requestStates[reqId];
         r.upsertOutboundControlResendRequestStateOverrideForTest = ({
@@ -1168,6 +1178,7 @@ void main() {
           required String replyToId,
           required String senderId,
           required DateTime sinceUtc,
+          String? expectedContent,
         }) async =>
             false;
         r.loadOutboundControlResendMetaOverrideForTest = (id) async =>
@@ -1331,6 +1342,7 @@ void main() {
         required String replyToId,
         required String senderId,
         required DateTime sinceUtc,
+        String? expectedContent,
       }) async =>
           false;
       repo.loadOutboundControlResendMetaOverrideForTest = (_) async => null;
@@ -2118,8 +2130,19 @@ void main() {
           replyToId: 'ctrl-sql-1',
           senderId: 'u-alice',
           sinceUtc: t0,
+          expectedContent: GroupResendMarkerResolver.controlSkdmResentReplyText,
         ),
         isTrue,
+      );
+      expect(
+        await prevDb.hasOutboundReplyToMessageSince(
+          roomId: 'room-sql',
+          replyToId: 'ctrl-sql-1',
+          senderId: 'u-alice',
+          sinceUtc: t0,
+          expectedContent: 'balasan biasa berbeda',
+        ),
+        isFalse,
       );
       expect(
         await prevDb.hasOutboundReplyToMessageSince(
@@ -2173,6 +2196,13 @@ void main() {
       final replies = <String>[];
       final failGate = Completer<void>();
       final repoFail = ChatRepository(SupabaseService());
+      addTearDown(repoFail.clearOutboundControlResendMemoryState);
+      repoFail.areBothActiveGroupMembersOverrideForTest = ({
+        required String groupId,
+        required String currentUserId,
+        required String peerUserId,
+      }) async =>
+          true;
       repoFail.getOutboundControlResendRequestStateOverrideForTest =
           (id) async => states[id];
       repoFail.upsertOutboundControlResendRequestStateOverrideForTest = ({
@@ -2194,6 +2224,7 @@ void main() {
         required String replyToId,
         required String senderId,
         required DateTime sinceUtc,
+        String? expectedContent,
       }) async =>
           false;
       repoFail.loadOutboundControlResendMetaOverrideForTest = (id) async => (
@@ -2340,6 +2371,7 @@ void main() {
         required String replyToId,
         required String senderId,
         required DateTime sinceUtc,
+        String? expectedContent,
       }) async =>
           true;
       final beforeCount = replies.length;
@@ -2524,6 +2556,870 @@ void main() {
       await grpV1.retry(isGroup: true);
       expect(grpV1.state, E2eeRoomStatus.groupE2eeReady);
       await tester.pump(const Duration(milliseconds: 400));
+    });
+
+    test('f0a816d P0-1: SkdmDistributionReport identityPublished=false ditandai gagal penuh',
+        () async {
+      const unpublishedReport = SkdmDistributionReport(
+        attempted: 2,
+        succeeded: 0,
+        failed: 2,
+        identityPublished: false,
+      );
+      expect(unpublishedReport.allSucceeded, isFalse);
+      expect(unpublishedReport.hasAnyFailure, isTrue);
+
+      final storage = _MemStorage();
+      final store = InMemorySenderKeyStore();
+      final groupE2ee = GroupE2eeService(
+        store: store,
+        secureStorage: storage,
+      );
+      final fakeRepo = _FakeSkdmChatRepo();
+      final dist = GroupKeyDistributionService(
+        groupE2eeService: groupE2ee,
+        chatRepository: fakeRepo,
+        senderKeyStore: store,
+        identityKeyResolver: (_) async => null,
+      );
+      dist.identityKeyPublisherOverrideForTest = (_, _) async => false;
+
+      final report = await dist.distributeSenderKeyToGroupMembersDetailed(
+        groupId: 'grp-unpub-1',
+        currentUserId: 'u-alice',
+        memberUserIds: const ['u-bob'],
+        forceResend: true,
+      );
+      expect(report.identityPublished, isFalse);
+      expect(report.attempted, 1);
+      expect(report.succeeded, 0);
+      expect(report.failed, 1);
+      expect(report.hasAnyFailure, isTrue);
+      expect(report.allSucceeded, isFalse);
+      final ourKey = await groupE2ee.getOrGenerateOurSenderKey('grp-unpub-1');
+      expect(
+        await store.getDistributedMemberIds('grp-unpub-1', ourKey.keyId),
+        isEmpty,
+      );
+    });
+
+    test('f0a816d P0-2: ex-member ditolak fail-closed untuk meta SKDM tanpa mengirim SKDM atau balasan',
+        () async {
+      final repo = ChatRepository(SupabaseService());
+      final states = <String, ({
+        String requestMsgId,
+        String controlMsgId,
+        String status,
+        DateTime updatedAtUtc,
+      })>{};
+      var skdmSent = 0;
+      var replySent = 0;
+
+      repo.getOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states[id];
+      repo.upsertOutboundControlResendRequestStateOverrideForTest = ({
+        required String requestMsgId,
+        required String controlMsgId,
+        required String status,
+      }) async {
+        states[requestMsgId] = (
+          requestMsgId: requestMsgId,
+          controlMsgId: controlMsgId,
+          status: status,
+          updatedAtUtc: DateTime.now().toUtc(),
+        );
+      };
+      repo.deleteOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states.remove(id);
+      repo.loadOutboundControlResendMetaOverrideForTest = (id) async => (
+            controlMsgId: id,
+            roomId: 'dm-1',
+            kind: 'skdm',
+            targetId: 'grp-secret-1',
+            payloadJson: null,
+          );
+      repo.areBothActiveGroupMembersOverrideForTest = ({
+        required String groupId,
+        required String currentUserId,
+        required String peerUserId,
+      }) async =>
+          false;
+      repo.resendOutboundControlOverrideForTest = ({
+        required String roomId,
+        required String kind,
+        required String targetId,
+        String? payloadJson,
+        required String requesterId,
+      }) async {
+        skdmSent++;
+        return const SkdmDistributionReport(
+          attempted: 1,
+          succeeded: 1,
+          failed: 0,
+        );
+      };
+      repo.sendOutboundControlResendReplyOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String text,
+      }) async {
+        replySent++;
+      };
+
+      final req = _msg(
+        id: 'req-ex-member-1',
+        roomId: 'dm-1',
+        senderId: 'u-ex-member',
+        content: GroupE2eeService.groupResendRequestText,
+        replyToId: 'ctrl-skdm-1',
+      );
+      final ok = await repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'dm-1',
+        requestMsg: req,
+        currentUserId: 'u-alice',
+      );
+      expect(ok, isFalse);
+      expect(skdmSent, 0);
+      expect(replySent, 0);
+      expect(states.containsKey('req-ex-member-1'), isFalse);
+      expect(repo.pendingOutboundControlResendRetryIds, isNot(contains('req-ex-member-1')));
+    });
+
+    test('f0a816d P1-1: syncPeerIdentityFreezeStateSerialized memakai composite generation sesudah closeSession',
+        () async {
+      final v2 = ProtocolV2Service.instance;
+      const peerId = 'peer-gen-f0a';
+      await v2.closeSession();
+      final genAfterClose = v2.currentPeerFreezeGeneration(peerId);
+      expect(genAfterClose, greaterThanOrEqualTo(1000000));
+
+      const changedEval = PeerKeyEvaluation(
+        status: PeerKeyTrustStatus.changedFromVerified,
+        currentFingerprint: 'NEW-FP',
+        previousFingerprint: 'OLD-FP',
+        shouldShowBanner: true,
+      );
+      await v2.syncPeerIdentityFreezeStateSerialized(
+        peerId,
+        changedEval,
+        expectedGeneration: genAfterClose,
+      );
+      expect(v2.isPeerFrozen(peerId), isTrue);
+
+      // Generation basi dari sebelum closeSession / rotasi ditolak.
+      const unfreezeEval = PeerKeyEvaluation(
+        status: PeerKeyTrustStatus.verified,
+        currentFingerprint: 'NEW-FP',
+        shouldShowBanner: false,
+      );
+      await v2.syncPeerIdentityFreezeStateSerialized(
+        peerId,
+        unfreezeEval,
+        expectedGeneration: genAfterClose - 1000000,
+      );
+      expect(v2.isPeerFrozen(peerId), isTrue);
+
+      // Generation saat ini tetap diterima untuk memperbarui status.
+      final freshGen = v2.currentPeerFreezeGeneration(peerId);
+      await v2.syncPeerIdentityFreezeStateSerialized(
+        peerId,
+        unfreezeEval,
+        expectedGeneration: freshGen,
+      );
+      expect(v2.isPeerFrozen(peerId), isFalse);
+    });
+
+    test('f0a816d P1-2: shouldBlockKeyBannerDismiss memblokir verified, Ed25519-only, stale eval, dan frozen',
+        () {
+      expect(
+        shouldBlockKeyBannerDismiss(eval: null, storedRecord: null),
+        isTrue,
+      );
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.changedFromUnverified,
+            currentFingerprint: '',
+            shouldShowBanner: true,
+          ),
+          storedRecord: null,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.changedFromUnverified,
+            currentFingerprint: 'FP-A',
+            shouldShowBanner: true,
+          ),
+          storedRecord: null,
+          isPeerFrozen: true,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.verified,
+            currentFingerprint: 'FP-A',
+            shouldShowBanner: false,
+          ),
+          storedRecord: null,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.changedFromVerified,
+            currentFingerprint: 'FP-B',
+            previousFingerprint: 'FP-A',
+            shouldShowBanner: true,
+          ),
+          storedRecord: null,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.changedFromUnverified,
+            currentFingerprint: 'FP-A',
+            currentEd25519Fingerprint: 'ED-NEW',
+            previousEd25519Fingerprint: 'ED-OLD',
+            hasEd25519Changed: true,
+            ed25519Verified: true,
+            shouldShowBanner: true,
+          ),
+          storedRecord: null,
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.changedFromUnverified,
+            currentFingerprint: 'FP-A',
+            shouldShowBanner: true,
+          ),
+          storedRecord: const PeerKeyTrustRecord(
+            fingerprint: 'FP-A',
+            isVerified: true,
+          ),
+        ),
+        isTrue,
+      );
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.changedFromUnverified,
+            currentFingerprint: 'FP-B',
+            shouldShowBanner: true,
+          ),
+          storedRecord: const PeerKeyTrustRecord(
+            fingerprint: 'FP-A',
+            isVerified: false,
+            callAuthPinned: true,
+          ),
+        ),
+        isTrue,
+      );
+      // Kasus non-terverifikasi boleh ditutup tanpa verifikasi.
+      expect(
+        shouldBlockKeyBannerDismiss(
+          eval: const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.changedFromUnverified,
+            currentFingerprint: 'FP-B',
+            previousFingerprint: 'FP-A',
+            shouldShowBanner: true,
+          ),
+          storedRecord: const PeerKeyTrustRecord(
+            fingerprint: 'FP-A',
+            isVerified: false,
+          ),
+        ),
+        isFalse,
+      );
+    });
+
+    test('f0a816d P1-4: grup v>=1 tetap preparing saat identitas uninitialized atau clean-slate pending',
+        () async {
+      final prevStatus = E2eeService.instance.identityStatusNotifier.value;
+      addTearDown(() async {
+        E2eeService.instance.identityStatusNotifier.value = prevStatus;
+      });
+      E2eeService.instance.identityStatusNotifier.value =
+          const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.uninitialized,
+      );
+
+      final notifier = E2eeRoomStatusNotifier('grp-clean-slate-1');
+      addTearDown(notifier.dispose);
+
+      notifier.configureForRoom(isGroup: true, encryptionVersion: 1);
+      expect(notifier.state, E2eeRoomStatus.preparing);
+
+      await notifier.initializeRoomSecurity(
+        isGroup: true,
+        encryptionVersion: 1,
+      );
+      expect(notifier.state, E2eeRoomStatus.preparing);
+
+      E2eeService.instance.identityStatusNotifier.value =
+          const OwnIdentityFingerprintStatus(
+        status: OwnIdentitySyncStatus.synced,
+      );
+      expect(notifier.state, E2eeRoomStatus.groupE2eeReady);
+    });
+
+    test('f0a816d P1-5: session-epoch membatalkan future in-flight, state mismatch fail-closed, retry transient, dan cooldown fallback',
+        () async {
+      final repo = ChatRepository(SupabaseService());
+      addTearDown(repo.clearOutboundControlResendMemoryState);
+
+      final states = <String, ({
+        String requestMsgId,
+        String controlMsgId,
+        String status,
+        DateTime updatedAtUtc,
+      })>{};
+      final replies = <String>[];
+      var sendAttempts = 0;
+
+      repo.getOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states[id];
+      repo.upsertOutboundControlResendRequestStateOverrideForTest = ({
+        required String requestMsgId,
+        required String controlMsgId,
+        required String status,
+      }) async {
+        states[requestMsgId] = (
+          requestMsgId: requestMsgId,
+          controlMsgId: controlMsgId,
+          status: status,
+          updatedAtUtc: DateTime.now().toUtc(),
+        );
+      };
+      repo.deleteOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states.remove(id);
+      repo.hasOutboundReplySinceOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String senderId,
+        required DateTime sinceUtc,
+        String? expectedContent,
+      }) async =>
+          false;
+      repo.areBothActiveGroupMembersOverrideForTest = ({
+        required String groupId,
+        required String currentUserId,
+        required String peerUserId,
+      }) async =>
+          true;
+      repo.sendOutboundControlResendReplyOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String text,
+      }) async {
+        replies.add(text);
+      };
+
+      // 1) State target mismatch -> fail-closed & tidak di-retry.
+      states['req-mismatch-1'] = (
+        requestMsgId: 'req-mismatch-1',
+        controlMsgId: 'ctrl-OTHER',
+        status: 'control_sent',
+        updatedAtUtc: DateTime.now().toUtc(),
+      );
+      repo.loadOutboundControlResendMetaOverrideForTest = (id) async => (
+            controlMsgId: id,
+            roomId: 'dm-1',
+            kind: 'skdm',
+            targetId: 'grp-1',
+            payloadJson: null,
+          );
+      final mismatchOk = await repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'dm-1',
+        requestMsg: _msg(
+          id: 'req-mismatch-1',
+          roomId: 'dm-1',
+          senderId: 'u-bob',
+          content: GroupE2eeService.groupResendRequestText,
+          replyToId: 'ctrl-REAL',
+        ),
+        currentUserId: 'u-alice',
+      );
+      expect(mismatchOk, isFalse);
+      expect(replies, isEmpty);
+      expect(
+        repo.pendingOutboundControlResendRetryIds,
+        isNot(contains('req-mismatch-1')),
+      );
+
+      // 2) Clear-session saat SKDM in-flight -> dibatalkan tanpa balasan / completed.
+      final gate = Completer<void>();
+      repo.resendOutboundControlOverrideForTest = ({
+        required String roomId,
+        required String kind,
+        required String targetId,
+        String? payloadJson,
+        required String requesterId,
+      }) async {
+        sendAttempts++;
+        await gate.future;
+        return const SkdmDistributionReport(
+          attempted: 1,
+          succeeded: 1,
+          failed: 0,
+        );
+      };
+      final oldSessionFuture = repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'dm-1',
+        requestMsg: _msg(
+          id: 'req-epoch-1',
+          roomId: 'dm-1',
+          senderId: 'u-bob',
+          content: GroupE2eeService.groupResendRequestText,
+          replyToId: 'ctrl-epoch-1',
+        ),
+        currentUserId: 'u-alice',
+      );
+      await Future<void>.delayed(Duration.zero);
+      repo.clearOutboundControlResendMemoryState();
+      gate.complete();
+      expect(await oldSessionFuture, isFalse);
+      expect(replies, isEmpty);
+      expect(states['req-epoch-1']?.status, isNot('completed'));
+      expect(sendAttempts, 1);
+
+      // 3) Retry terjadwal setelah kegagalan SKDM sementara & sukses saat pulih.
+      var shouldFail = true;
+      repo.resendOutboundControlOverrideForTest = ({
+        required String roomId,
+        required String kind,
+        required String targetId,
+        String? payloadJson,
+        required String requesterId,
+      }) async {
+        if (shouldFail) {
+          return const SkdmDistributionReport(
+            attempted: 1,
+            succeeded: 0,
+            failed: 1,
+            failedMemberIds: ['u-bob'],
+          );
+        }
+        return const SkdmDistributionReport(
+          attempted: 1,
+          succeeded: 1,
+          failed: 0,
+        );
+      };
+      final reqRetry = _msg(
+        id: 'req-retry-1',
+        roomId: 'dm-1',
+        senderId: 'u-bob',
+        content: GroupE2eeService.groupResendRequestText,
+        replyToId: 'ctrl-retry-1',
+      );
+      expect(
+        await repo.handleIncomingResendRequestIfOutboundControl(
+          roomId: 'dm-1',
+          requestMsg: reqRetry,
+          currentUserId: 'u-alice',
+        ),
+        isFalse,
+      );
+      expect(repo.pendingOutboundControlResendRetryIds, contains('req-retry-1'));
+      shouldFail = false;
+      await repo.retryPendingOutboundControlResends();
+      expect(states['req-retry-1']?.status, 'completed');
+      expect(
+        repo.pendingOutboundControlResendRetryIds,
+        isNot(contains('req-retry-1')),
+      );
+
+      // 4) Fallback SKDM recovery rate-limited per peer (60s cooldown).
+      var fallbackCalls = 0;
+      repo.loadOutboundControlResendMetaOverrideForTest = (_) async => null;
+      repo.loadLocalMessageOverrideForTest = (_) async => null;
+      repo.isOwnOutboundControlMessageOverrideForTest = ({
+        required String roomId,
+        required String controlMsgId,
+        required String currentUserId,
+      }) async =>
+          true;
+      repo.recoverSharedGroupSkdmForPeerOverrideForTest = ({
+        required String requesterId,
+        required String currentUserId,
+      }) async {
+        fallbackCalls++;
+        return (
+          sharedGroupCount: 1,
+          report: const SkdmDistributionReport(
+            attempted: 1,
+            succeeded: 1,
+            failed: 0,
+          ),
+        );
+      };
+      final okFirst = await repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'dm-1',
+        requestMsg: _msg(
+          id: 'req-fb-1',
+          roomId: 'dm-1',
+          senderId: 'u-charlie',
+          content: GroupE2eeService.groupResendRequestText,
+          replyToId: 'ctrl-fb-1',
+        ),
+        currentUserId: 'u-alice',
+      );
+      expect(okFirst, isTrue);
+      expect(fallbackCalls, 1);
+
+      final okSecond = await repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'dm-1',
+        requestMsg: _msg(
+          id: 'req-fb-2',
+          roomId: 'dm-1',
+          senderId: 'u-charlie',
+          content: GroupE2eeService.groupResendRequestText,
+          replyToId: 'ctrl-fb-2',
+        ),
+        currentUserId: 'u-alice',
+      );
+      expect(okSecond, isFalse);
+      expect(fallbackCalls, 1);
+      expect(repo.pendingOutboundControlResendRetryIds, contains('req-fb-2'));
+    });
+
+    test('f0a816d P1-5: meta v2_append_only kedaluwarsa/target terhapus & balasan lama sentinel',
+        () async {
+      final repo = ChatRepository(SupabaseService());
+      addTearDown(repo.clearOutboundControlResendMemoryState);
+
+      final states = <String, ({
+        String requestMsgId,
+        String controlMsgId,
+        String status,
+        DateTime updatedAtUtc,
+      })>{};
+      final replies = <String>[];
+      var resentCount = 0;
+
+      repo.getOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states[id];
+      repo.upsertOutboundControlResendRequestStateOverrideForTest = ({
+        required String requestMsgId,
+        required String controlMsgId,
+        required String status,
+      }) async {
+        states[requestMsgId] = (
+          requestMsgId: requestMsgId,
+          controlMsgId: controlMsgId,
+          status: status,
+          updatedAtUtc: DateTime.now().toUtc(),
+        );
+      };
+      repo.deleteOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states.remove(id);
+      repo.hasOutboundReplySinceOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String senderId,
+        required DateTime sinceUtc,
+        String? expectedContent,
+      }) async =>
+          false;
+      repo.resendOutboundControlOverrideForTest = ({
+        required String roomId,
+        required String kind,
+        required String targetId,
+        String? payloadJson,
+        required String requesterId,
+      }) async {
+        resentCount++;
+        return const SkdmDistributionReport(
+          attempted: 1,
+          succeeded: 1,
+          failed: 0,
+        );
+      };
+      repo.sendOutboundControlResendReplyOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String text,
+      }) async {
+        replies.add(text);
+      };
+
+      // Target lokal sudah kedaluwarsa -> jangan kirim ulang edit, balas jujur.
+      final editEnv = V2AppendOnlyEnvelope.edit(
+        targetMessageId: 'msg-target-exp',
+        newBody: 'teks baru',
+        editedAtMs: DateTime.now().toUtc().millisecondsSinceEpoch,
+      );
+      repo.loadOutboundControlResendMetaOverrideForTest = (id) async => (
+            controlMsgId: id,
+            roomId: 'dm-1',
+            kind: 'v2_append_only',
+            targetId: 'msg-target-exp',
+            payloadJson: editEnv.encodeJson(),
+          );
+      repo.loadLocalMessageOverrideForTest = (id) async => _msg(
+            id: id,
+            roomId: 'dm-1',
+            senderId: 'u-alice',
+            content: 'lama',
+          ).copyWith(
+            autoDeleteAt:
+                DateTime.now().toUtc().subtract(const Duration(minutes: 1)),
+          );
+      final okExp = await repo.handleIncomingResendRequestIfOutboundControl(
+        roomId: 'dm-1',
+        requestMsg: _msg(
+          id: 'req-v2-exp-1',
+          roomId: 'dm-1',
+          senderId: 'u-bob',
+          content: GroupE2eeService.groupResendRequestText,
+          replyToId: 'ctrl-v2-exp-1',
+        ),
+        currentUserId: 'u-alice',
+      );
+      expect(okExp, isTrue);
+      expect(resentCount, 0);
+      expect(
+        replies,
+        contains(
+          GroupResendMarkerResolver.controlMetaMissingUnavailableReplyText,
+        ),
+      );
+
+      // Balasan pemulihan lama tidak boleh menyembunyikan sentinel untuk request baru.
+      final tBase = DateTime.utc(2027, 1, 1, 1, 0);
+      final sentinel = _msg(
+        id: 'ctrl-sent-1',
+        roomId: 'dm-1',
+        senderId: 'u-alice',
+        content: '[Pesan terenkripsi tidak dapat didekripsi]',
+        createdAt: tBase,
+      ).copyWith(isControlEvent: true, isPermanentDecryptFailure: true);
+      final oldReply = _msg(
+        id: 'reply-old-1',
+        roomId: 'dm-1',
+        senderId: 'u-alice',
+        content: GroupResendMarkerResolver.controlSkdmResentReplyText,
+        replyToId: 'ctrl-sent-1',
+        createdAt: tBase.add(const Duration(seconds: 5)),
+      );
+      final newerRequest = _msg(
+        id: 'req-new-1',
+        roomId: 'dm-1',
+        senderId: 'u-bob',
+        content: GroupE2eeService.groupResendRequestText,
+        replyToId: 'ctrl-sent-1',
+        createdAt: tBase.add(const Duration(seconds: 30)),
+      );
+      expect(
+        GroupResendMarkerResolver.isFulfilledPermanentControlSentinel(
+          message: sentinel,
+          messages: [sentinel, oldReply, newerRequest],
+        ),
+        isFalse,
+      );
+      final newReply = oldReply.copyWith(
+        id: 'reply-new-1',
+        createdAt: tBase.add(const Duration(seconds: 35)),
+      );
+      expect(
+        GroupResendMarkerResolver.isFulfilledPermanentControlSentinel(
+          message: sentinel,
+          messages: [sentinel, oldReply, newerRequest, newReply],
+        ),
+        isTrue,
+      );
+
+      // Struktural: lib/app.dart memasang isAppLockedCheck di luar if (user != null)
+      // dan pada _recoverConnectivity().
+      final appSrc = File('lib/app.dart').readAsStringSync();
+      final lockAssignIdx = appSrc.indexOf(
+        'ref.read(chatRepositoryProvider).isAppLockedCheck =',
+      );
+      final userCheckIdx = appSrc.indexOf('ref.read(authProvider).user != null');
+      expect(lockAssignIdx, greaterThan(0));
+      expect(userCheckIdx, greaterThan(lockAssignIdx));
+      final recoverIdx = appSrc.indexOf('void _recoverConnectivity()');
+      expect(
+        appSrc.indexOf(
+          'ref.read(chatRepositoryProvider).isAppLockedCheck =',
+          recoverIdx,
+        ),
+        greaterThan(recoverIdx),
+      );
+    });
+
+    test('f0a816d P1-5: pemulihan pasca gagal tulis completed & fallback control_sent:fallback_skdm tanpa kirim ulang',
+        () async {
+      final repo = ChatRepository(SupabaseService());
+      addTearDown(repo.clearOutboundControlResendMemoryState);
+
+      final states = <String, ({
+        String requestMsgId,
+        String controlMsgId,
+        String status,
+        DateTime updatedAtUtc,
+      })>{};
+      final sentReplyTexts = <String>[];
+      var controlSendCount = 0;
+      var fallbackRecoveryCount = 0;
+      var failCompletedUpsertOnce = true;
+
+      repo.getOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states[id];
+      repo.upsertOutboundControlResendRequestStateOverrideForTest = ({
+        required String requestMsgId,
+        required String controlMsgId,
+        required String status,
+      }) async {
+        if (status == 'completed' && failCompletedUpsertOnce) {
+          failCompletedUpsertOnce = false;
+          throw StateError('simulasi gagal tulis completed');
+        }
+        states[requestMsgId] = (
+          requestMsgId: requestMsgId,
+          controlMsgId: controlMsgId,
+          status: status,
+          updatedAtUtc: DateTime.now().toUtc(),
+        );
+      };
+      repo.deleteOutboundControlResendRequestStateOverrideForTest =
+          (id) async => states.remove(id);
+      repo.areBothActiveGroupMembersOverrideForTest = ({
+        required String groupId,
+        required String currentUserId,
+        required String peerUserId,
+      }) async =>
+          true;
+      repo.hasOutboundReplySinceOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String senderId,
+        required DateTime sinceUtc,
+        String? expectedContent,
+      }) async {
+        if (expectedContent == null) return sentReplyTexts.isNotEmpty;
+        return sentReplyTexts.contains(expectedContent);
+      };
+      repo.loadOutboundControlResendMetaOverrideForTest = (id) async => (
+            controlMsgId: id,
+            roomId: 'dm-1',
+            kind: 'skdm',
+            targetId: 'grp-1',
+            payloadJson: null,
+          );
+      repo.resendOutboundControlOverrideForTest = ({
+        required String roomId,
+        required String kind,
+        required String targetId,
+        String? payloadJson,
+        required String requesterId,
+      }) async {
+        controlSendCount++;
+        return const SkdmDistributionReport(
+          attempted: 1,
+          succeeded: 1,
+          failed: 0,
+        );
+      };
+      repo.sendOutboundControlResendReplyOverrideForTest = ({
+        required String roomId,
+        required String replyToId,
+        required String text,
+      }) async {
+        sentReplyTexts.add(text);
+      };
+
+      final req = _msg(
+        id: 'req-post-send-1',
+        roomId: 'dm-1',
+        senderId: 'u-bob',
+        content: GroupE2eeService.groupResendRequestText,
+        replyToId: 'ctrl-post-send-1',
+      );
+      expect(
+        await repo.handleIncomingResendRequestIfOutboundControl(
+          roomId: 'dm-1',
+          requestMsg: req,
+          currentUserId: 'u-alice',
+        ),
+        isFalse,
+      );
+      expect(controlSendCount, 1);
+      expect(
+        sentReplyTexts,
+        [GroupResendMarkerResolver.controlSkdmResentReplyText],
+      );
+      expect(states['req-post-send-1']?.status, 'control_sent');
+
+      // Retry pasca-kegagalan DB: 0 duplikat kontrol, 0 duplikat balasan -> completed.
+      expect(
+        await repo.handleIncomingResendRequestIfOutboundControl(
+          roomId: 'dm-1',
+          requestMsg: req,
+          currentUserId: 'u-alice',
+        ),
+        isTrue,
+      );
+      expect(controlSendCount, 1);
+      expect(sentReplyTexts.length, 1);
+      expect(states['req-post-send-1']?.status, 'completed');
+
+      // Fallback crash recovery dengan status control_sent:fallback_skdm ->
+      // 0 panggilan ulang _recoverSharedGroupSkdmForPeer.
+      sentReplyTexts.clear();
+      repo.loadOutboundControlResendMetaOverrideForTest = (_) async => null;
+      repo.recoverSharedGroupSkdmForPeerOverrideForTest = ({
+        required String requesterId,
+        required String currentUserId,
+      }) async {
+        fallbackRecoveryCount++;
+        return (
+          sharedGroupCount: 1,
+          report: const SkdmDistributionReport(
+            attempted: 1,
+            succeeded: 1,
+            failed: 0,
+          ),
+        );
+      };
+      states['req-fb-recover-1'] = (
+        requestMsgId: 'req-fb-recover-1',
+        controlMsgId: 'ctrl-fb-recover-1',
+        status: 'control_sent:fallback_skdm',
+        updatedAtUtc: DateTime.now().toUtc(),
+      );
+      final reqFbRecover = _msg(
+        id: 'req-fb-recover-1',
+        roomId: 'dm-1',
+        senderId: 'u-bob',
+        content: GroupE2eeService.groupResendRequestText,
+        replyToId: 'ctrl-fb-recover-1',
+      );
+      expect(
+        await repo.handleIncomingResendRequestIfOutboundControl(
+          roomId: 'dm-1',
+          requestMsg: reqFbRecover,
+          currentUserId: 'u-alice',
+        ),
+        isTrue,
+      );
+      expect(fallbackRecoveryCount, 0);
+      expect(
+        sentReplyTexts,
+        [GroupResendMarkerResolver.controlMetaMissingSkdmResyncedReplyText],
+      );
+      expect(states['req-fb-recover-1']?.status, 'completed');
     });
   });
 }

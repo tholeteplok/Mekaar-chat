@@ -10,6 +10,7 @@ import 'package:mekaar_chat/core/utils/e2ee_sentinel_presenter.dart';
 import 'package:mekaar_chat/data/models/group_skdm_models.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
+import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/data/services/group_e2ee_service.dart';
 import 'package:mekaar_chat/data/services/group_key_distribution_service.dart';
 import 'package:mekaar_chat/data/services/group_sender_key_store.dart';
@@ -472,6 +473,15 @@ void main() {
     test(
       'interleaving_E2eeRoomStatusNotifier_group_never_drops_to_peerMissingKey',
       () async {
+        final prevStatus = E2eeService.instance.identityStatusNotifier.value;
+        E2eeService.instance.identityStatusNotifier.value =
+            const OwnIdentityFingerprintStatus(
+              status: OwnIdentitySyncStatus.synced,
+            );
+        addTearDown(() {
+          E2eeService.instance.identityStatusNotifier.value = prevStatus;
+        });
+
         final notifier = E2eeRoomStatusNotifier('group-mekaar-team');
         addTearDown(notifier.dispose);
 

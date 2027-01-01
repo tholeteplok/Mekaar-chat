@@ -94,11 +94,13 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       ref.read(notificationMaskingProvider);
       NotificationService.maskingEnabled =
           ref.read(notificationMaskingProvider.notifier).enforcedValue;
+      try {
+        ref.read(chatRepositoryProvider).isAppLockedCheck =
+            () => ref.read(autoLockControllerProvider).isLockScreenActive;
+      } catch (_) {}
       if (!LocalMessageDatabase.instance.isDecoy &&
           ref.read(authProvider).user != null) {
         try {
-          ref.read(chatRepositoryProvider).isAppLockedCheck =
-              () => ref.read(autoLockControllerProvider).isLockScreenActive;
           unawaited(ref.read(chatActionsProvider).cleanupOrphanedLiveSession());
         } catch (_) {}
       }
@@ -230,6 +232,10 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
 
   void _recoverConnectivity() {
     if (!mounted || LocalMessageDatabase.instance.isDecoy) return;
+    try {
+      ref.read(chatRepositoryProvider).isAppLockedCheck =
+          () => ref.read(autoLockControllerProvider).isLockScreenActive;
+    } catch (_) {}
     _drainOpaqueQueueIfUnlocked();
     try {
       ref.read(appRealtimeListenerProvider).reconnectIfNeeded();

@@ -104,6 +104,15 @@ class GroupResendMarkerResolver {
     if (!message.isControlEvent || !message.isPermanentDecryptFailure) {
       return false;
     }
+    DateTime? latestRequestAt;
+    for (final m in messages) {
+      if (m.replyToId == message.id && isResendRequestMessage(m)) {
+        final reqTime = m.createdAt.toUtc();
+        if (latestRequestAt == null || reqTime.isAfter(latestRequestAt)) {
+          latestRequestAt = reqTime;
+        }
+      }
+    }
     return messages.any((r) {
       if (r.id == message.id) return false;
       if (r.isDeleted || r.isSilentDeleted) return false;
@@ -111,6 +120,11 @@ class GroupResendMarkerResolver {
       if (r.replyToId != message.id) return false;
       if (isResendRequestMessage(r)) return false;
       if (E2eeSentinelPresenter.isSentinel(r.content)) return false;
+      if (latestRequestAt != null &&
+          !r.isSending &&
+          r.createdAt.toUtc().isBefore(latestRequestAt)) {
+        return false;
+      }
       return fullRecoveryControlReplyTexts.contains(r.content.trim());
     });
   }

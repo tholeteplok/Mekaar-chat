@@ -3121,25 +3121,40 @@ class LocalMessageDatabase {
 
   /// Mengecek apakah balasan keluar kita yang mengutip `replyToId` sudah
   /// tersimpan di DB lokal sejak `sinceUtc` (deduplikasi pasca-crash).
+  /// Bila [expectedContent] diisi, isi balasan wajib cocok persis agar balasan
+  /// biasa/berbeda tidak menekan balasan pemulihan yang diminta.
   Future<bool> hasOutboundReplyToMessageSince({
     required String roomId,
     required String replyToId,
     required String senderId,
     required DateTime sinceUtc,
+    String? expectedContent,
   }) async {
     if (roomId.isEmpty || replyToId.isEmpty || senderId.isEmpty) return false;
     final db = await database;
+    final whereParts = <String>[
+      'room_id = ?',
+      'reply_to_id = ?',
+      'sender_id = ?',
+      'is_deleted = 0',
+      'is_silent_deleted = 0',
+      'created_at >= ?',
+    ];
+    final whereArgs = <Object?>[
+      roomId,
+      replyToId,
+      senderId,
+      sinceUtc.toUtc().toIso8601String(),
+    ];
+    if (expectedContent != null) {
+      whereParts.add('content = ?');
+      whereArgs.add(expectedContent);
+    }
     final rows = await db.query(
       _tableName,
       columns: ['id'],
-      where:
-          'room_id = ? AND reply_to_id = ? AND sender_id = ? AND is_deleted = 0 AND is_silent_deleted = 0 AND created_at >= ?',
-      whereArgs: [
-        roomId,
-        replyToId,
-        senderId,
-        sinceUtc.toUtc().toIso8601String(),
-      ],
+      where: whereParts.join(' AND '),
+      whereArgs: whereArgs,
       limit: 1,
     );
     return rows.isNotEmpty;

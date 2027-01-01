@@ -87,7 +87,13 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
     if (_isGroup && _encryptionVersion >= 1) {
       final blocker = _resolveOwnIdentityBlockerStatus();
-      state = blocker ?? E2eeRoomStatus.groupE2eeReady;
+      if (blocker != null) {
+        state = blocker;
+      } else if (E2eeService.instance.identityStatusNotifier.value.isSynced) {
+        state = E2eeRoomStatus.groupE2eeReady;
+      } else {
+        state = E2eeRoomStatus.preparing;
+      }
       return;
     }
     if (_isGroup) {
@@ -159,7 +165,14 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
     if (isGroup) {
       if (encryptionVersion >= 1) {
-        state = _resolveOwnIdentityBlockerStatus() ?? E2eeRoomStatus.groupE2eeReady;
+        final blocker = _resolveOwnIdentityBlockerStatus();
+        if (blocker != null) {
+          state = blocker;
+        } else if (E2eeService.instance.identityStatusNotifier.value.isSynced) {
+          state = E2eeRoomStatus.groupE2eeReady;
+        } else {
+          state = E2eeRoomStatus.preparing;
+        }
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
@@ -203,6 +216,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
         }
         final ownStatus = E2eeService.instance.identityStatusNotifier.value;
         if (ownStatus.status == OwnIdentitySyncStatus.uninitialized) {
+          state = E2eeRoomStatus.preparing;
           final uid = SupabaseService().currentUserId;
           final skip = await NewDeviceCleanSlateService.instance
               .shouldSkipBackgroundIdentityInit(uid);
@@ -222,7 +236,14 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
           }
           if (isStale() || !_isGroup) return;
         }
-        state = _resolveOwnIdentityBlockerStatus() ?? E2eeRoomStatus.groupE2eeReady;
+        final finalBlocker = _resolveOwnIdentityBlockerStatus();
+        if (finalBlocker != null) {
+          state = finalBlocker;
+        } else if (E2eeService.instance.identityStatusNotifier.value.isSynced) {
+          state = E2eeRoomStatus.groupE2eeReady;
+        } else {
+          state = E2eeRoomStatus.preparing;
+        }
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
