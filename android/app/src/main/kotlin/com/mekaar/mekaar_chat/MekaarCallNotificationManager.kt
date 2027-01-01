@@ -82,19 +82,21 @@ object MekaarCallNotificationManager {
     }
 
     private fun getCallNotificationId(callId: String?): Int {
-        return if (!callId.isNullOrEmpty()) {
-            CALL_NOTIFICATION_BASE_ID + (Math.abs("call_$callId".hashCode()) % 50000)
-        } else {
-            CALL_NOTIFICATION_BASE_ID
-        }
+        return CallNativeQueuePolicy.safeNotificationId(
+            baseId = CALL_NOTIFICATION_BASE_ID,
+            key = if (!callId.isNullOrEmpty()) "call_$callId" else null,
+            maxSlots = 12500,
+            stride = CallNativeQueuePolicy.NOTIFICATION_ID_STRIDE
+        )
     }
 
     private fun getMissedCallNotificationId(callId: String?): Int {
-        return if (!callId.isNullOrEmpty()) {
-            MISSED_CALL_BASE_ID + (Math.abs("missed_$callId".hashCode()) % 50000)
-        } else {
-            MISSED_CALL_BASE_ID
-        }
+        return CallNativeQueuePolicy.safeNotificationId(
+            baseId = MISSED_CALL_BASE_ID,
+            key = if (!callId.isNullOrEmpty()) "missed_$callId" else null,
+            maxSlots = 12500,
+            stride = CallNativeQueuePolicy.NOTIFICATION_ID_STRIDE
+        )
     }
 
     fun showIncomingCall(context: Context, data: Map<String, String>) {
@@ -127,14 +129,6 @@ object MekaarCallNotificationManager {
         // saat terbuka maupun terkunci, kedua sesi PIN, dan mengalahkan saklar global.
         if (AegisNativeBridge.isRoomMuted(context, roomId)) {
             AegisNativeBridge.debugLog(context, TAG, "Ruang dibisukan oleh pengguna. Lewati notifikasi panggilan masuk.")
-            return
-        }
-
-        // Gerbang 1: Vault check; Gerbang 2: Peta nama lokal (roomId -> callerId); Gerbang 3: "MEKAAR"
-        // Gerbang Senyap Per-Ruang (Keputusan Terkunci 3): membungkam panggilan tak terjawab
-        // saat terbuka maupun terkunci, kedua sesi PIN, dan mengalahkan saklar global.
-        if (AegisNativeBridge.isRoomMuted(context, roomId)) {
-            AegisNativeBridge.debugLog(context, TAG, "Ruang dibisukan oleh pengguna. Lewati notifikasi panggilan tak terjawab.")
             return
         }
 

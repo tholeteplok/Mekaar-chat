@@ -679,7 +679,7 @@ class PushNotificationService {
                           await CallRepository(SupabaseService().client)
                               .getCall(callId),
                         )
-                      : true);
+                      : false);
               if (!stillRinging) return;
               if (busyWriterOverride != null) {
                 await busyWriterOverride(callId);
@@ -721,19 +721,89 @@ class PushNotificationService {
     if (dedupKey != null && NotificationDedupService.isDuplicate(dedupKey)) {
       return false;
     }
-    if (dedupKey != null) {
-      NotificationDedupService.markNotified(dedupKey);
-    }
 
     final callType = data['callType'] as String? ?? 'voice';
-    final isMasked =
+    var isMasked =
         isVaultRoom || callAction == LockedNotificationAction.showGeneric;
-    final callerName = await resolveLocalCallerName(
+    var callerName = await resolveLocalCallerName(
       roomId: roomId,
       callerId: callerId,
       isVaultLocked: isMasked,
       isIncoming: true,
     );
+
+    // W1a: Cek ulang busy, vault, mute, dan mode sesi SESUDAH await nama & sebelum tampil.
+    final activeOwnerAfter = CallOwnershipCoordinator.instance.activeToken;
+    var isBusyAfter = activeOwnerAfter != null &&
+        !activeOwnerAfter.matchesTarget(
+          callId: callId,
+          roomId: roomId ?? '',
+          isOutgoing: false,
+        );
+    if (!isBusyAfter &&
+        callId != null &&
+        callId.isNotEmpty &&
+        foregroundBusyHandler != null) {
+      isBusyAfter = await foregroundBusyHandler!(callId, roomId);
+    }
+    if (isBusyAfter) {
+      await NotificationService.cancelIncomingCallNotification(callId: callId);
+      if (callId != null && callId.isNotEmpty) {
+        try {
+          await CallTerminalCoordinator.instance.runOnce(
+            callId: callId,
+            action: () async {
+              final stillRinging = isCallRingingOverride != null
+                  ? await isCallRingingOverride(callId)
+                  : (SupabaseService.isInitialized
+                      ? CallRepository.isCallRecordActivelyBusy(
+                          await CallRepository(SupabaseService().client)
+                              .getCall(callId),
+                        )
+                      : false);
+              if (!stillRinging) return;
+              if (busyWriterOverride != null) {
+                await busyWriterOverride(callId);
+              } else if (SupabaseService.isInitialized) {
+                await CallRepository(SupabaseService().client)
+                    .updateCallStatus(callId, 'busy');
+              }
+            },
+          );
+        } catch (e) {
+          _logger.w('Gagal menulis busy pasca-await nama ($callId): $e');
+        }
+      }
+      return false;
+    }
+    if (await isRoomMuted(roomId)) {
+      return false;
+    }
+    final latestVaultRoom = await _isVaultRestricted(
+      roomId: roomId,
+      actorId: callerId,
+    );
+    final latestLockedEnabled = await getLockedNotificationsEnabledOrNull();
+    final latestSessionMode = await getSessionUnlockMode();
+    final latestAction = LockedNotificationPolicy.evaluate(
+      isLocked: _isAppLocked,
+      lockedNotificationsEnabled: latestLockedEnabled,
+      kind: LockedNotificationKind.call,
+      isVaultRestricted: latestVaultRoom,
+      sessionMode: latestSessionMode,
+    );
+    if (latestAction == LockedNotificationAction.suppressSilent) {
+      return false;
+    }
+    final latestMasked =
+        latestVaultRoom || latestAction == LockedNotificationAction.showGeneric;
+    if (latestMasked && !isMasked) {
+      isMasked = true;
+      callerName = 'Panggilan Masuk';
+    }
+    if (dedupKey != null) {
+      NotificationDedupService.markNotified(dedupKey);
+    }
 
     await NotificationService.showIncomingCallNotification(
       callerName: callerName,
@@ -902,18 +972,24 @@ class PushNotificationService {
 
   /// Mengambil antrean callId yang ditekan native karena panggilan aktif,
   /// lalu menulis `busy` via koordinator tunggal bila panggilan masih berdering.
+  /// Memakai pola peek -> updateCallStatus -> ack agar item tidak hilang saat DB gagal.
   static Future<int> consumePendingNativeBusyCalls({
     Future<List<String>> Function()? fetchBusyIds,
+    Future<void> Function(List<String> ids)? ackBusyIds,
     Future<Map<String, dynamic>?> Function(String callId)? getCallOverride,
     Future<void> Function(String callId)? markBusyOverride,
+    Future<bool> Function(String callId)? markBusyResultOverride,
   }) async {
+    final useNativePeekAck = fetchBusyIds == null &&
+        !kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android;
     List<String> busyIds;
     try {
       if (fetchBusyIds != null) {
         busyIds = await fetchBusyIds();
-      } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      } else if (useNativePeekAck) {
         final raw = await _callIntentChannel
-            .invokeListMethod<String>('consumePendingBusyCallIds');
+            .invokeListMethod<String>('peekPendingBusyCallIds');
         busyIds = raw ?? const <String>[];
       } else {
         return 0;
@@ -922,10 +998,13 @@ class PushNotificationService {
       return 0;
     }
     var count = 0;
+    final ackedIds = <String>[];
     for (final rawId in busyIds) {
       final callId = rawId.trim();
       if (callId.isEmpty) continue;
       try {
+        var shouldAck = false;
+        var wroteBusy = false;
         await CallTerminalCoordinator.instance.runOnce(
           callId: callId,
           action: () async {
@@ -935,19 +1014,45 @@ class PushNotificationService {
                     ? await CallRepository(SupabaseService().client)
                         .getCall(callId)
                     : null);
-            final status = row?['status'] as String?;
-            if (status != 'calling' && status != 'ringing') return;
-            if (markBusyOverride != null) {
+            if (!CallRepository.isCallRecordActivelyBusy(row)) {
+              // Sudah terminal/zombie: aman di-ack agar tidak berulang.
+              shouldAck = row != null;
+              return;
+            }
+            bool accepted = false;
+            if (markBusyResultOverride != null) {
+              accepted = await markBusyResultOverride(callId);
+            } else if (markBusyOverride != null) {
               await markBusyOverride(callId);
+              accepted = true;
             } else if (SupabaseService.isInitialized) {
-              await CallRepository(SupabaseService().client)
+              accepted = await CallRepository(SupabaseService().client)
                   .updateCallStatus(callId, 'busy');
             }
-            count++;
+            if (accepted) {
+              wroteBusy = true;
+              shouldAck = true;
+            } else {
+              // Ditolak server (status sudah berubah): lempar agar koordinator
+              // tidak menandai sukses tanpa konfirmasi.
+              shouldAck = false;
+            }
           },
         );
+        if (wroteBusy) count++;
+        if (shouldAck) ackedIds.add(callId);
       } catch (e) {
         _logger.w('Gagal sinkronisasi busy native ($callId): $e');
+      }
+    }
+    if (ackedIds.isNotEmpty) {
+      if (ackBusyIds != null) {
+        await ackBusyIds(ackedIds);
+      } else if (useNativePeekAck) {
+        try {
+          await _callIntentChannel
+              .invokeMethod('ackPendingBusyCallIds', {'ids': ackedIds});
+        } catch (_) {}
       }
     }
     return count;
@@ -1202,18 +1307,25 @@ class PushNotificationService {
     final lockedEnabled = await getLockedNotificationsEnabledOrNull();
 
     if (type == 'trip_confirm') {
+      final userId = data['userId'] as String? ?? data['user_id'] as String?;
+      final roomId = data['roomId'] as String? ?? data['room_id'] as String?;
+      final isVaultRestricted = await _isVaultRestricted(
+        roomId: roomId,
+        actorId: userId,
+      );
       final action = LockedNotificationPolicy.evaluate(
         isLocked: isLocked,
         lockedNotificationsEnabled: lockedEnabled,
         kind: LockedNotificationKind.trip,
-        isVaultRestricted: false,
+        isVaultRestricted: isVaultRestricted,
         sessionMode: sessionMode,
       );
       if (action == LockedNotificationAction.suppressSilent) {
         return;
       }
       if (tripId == null || tripId.isEmpty) return;
-      final isGeneric = action == LockedNotificationAction.showGeneric;
+      final isGeneric =
+          isVaultRestricted || action == LockedNotificationAction.showGeneric;
       await NotificationService.showTripConfirmationNotification(
         tripId: tripId,
         destinationLabel: isGeneric ? 'Mekaar' : 'tujuan Anda',
@@ -1238,7 +1350,7 @@ class PushNotificationService {
       if (action == LockedNotificationAction.suppressSilent) {
         return;
       }
-      if (action == LockedNotificationAction.showGeneric) {
+      if (isVaultRestricted || action == LockedNotificationAction.showGeneric) {
         await NotificationService.showNormalNotification(
           title: 'Mekaar',
           body: 'Peringatan perjalanan baru',
@@ -1248,7 +1360,7 @@ class PushNotificationService {
       final resolvedLocal = await resolveLocalCallerName(
         roomId: null,
         callerId: userId,
-        isVaultLocked: false,
+        isVaultLocked: isVaultRestricted,
       );
       final ownerName = resolvedLocal != 'Mekaar' ? resolvedLocal : 'Seseorang';
       await NotificationService.showNormalNotification(
@@ -1363,16 +1475,23 @@ class PushNotificationService {
     required String? roomId,
     required String? actorId,
   }) async {
+    final cleanRoomId = roomId?.trim() ?? '';
+    final cleanActorId = actorId?.trim() ?? '';
+    // W2f fail-closed: bila ID ruang maupun aktor sama-sama kosong, anggap unknown/restricted.
+    if (cleanRoomId.isEmpty && cleanActorId.isEmpty) {
+      return true;
+    }
     try {
-      final sets = await PrivateContactRepository().readHiddenSetsStrict();
-      if (roomId != null &&
-          roomId.isNotEmpty &&
-          sets.hiddenRooms.contains(roomId)) {
+      final repo = PrivateContactRepository();
+      if (!repo.isNativeVaultSynced) {
         return true;
       }
-      if (actorId != null &&
-          actorId.isNotEmpty &&
-          sets.hiddenContacts.contains(actorId)) {
+      final sets = await repo.readHiddenSetsStrict();
+      if (cleanRoomId.isNotEmpty && sets.hiddenRooms.contains(cleanRoomId)) {
+        return true;
+      }
+      if (cleanActorId.isNotEmpty &&
+          sets.hiddenContacts.contains(cleanActorId)) {
         return true;
       }
       return false;
@@ -1385,13 +1504,15 @@ class PushNotificationService {
   /// Menyinkronkan peta nama lokal (hanya untuk ruang & kontak NON-cloaked)
   /// serta peta bisu per-ruang (`roomId -> mutedUntilEpochMs`) ke SharedPreferences Dart
   /// dan layer native Android (`AegisNativeBridge`).
-  static Future<void> syncNotificationNameMap({
+  /// Mengembalikan `true` hanya bila sinkronisasi lokal & native berhasil.
+  static Future<bool> syncNotificationNameMap({
     required Map<String, String> roomNames,
     required Map<String, bool> roomIsGroup,
     required Map<String, String> senderNames,
     Map<String, int>? mutedRooms,
     Map<String, String>? avatarUrls,
   }) async {
+    var localOk = false;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefRoomNames, jsonEncode(roomNames));
@@ -1400,24 +1521,33 @@ class PushNotificationService {
       if (mutedRooms != null) {
         await prefs.setString(_prefMutedRooms, jsonEncode(mutedRooms));
       }
-    } catch (_) {}
+      localOk = true;
+    } catch (_) {
+      return false;
+    }
 
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
-        await _callIntentChannel.invokeMethod('syncNotificationNameMap', {
-          'roomNames': roomNames,
-          'roomIsGroup': roomIsGroup,
-          'senderNames': senderNames,
-          'mutedRooms': ?mutedRooms,
-          'avatarUrls': ?avatarUrls,
-        });
+        final res = await _callIntentChannel.invokeMethod(
+          'syncNotificationNameMap',
+          {
+            'roomNames': roomNames,
+            'roomIsGroup': roomIsGroup,
+            'senderNames': senderNames,
+            'mutedRooms': ?mutedRooms,
+            'avatarUrls': ?avatarUrls,
+          },
+        );
+        return localOk && (res == null || res == true);
       } catch (e) {
         if (e is! MissingPluginException &&
             !e.toString().contains('MissingPluginException')) {
           _logger.w('Gagal menyinkronkan peta nama notifikasi ke native: $e');
         }
+        return false;
       }
     }
+    return localOk;
   }
 
   /// Memperbarui status bisu satu ruang di cache lokal & native seketika
@@ -1630,25 +1760,29 @@ class PushNotificationService {
 
   /// Sinkronisasi daftar kontak & room rahasia (Vault) ke layer native Android.
   /// Ini memungkinkan penyamaran notifikasi 0ms tanpa membangunkan Dart VM.
-  static Future<void> syncVaultState({
+  /// Mengembalikan `true` hanya bila channel native mengonfirmasi sukses.
+  static Future<bool> syncVaultState({
     required List<String> hiddenRoomIds,
     required List<String> hiddenContactUserIds,
     required bool isVaultUnlocked,
   }) async {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       try {
-        await _callIntentChannel.invokeMethod('syncVaultState', {
+        final res = await _callIntentChannel.invokeMethod('syncVaultState', {
           'hiddenRoomIds': hiddenRoomIds,
           'hiddenContactUserIds': hiddenContactUserIds,
           'isVaultUnlocked': isVaultUnlocked,
         });
+        return res == null || res == true;
       } catch (e) {
         if (e is! MissingPluginException &&
             !e.toString().contains('MissingPluginException')) {
           _logger.w('Gagal menyinkronkan status vault ke native: $e');
         }
+        return false;
       }
     }
+    return true;
   }
 
   /// Menghapus seluruh state native (prefs vault & peta nama) saat logout/hapus akun (P-05).

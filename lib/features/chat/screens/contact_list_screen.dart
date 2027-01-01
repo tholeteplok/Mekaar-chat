@@ -914,6 +914,7 @@ class _ContactListScreenState extends ConsumerState<ContactListScreen>
       final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
         context,
         ref,
+        contact.vaultSlot,
       );
       if (!unlocked || !mounted) return;
     }

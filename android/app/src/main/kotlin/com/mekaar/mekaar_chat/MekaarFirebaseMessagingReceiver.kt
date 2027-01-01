@@ -108,17 +108,28 @@ class MekaarFirebaseMessagingReceiver : FlutterFirebaseMessagingReceiver() {
 
                 when (status) {
                     "calling", "ringing" -> {
-                        if (AegisNativeBridge.isCallActive(context)) {
-                            AegisNativeBridge.enqueuePendingBusyCallId(context, callId)
-                            AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan kedua dilewati & diantrekan busy karena panggilan aktif.")
-                            return
+                        val isSuppressed = AegisNativeBridge.shouldSuppressPush(
+                            context,
+                            "call",
+                            roomId,
+                            callerId
+                        )
+                        val isCallActive = if (isSuppressed) false else AegisNativeBridge.isCallActive(context)
+                        when (CallNativeQueuePolicy.evaluateIncomingCallAction(isSuppressed, isCallActive)) {
+                            CallNativeQueuePolicy.IncomingCallDecision.SUPPRESS -> {
+                                AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan dilewati sesuai kebijakan aktif.")
+                                return
+                            }
+                            CallNativeQueuePolicy.IncomingCallDecision.ENQUEUE_BUSY -> {
+                                AegisNativeBridge.enqueuePendingBusyCallId(context, callId)
+                                AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan kedua dilewati & diantrekan busy karena panggilan aktif.")
+                                return
+                            }
+                            CallNativeQueuePolicy.IncomingCallDecision.SHOW_INCOMING -> {
+                                AegisNativeBridge.debugLog(context, TAG, "Menampilkan notifikasi panggilan masuk native")
+                                MekaarCallNotificationManager.showIncomingCall(context, data)
+                            }
                         }
-                        if (AegisNativeBridge.shouldSuppressPush(context, "call", roomId, callerId)) {
-                            AegisNativeBridge.debugLog(context, TAG, "Notifikasi panggilan dilewati sesuai kebijakan aktif.")
-                            return
-                        }
-                        AegisNativeBridge.debugLog(context, TAG, "Menampilkan notifikasi panggilan masuk native")
-                        MekaarCallNotificationManager.showIncomingCall(context, data)
                     }
                     "ended", "declined", "failed", "busy" -> {
                         AegisNativeBridge.debugLog(context, TAG, "Membatalkan notifikasi panggilan native")

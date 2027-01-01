@@ -10,11 +10,48 @@ import 'package:mekaar_chat/core/navigation/app_navigator.dart';
 import 'package:mekaar_chat/core/routes/app_routes.dart';
 import 'package:mekaar_chat/core/widgets/active_call_overlay.dart';
 import 'package:mekaar_chat/data/models/call_model.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
+import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/data/services/push_notification_service.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
+import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/call_state_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/call_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
+
+class _KnownVaultRepo extends Fake implements PrivateContactRepository {
+  @override
+  bool get isVaultCacheReady => true;
+  @override
+  bool get isNativeVaultSynced => true;
+  @override
+  Set<String> get cachedHiddenRoomIds => const <String>{};
+  @override
+  Set<String> get cachedHiddenContactUserIds => const <String>{};
+  @override
+  Future<void> preloadCache() async {}
+  @override
+  Future<Set<String>> getHiddenContactUserIds() async => const <String>{};
+  @override
+  Future<Set<String>> getHiddenRoomIds() async => const <String>{};
+}
+
+class _EmptyContacts extends StateNotifier<AsyncValue<List<ContactItem>>>
+    implements ContactsNotifier {
+  _EmptyContacts() : super(const AsyncValue.data(<ContactItem>[]));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _UnlockedAuthNotifier extends StateNotifier<AuthState>
+    implements AuthNotifier {
+  _UnlockedAuthNotifier() : super(AuthState());
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -378,6 +415,12 @@ void main() {
 
           await tester.pumpWidget(
             ProviderScope(
+              overrides: [
+                privateContactRepositoryProvider.overrideWithValue(_KnownVaultRepo()),
+                userContactsProvider.overrideWith((ref) => _EmptyContacts()),
+                authProvider.overrideWith((ref) => _UnlockedAuthNotifier()),
+                autoLockControllerProvider.overrideWith((ref) => AutoLockController()),
+              ],
               child: MaterialApp(
                 home: CallScreen(
                   callId: 'call-full-$callType',

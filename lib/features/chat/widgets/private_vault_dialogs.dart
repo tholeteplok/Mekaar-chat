@@ -174,9 +174,14 @@ class PrivateVaultDialogs {
 
   /// Memverifikasi akses kontak/obrolan tersembunyi menggunakan PIN sesi aktif
   /// melalui sheet keypad dalam aplikasi (tanpa dialog kode vault lama).
+  /// Jika [targetSlot] diisi (1..3), hanya slot tersebut yang dibuka.
+  /// Jika [unlockAllForMasterSession] true (atau `targetSlot == null` pada sesi
+  /// Master), seluruh slot `{1, 2, 3}` dibuka.
   static Future<bool> verifyVaultAccessWithPin(
     BuildContext context, [
     WidgetRef? ref,
+    int? targetSlot,
+    bool unlockAllForMasterSession = false,
   ]) async {
     // Defense-in-depth: jangan pernah membuka sheet vault di atas layar PIN/Splash
     final routeName = AppNavigator.currentRouteName;
@@ -205,18 +210,40 @@ class PrivateVaultDialogs {
       bindToActiveSession: true,
     );
 
-    if (verified && context.mounted) {
-      try {
-        if (ref != null) {
-          ref.read(unlockedVaultSlotsProvider.notifier).state = {1, 2, 3};
+    if (!verified || !context.mounted) {
+      return false;
+    }
+
+    try {
+      final currentSlots = ref != null
+          ? ref.read(unlockedVaultSlotsProvider)
+          : ProviderScope.containerOf(context, listen: false)
+              .read(unlockedVaultSlotsProvider);
+      final Set<int> nextSlots;
+      if (unlockAllForMasterSession) {
+        nextSlots = {...currentSlots, 1, 2, 3};
+      } else if (targetSlot != null) {
+        nextSlots = {...currentSlots, targetSlot};
+      } else {
+        // Sesi tanpa targetSlot eksplisit: jangan membuka slot secara implisit;
+        // pemanggil Master yang sengaja membuka semua slot harus lewat
+        // `unlockAllForMasterSession: true`.
+        nextSlots = currentSlots;
+      }
+
+      if (ref != null) {
+        ref.read(unlockedVaultSlotsProvider.notifier).state = nextSlots;
+        if (nextSlots.isNotEmpty) {
           ref.read(privateVaultUnlockedProvider.notifier).state = true;
-        } else {
-          final container = ProviderScope.containerOf(context, listen: false);
-          container.read(unlockedVaultSlotsProvider.notifier).state = {1, 2, 3};
+        }
+      } else {
+        final container = ProviderScope.containerOf(context, listen: false);
+        container.read(unlockedVaultSlotsProvider.notifier).state = nextSlots;
+        if (nextSlots.isNotEmpty) {
           container.read(privateVaultUnlockedProvider.notifier).state = true;
         }
-      } catch (_) {}
-    }
-    return verified;
+      }
+    } catch (_) {}
+    return true;
   }
 }

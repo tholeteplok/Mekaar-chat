@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -504,7 +505,7 @@ void main() {
       );
     });
 
-    test('wave4_tokenized_cleanup_never_clobbers_newer_session', () {
+    test('wave4_tokenized_cleanup_never_clobbers_newer_session', () async {
       final container = ProviderContainer();
       addTearDown(container.dispose);
 
@@ -568,11 +569,19 @@ void main() {
       expect(guard.release('call-x', ownerToken: 'tok-x'), isTrue);
       expect(guard.isShowing('call-x'), isFalse);
 
-      // 4. WakelockService ber-token
-      WakelockService.enable(ownerToken: 'wl-new');
-      WakelockService.disable(ownerToken: 'wl-old');
+      // 4. WakelockService ber-token (channel native terkonfirmasi sukses)
+      const wlChannel = MethodChannel('com.mekaar.mekaar_chat/wakelock');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(wlChannel, (call) async => true);
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(wlChannel, null),
+      );
+      WakelockService.resetForTest();
+      await WakelockService.enable(ownerToken: 'wl-new');
+      await WakelockService.disable(ownerToken: 'wl-old');
       expect(WakelockService.activeOwnerToken, 'wl-new');
-      WakelockService.disable(ownerToken: 'wl-new');
+      await WakelockService.disable(ownerToken: 'wl-new');
       expect(WakelockService.activeOwnerToken, isNull);
     });
 

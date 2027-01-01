@@ -1,13 +1,50 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:mekaar_chat/core/utils/call_e2ee_helper.dart';
 import 'package:mekaar_chat/core/constants/webrtc_config.dart';
+import 'package:mekaar_chat/core/utils/call_e2ee_helper.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
+import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
 import 'package:mekaar_chat/data/services/webrtc_signaling_service.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart' as app_auth;
+import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
 import 'package:mekaar_chat/features/chat/screens/call_screen.dart';
 import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
 import 'package:mekaar_chat/features/chat/widgets/call_e2ee_badge.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+class _KnownVaultRepo extends Fake implements PrivateContactRepository {
+  @override
+  bool get isVaultCacheReady => true;
+  @override
+  bool get isNativeVaultSynced => true;
+  @override
+  Set<String> get cachedHiddenRoomIds => const <String>{};
+  @override
+  Set<String> get cachedHiddenContactUserIds => const <String>{};
+  @override
+  Future<void> preloadCache() async {}
+  @override
+  Future<Set<String>> getHiddenContactUserIds() async => const <String>{};
+  @override
+  Future<Set<String>> getHiddenRoomIds() async => const <String>{};
+}
+
+class _EmptyContacts extends StateNotifier<AsyncValue<List<ContactItem>>>
+    implements ContactsNotifier {
+  _EmptyContacts() : super(const AsyncValue.data(<ContactItem>[]));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _UnlockedAuthNotifier extends StateNotifier<app_auth.AuthState>
+    implements app_auth.AuthNotifier {
+  _UnlockedAuthNotifier() : super(app_auth.AuthState());
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _FakeSupabaseClient extends SupabaseClient {
   _FakeSupabaseClient()
@@ -239,8 +276,14 @@ void main() {
       'Tombol "Tolak dengan pesan" tampil saat vault tidak terkunci & membuka 4 template balasan',
       (tester) async {
         await tester.pumpWidget(
-          const ProviderScope(
-            child: MaterialApp(
+          ProviderScope(
+            overrides: [
+              privateContactRepositoryProvider.overrideWithValue(_KnownVaultRepo()),
+              userContactsProvider.overrideWith((ref) => _EmptyContacts()),
+              app_auth.authProvider.overrideWith((ref) => _UnlockedAuthNotifier()),
+              autoLockControllerProvider.overrideWith((ref) => AutoLockController()),
+            ],
+            child: const MaterialApp(
               home: IncomingCallScreen(
                 callId: 'call-quick-1',
                 roomId: 'room-quick-1',

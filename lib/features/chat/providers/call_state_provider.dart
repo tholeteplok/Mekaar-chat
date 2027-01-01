@@ -80,18 +80,133 @@ class CallTerminalCoordinator {
 
   final Set<String> _completedTokens = <String>{};
   final Map<String, Future<void>> _inFlightByToken = <String, Future<void>>{};
+  final Map<String, Set<String>> _linkedTokens = <String, Set<String>>{};
+  final Map<String, String> _pendingTerminalReasonByOwner = <String, String>{};
+  final Map<String, Future<void> Function(String callId)>
+      _pendingTerminalCallbacksByOwner =
+      <String, Future<void> Function(String callId)>{};
 
   List<String> _keysFor({String? ownerId, String? callId}) {
-    final keys = <String>[];
+    final seeds = <String>[];
     final cleanOwner = ownerId?.trim();
     if (cleanOwner != null && cleanOwner.isNotEmpty) {
-      keys.add('owner:$cleanOwner');
+      seeds.add('owner:$cleanOwner');
     }
     final cleanCall = callId?.trim();
     if (cleanCall != null && cleanCall.isNotEmpty) {
-      keys.add('call:$cleanCall');
+      seeds.add('call:$cleanCall');
     }
-    return keys;
+    if (seeds.isEmpty) return const [];
+    // Ekspansi transitif ownerId <-> callId agar mutex/status terminal terhubung
+    final visited = <String>{};
+    final queue = List<String>.from(seeds);
+    while (queue.isNotEmpty) {
+      final curr = queue.removeLast();
+      if (!visited.add(curr)) continue;
+      final neighbors = _linkedTokens[curr];
+      if (neighbors != null) {
+        queue.addAll(neighbors);
+      }
+    }
+    return visited.toList(growable: false);
+  }
+
+  /// Mengikat [ownerId] dan [callId] secara transitif di koordinator terminal,
+  /// serta mencatat intent terminal bila owner sempat diterminalkan sebelum
+  /// `callId` selesai dibuat.
+  Future<void> bindOwnerToCallId({
+    required String ownerId,
+    required String callId,
+    Future<void> Function(String callId)? executePendingTerminal,
+  }) async {
+    final cleanOwner = ownerId.trim();
+    final cleanCall = callId.trim();
+    if (cleanOwner.isEmpty || cleanCall.isEmpty) return;
+    final ownerKey = 'owner:$cleanOwner';
+    final callKey = 'call:$cleanCall';
+    _linkedTokens.putIfAbsent(ownerKey, () => <String>{}).add(callKey);
+    _linkedTokens.putIfAbsent(callKey, () => <String>{}).add(ownerKey);
+
+    final pendingReason = _pendingTerminalReasonByOwner[cleanOwner];
+    final pendingCallback =
+        executePendingTerminal ?? _pendingTerminalCallbacksByOwner[cleanOwner];
+    if (pendingReason != null && pendingCallback != null) {
+      _pendingTerminalReasonByOwner.remove(cleanOwner);
+      _pendingTerminalCallbacksByOwner.remove(cleanOwner);
+      await runOnce(
+        ownerId: cleanOwner,
+        callId: cleanCall,
+        action: () => pendingCallback(cleanCall),
+      );
+    } else if (_completedTokens.contains(ownerKey)) {
+      _completedTokens.add(callKey);
+    } else if (_completedTokens.contains(callKey)) {
+      _completedTokens.add(ownerKey);
+    }
+  }
+
+  /// Mencatat bahwa sesi [ownerId] sudah meminta terminal sebelum `callId`
+  /// tersedia di server; akan dieksekusi otomatis saat `bindOwnerToCallId` dipanggil.
+  void markPendingTerminalBeforeCallId({
+    required String ownerId,
+    String reason = 'ended',
+    Future<void> Function(String callId)? onCallIdBound,
+  }) {
+    final cleanOwner = ownerId.trim();
+    if (cleanOwner.isEmpty) return;
+    _pendingTerminalReasonByOwner[cleanOwner] = reason;
+    if (onCallIdBound != null) {
+      _pendingTerminalCallbacksByOwner[cleanOwner] = onCallIdBound;
+    }
+  }
+
+  bool hasPendingTerminalForOwner(String? ownerId) {
+    final cleanOwner = ownerId?.trim();
+    if (cleanOwner == null || cleanOwner.isEmpty) return false;
+    return _pendingTerminalReasonByOwner.containsKey(cleanOwner);
+  }
+
+  /// Menjalankan operasi ter-serialisasi (seperti `answered`/`busy`) di dalam
+  /// mutex per panggilan yang sama dengan operasi terminal, tanpa menandai
+  /// panggilan sebagai selesai/terminal.
+  Future<T> runSerialized<T>({
+    String? ownerId,
+    String? callId,
+    required Future<T> Function() action,
+  }) async {
+    final keys = _keysFor(ownerId: ownerId, callId: callId);
+    if (keys.isEmpty) {
+      return action();
+    }
+    while (true) {
+      Future<void>? waitOn;
+      for (final k in keys) {
+        final existing = _inFlightByToken[k];
+        if (existing != null) {
+          waitOn = existing;
+          break;
+        }
+      }
+      if (waitOn == null) break;
+      try {
+        await waitOn;
+      } catch (_) {}
+    }
+    final completer = Completer<void>();
+    completer.future.catchError((_) {});
+    for (final k in keys) {
+      _inFlightByToken[k] = completer.future;
+    }
+    try {
+      return await action();
+    } finally {
+      for (final k in keys) {
+        _inFlightByToken.remove(k);
+      }
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+    }
   }
 
   bool isCompleted({String? ownerId, String? callId}) {
@@ -109,6 +224,17 @@ class CallTerminalCoordinator {
     String? callId,
     required Future<void> Function() action,
   }) async {
+    final cleanOwner = ownerId?.trim();
+    final cleanCall = callId?.trim();
+    if (cleanOwner != null &&
+        cleanOwner.isNotEmpty &&
+        cleanCall != null &&
+        cleanCall.isNotEmpty) {
+      final ownerKey = 'owner:$cleanOwner';
+      final callKey = 'call:$cleanCall';
+      _linkedTokens.putIfAbsent(ownerKey, () => <String>{}).add(callKey);
+      _linkedTokens.putIfAbsent(callKey, () => <String>{}).add(ownerKey);
+    }
     final keys = _keysFor(ownerId: ownerId, callId: callId);
     if (keys.isEmpty) {
       await action();
@@ -121,12 +247,17 @@ class CallTerminalCoordinator {
       final existing = _inFlightByToken[k];
       if (existing != null) {
         await existing;
-        return;
+        // Cek ulang bila yang berjalan sebelumnya adalah operasi non-terminal (mis. answered)
+        if (_keysFor(ownerId: ownerId, callId: callId)
+            .any(_completedTokens.contains)) {
+          return;
+        }
       }
     }
+    final expandedKeys = _keysFor(ownerId: ownerId, callId: callId);
     final completer = Completer<void>();
     completer.future.catchError((_) {});
-    for (final k in keys) {
+    for (final k in expandedKeys) {
       _inFlightByToken[k] = completer.future;
     }
     var succeeded = false;
@@ -140,11 +271,12 @@ class CallTerminalCoordinator {
       caughtStack = st;
       rethrow;
     } finally {
-      for (final k in keys) {
+      final allKeys = _keysFor(ownerId: ownerId, callId: callId);
+      for (final k in {...expandedKeys, ...allKeys}) {
         _inFlightByToken.remove(k);
       }
       if (succeeded) {
-        for (final k in keys) {
+        for (final k in {...expandedKeys, ...allKeys}) {
           _completedTokens.add(k);
         }
         while (_completedTokens.length > 512) {
@@ -168,6 +300,9 @@ class CallTerminalCoordinator {
   void resetForTest() {
     _completedTokens.clear();
     _inFlightByToken.clear();
+    _linkedTokens.clear();
+    _pendingTerminalReasonByOwner.clear();
+    _pendingTerminalCallbacksByOwner.clear();
   }
 }
 
@@ -335,6 +470,8 @@ class ActiveCallSession {
   final bool isRoomOrPeerVaulted;
   final bool isVaultUnlockedForMaster;
   final bool isVaultMasked;
+  final bool isGuestOrDecoy;
+  final bool isAppLocked;
   final bool seenIncomingAuthEnvelope;
   final String? ownerId;
 
@@ -352,6 +489,8 @@ class ActiveCallSession {
     this.isRoomOrPeerVaulted = true,
     this.isVaultUnlockedForMaster = false,
     this.isVaultMasked = true,
+    this.isGuestOrDecoy = false,
+    this.isAppLocked = false,
     this.seenIncomingAuthEnvelope = false,
     this.ownerId,
   });
@@ -359,6 +498,8 @@ class ActiveCallSession {
   ActiveCallSession copyWith({
     String? callId,
     bool? isVaultMasked,
+    bool? isGuestOrDecoy,
+    bool? isAppLocked,
     String? ownerId,
   }) =>
       ActiveCallSession(
@@ -375,6 +516,8 @@ class ActiveCallSession {
         isRoomOrPeerVaulted: isRoomOrPeerVaulted,
         isVaultUnlockedForMaster: isVaultUnlockedForMaster,
         isVaultMasked: isVaultMasked ?? this.isVaultMasked,
+        isGuestOrDecoy: isGuestOrDecoy ?? this.isGuestOrDecoy,
+        isAppLocked: isAppLocked ?? this.isAppLocked,
         seenIncomingAuthEnvelope: seenIncomingAuthEnvelope,
         ownerId: ownerId ?? this.ownerId,
       );
@@ -464,8 +607,8 @@ class ActiveCallOverlayController
     final resolvedIdentity = CallDisplayIdentityResolver.resolve(
       surface: CallDisplaySurface.ongoing,
       rawDisplayName: ownedSession.chatName,
-      isGuestOrDecoy: false,
-      isAppLocked: false,
+      isGuestOrDecoy: ownedSession.isGuestOrDecoy,
+      isAppLocked: ownedSession.isAppLocked,
       isVaultStatusKnown: ownedSession.isVaultStatusKnown,
       isRoomOrPeerVaulted: ownedSession.isRoomOrPeerVaulted,
       isVaultUnlockedForMaster: ownedSession.isVaultUnlockedForMaster,

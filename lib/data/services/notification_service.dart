@@ -10,6 +10,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../core/constants/colors.dart';
+import '../repositories/call_repository.dart';
 import '../repositories/notification_preferences_repository.dart';
 import '../repositories/trip_repository.dart';
 import '../services/supabase_service.dart';
@@ -671,6 +672,7 @@ class NotificationService {
     })?
     tripExecutor,
     Future<void> Function(String callId)? callDeclineExecutor,
+    Future<bool> Function(String callId)? callDeclineResultExecutor,
   }) async {
     final payload = response.payload;
     if (payload == null || payload.isEmpty) return;
@@ -682,22 +684,31 @@ class NotificationService {
       await cancelIncomingCallNotification(callId: callId);
 
       try {
-        if (callDeclineExecutor != null) {
+        bool accepted = false;
+        if (callDeclineResultExecutor != null) {
+          accepted = await callDeclineResultExecutor(callId);
+        } else if (callDeclineExecutor != null) {
           await callDeclineExecutor(callId);
+          accepted = true;
         } else {
           WidgetsFlutterBinding.ensureInitialized();
           final ready = await _ensureSupabaseInitializedInBackground();
           if (!ready) {
             throw StateError('Supabase tidak tersedia di background isolate');
           }
-          await SupabaseService().client
-              .from('calls')
-              .update({
-                'status': 'declined',
-                'ended_at': DateTime.now().toUtc().toIso8601String(),
-                'updated_at': DateTime.now().toUtc().toIso8601String(),
-              })
-              .eq('id', callId);
+          accepted = await CallRepository(SupabaseService().client)
+              .updateCallStatus(
+                callId,
+                'declined',
+                endedAt: DateTime.now().toUtc(),
+              );
+        }
+        if (!accepted) {
+          await _enqueuePendingBackgroundAction({
+            'kind': 'call_decline',
+            'callId': callId,
+            'ts': DateTime.now().toUtc().toIso8601String(),
+          });
         }
       } catch (e) {
         _logger.w('Antrekan tolak panggilan background ($callId): $e');
@@ -761,6 +772,7 @@ class NotificationService {
     })?
     tripExecutor,
     Future<void> Function(String callId)? callDeclineExecutor,
+    Future<bool> Function(String callId)? callDeclineResultExecutor,
   }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -790,22 +802,28 @@ class NotificationService {
           if (kind == 'call_decline') {
             final callId = item['callId'] as String?;
             if (callId == null || callId.isEmpty) continue;
-            if (callDeclineExecutor != null) {
+            bool accepted = false;
+            if (callDeclineResultExecutor != null) {
+              accepted = await callDeclineResultExecutor(callId);
+            } else if (callDeclineExecutor != null) {
               await callDeclineExecutor(callId);
+              accepted = true;
             } else {
               if (!SupabaseService.isInitialized) {
                 throw StateError('Supabase belum siap');
               }
-              await SupabaseService().client
-                  .from('calls')
-                  .update({
-                    'status': 'declined',
-                    'ended_at': DateTime.now().toUtc().toIso8601String(),
-                    'updated_at': DateTime.now().toUtc().toIso8601String(),
-                  })
-                  .eq('id', callId);
+              accepted = await CallRepository(SupabaseService().client)
+                  .updateCallStatus(
+                    callId,
+                    'declined',
+                    endedAt: DateTime.now().toUtc(),
+                  );
             }
-            flushedCount++;
+            if (accepted) {
+              flushedCount++;
+            } else {
+              remaining.add(item);
+            }
           } else if (kind == 'trip_action') {
             final tripId = item['tripId'] as String?;
             if (tripId == null || tripId.isEmpty) continue;
@@ -1158,36 +1176,43 @@ class NotificationService {
     return _safeCancelNotification(tripNotifId);
   }
 
-  /// ID deterministik panggilan masuk (selaras dengan Kotlin: 400000..449999) (N-16).
+  /// ID deterministik panggilan masuk (selaras dengan Kotlin: 400000..449999, stride 4) (N-16).
   static int getIncomingCallNotificationId(String? callId) {
     if (callId != null && callId.isNotEmpty) {
-      return 400000 + (_javaHashCode('call_$callId').abs() % 50000);
+      return 400000 + (((_javaHashCode('call_$callId') & 0x7fffffff) % 12500) * 4);
     }
     return incomingCallNotificationId;
   }
 
-  /// ID deterministik panggilan tak terjawab (selaras dengan Kotlin: 500000..549999) (N-16).
+  /// ID deterministik panggilan tak terjawab (selaras dengan Kotlin: 500000..549999, stride 4) (N-16).
   static int getMissedCallNotificationId(String? callId) {
     if (callId != null && callId.isNotEmpty) {
-      return 500000 + (_javaHashCode('missed_$callId').abs() % 50000);
+      return 500000 + (((_javaHashCode('missed_$callId') & 0x7fffffff) % 12500) * 4);
     }
     return 500000;
   }
 
   /// Membaca & menyinkronkan flag penolakan panggilan native (`declined_call_<callId>`)
   /// yang ditulis [MekaarCallActionReceiver] saat aplikasi tidak aktif (N-05).
+  /// Memakai pola peek -> updateCallStatus -> ack sehingga entri tidak hilang
+  /// atau di-ack sukses bila DB gagal/menolak (mis. panggilan sudah `answered`).
   static Future<int> consumeAndSyncNativeDeclinedCalls({
     Future<List<String>> Function()? fetchDeclinedIds,
     Future<void> Function(String callId)? declineExecutor,
+    Future<bool> Function(String callId)? declineResultExecutor,
+    Future<void> Function(List<String> ids)? ackDeclinedIds,
   }) async {
     try {
+      final useNativePeekAck = fetchDeclinedIds == null &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android;
       final List<String> declinedIds;
       if (fetchDeclinedIds != null) {
         declinedIds = await fetchDeclinedIds();
-      } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      } else if (useNativePeekAck) {
         final raw = await const MethodChannel(
           'com.mekaar.mekaar_chat/call_intent',
-        ).invokeListMethod<String>('consumePendingDeclinedCalls');
+        ).invokeListMethod<String>('peekPendingDeclinedCalls');
         declinedIds = raw ?? const <String>[];
       } else {
         return 0;
@@ -1196,32 +1221,56 @@ class NotificationService {
       if (declinedIds.isEmpty) return 0;
 
       int syncedCount = 0;
+      final ackedIds = <String>[];
       for (final callId in declinedIds) {
         if (callId.isEmpty) continue;
         try {
-          if (declineExecutor != null) {
+          bool accepted = false;
+          if (declineResultExecutor != null) {
+            accepted = await declineResultExecutor(callId);
+          } else if (declineExecutor != null) {
             await declineExecutor(callId);
+            accepted = true;
           } else {
             if (!SupabaseService.isInitialized) {
               throw StateError('Supabase belum siap');
             }
-            await SupabaseService().client
-                .from('calls')
-                .update({
-                  'status': 'declined',
-                  'ended_at': DateTime.now().toUtc().toIso8601String(),
-                  'updated_at': DateTime.now().toUtc().toIso8601String(),
-                })
-                .eq('id', callId);
+            accepted = await CallRepository(SupabaseService().client)
+                .updateCallStatus(
+                  callId,
+                  'declined',
+                  endedAt: DateTime.now().toUtc(),
+                );
           }
-          syncedCount++;
+          if (accepted) {
+            syncedCount++;
+            ackedIds.add(callId);
+          } else {
+            _logger.w(
+              'Penolakan panggilan native ($callId) ditolak server; tidak di-ack sukses.',
+            );
+          }
         } catch (e) {
           _logger.w('Gagal sinkronisasi tolak panggilan native ($callId): $e');
-          await _enqueuePendingBackgroundAction({
-            'kind': 'call_decline',
-            'callId': callId,
-            'ts': DateTime.now().toUtc().toIso8601String(),
-          });
+          if (fetchDeclinedIds != null) {
+            await _enqueuePendingBackgroundAction({
+              'kind': 'call_decline',
+              'callId': callId,
+              'ts': DateTime.now().toUtc().toIso8601String(),
+            });
+          }
+        }
+      }
+
+      if (ackedIds.isNotEmpty) {
+        if (ackDeclinedIds != null) {
+          await ackDeclinedIds(ackedIds);
+        } else if (useNativePeekAck) {
+          try {
+            await const MethodChannel(
+              'com.mekaar.mekaar_chat/call_intent',
+            ).invokeMethod('ackPendingDeclinedCalls', {'ids': ackedIds});
+          } catch (_) {}
         }
       }
       return syncedCount;
@@ -1238,13 +1287,16 @@ class NotificationService {
     Future<void> Function(String roomId)? markReadExecutor,
   }) async {
     try {
+      final useNativePeekAck = fetchRoomIds == null &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android;
       final List<String> roomIds;
       if (fetchRoomIds != null) {
         roomIds = await fetchRoomIds();
-      } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      } else if (useNativePeekAck) {
         final raw = await const MethodChannel(
           'com.mekaar.mekaar_chat/call_intent',
-        ).invokeListMethod<String>('consumePendingMarkReadRooms');
+        ).invokeListMethod<String>('peekPendingMarkReadRooms');
         roomIds = raw ?? const <String>[];
       } else {
         return 0;
@@ -1253,6 +1305,7 @@ class NotificationService {
       if (roomIds.isEmpty) return 0;
 
       int syncedCount = 0;
+      final ackedRoomIds = <String>[];
       for (final roomId in roomIds) {
         if (roomId.trim().isEmpty) continue;
         try {
@@ -1283,9 +1336,17 @@ class NotificationService {
             }
           }
           syncedCount++;
+          ackedRoomIds.add(roomId);
         } catch (e) {
           _logger.w('Gagal sinkronisasi tandai dibaca native ($roomId): $e');
         }
+      }
+      if (useNativePeekAck && ackedRoomIds.isNotEmpty) {
+        try {
+          await const MethodChannel(
+            'com.mekaar.mekaar_chat/call_intent',
+          ).invokeMethod('ackPendingMarkReadRooms', {'ids': ackedRoomIds});
+        } catch (_) {}
       }
       return syncedCount;
     } catch (e) {

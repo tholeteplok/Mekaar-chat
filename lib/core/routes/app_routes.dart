@@ -516,14 +516,19 @@ class _ActiveCallLauncherPageState
       final isRoomOrPeerVaulted = args['isRoomOrPeerVaulted'] as bool? ?? true;
       final isVaultUnlockedForMaster =
           args['isVaultUnlockedForMaster'] as bool? ?? false;
-      bool isGuest = false;
-      bool isLocked = false;
+      // Fail-closed: bila status Guest/app-lock gagal dibaca, anggap terbatas (true).
+      bool isGuest = true;
+      bool isLocked = true;
       try {
         isGuest = ref.read(authProvider).isGuestActive;
-      } catch (_) {}
+      } catch (_) {
+        isGuest = true;
+      }
       try {
         isLocked = ref.read(autoLockControllerProvider).isLockScreenActive;
-      } catch (_) {}
+      } catch (_) {
+        isLocked = true;
+      }
       final resolved = CallDisplayIdentityResolver.resolve(
         surface: CallDisplaySurface.ongoing,
         rawDisplayName: args['chatName'] as String?,
@@ -551,6 +556,8 @@ class _ActiveCallLauncherPageState
               isRoomOrPeerVaulted: isRoomOrPeerVaulted,
               isVaultUnlockedForMaster: isVaultUnlockedForMaster,
               isVaultMasked: isVaultMasked,
+              isGuestOrDecoy: isGuest,
+              isAppLocked: isLocked,
               seenIncomingAuthEnvelope:
                   args['seenAuthEnvelope'] as bool? ?? false,
               ownerId: args['ownerId'] as String?,

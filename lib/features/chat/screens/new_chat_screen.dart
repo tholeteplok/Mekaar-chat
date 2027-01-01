@@ -71,6 +71,7 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
         final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
           context,
           ref,
+          contact.vaultSlot,
         );
         if (!unlocked || !mounted) {
           setState(() => _isActionInProgress = false);

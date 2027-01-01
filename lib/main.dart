@@ -211,15 +211,17 @@ Future<void> _initializeSecondaryServices() async {
               final callId = route.callId;
               if (callId != null && callId.isNotEmpty) {
                 try {
-                  final client = SupabaseService().client;
-                  await client
-                      .from('calls')
-                      .update({
-                        'status': 'declined',
-                        'ended_at': DateTime.now().toUtc().toIso8601String(),
-                        'updated_at': DateTime.now().toUtc().toIso8601String(),
-                      })
-                      .eq('id', callId);
+                  final ok = await CallRepository(SupabaseService().client)
+                      .updateCallStatus(
+                        callId,
+                        'declined',
+                        endedAt: DateTime.now().toUtc(),
+                      );
+                  if (!ok) {
+                    logger.w(
+                      'Penolakan panggilan ($callId) dari notifikasi ditolak server (sudah berubah status).',
+                    );
+                  }
                 } catch (e) {
                   logger.w(
                     'Gagal tolak panggilan dari notification action: $e',
@@ -491,6 +493,8 @@ void handleNotificationRoute(
             Navigator.of(context).popUntil((r) => r.isFirst);
             final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
               context,
+              null,
+              targetSlot,
             );
             if (!context.mounted) return;
             if (unlocked) {
@@ -555,7 +559,7 @@ void handleNotificationRoute(
       bool isVaultLocked = true;
       bool isAppLockedNow = false;
       bool isDecoyOrGuest = LocalMessageDatabase.instance.isDecoy;
-      int callerSlot = 1;
+      int? callerSlot;
       ProviderContainer? container;
       try {
         container = ProviderScope.containerOf(context, listen: false);
@@ -696,6 +700,88 @@ void handleNotificationRoute(
         bypassLockCheck: bypassLockCheck,
       )) {
         return;
+      }
+
+      // W1c: Cek ulang ringing, busy, sesi, Guest, dan lock SESUDAH await vault sebelum buka layar.
+      if (container != null) {
+        try {
+          isAppLockedNow =
+              container.read(autoLockControllerProvider).isLockScreenActive;
+        } catch (_) {
+          isAppLockedNow = true;
+        }
+        try {
+          final authNow = container.read(authProvider);
+          if (authNow.isDecoyActive || authNow.isGuestActive) {
+            isDecoyOrGuest = true;
+          }
+        } catch (_) {
+          isDecoyOrGuest = true;
+        }
+        if (isAppLockedNow) return;
+        try {
+          final gateNow = container.read(sessionVisibilityGateProvider);
+          if (NotificationService.resolvePostUnlockNotificationTarget(
+                route: route,
+                gate: gateNow,
+                isCallStillRinging: true,
+              ) !=
+              PostUnlockRouteTarget.openRoute) {
+            if (!route.isOutgoingCallback && callId != null) {
+              unawaited(
+                NotificationService.cancelIncomingCallNotification(
+                  callId: callId,
+                ),
+              );
+            }
+            return;
+          }
+        } catch (_) {
+          return;
+        }
+        if (!route.isOutgoingCallback && callId != null) {
+          final activeOwnerNow = CallOwnershipCoordinator.instance.activeToken;
+          final activeCallIdNow = container.read(activeCallIdProvider);
+          final busyNow = (activeOwnerNow != null &&
+                  !activeOwnerNow.matchesTarget(
+                    callId: callId,
+                    roomId: roomId ?? '',
+                    isOutgoing: false,
+                  )) ||
+              (activeCallIdNow != null && activeCallIdNow != callId);
+          if (busyNow) {
+            unawaited(
+              NotificationService.cancelIncomingCallNotification(
+                callId: callId,
+              ),
+            );
+            try {
+              await CallTerminalCoordinator.instance.runOnce(
+                callId: callId,
+                action: () => CallRepository(SupabaseService().client)
+                    .updateCallStatus(callId, 'busy'),
+              );
+            } catch (_) {}
+            return;
+          }
+          try {
+            final rowNow =
+                await CallRepository(SupabaseService().client).getCall(callId);
+            final statusNow = rowNow?['status'] as String?;
+            if (statusNow != 'calling' && statusNow != 'ringing') {
+              unawaited(
+                NotificationService.cancelIncomingCallNotification(
+                  callId: callId,
+                ),
+              );
+              return;
+            }
+          } catch (_) {
+            // Fail-closed: error status panggilan tidak membuka layar.
+            return;
+          }
+        }
+        if (!context.mounted) return;
       }
 
       if (route.isOutgoingCallback) {

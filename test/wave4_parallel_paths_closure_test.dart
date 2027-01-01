@@ -204,6 +204,7 @@ void main() {
         getCallOverride: (id) async => {
           'id': id,
           'status': id == 'c-ring' ? 'ringing' : 'ended',
+          'updated_at': DateTime.now().toUtc().toIso8601String(),
         },
         markBusyOverride: (id) async => busyWrites.add(id),
       );

@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/utils/call_e2ee_helper.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
@@ -925,39 +927,82 @@ class CallAuthBootstrap {
   }
 }
 
-/// Registri in-memory terbatas untuk menyimpan status bahwa envelope
+/// Registri persisten lintas proses untuk menyimpan status bahwa envelope
 /// terotentikasi sudah pernah terlihat untuk suatu `callId`, sehingga
-/// pembuatan ulang `CallAuthSessionCoordinator` pada panggilan yang sama
-/// tidak pernah kembali membuka fallback legacy.
+/// pembuatan ulang `CallAuthSessionCoordinator` maupun restart proses pada
+/// panggilan yang sama tidak pernah kembali membuka fallback legacy (W3d).
 class CallAuthEnvelopeRegistry {
   CallAuthEnvelopeRegistry._();
 
   static const int _maxEntries = 256;
+  static const String _prefsSeenKey = 'call_auth_seen_envelopes_v1';
+  static const String _prefsOverflowKey =
+      'call_auth_seen_envelopes_overflow_v1';
   static final Set<String> _seenCallIds = <String>{};
+  static bool _overflowed = false;
+  static bool _hydrated = false;
+
+  /// Muat ulang status envelope dari `SharedPreferences` (aman dipanggil berulang).
+  static Future<void> hydrate() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList(_prefsSeenKey) ?? const <String>[];
+      _seenCallIds.addAll(saved.map((e) => e.trim()).where((e) => e.isNotEmpty));
+      _overflowed =
+          _overflowed || (prefs.getBool(_prefsOverflowKey) ?? false);
+      _hydrated = true;
+    } catch (_) {}
+  }
+
+  static Future<void> _persistNow() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList(_prefsSeenKey, _seenCallIds.toList());
+      await prefs.setBool(_prefsOverflowKey, _overflowed);
+    } catch (_) {}
+  }
 
   static void markSeen(String? callId) {
     final clean = callId?.trim() ?? '';
     if (clean.isEmpty) return;
     if (_seenCallIds.length >= _maxEntries && !_seenCallIds.contains(clean)) {
       _seenCallIds.remove(_seenCallIds.first);
+      // W3d: Eviction tidak boleh mengembalikan first-contact legacy.
+      _overflowed = true;
     }
     _seenCallIds.add(clean);
+    unawaited(_persistNow());
   }
 
   static bool hasSeen(String? callId) {
     final clean = callId?.trim() ?? '';
     if (clean.isEmpty) return false;
+    if (_overflowed) return true;
     return _seenCallIds.contains(clean);
   }
+
+  static bool get hasHydrated => _hydrated;
 
   static void clear(String? callId) {
     final clean = callId?.trim() ?? '';
     if (clean.isEmpty) return;
     _seenCallIds.remove(clean);
+    unawaited(_persistNow());
+  }
+
+  /// Hanya membersihkan cache RAM untuk mensimulasikan restart proses pada uji.
+  @visibleForTesting
+  static void clearMemoryOnlyForTest() {
+    _seenCallIds.clear();
+    _overflowed = false;
+    _hydrated = false;
   }
 
   @visibleForTesting
   static void resetForTest() {
     _seenCallIds.clear();
+    _overflowed = false;
+    _hydrated = false;
+    unawaited(_persistNow());
   }
 }

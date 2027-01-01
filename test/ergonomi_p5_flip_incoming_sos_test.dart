@@ -19,7 +19,7 @@ class _FakeCallRepo extends Fake implements CallRepository {
   final List<String> statuses = [];
 
   @override
-  Future<void> updateCallStatus(
+  Future<bool> updateCallStatus(
     String callId,
     String status, {
     DateTime? startedAt,
@@ -27,6 +27,7 @@ class _FakeCallRepo extends Fake implements CallRepository {
     int? durationSeconds,
   }) async {
     statuses.add(status);
+    return true;
   }
 }
 

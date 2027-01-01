@@ -383,13 +383,13 @@ class PrivateContactRepository {
           hiddenContactUserIds == null) {
         return false;
       }
-      await PushNotificationService.syncVaultState(
+      final synced = await PushNotificationService.syncVaultState(
         hiddenRoomIds: hiddenRoomIds,
         hiddenContactUserIds: hiddenContactUserIds,
         isVaultUnlocked: isVaultUnlocked,
       );
-      _isNativeVaultSynced = true;
-      return true;
+      _isNativeVaultSynced = synced;
+      return synced;
     } catch (_) {
       _isNativeVaultSynced = false;
       return false;

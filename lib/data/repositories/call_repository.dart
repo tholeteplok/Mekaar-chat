@@ -27,6 +27,8 @@ class CallRepository {
     required String callerId,
     required String receiverId,
     required String callType,
+    String? clientCallId,
+    void Function(String callId)? onCallIdReserved,
   }) async {
     // Verifikasi izin chat & keanggotaan room sebelum panggilan
     final isApproved = await _isChatApprovedForCall(
@@ -42,13 +44,16 @@ class CallRepository {
 
     // UUID klien tunggal agar fallback insert tidak pernah membuat baris ganda
     // bila respons jaringan insert pertama gagal namun barisnya sudah masuk di server.
-    final clientCallId = const Uuid().v4();
+    final resolvedCallId = (clientCallId != null && clientCallId.trim().isNotEmpty)
+        ? clientCallId.trim()
+        : const Uuid().v4();
+    onCallIdReserved?.call(resolvedCallId);
     Map<String, dynamic> response;
     try {
       final res = await _client
           .from('calls')
           .insert({
-            'id': clientCallId,
+            'id': resolvedCallId,
             'room_id': roomId,
             'caller_id': callerId,
             'receiver_id': receiverId,
@@ -64,7 +69,7 @@ class CallRepository {
       );
       Map<String, dynamic>? existing;
       try {
-        existing = await getCall(clientCallId);
+        existing = await getCall(resolvedCallId);
       } catch (_) {}
       if (existing != null) {
         response = existing;
@@ -73,7 +78,7 @@ class CallRepository {
           final res = await _client
               .from('calls')
               .insert({
-                'id': clientCallId,
+                'id': resolvedCallId,
                 'room_id': roomId,
                 'caller_id': callerId,
                 'receiver_id': receiverId,
@@ -84,10 +89,10 @@ class CallRepository {
               .single();
           response = Map<String, dynamic>.from(res);
         } catch (fallbackErr) {
-          // Rekonsiliasi bila baris clientCallId sebenarnya sudah masuk (mis. 23505)
+          // Rekonsiliasi bila baris resolvedCallId sebenarnya sudah masuk (mis. 23505)
           Map<String, dynamic>? reconciled;
           try {
-            reconciled = await getCall(clientCallId);
+            reconciled = await getCall(resolvedCallId);
           } catch (_) {}
           if (reconciled != null) {
             response = reconciled;
@@ -101,7 +106,7 @@ class CallRepository {
     final returnedId = (response['id'] as String?)?.trim() ?? '';
     if (returnedId.isEmpty) {
       try {
-        await updateCallStatus(clientCallId, 'failed');
+        await updateCallStatus(resolvedCallId, 'failed');
       } catch (_) {}
       throw StateError('ID panggilan hasil createCall kosong.');
     }
@@ -230,19 +235,51 @@ class CallRepository {
     return refNow.difference(updatedAt) <= handshakeStaleThreshold;
   }
 
+  /// Matriks status asal yang sah untuk fallback UPDATE monoton (selaras SQL 199).
+  static List<String> allowedPreviousStatusesFor(String newStatus) {
+    switch (newStatus.trim().toLowerCase()) {
+      case 'ringing':
+        return const ['calling'];
+      case 'answered':
+        return const ['calling', 'ringing'];
+      case 'declined':
+      case 'busy':
+      case 'missed':
+        return const ['calling', 'ringing'];
+      case 'ended':
+      case 'failed':
+        return const ['calling', 'ringing', 'answered'];
+      default:
+        return const [];
+    }
+  }
+
   /// Perbarui status panggilan ('answered', 'declined', 'busy', 'missed', 'ended', 'failed')
   /// secara monoton lewat RPC server `transition_call_status` (fallback ke UPDATE
-  /// hanya jika RPC belum tersedia di basis data).
-  Future<void> updateCallStatus(
+  /// bersyarat status hanya jika RPC belum tersedia di basis data).
+  /// Mengembalikan `true` hanya bila transisi diterima server; `false` bila ditolak
+  /// (mis. sudah terminal atau transisi tidak sah). Melempar bila `callId` kosong
+  /// atau terjadi error jaringan/basis data.
+  Future<bool> updateCallStatus(
     String callId,
     String status, {
     DateTime? startedAt,
     DateTime? endedAt,
     int? durationSeconds,
   }) async {
+    final cleanId = callId.trim();
+    if (cleanId.isEmpty) {
+      throw ArgumentError.value(callId, 'callId', 'ID panggilan tidak boleh kosong.');
+    }
+    final cleanStatus = status.trim().toLowerCase();
+    final allowedPrev = allowedPreviousStatusesFor(cleanStatus);
+    if (allowedPrev.isEmpty) {
+      throw ArgumentError.value(status, 'status', 'Status panggilan tidak dikenal: $status');
+    }
+
     final rpcParams = <String, dynamic>{
-      'p_call_id': callId,
-      'p_new_status': status,
+      'p_call_id': cleanId,
+      'p_new_status': cleanStatus,
     };
     if (startedAt != null) {
       rpcParams['p_started_at'] = startedAt.toUtc().toIso8601String();
@@ -255,8 +292,14 @@ class CallRepository {
     }
 
     try {
-      await _client.rpc('transition_call_status', params: rpcParams);
-      return;
+      final res = await _client.rpc('transition_call_status', params: rpcParams);
+      if (res is bool) {
+        return res;
+      }
+      if (res is Map && res['ok'] is bool) {
+        return res['ok'] as bool;
+      }
+      return res == true;
     } on PostgrestException catch (e) {
       final msg = e.message.toLowerCase();
       final missingRpc =
@@ -269,34 +312,42 @@ class CallRepository {
     }
 
     final Map<String, dynamic> updates = {
-      'status': status,
+      'status': cleanStatus,
       'updated_at': DateTime.now().toUtc().toIso8601String(),
     };
     if (startedAt != null) updates['started_at'] = startedAt.toUtc().toIso8601String();
     if (endedAt != null) updates['ended_at'] = endedAt.toUtc().toIso8601String();
     if (durationSeconds != null) updates['duration_seconds'] = durationSeconds;
 
-    await _client.from('calls').update(updates).eq('id', callId);
+    final updated = await _client
+        .from('calls')
+        .update(updates)
+        .eq('id', cleanId)
+        .inFilter('status', allowedPrev)
+        .select('id')
+        .maybeSingle();
+    return updated != null;
   }
 
   /// Konfirmasi dari perangkat penerima bahwa layar panggilan aktif dan sedang berdering
-  Future<void> markCallRinging(String callId) async {
+  Future<bool> markCallRinging(String callId) async {
     try {
-      await updateCallStatus(callId, 'ringing');
+      return await updateCallStatus(callId, 'ringing');
     } catch (e) {
       debugPrint('[CallRepository] Gagal memperbarui status ke ringing: $e');
+      return false;
     }
   }
 
   /// Mengakhiri panggilan dan mencatat durasi secara otomatis
-  Future<void> endCall(String callId, {DateTime? startedAt}) async {
+  Future<bool> endCall(String callId, {DateTime? startedAt}) async {
     final now = DateTime.now();
     int duration = 0;
     if (startedAt != null) {
       duration = now.difference(startedAt).inSeconds;
       if (duration < 0) duration = 0;
     }
-    await updateCallStatus(
+    return updateCallStatus(
       callId,
       'ended',
       startedAt: startedAt,

@@ -485,6 +485,8 @@ class CallInvitationListener {
               callType: callType,
               isVaultLocked: effectiveVaultLocked,
               isVaultStatusKnown: latestVaultTri.isKnown,
+              isRoomOrPeerVaulted: latestVaultTri.isVaulted,
+              isVaultUnlockedForMaster: latestVaultTri.isUnlockedForMaster,
               callerSlot: callerSlot,
               presentationOwnerToken: presentationToken,
             ),
@@ -524,17 +526,39 @@ class CallInvitationListener {
               final activeCallIdNow = _ref.read(activeCallIdProvider);
               final lockedNow =
                   _ref.read(autoLockControllerProvider).isLockScreenActive;
-              final guestNow = _ref.read(authProvider).isGuestActive;
-              if (_disposed ||
-                  lockedNow ||
-                  guard.isUnlockingVault ||
-                  (activeOwnerNow != null &&
+              final busyNow = (activeOwnerNow != null &&
                       !activeOwnerNow.matchesTarget(
                         callId: callId,
                         roomId: roomId,
                         isOutgoing: false,
                       )) ||
-                  (activeCallIdNow != null && activeCallIdNow != callId)) {
+                  (activeCallIdNow != null && activeCallIdNow != callId);
+              if (busyNow) {
+                guard.release(callId, ownerToken: presentationToken);
+                unawaited(
+                  NotificationService.cancelIncomingCallNotification(
+                    callId: callId,
+                  ),
+                );
+                try {
+                  await CallTerminalCoordinator.instance.runOnce(
+                    callId: callId,
+                    action: () async {
+                      final row = await _ref
+                          .read(callRepositoryProvider)
+                          .getCall(callId);
+                      if (!CallRepository.isCallRecordActivelyBusy(row)) {
+                        return;
+                      }
+                      await _ref
+                          .read(callRepositoryProvider)
+                          .updateCallStatus(callId, 'busy');
+                    },
+                  );
+                } catch (_) {}
+                return;
+              }
+              if (_disposed || lockedNow || guard.isUnlockingVault) {
                 guard.release(callId, ownerToken: presentationToken);
                 return;
               }
@@ -552,13 +576,21 @@ class CallInvitationListener {
                   );
                   return;
                 }
-              } catch (_) {}
+              } catch (_) {
+                // W1e fail-closed: error getCall tidak membuka IncomingCallScreen.
+                guard.release(callId, ownerToken: presentationToken);
+                return;
+              }
+              final retryLocked =
+                  _ref.read(autoLockControllerProvider).isLockScreenActive;
+              final retryGuest = _ref.read(authProvider).isGuestActive;
               final retryTri = VaultIsolationHelper.evaluateCallVaultTriState(
                 _ref,
                 roomId: roomId,
                 otherUserId: callerId,
               );
-              if (guestNow && (!retryTri.isKnown || retryTri.isVaulted)) {
+              if (retryLocked ||
+                  (retryGuest && (!retryTri.isKnown || retryTri.isVaulted))) {
                 guard.release(callId, ownerToken: presentationToken);
                 return;
               }

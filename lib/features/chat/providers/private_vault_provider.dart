@@ -208,8 +208,10 @@ void _syncNotificationNameMapIfChanged({
       senderNames: nameMap.senderNames,
       mutedRooms: mutedRooms,
       avatarUrls: avatarUrls,
-    ).then((_) {
-      _lastSyncedNameMapSignature = sig;
+    ).then((ok) {
+      if (ok) {
+        _lastSyncedNameMapSignature = sig;
+      }
     }).catchError((_) {}),
   );
 }
@@ -269,8 +271,6 @@ final _roomVaultTopologyProvider = Provider<String>((ref) {
 /// berdasarkan nomor slot masing-masing dan status unlockedVaultSlotsProvider.
 final cloakedContactUserIdsProvider = Provider<Set<String>>((ref) {
   final unlockedSlots = ref.watch(unlockedVaultSlotsProvider);
-  final isAnyUnlocked =
-      unlockedSlots.isNotEmpty || ref.watch(privateVaultUnlockedProvider);
   final hiddenIds = ref.watch(hiddenContactUserIdsProvider);
   final contactsAsync = ref.watch(userContactsProvider);
   final contacts = contactsAsync.valueOrNull ?? const <ContactItem>[];
@@ -287,16 +287,15 @@ final cloakedContactUserIdsProvider = Provider<Set<String>>((ref) {
   }
 
   // 2. Kontak yang tercatat di hiddenContactUserIds lokal (fail-safe / legacy)
+  // Tanpa slot nyata dari userContacts, kontak legacy TETAP terkunci walau slot lain dibuka.
   for (final hid in hiddenIds) {
     final contact = contactMap[hid];
     if (contact != null) {
-      if (contact.isVaulted && !unlockedSlots.contains(contact.vaultSlot)) {
+      if (!unlockedSlots.contains(contact.vaultSlot)) {
         cloaked.add(hid);
       }
     } else {
-      if (!isAnyUnlocked) {
-        cloaked.add(hid);
-      }
+      cloaked.add(hid);
     }
   }
 
@@ -309,13 +308,18 @@ final cloakedContactUserIdsProvider = Provider<Set<String>>((ref) {
 final cloakedRoomIdsProvider = Provider<Set<String>>((ref) {
   final cloakedUserIds = ref.watch(cloakedContactUserIdsProvider);
   final hiddenRooms = ref.watch(hiddenRoomIdsProvider);
-  final isAnyUnlocked = ref.watch(unlockedVaultSlotsProvider).isNotEmpty ||
+  final unlockedSlots = ref.watch(unlockedVaultSlotsProvider);
+  final isAnyUnlocked = unlockedSlots.isNotEmpty ||
       ref.watch(privateVaultUnlockedProvider);
+  final contactsAsync = ref.watch(userContactsProvider);
+  final contacts = contactsAsync.valueOrNull ?? const <ContactItem>[];
+  final contactMap = {for (final c in contacts) c.contactUserId: c};
   final topology = ref.watch(_roomVaultTopologyProvider);
 
   final cloaked = <String>{};
+  final unlockedHiddenRooms = <String>{};
 
-  // 1. Room yang otherUserId-nya termasuk cloaked contact
+  // 1. Room yang otherUserId-nya termasuk cloaked contact atau hidden dengan slot nyata
   if (topology.isNotEmpty) {
     for (final entry in topology.split('|')) {
       final sep = entry.indexOf(':');
@@ -324,19 +328,25 @@ final cloakedRoomIdsProvider = Provider<Set<String>>((ref) {
       final otherUserId = entry.substring(sep + 1);
       if (otherUserId.isNotEmpty && cloakedUserIds.contains(otherUserId)) {
         cloaked.add(roomId);
-      } else if (hiddenRooms.contains(roomId) && !isAnyUnlocked) {
-        cloaked.add(roomId);
+      } else if (hiddenRooms.contains(roomId)) {
+        final contact = otherUserId.isNotEmpty ? contactMap[otherUserId] : null;
+        if (contact != null && unlockedSlots.contains(contact.vaultSlot)) {
+          unlockedHiddenRooms.add(roomId);
+        } else {
+          cloaked.add(roomId);
+        }
       }
     }
   }
 
-  // 2. Hidden rooms legacy
-  if (!isAnyUnlocked) {
-    cloaked.addAll(hiddenRooms);
+  // 2. Hidden rooms legacy tanpa slot nyata: TETAP terkunci walau slot lain terbuka.
+  for (final roomId in hiddenRooms) {
+    if (!unlockedHiddenRooms.contains(roomId)) {
+      cloaked.add(roomId);
+    }
   }
 
   final repo = ref.read(privateContactRepositoryProvider);
-  final contactsAsync = ref.watch(userContactsProvider);
   final roomsAsync = ref.watch(chatRoomsProvider);
   final contactsFresh = contactsAsync is AsyncData<List<ContactItem>> &&
       !contactsAsync.isLoading &&
@@ -501,6 +511,8 @@ class VaultIsolationHelper {
     );
   }
   /// Menentukan apakah kontak tertentu saat ini sedang terselubung / terkunci (cloaked).
+  /// Fail-closed: bila status kontak/ref tidak diketahui atau kontak hidden tanpa
+  /// slot nyata, mengembalikan `true` (tetap terkunci walau slot lain terbuka).
   static bool isContactCloaked(
     dynamic ref,
     String contactUserId, {
@@ -509,36 +521,25 @@ class VaultIsolationHelper {
     final Set<int> unlockedSlots;
     final List<ContactItem>? contacts;
     final Set<String> hiddenUsers;
-    final bool isAnyUnlocked;
 
-    if (ref is WidgetRef) {
-      unlockedSlots = ref.read(unlockedVaultSlotsProvider);
-      contacts = ref.read(userContactsProvider).valueOrNull;
-      hiddenUsers = ref.read(hiddenContactUserIdsProvider);
-      isAnyUnlocked =
-          unlockedSlots.isNotEmpty || ref.read(privateVaultUnlockedProvider);
-    } else if (ref is Ref) {
-      unlockedSlots = ref.read(unlockedVaultSlotsProvider);
-      contacts = ref.read(userContactsProvider).valueOrNull;
-      hiddenUsers = ref.read(hiddenContactUserIdsProvider);
-      isAnyUnlocked =
-          unlockedSlots.isNotEmpty || ref.read(privateVaultUnlockedProvider);
-    } else if (ref is ProviderContainer) {
-      unlockedSlots = ref.read(unlockedVaultSlotsProvider);
-      contacts = ref.read(userContactsProvider).valueOrNull;
-      hiddenUsers = ref.read(hiddenContactUserIdsProvider);
-      isAnyUnlocked =
-          unlockedSlots.isNotEmpty || ref.read(privateVaultUnlockedProvider);
-    } else {
-      unlockedSlots = <int>{};
-      contacts = null;
-      hiddenUsers = <String>{};
-      isAnyUnlocked = false;
-    }
-
-    // 1. Cek set hiddenContactUserIdsProvider terlebih dahulu (lokal / silent vault)
-    if (hiddenUsers.contains(contactUserId)) {
-      return !isAnyUnlocked;
+    try {
+      if (ref is WidgetRef) {
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        contacts = ref.read(userContactsProvider).valueOrNull;
+        hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+      } else if (ref is Ref) {
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        contacts = ref.read(userContactsProvider).valueOrNull;
+        hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+      } else if (ref is ProviderContainer) {
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        contacts = ref.read(userContactsProvider).valueOrNull;
+        hiddenUsers = ref.read(hiddenContactUserIdsProvider);
+      } else {
+        return true;
+      }
+    } catch (_) {
+      return true;
     }
 
     ContactItem? contact;
@@ -551,6 +552,14 @@ class VaultIsolationHelper {
       }
     }
 
+    final int? resolvedSlot = contact?.vaultSlot ?? knownSlot;
+
+    // 1. Cek set hiddenContactUserIdsProvider terlebih dahulu (lokal / silent vault).
+    // Tanpa slot nyata, tetap terkunci walau slot lain sedang terbuka.
+    if (hiddenUsers.contains(contactUserId)) {
+      return resolvedSlot == null || !unlockedSlots.contains(resolvedSlot);
+    }
+
     if (contact != null && contact.isVaulted) {
       return !unlockedSlots.contains(contact.vaultSlot);
     }
@@ -559,20 +568,30 @@ class VaultIsolationHelper {
       return !unlockedSlots.contains(knownSlot);
     }
 
+    // Bila daftar kontak belum tersedia (unknown), fail-closed (terkunci).
+    if (contacts == null) {
+      return true;
+    }
+
     return false;
   }
 
-  /// Mengetahui slot vault milik seorang kontak (default 1 jika tidak ditentukan)
-  static int getContactVaultSlot(dynamic ref, String contactUserId) {
+  /// Mengetahui slot vault nyata milik seorang kontak (`null` bila tidak diketahui).
+  /// Tidak pernah fallback ke slot 1 untuk menghindari pembukaan slot silang.
+  static int? getContactVaultSlot(dynamic ref, String contactUserId) {
     final List<ContactItem>? contacts;
-    if (ref is WidgetRef) {
-      contacts = ref.read(userContactsProvider).valueOrNull;
-    } else if (ref is Ref) {
-      contacts = ref.read(userContactsProvider).valueOrNull;
-    } else if (ref is ProviderContainer) {
-      contacts = ref.read(userContactsProvider).valueOrNull;
-    } else {
-      contacts = null;
+    try {
+      if (ref is WidgetRef) {
+        contacts = ref.read(userContactsProvider).valueOrNull;
+      } else if (ref is Ref) {
+        contacts = ref.read(userContactsProvider).valueOrNull;
+      } else if (ref is ProviderContainer) {
+        contacts = ref.read(userContactsProvider).valueOrNull;
+      } else {
+        contacts = null;
+      }
+    } catch (_) {
+      return null;
     }
 
     if (contacts != null) {
@@ -583,10 +602,11 @@ class VaultIsolationHelper {
       }
     }
 
-    return 1;
+    return null;
   }
 
-  /// Menentukan apakah ruang obrolan (roomId) beserta lawan bicaranya sedang terselubung (cloaked)
+  /// Menentukan apakah ruang obrolan (roomId) beserta lawan bicaranya sedang terselubung (cloaked).
+  /// Fail-closed: hidden room tanpa slot nyata tetap terkunci walau slot lain terbuka.
   static bool isRoomCloaked(
     dynamic ref, {
     required String? roomId,
@@ -595,32 +615,31 @@ class VaultIsolationHelper {
   }) {
     final Set<int> unlockedSlots;
     final Set<String> hiddenRooms;
-    final bool isAnyUnlocked;
 
-    if (ref is WidgetRef) {
-      unlockedSlots = ref.read(unlockedVaultSlotsProvider);
-      hiddenRooms = ref.read(hiddenRoomIdsProvider);
-      isAnyUnlocked =
-          unlockedSlots.isNotEmpty || ref.read(privateVaultUnlockedProvider);
-    } else if (ref is Ref) {
-      unlockedSlots = ref.read(unlockedVaultSlotsProvider);
-      hiddenRooms = ref.read(hiddenRoomIdsProvider);
-      isAnyUnlocked =
-          unlockedSlots.isNotEmpty || ref.read(privateVaultUnlockedProvider);
-    } else if (ref is ProviderContainer) {
-      unlockedSlots = ref.read(unlockedVaultSlotsProvider);
-      hiddenRooms = ref.read(hiddenRoomIdsProvider);
-      isAnyUnlocked =
-          unlockedSlots.isNotEmpty || ref.read(privateVaultUnlockedProvider);
-    } else {
-      unlockedSlots = <int>{};
-      hiddenRooms = <String>{};
-      isAnyUnlocked = false;
+    try {
+      if (ref is WidgetRef) {
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        hiddenRooms = ref.read(hiddenRoomIdsProvider);
+      } else if (ref is Ref) {
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        hiddenRooms = ref.read(hiddenRoomIdsProvider);
+      } else if (ref is ProviderContainer) {
+        unlockedSlots = ref.read(unlockedVaultSlotsProvider);
+        hiddenRooms = ref.read(hiddenRoomIdsProvider);
+      } else {
+        return true;
+      }
+    } catch (_) {
+      return true;
     }
 
-    // 1. Cek apakah roomId ada di hiddenRoomIds
+    // 1. Cek apakah roomId ada di hiddenRoomIds (wajib cocok dengan slot nyata)
     if (roomId != null && hiddenRooms.contains(roomId)) {
-      return !isAnyUnlocked;
+      final int? resolvedSlot = knownSlot ??
+          ((otherUserId != null && otherUserId.isNotEmpty)
+              ? getContactVaultSlot(ref, otherUserId)
+              : null);
+      return resolvedSlot == null || !unlockedSlots.contains(resolvedSlot);
     }
 
     // 2. Cek apakah lawan bicara (otherUserId) terselubung
@@ -628,7 +647,8 @@ class VaultIsolationHelper {
       return isContactCloaked(ref, otherUserId, knownSlot: knownSlot);
     }
 
-    return false;
+    // Bila roomId dan otherUserId keduanya tidak tersedia/unknown, fail-closed.
+    return roomId == null || roomId.isEmpty;
   }
 
   /// Menentukan apakah room atau kontak berstatus vault (baik terkunci maupun terbuka),

@@ -586,14 +586,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
   }
 
   ResolvedCallDisplayIdentity _resolveDisplayIdentity() {
-    bool isGuest = false;
-    bool isLocked = false;
+    // W2e fail-closed: kegagalan membaca status Guest/app-lock dianggap terbatas.
+    bool isGuest = true;
+    bool isLocked = true;
     try {
       isGuest = ref.read(authProvider).isGuestActive;
-    } catch (_) {}
+    } catch (_) {
+      isGuest = true;
+    }
     try {
       isLocked = ref.read(autoLockControllerProvider).isLockScreenActive;
-    } catch (_) {}
+    } catch (_) {
+      isLocked = true;
+    }
 
     final otherUserId = widget.isCaller ? widget.receiverId : widget.callerId;
     final liveTri = VaultIsolationHelper.evaluateCallVaultTriState(
@@ -602,31 +607,11 @@ class _CallScreenState extends ConsumerState<CallScreen>
       otherUserId: otherUserId,
     );
 
-    final bool effectiveKnown;
-    final bool effectiveVaulted;
-    final bool effectiveUnlocked;
-
-    if (widget.isVaultStatusKnown == false) {
-      // Rute tanpa argumen status vault: tetap unknown sampai sumber live pasti known.
-      effectiveKnown = liveTri.isKnown;
-      effectiveVaulted = liveTri.isKnown ? liveTri.isVaulted : true;
-      effectiveUnlocked =
-          liveTri.isKnown ? liveTri.isUnlockedForMaster : false;
-    } else if (widget.isVaultStatusKnown == true) {
-      effectiveKnown = liveTri.isKnown ? true : true;
-      effectiveVaulted = liveTri.isKnown
-          ? liveTri.isVaulted
-          : (widget.isRoomOrPeerVaulted ?? true);
-      effectiveUnlocked = liveTri.isKnown
-          ? liveTri.isUnlockedForMaster
-          : (widget.isVaultUnlockedForMaster ?? false);
-    } else {
-      // Default fail-closed: unknown/masked sampai sumber tri-state live pasti known.
-      effectiveKnown = liveTri.isKnown;
-      effectiveVaulted = liveTri.isKnown ? liveTri.isVaulted : true;
-      effectiveUnlocked =
-          liveTri.isKnown ? liveTri.isUnlockedForMaster : false;
-    }
+    // W2e: live `unknown` selalu mengalahkan snapshot `known` dari rute.
+    final bool effectiveKnown = liveTri.isKnown;
+    final bool effectiveVaulted = liveTri.isKnown ? liveTri.isVaulted : true;
+    final bool effectiveUnlocked =
+        liveTri.isKnown && !isLocked && !isGuest && liveTri.isUnlockedForMaster;
 
     final mustMaskNow = !effectiveKnown ||
         isLocked ||
@@ -743,7 +728,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         statusLabel: 'Panggilan berakhir',
         sendRemoteHangup: false,
         skipDbWrite: true,
-      ),
+      ).catchError((_) {}),
     );
   }
 
@@ -783,6 +768,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
           } catch (_) {}
         }
 
+        Object? dbError;
         if (!skipDbWrite && callId != null && callId.isNotEmpty) {
           try {
             final CallRepository repo =
@@ -795,10 +781,28 @@ class _CallScreenState extends ConsumerState<CallScreen>
               await repo.updateCallStatus(callId, dbStatusIfNotConnected);
             }
           } catch (e) {
+            dbError = e;
             debugPrint(
               '[CALL_TERMINAL] Gagal menulis status terminal DB: ${e.runtimeType}',
             );
           }
+        } else if (!skipDbWrite &&
+            widget.isCaller &&
+            (callId == null || callId.isEmpty) &&
+            ownerToken != null &&
+            ownerToken.isNotEmpty) {
+          // W7a: Terminal diminta sebelum createCall selesai; simpan intent
+          // agar baris yang baru tercipta langsung diterminalkan.
+          final targetStatus = dbStatusIfNotConnected ?? 'missed';
+          CallTerminalCoordinator.instance.markPendingTerminalBeforeCallId(
+            ownerId: ownerToken,
+            reason: targetStatus,
+            onCallIdBound: (boundCallId) async {
+              final CallRepository repo =
+                  _cachedCallRepo ?? ref.read(callRepositoryProvider);
+              await repo.updateCallStatus(boundCallId, targetStatus);
+            },
+          );
         }
 
         NotificationService.cancelIncomingCallNotification(callId: callId);
@@ -812,6 +816,9 @@ class _CallScreenState extends ConsumerState<CallScreen>
         await _cleanUp();
         _invalidateRoomCallHistory();
         _popOnce();
+        if (dbError != null) {
+          throw dbError;
+        }
       },
     );
   }
@@ -1492,6 +1499,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
       // dan penandatanganan offer (tanpa fallback `roomId` sebagai `call_id`).
       if (widget.isCaller && (_currentCallId == null || _currentCallId!.isEmpty)) {
         try {
+          final bindOwner = widget.ownerId ?? _effectiveOwnerToken;
           final callRow = await ref
               .read(callRepositoryProvider)
               .createCall(
@@ -1499,14 +1507,32 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 callerId: widget.callerId,
                 receiverId: widget.receiverId,
                 callType: widget.callType,
+                onCallIdReserved: (reservedId) {
+                  _currentCallId = reservedId;
+                  if (bindOwner != null && bindOwner.isNotEmpty) {
+                    CallOwnershipCoordinator.instance.bindCallId(
+                      bindOwner,
+                      reservedId,
+                    );
+                    unawaited(
+                      CallTerminalCoordinator.instance.bindOwnerToCallId(
+                        ownerId: bindOwner,
+                        callId: reservedId,
+                      ),
+                    );
+                  }
+                },
               );
           _currentCallId = callRow['id'] as String?;
           if (_currentCallId != null && _currentCallId!.isNotEmpty) {
-            final bindOwner = widget.ownerId ?? _effectiveOwnerToken;
             if (bindOwner != null && bindOwner.isNotEmpty) {
               CallOwnershipCoordinator.instance.bindCallId(
                 bindOwner,
                 _currentCallId!,
+              );
+              await CallTerminalCoordinator.instance.bindOwnerToCallId(
+                ownerId: bindOwner,
+                callId: _currentCallId!,
               );
               try {
                 final ActiveCallOverlayController overlayCtrl =
@@ -1532,7 +1558,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
                 sendRemoteHangup: false,
                 dbStatusIfNotConnected: 'missed',
                 skipDbWrite: false,
-              ),
+              ).catchError((_) {}),
             );
             return;
           }
@@ -1930,16 +1956,30 @@ class _CallScreenState extends ConsumerState<CallScreen>
           _diagnosticsCollector.recordLocalQualityRequestSent();
         }
         if (_currentCallId != null && !widget.isCaller) {
+          final answeredCallId = _currentCallId!;
+          final answeredOwner = _effectiveOwnerToken;
           unawaited(
-            ref
-                .read(callRepositoryProvider)
-                .updateCallStatus(
-                  _currentCallId!,
-                  'answered',
-                  startedAt: _connectedAt,
+            CallTerminalCoordinator.instance
+                .runSerialized<bool>(
+                  ownerId: answeredOwner,
+                  callId: answeredCallId,
+                  action: () async {
+                    if (CallTerminalCoordinator.instance.isCompleted(
+                      ownerId: answeredOwner,
+                      callId: answeredCallId,
+                    )) {
+                      return false;
+                    }
+                    return ref.read(callRepositoryProvider).updateCallStatus(
+                          answeredCallId,
+                          'answered',
+                          startedAt: _connectedAt,
+                        );
+                  },
                 )
-                .catchError((e) {
+                .catchError((Object e) {
                   debugPrint('[CALL_CONNECT] Peringatan update call: $e');
+                  return false;
                 }),
           );
         }
@@ -2241,8 +2281,14 @@ class _CallScreenState extends ConsumerState<CallScreen>
           _sendCurrentMediaState();
           return;
         }
-        setState(() => _isMuted = !attached);
-        if (!attached && mounted) {
+        final liveAfterAudio =
+            (_signaling?.localStream?.getAudioTracks() ?? const [])
+                .where(WebRtcSignalingService.isTrackLive)
+                .toList();
+        final audioActuallyOn =
+            attached && liveAfterAudio.isNotEmpty && liveAfterAudio.first.enabled;
+        setState(() => _isMuted = !audioActuallyOn);
+        if (!audioActuallyOn && mounted) {
           MekaarSnackbar.info(
             context,
             'Gagal mengaktifkan kembali mikrofon.',
@@ -2485,7 +2531,13 @@ class _CallScreenState extends ConsumerState<CallScreen>
           _sendCurrentMediaState();
           return;
         }
-        if (attached) {
+        final liveAfterVideo =
+            (_signaling?.localStream?.getVideoTracks() ?? const [])
+                .where(WebRtcSignalingService.isTrackLive)
+                .toList();
+        final videoActuallyOn =
+            attached && liveAfterVideo.isNotEmpty && liveAfterVideo.first.enabled;
+        if (videoActuallyOn) {
           setState(() {
             _isVideoOn = true;
             _isVideoPausedByWeakSignal = false;
@@ -2493,7 +2545,10 @@ class _CallScreenState extends ConsumerState<CallScreen>
           _sendCurrentMediaState();
           HapticService.trigger(MekaarHapticIntent.selection);
         } else {
-          setState(() => _isVideoOn = false);
+          setState(() {
+            _isVideoOn = false;
+            _isVideoPausedByWeakSignal = false;
+          });
           MekaarSnackbar.info(
             context,
             'Izin kamera aktif. Mulai ulang panggilan video untuk mengaktifkan kamera.',
@@ -2603,13 +2658,19 @@ class _CallScreenState extends ConsumerState<CallScreen>
     }
     HapticService.trigger(MekaarHapticIntent.destructive);
     final userId = _myUserId;
-    await _runUnifiedTerminal(
-      statusLabel: 'Mengakhiri panggilan...',
-      sendRemoteHangup: userId != null && userId.isNotEmpty,
-      dbStatusIfNotConnected: widget.isCaller ? 'missed' : 'failed',
-      skipDbWrite: false,
-      endAsConnectedIfStarted: true,
-    );
+    try {
+      await _runUnifiedTerminal(
+        statusLabel: 'Mengakhiri panggilan...',
+        sendRemoteHangup: userId != null && userId.isNotEmpty,
+        dbStatusIfNotConnected: widget.isCaller ? 'missed' : 'failed',
+        skipDbWrite: false,
+        endAsConnectedIfStarted: true,
+      );
+    } catch (e) {
+      // Error DB sengaja dilempar dari koordinator agar status tidak ditandai
+      // completed dan retry berikutnya tetap menulis; UI tidak boleh crash.
+      debugPrint('[CALL_HANGUP] Terminal DB tertunda (retryable): ${e.runtimeType}');
+    }
   }
 
   void _finishCall(String status) {
@@ -2618,7 +2679,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         statusLabel: status,
         sendRemoteHangup: false,
         skipDbWrite: true,
-      ),
+      ).catchError((_) {}),
     );
   }
 
@@ -2827,7 +2888,6 @@ class _CallScreenState extends ConsumerState<CallScreen>
       unawaited(PushNotificationService.stopOngoingCallNotification(ownerToken: ownerToken));
       CallOwnershipCoordinator.instance.release(ownerToken);
     }
-    CallAuthEnvelopeRegistry.clear(_currentCallId ?? widget.callId);
     NotificationService.cancelIncomingCallNotification(
       callId: _currentCallId ?? widget.callId,
     );
@@ -2848,6 +2908,8 @@ class _CallScreenState extends ConsumerState<CallScreen>
       signaling.onHangup = null;
       await signaling.cleanUp();
     }
+    // W3c: Bersihkan registri envelope HANYA sesudah signaling benar-benar berhenti.
+    CallAuthEnvelopeRegistry.clear(_currentCallId ?? widget.callId);
     _remoteMicMuted = false;
     _remoteVideoState = CallVideoMediaState.active;
     _isAppInBackground = false;
@@ -2953,7 +3015,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
           skipDbWrite: false,
           endAsConnectedIfStarted: true,
           dbStatusIfNotConnected: 'failed',
-        ),
+        ).catchError((_) {}),
       );
     } else {
       _cleanUp();
@@ -3018,7 +3080,7 @@ class _CallScreenState extends ConsumerState<CallScreen>
         }
       });
     }
-    if (_connectedAt != null) {
+    if (_connectedAt != null || (_currentCallId ?? widget.callId ?? '').isNotEmpty) {
       _syncOngoingNotificationIdentityIfChanged(displayIdentity);
     }
 

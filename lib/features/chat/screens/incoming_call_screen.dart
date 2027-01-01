@@ -75,7 +75,7 @@ class IncomingCallScreen extends ConsumerStatefulWidget {
   final bool isVaultStatusKnown;
   final bool? isRoomOrPeerVaulted;
   final bool? isVaultUnlockedForMaster;
-  final int callerSlot;
+  final int? callerSlot;
   final String? presentationOwnerToken;
 
   const IncomingCallScreen({
@@ -90,7 +90,7 @@ class IncomingCallScreen extends ConsumerStatefulWidget {
     this.isVaultStatusKnown = false,
     this.isRoomOrPeerVaulted,
     this.isVaultUnlockedForMaster,
-    this.callerSlot = 1,
+    this.callerSlot,
     this.presentationOwnerToken,
   });
 
@@ -124,7 +124,8 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     try {
       return ref.read(autoLockControllerProvider).isLockScreenActive;
     } catch (_) {
-      return false;
+      // W2e fail-closed: error status lock dianggap terkunci.
+      return true;
     }
   }
 
@@ -132,7 +133,8 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     try {
       return ref.read(authProvider).isGuestActive;
     } catch (_) {
-      return false;
+      // W2e fail-closed: error status Guest dianggap Guest/terbatas.
+      return true;
     }
   }
 
@@ -155,15 +157,16 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
           ? widget.callerSlot
           : null,
     );
-    final effectiveIsKnown = widget.isVaultStatusKnown || liveTri.isKnown;
-    final effectiveIsVaulted = liveTri.isKnown
-        ? liveTri.isVaulted
-        : (widget.isVaultStatusKnown ? passedVaulted : true);
+    // W2e: status live `unknown` mengalahkan snapshot `known` dari route.
+    final effectiveIsKnown = liveTri.isKnown;
+    final effectiveIsVaulted = liveTri.isKnown ? liveTri.isVaulted : true;
     final effectiveUnlocked = effectiveIsKnown &&
-        (_isVaultUnlockedLocally ||
-            (liveTri.isKnown
-                ? liveTri.isUnlockedForMaster
-                : !widget.isVaultLocked));
+        !isAppLocked &&
+        !isGuest &&
+        liveTri.isUnlockedForMaster;
+    if (!effectiveUnlocked && _isVaultUnlockedLocally) {
+      _isVaultUnlockedLocally = false;
+    }
     final mustMask = !effectiveIsKnown ||
         isAppLocked ||
         (effectiveIsVaulted && (isGuest || !effectiveUnlocked));
@@ -252,12 +255,19 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
           _terminateForSignOutOrPinSwitch,
           ownerToken: _incomingToken,
         );
+        Object? dbError;
         if (!skipDbWrite && dbStatus != null && dbStatus.isNotEmpty) {
           try {
             final CallRepository repo =
                 _cachedCallRepo ?? ref.read(callRepositoryProvider);
-            await repo.updateCallStatus(widget.callId, dbStatus);
+            final ok = await repo.updateCallStatus(widget.callId, dbStatus);
+            if (!ok) {
+              debugPrint(
+                '[INCOMING_TERMINAL] Transisi DB ($dbStatus) ditolak server (sudah berubah status).',
+              );
+            }
           } catch (e) {
+            dbError = e;
             debugPrint(
               '[INCOMING_TERMINAL] Gagal menulis status terminal DB ($dbStatus): ${e.runtimeType}',
             );
@@ -301,6 +311,9 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
           if (afterPop != null && ctx.mounted) {
             afterPop(ctx);
           }
+        }
+        if (dbError != null) {
+          throw dbError;
         }
       },
     );
@@ -468,6 +481,23 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     );
     if (claim.isBusy) {
       _resetSlideButtons();
+      unawaited(
+        NotificationService.cancelIncomingCallNotification(
+          callId: widget.callId,
+        ),
+      );
+      try {
+        await CallTerminalCoordinator.instance.runOnce(
+          callId: widget.callId,
+          action: () async {
+            final CallRepository repo =
+                _cachedCallRepo ?? ref.read(callRepositoryProvider);
+            final row = await repo.getCall(widget.callId);
+            if (!CallRepository.isCallRecordActivelyBusy(row)) return;
+            await repo.updateCallStatus(widget.callId, 'busy');
+          },
+        );
+      } catch (_) {}
       if (mounted) {
         MekaarSnackbar.info(context, 'Sedang dalam panggilan lain.');
         final nav = Navigator.of(context);
@@ -521,6 +551,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
         unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
           context,
           ref,
+          liveState.identity.isMasked ? widget.callerSlot : null,
         );
       } catch (_) {
         await _runTerminalExit(
@@ -693,7 +724,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
           _callEndedWhileUnlocking ||
           !CallOwnershipCoordinator.instance.isOwnedBy(ownerId)) {
         await _runTerminalExit(
-          dbStatus: 'failed',
+          skipDbWrite: true,
           popScreen: false,
           ownerIdOverride: ownerId,
         );
@@ -724,16 +755,16 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       }
 
       // Cek ulang akhir tepat sebelum 'answered': Guest + vaulted/unknown ditolak.
-      final preAnswerGuest = ref.read(authProvider).isGuestActive;
+      final preAnswerGuest = _readIsGuestActive();
       final preAnswerTri = VaultIsolationHelper.evaluateCallVaultTriState(
         ref,
         roomId: widget.roomId,
         otherUserId: widget.callerId,
         knownSlot: widget.callerSlot,
       );
-      final preAnswerKnown = widget.isVaultStatusKnown && preAnswerTri.isKnown;
-      final preAnswerVaulted = (widget.isRoomOrPeerVaulted ?? widget.isVaultLocked) ||
-          (preAnswerTri.isKnown && preAnswerTri.isVaulted);
+      final preAnswerKnown = preAnswerTri.isKnown;
+      final preAnswerVaulted =
+          preAnswerTri.isKnown ? preAnswerTri.isVaulted : true;
       if (preAnswerGuest && (!preAnswerKnown || preAnswerVaulted)) {
         await _runTerminalExit(
           dbStatus: 'declined',
@@ -746,7 +777,7 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
           _callEndedWhileUnlocking ||
           !CallOwnershipCoordinator.instance.isOwnedBy(ownerId)) {
         await _runTerminalExit(
-          dbStatus: 'failed',
+          skipDbWrite: true,
           popScreen: false,
           ownerIdOverride: ownerId,
         );
@@ -771,13 +802,34 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
         );
 
     bool markedAnswered = false;
+    bool rejectedByTerminal = false;
     Object? lastError;
     for (int attempt = 0; attempt < 2; attempt++) {
       try {
-        await ref
-            .read(callRepositoryProvider)
-            .updateCallStatus(widget.callId, 'answered');
-        markedAnswered = true;
+        final ok = await CallTerminalCoordinator.instance.runSerialized<bool>(
+          ownerId: ownerId,
+          callId: widget.callId,
+          action: () async {
+            if (CallTerminalCoordinator.instance.isCompleted(
+              ownerId: ownerId,
+              callId: widget.callId,
+            )) {
+              return false;
+            }
+            if (!CallOwnershipCoordinator.instance.isOwnedBy(ownerId) ||
+                _callEndedWhileUnlocking) {
+              return false;
+            }
+            return ref
+                .read(callRepositoryProvider)
+                .updateCallStatus(widget.callId, 'answered');
+          },
+        );
+        if (ok) {
+          markedAnswered = true;
+        } else {
+          rejectedByTerminal = true;
+        }
         break;
       } catch (e) {
         lastError = e;
@@ -788,18 +840,33 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     }
 
     if (!markedAnswered) {
-      debugPrint('[CALL_ACCEPT] Gagal memperbarui status answered: $lastError');
+      debugPrint(
+        '[CALL_ACCEPT] Gagal memperbarui status answered (rejected=$rejectedByTerminal): $lastError',
+      );
       ref
           .read(activeCallIdProvider.notifier)
           .clearForOwner(ownerId, expectedCallId: widget.callId);
       CallOwnershipCoordinator.instance.release(ownerId);
       _claimedOwnerId = null;
+      if (rejectedByTerminal) {
+        unawaited(
+          NotificationService.cancelIncomingCallNotification(
+            callId: widget.callId,
+          ),
+        );
+      }
       if (mounted) {
         _resetSlideButtons();
         MekaarSnackbar.error(
           context,
-          'Gagal menerima panggilan. Periksa koneksi Anda.',
+          rejectedByTerminal
+              ? 'Panggilan sudah berakhir atau dijawab di tempat lain.'
+              : 'Gagal menerima panggilan. Periksa koneksi Anda.',
         );
+        if (rejectedByTerminal) {
+          final nav = Navigator.of(context);
+          if (nav.canPop()) nav.pop();
+        }
       }
       return;
     }
@@ -812,6 +879,10 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
 
     if (!mounted) return;
     _handedOffToCallScreen = true;
+    WakelockService.transferOwnership(
+      fromToken: _incomingToken,
+      toToken: ownerId,
+    );
     final afterLive = _computeLiveVaultAndDisplay();
     final finalKnown = afterLive.isKnown;
     final finalVaulted = afterLive.isVaulted;
@@ -967,7 +1038,8 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
     }
     _statusChannel = null;
     _signalingChannel = null;
-    // Cleanup ber-callId/token: jangan hapus notifikasi/klaim milik sesi baru.
+    // W6b: dispose insidental tidak boleh menulis 'declined' ke DB;
+    // decline eksplisit dilakukan oleh _declineCall / _terminateForSignOutOrPinSwitch.
     if (!_handedOffToCallScreen) {
       if (!CallTerminalCoordinator.instance.isCompleted(
         ownerId: _claimedOwnerId,
@@ -975,10 +1047,9 @@ class _IncomingCallScreenState extends ConsumerState<IncomingCallScreen> {
       )) {
         unawaited(
           _runTerminalExit(
-            dbStatus: 'declined',
-            skipDbWrite: false,
+            skipDbWrite: true,
             popScreen: false,
-          ),
+          ).catchError((_) {}),
         );
       }
       if (_claimedOwnerId != null) {

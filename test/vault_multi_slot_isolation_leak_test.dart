@@ -221,8 +221,8 @@ void main() {
       expect(VaultIsolationHelper.getContactVaultSlot(container, 'u_s1'), equals(1));
       expect(VaultIsolationHelper.getContactVaultSlot(container, 'u_s2'), equals(2));
       expect(VaultIsolationHelper.getContactVaultSlot(container, 'u_s3'), equals(3));
-      // Kontak tak dikenal default ke 1
-      expect(VaultIsolationHelper.getContactVaultSlot(container, 'u_unknown'), equals(1));
+      // W2b: Kontak tak dikenal tidak lagi fallback ke slot 1 (null).
+      expect(VaultIsolationHelper.getContactVaultSlot(container, 'u_unknown'), isNull);
     });
   });
 }

@@ -327,9 +327,13 @@ class _ArchivedChatsScreenState extends ConsumerState<ArchivedChatsScreen> {
                           if (otherUserId != null) {
                             final isCloaked = VaultIsolationHelper.isContactCloaked(ref, otherUserId);
                             if (isCloaked) {
-                              final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
+                              final targetSlot = VaultIsolationHelper
+                                  .getContactVaultSlot(ref, otherUserId);
+                              final unlocked = await PrivateVaultDialogs
+                                  .verifyVaultAccessWithPin(
                                 context,
                                 ref,
+                                targetSlot,
                               );
                               if (!unlocked || !context.mounted) return;
                             }

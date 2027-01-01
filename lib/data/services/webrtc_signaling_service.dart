@@ -197,7 +197,8 @@ class WebRtcSignalingService {
   bool _allowLegacyUnauthenticatedTestHarness = false;
   bool _hasSeenIncomingAuthEnvelope = false;
   bool get hasSeenIncomingAuthEnvelope => _hasSeenIncomingAuthEnvelope;
-  int _mediaTrackGeneration = 0;
+  int _videoTrackGeneration = 0;
+  int _audioTrackGeneration = 0;
   int _candidateFlushGeneration = 0;
   bool _remoteDescriptionSet = false;
   bool _hasCreatedOffer = false;
@@ -681,6 +682,41 @@ class WebRtcSignalingService {
     }
   }
 
+  /// Rollback helper penuh untuk track media baru yang basi atau gagal dipasang (W5a).
+  Future<void> _rollbackAcquiredTrack({
+    required MediaStream stream,
+    required MediaStream acquiredStream,
+    MediaStreamTrack? newTrack,
+    required bool addedToStream,
+    RTCRtpSender? sender,
+    required bool usedAddTrack,
+    MediaStreamTrack? previousSenderTrack,
+  }) async {
+    if (sender != null) {
+      try {
+        await sender.replaceTrack(usedAddTrack ? null : previousSenderTrack);
+      } catch (_) {}
+    }
+    if (newTrack != null) {
+      if (addedToStream) {
+        try {
+          await stream.removeTrack(newTrack);
+        } catch (_) {}
+      }
+      try {
+        await newTrack.stop();
+      } catch (_) {}
+    }
+    for (final t in acquiredStream.getTracks()) {
+      try {
+        await t.stop();
+      } catch (_) {}
+    }
+    try {
+      await acquiredStream.dispose();
+    } catch (_) {}
+  }
+
   /// Mencoba memperoleh & memasang track kamera baru saat panggilan video yang
   /// awalnya berjalan audio-only atau track kamera sebelumnya sudah `ended`.
   Future<bool> acquireAndAttachVideoTrack() async {
@@ -688,47 +724,47 @@ class WebRtcSignalingService {
     final stream = localStream;
     final connection = _peerConnection;
     if (stream == null || connection == null) return false;
-    final gen = ++_mediaTrackGeneration;
+    final gen = ++_videoTrackGeneration;
+    MediaStream? camStream;
+    MediaStreamTrack? newTrack;
+    var addedToStream = false;
+    RTCRtpSender? attachedSender;
+    var usedAddTrack = false;
+    MediaStreamTrack? previousSenderTrack;
     try {
-      for (final oldTrack in List<MediaStreamTrack>.from(stream.getVideoTracks())) {
-        if (!isTrackLive(oldTrack)) {
-          try {
-            await stream.removeTrack(oldTrack);
-          } catch (_) {}
-        }
-      }
       final videoConstraints = buildMediaConstraints(videoEnabled: true)['video'];
-      final camStream = await navigator.mediaDevices.getUserMedia(
-        <String, dynamic>{'audio': false, 'video': videoConstraints},
-      );
+      final vConstraints = <String, dynamic>{
+        'audio': false,
+        'video': videoConstraints,
+      };
+      camStream = await (getUserMediaOverride != null
+          ? getUserMediaOverride!(vConstraints)
+          : navigator.mediaDevices.getUserMedia(vConstraints));
       final videoTracks = camStream.getVideoTracks();
       if (videoTracks.isEmpty ||
           _isCleaningUp ||
           _isCleanedUp ||
-          gen != _mediaTrackGeneration) {
-        for (final t in camStream.getTracks()) {
-          try {
-            await t.stop();
-          } catch (_) {}
-        }
-        try {
-          await camStream.dispose();
-        } catch (_) {}
+          gen != _videoTrackGeneration) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: camStream,
+          addedToStream: false,
+          usedAddTrack: false,
+        );
         return false;
       }
-      final newTrack = videoTracks.first;
+      newTrack = videoTracks.first;
       _bindSingleTrackEnded(newTrack);
       await stream.addTrack(newTrack);
-      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
-        try {
-          await stream.removeTrack(newTrack);
-        } catch (_) {}
-        try {
-          await newTrack.stop();
-        } catch (_) {}
-        try {
-          await camStream.dispose();
-        } catch (_) {}
+      addedToStream = true;
+      if (_isCleaningUp || _isCleanedUp || gen != _videoTrackGeneration) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: camStream,
+          newTrack: newTrack,
+          addedToStream: true,
+          usedAddTrack: false,
+        );
         return false;
       }
       RTCRtpSender? existingVideoSender;
@@ -742,21 +778,52 @@ class WebRtcSignalingService {
           }
         }
       } catch (_) {}
-      final sender = existingVideoSender ??
-          await connection.addTrack(newTrack, stream);
       if (existingVideoSender != null) {
+        attachedSender = existingVideoSender;
+        previousSenderTrack = existingVideoSender.track;
         await existingVideoSender.replaceTrack(newTrack);
+      } else {
+        attachedSender = await connection.addTrack(newTrack, stream);
+        usedAddTrack = true;
       }
-      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
+      if (_isCleaningUp || _isCleanedUp || gen != _videoTrackGeneration) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: camStream,
+          newTrack: newTrack,
+          addedToStream: addedToStream,
+          sender: attachedSender,
+          usedAddTrack: usedAddTrack,
+          previousSenderTrack: previousSenderTrack,
+        );
         return false;
       }
-      await _applyVideoCodecPreference(connection, sender);
+      // Bersihkan track video lama yang sudah mati baru sesudah pengganti terpasang.
+      for (final oldTrack in List<MediaStreamTrack>.from(stream.getVideoTracks())) {
+        if (oldTrack.id != newTrack.id && !isTrackLive(oldTrack)) {
+          try {
+            await stream.removeTrack(oldTrack);
+          } catch (_) {}
+        }
+      }
+      await _applyVideoCodecPreference(connection, attachedSender);
       try {
         await camStream.dispose();
       } catch (_) {}
       onLocalStream?.call(stream);
       return true;
     } catch (e) {
+      if (camStream != null) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: camStream,
+          newTrack: newTrack,
+          addedToStream: addedToStream,
+          sender: attachedSender,
+          usedAddTrack: usedAddTrack,
+          previousSenderTrack: previousSenderTrack,
+        );
+      }
       debugPrint('⚠️ [WebRTC] Gagal menambah track video pasca-izin: $e');
       return false;
     }
@@ -769,46 +836,43 @@ class WebRtcSignalingService {
     final stream = localStream;
     final connection = _peerConnection;
     if (stream == null || connection == null) return false;
-    final gen = ++_mediaTrackGeneration;
+    final gen = ++_audioTrackGeneration;
+    MediaStream? micStream;
+    MediaStreamTrack? newTrack;
+    var addedToStream = false;
+    RTCRtpSender? attachedSender;
+    var usedAddTrack = false;
+    MediaStreamTrack? previousSenderTrack;
     try {
-      for (final oldTrack in List<MediaStreamTrack>.from(stream.getAudioTracks())) {
-        if (!isTrackLive(oldTrack)) {
-          try {
-            await stream.removeTrack(oldTrack);
-          } catch (_) {}
-        }
-      }
-      final micStream = await navigator.mediaDevices.getUserMedia(
-        <String, dynamic>{'audio': true, 'video': false},
-      );
+      const aConstraints = <String, dynamic>{'audio': true, 'video': false};
+      micStream = await (getUserMediaOverride != null
+          ? getUserMediaOverride!(aConstraints)
+          : navigator.mediaDevices.getUserMedia(aConstraints));
       final audioTracks = micStream.getAudioTracks();
       if (audioTracks.isEmpty ||
           _isCleaningUp ||
           _isCleanedUp ||
-          gen != _mediaTrackGeneration) {
-        for (final t in micStream.getTracks()) {
-          try {
-            await t.stop();
-          } catch (_) {}
-        }
-        try {
-          await micStream.dispose();
-        } catch (_) {}
+          gen != _audioTrackGeneration) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: micStream,
+          addedToStream: false,
+          usedAddTrack: false,
+        );
         return false;
       }
-      final newTrack = audioTracks.first;
+      newTrack = audioTracks.first;
       _bindSingleTrackEnded(newTrack);
       await stream.addTrack(newTrack);
-      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
-        try {
-          await stream.removeTrack(newTrack);
-        } catch (_) {}
-        try {
-          await newTrack.stop();
-        } catch (_) {}
-        try {
-          await micStream.dispose();
-        } catch (_) {}
+      addedToStream = true;
+      if (_isCleaningUp || _isCleanedUp || gen != _audioTrackGeneration) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: micStream,
+          newTrack: newTrack,
+          addedToStream: true,
+          usedAddTrack: false,
+        );
         return false;
       }
       RTCRtpSender? existingAudioSender;
@@ -823,12 +887,31 @@ class WebRtcSignalingService {
         }
       } catch (_) {}
       if (existingAudioSender != null) {
+        attachedSender = existingAudioSender;
+        previousSenderTrack = existingAudioSender.track;
         await existingAudioSender.replaceTrack(newTrack);
       } else {
-        await connection.addTrack(newTrack, stream);
+        attachedSender = await connection.addTrack(newTrack, stream);
+        usedAddTrack = true;
       }
-      if (_isCleaningUp || _isCleanedUp || gen != _mediaTrackGeneration) {
+      if (_isCleaningUp || _isCleanedUp || gen != _audioTrackGeneration) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: micStream,
+          newTrack: newTrack,
+          addedToStream: addedToStream,
+          sender: attachedSender,
+          usedAddTrack: usedAddTrack,
+          previousSenderTrack: previousSenderTrack,
+        );
         return false;
+      }
+      for (final oldTrack in List<MediaStreamTrack>.from(stream.getAudioTracks())) {
+        if (oldTrack.id != newTrack.id && !isTrackLive(oldTrack)) {
+          try {
+            await stream.removeTrack(oldTrack);
+          } catch (_) {}
+        }
       }
       try {
         await micStream.dispose();
@@ -836,6 +919,17 @@ class WebRtcSignalingService {
       onLocalStream?.call(stream);
       return true;
     } catch (e) {
+      if (micStream != null) {
+        await _rollbackAcquiredTrack(
+          stream: stream,
+          acquiredStream: micStream,
+          newTrack: newTrack,
+          addedToStream: addedToStream,
+          sender: attachedSender,
+          usedAddTrack: usedAddTrack,
+          previousSenderTrack: previousSenderTrack,
+        );
+      }
       debugPrint('⚠️ [WebRTC] Gagal menambah track audio pasca-ended: $e');
       return false;
     }
@@ -1005,6 +1099,29 @@ class WebRtcSignalingService {
       _pendingCandidateKeys.clear();
       return;
     }
+    // W3a: Cek ulang deferred offer terhadap registri envelope saat diterapkan.
+    final envelopeSeenNow = _hasSeenIncomingAuthEnvelope ||
+        CallAuthEnvelopeRegistry.hasSeen(authCoordinator?.callId);
+    final isPlainOffer = offer['auth'] == null;
+    if (isPlainOffer &&
+        (envelopeSeenNow ||
+            authResult?.outcome == SdpVerifyOutcome.downgradeToLegacyAllowed &&
+                envelopeSeenNow)) {
+      _pendingCandidates.clear();
+      _pendingCandidateKeys.clear();
+      _emitError(
+        WebRtcSignalingError(
+          code: WebRtcSignalingErrorCode.signalHandlingFailed,
+          isFatal: true,
+          message:
+              'Deferred offer polos ditolak: envelope terotentikasi sudah terlihat.',
+        ),
+      );
+      onAuthRejected?.call(
+        'Deferred offer polos ditolak: envelope terotentikasi sudah terlihat.',
+      );
+      return;
+    }
     debugPrint(
       '📩 [WEBRTC_SIGNAL] Media siap, memproses deferred offer tertunda.',
     );
@@ -1023,6 +1140,39 @@ class WebRtcSignalingService {
   }
 
   Future<MediaStream>? _unifiedRemoteStreamFuture;
+
+  @visibleForTesting
+  Future<MediaStream> Function(Map<String, dynamic> constraints)?
+      getUserMediaOverride;
+
+  @visibleForTesting
+  void setDeferredOfferForTest({
+    required String userId,
+    required Map<String, dynamic> offer,
+    SdpVerifyResult? authResult,
+  }) {
+    _deferredOfferUserId = userId;
+    _deferredOffer = offer;
+    _deferredOfferAuthResult = authResult;
+  }
+
+  @visibleForTesting
+  Future<void> processDeferredOfferForTest() => _processDeferredOfferIfReady();
+
+  @visibleForTesting
+  Future<Map<String, dynamic>?> buildSignedSdpPayloadForTest({
+    required String? sdp,
+    required String type,
+    required String role,
+  }) =>
+      _buildSignedSdpPayload(sdp: sdp, type: type, role: role);
+
+  @visibleForTesting
+  void bumpVideoTrackGenerationForTest() => _videoTrackGeneration++;
+
+  @visibleForTesting
+  set hasSeenIncomingAuthEnvelopeForTest(bool value) =>
+      _hasSeenIncomingAuthEnvelope = value;
 
   @visibleForTesting
   Future<MediaStream> Function(String label)? createRemoteStreamOverride;
@@ -1512,6 +1662,22 @@ class WebRtcSignalingService {
       return null;
     }
     if (coordinator.mode == CallAuthMode.legacyUnauthenticated) {
+      // W3b: Tolak SDP polos keluar bila peer terbukti sudah mengirim envelope.
+      if (_hasSeenIncomingAuthEnvelope ||
+          CallAuthEnvelopeRegistry.hasSeen(coordinator.callId)) {
+        _emitError(
+          WebRtcSignalingError(
+            code: WebRtcSignalingErrorCode.sdpSigningFailed,
+            isFatal: true,
+            message:
+                'SDP legacy polos ditolak: panggilan sudah terikat envelope terotentikasi.',
+          ),
+        );
+        onAuthRejected?.call(
+          'SDP legacy polos ditolak: panggilan sudah terikat envelope terotentikasi.',
+        );
+        return null;
+      }
       coordinator.recordLegacyLocalSdp(sdp);
       return {'sdp': sdp, 'type': type};
     }

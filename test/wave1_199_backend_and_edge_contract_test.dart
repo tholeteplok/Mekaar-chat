@@ -201,13 +201,22 @@ void main() {
 
     test('main_dart_decline_memakai_timestamp_utc', () {
       final mainSrc = File('lib/main.dart').readAsStringSync();
+      // W6c: Decline di main.dart wajib lewat CallRepository.updateCallStatus dengan endedAt UTC.
       expect(
         mainSrc,
-        contains("'ended_at': DateTime.now().toUtc().toIso8601String()"),
+        contains("updateCallStatus("),
       );
       expect(
         mainSrc,
-        contains("'updated_at': DateTime.now().toUtc().toIso8601String()"),
+        contains("'declined'"),
+      );
+      expect(
+        mainSrc,
+        contains('endedAt: DateTime.now().toUtc()'),
+      );
+      expect(
+        RegExp(r"\.from\('calls'\)\s*\.update").hasMatch(mainSrc),
+        isFalse,
       );
     });
 

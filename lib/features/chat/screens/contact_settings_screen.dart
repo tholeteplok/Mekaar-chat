@@ -1133,22 +1133,33 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                     widget.otherUserId.isNotEmpty &&
                                     isVerified)
                                 ? () async {
-                                    final next = await E2eeKeyTrustService
-                                        .instance
-                                        .revokeVerification(
-                                          ownerUserId: ownerId,
-                                          peerUserId: widget.otherUserId,
-                                          currentFingerprint: _e2eeFingerprint,
-                                          currentEd25519Fingerprint:
-                                              _ed25519Fingerprint,
-                                          namespace: _activeTrustNamespace,
-                                        );
-                                    if (!mounted) return;
-                                    setState(() => _keyTrustEvaluation = next);
-                                    MekaarSnackbar.info(
-                                      context,
-                                      'Status terverifikasi dicabut.',
-                                    );
+                                    try {
+                                      final next = await E2eeKeyTrustService
+                                          .instance
+                                          .revokeVerification(
+                                            ownerUserId: ownerId,
+                                            peerUserId: widget.otherUserId,
+                                            currentFingerprint:
+                                                _e2eeFingerprint,
+                                            currentEd25519Fingerprint:
+                                                _ed25519Fingerprint,
+                                            namespace: _activeTrustNamespace,
+                                          );
+                                      if (!mounted) return;
+                                      setState(
+                                        () => _keyTrustEvaluation = next,
+                                      );
+                                      MekaarSnackbar.info(
+                                        context,
+                                        'Status terverifikasi dicabut.',
+                                      );
+                                    } catch (_) {
+                                      if (!mounted) return;
+                                      MekaarSnackbar.error(
+                                        context,
+                                        'Gagal mencabut status verifikasi.',
+                                      );
+                                    }
                                   }
                                 : null,
                             onVerify: (_e2eeFingerprint.isNotEmpty &&

@@ -10,6 +10,8 @@ class MekaarCallActionReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "MekaarCallAction"
         const val PREFS_NAME = "mekaar_call_actions"
+        const val KEY_PENDING_HANGUP_CALL_ID = "pending_ongoing_hangup_call_id"
+        const val KEY_PENDING_HANGUP_TS = "pending_ongoing_hangup_ts"
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -22,8 +24,16 @@ class MekaarCallActionReceiver : BroadcastReceiver() {
                 AegisNativeBridge.debugLog(context, TAG, "Hangup ongoing call tanpa nonce valid ditolak")
                 return
             }
+            AegisNativeBridge.syncCallActive(context, false)
             MekaarOngoingCallService.stop(context)
-            MainActivity.dispatchOngoingCallHangup(callId)
+            MainActivity.dispatchOngoingCallHangup(context, callId)
+            return
+        }
+
+        if (action == "com.mekaar.mekaar_chat.ACTION_DECLINE_CALL" &&
+            !AegisNativeBridge.verifyIntentNonce(context, intent)
+        ) {
+            AegisNativeBridge.debugLog(context, TAG, "Decline call tanpa nonce valid ditolak")
             return
         }
 
@@ -38,12 +48,14 @@ class MekaarCallActionReceiver : BroadcastReceiver() {
             MekaarCallNotificationManager.cancelIncomingCall(context, callId)
         }
 
-        // 2. Simpan status aksi decline ke SharedPreferences native
-        // agar Flutter saat terbuka dapat membaca & mengirim sinyal decline ke backend Supabase
+        // 2. Simpan status aksi decline ke SharedPreferences native secara sinkron (.commit)
+        // agar Flutter saat terbuka dapat membaca, mengirim sinyal decline, lalu meng-ack.
         if (!callId.isNullOrEmpty() && action == "com.mekaar.mekaar_chat.ACTION_DECLINE_CALL") {
             try {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                prefs.edit().putString("declined_call_$callId", System.currentTimeMillis().toString()).apply()
+                prefs.edit()
+                    .putString("declined_call_$callId", System.currentTimeMillis().toString())
+                    .commit()
             } catch (e: Exception) {
                 Log.e(TAG, "Gagal menyimpan declined call state", e)
             }

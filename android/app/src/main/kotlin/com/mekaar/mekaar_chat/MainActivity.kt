@@ -45,15 +45,40 @@ class MainActivity : FlutterActivity() {
         @Volatile
         private var activeInstance: MainActivity? = null
 
-        fun dispatchOngoingCallHangup(callId: String?) {
-            val instance = activeInstance ?: return
+        fun dispatchOngoingCallHangup(context: Context, callId: String?) {
+            val instance = activeInstance
+            val channel = instance?.callIntentChannel
+            if (instance == null || channel == null) {
+                try {
+                    val prefs = context.getSharedPreferences(
+                        MekaarCallActionReceiver.PREFS_NAME,
+                        Context.MODE_PRIVATE
+                    )
+                    prefs.edit()
+                        .putString(MekaarCallActionReceiver.KEY_PENDING_HANGUP_CALL_ID, callId ?: "")
+                        .putLong(MekaarCallActionReceiver.KEY_PENDING_HANGUP_TS, System.currentTimeMillis())
+                        .commit()
+                } catch (_: Exception) {}
+                return
+            }
             instance.runOnUiThread {
                 try {
-                    instance.callIntentChannel?.invokeMethod(
+                    channel.invokeMethod(
                         "onOngoingCallHangup",
                         mapOf("callId" to callId)
                     )
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    try {
+                        val prefs = context.getSharedPreferences(
+                            MekaarCallActionReceiver.PREFS_NAME,
+                            Context.MODE_PRIVATE
+                        )
+                        prefs.edit()
+                            .putString(MekaarCallActionReceiver.KEY_PENDING_HANGUP_CALL_ID, callId ?: "")
+                            .putLong(MekaarCallActionReceiver.KEY_PENDING_HANGUP_TS, System.currentTimeMillis())
+                            .commit()
+                    } catch (_: Exception) {}
+                }
             }
         }
     }
@@ -147,6 +172,53 @@ class MainActivity : FlutterActivity() {
                     "consumePendingBusyCallIds" -> {
                         result.success(AegisNativeBridge.consumePendingBusyCallIds(this@MainActivity))
                     }
+                    "peekPendingBusyCallIds" -> {
+                        result.success(AegisNativeBridge.peekPendingBusyCallIds(this@MainActivity))
+                    }
+                    "ackPendingBusyCallIds" -> {
+                        val ids = call.argument<List<String>>("ids") ?: emptyList()
+                        result.success(AegisNativeBridge.ackPendingBusyCallIds(this@MainActivity, ids))
+                    }
+                    "peekPendingDeclinedCalls" -> {
+                        val declinedIds = mutableListOf<String>()
+                        try {
+                            val prefs = getSharedPreferences(MekaarCallActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                            val prefix = "declined_call_"
+                            val nowMs = System.currentTimeMillis()
+                            val editor = prefs.edit()
+                            var changed = false
+                            for ((k, v) in prefs.all) {
+                                if (!k.startsWith(prefix)) continue
+                                val cid = k.removePrefix(prefix)
+                                val ts = (v as? String)?.toLongOrNull() ?: 0L
+                                if (cid.isEmpty() || (ts > 0L && nowMs - ts > CallNativeQueuePolicy.DEFAULT_TTL_MS)) {
+                                    editor.remove(k)
+                                    changed = true
+                                } else {
+                                    declinedIds.add(cid)
+                                }
+                            }
+                            if (changed) editor.commit()
+                        } catch (_: Exception) {}
+                        result.success(declinedIds)
+                    }
+                    "ackPendingDeclinedCalls" -> {
+                        val ids = call.argument<List<String>>("ids") ?: emptyList()
+                        var ok = true
+                        try {
+                            val prefs = getSharedPreferences(MekaarCallActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                            val editor = prefs.edit()
+                            for (cid in ids) {
+                                if (cid.isNotEmpty()) {
+                                    editor.remove("declined_call_$cid")
+                                }
+                            }
+                            ok = editor.commit()
+                        } catch (_: Exception) {
+                            ok = false
+                        }
+                        result.success(ok)
+                    }
                     "consumePendingDeclinedCalls" -> {
                         val declinedIds = mutableListOf<String>()
                         try {
@@ -162,10 +234,56 @@ class MainActivity : FlutterActivity() {
                                     }
                                     editor.remove(k)
                                 }
-                                editor.apply()
+                                editor.commit()
                             }
                         } catch (_: Exception) {}
                         result.success(declinedIds)
+                    }
+                    "consumePendingOngoingHangup" -> {
+                        var callId: String? = null
+                        try {
+                            val prefs = getSharedPreferences(MekaarCallActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                            if (prefs.contains(MekaarCallActionReceiver.KEY_PENDING_HANGUP_CALL_ID)) {
+                                val ts = prefs.getLong(MekaarCallActionReceiver.KEY_PENDING_HANGUP_TS, 0L)
+                                val nowMs = System.currentTimeMillis()
+                                if (ts == 0L || nowMs - ts <= CallNativeQueuePolicy.DEFAULT_TTL_MS) {
+                                    callId = prefs.getString(MekaarCallActionReceiver.KEY_PENDING_HANGUP_CALL_ID, null)
+                                }
+                                prefs.edit()
+                                    .remove(MekaarCallActionReceiver.KEY_PENDING_HANGUP_CALL_ID)
+                                    .remove(MekaarCallActionReceiver.KEY_PENDING_HANGUP_TS)
+                                    .commit()
+                            }
+                        } catch (_: Exception) {}
+                        result.success(callId)
+                    }
+                    "peekPendingMarkReadRooms" -> {
+                        val roomIds = mutableListOf<String>()
+                        try {
+                            val prefs = getSharedPreferences(MekaarMessageActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                            val prefix = "mark_read_"
+                            for (k in prefs.all.keys) {
+                                if (!k.startsWith(prefix)) continue
+                                val rid = k.removePrefix(prefix)
+                                if (rid.isNotEmpty()) roomIds.add(rid)
+                            }
+                        } catch (_: Exception) {}
+                        result.success(roomIds)
+                    }
+                    "ackPendingMarkReadRooms" -> {
+                        val ids = call.argument<List<String>>("ids") ?: emptyList()
+                        var ok = true
+                        try {
+                            val prefs = getSharedPreferences(MekaarMessageActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+                            val editor = prefs.edit()
+                            for (rid in ids) {
+                                if (rid.isNotEmpty()) editor.remove("mark_read_$rid")
+                            }
+                            ok = editor.commit()
+                        } catch (_: Exception) {
+                            ok = false
+                        }
+                        result.success(ok)
                     }
                     "consumePendingMarkReadRooms" -> {
                         val roomIds = mutableListOf<String>()
@@ -182,7 +300,7 @@ class MainActivity : FlutterActivity() {
                                     }
                                     editor.remove(k)
                                 }
-                                editor.apply()
+                                editor.commit()
                             }
                         } catch (_: Exception) {}
                         result.success(roomIds)
@@ -271,6 +389,7 @@ class MainActivity : FlutterActivity() {
                     "syncSessionMode" -> {
                         val mode = call.argument<String>("mode")
                         AegisNativeBridge.syncSessionMode(this@MainActivity, mode)
+                        MekaarOngoingCallService.rebuildForLockChange(this@MainActivity)
                         result.success(true)
                     }
                     "syncCallActive" -> {

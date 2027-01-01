@@ -342,33 +342,90 @@ object AegisNativeBridge {
     }
 
     private const val KEY_PENDING_BUSY_CALL_IDS = "pending_busy_call_ids"
+    private const val KEY_PENDING_BUSY_CALL_QUEUE_JSON = "pending_busy_call_queue_v2"
+    private val busyQueueLock = Any()
 
     fun enqueuePendingBusyCallId(context: Context, callId: String?) {
         val clean = callId?.trim().orEmpty()
         if (clean.isEmpty()) return
-        try {
-            val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
-            val current = prefs.getStringSet(KEY_PENDING_BUSY_CALL_IDS, emptySet())
-                ?.toMutableSet() ?: mutableSetOf()
-            if (current.size >= 32) {
-                current.remove(current.first())
+        synchronized(busyQueueLock) {
+            try {
+                val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+                val nowMs = System.currentTimeMillis()
+                val existingRaw = prefs.getString(KEY_PENDING_BUSY_CALL_QUEUE_JSON, null)
+                val legacy = prefs.getStringSet(KEY_PENDING_BUSY_CALL_IDS, emptySet())
+                var updatedJson = existingRaw
+                if (!legacy.isNullOrEmpty()) {
+                    for (legacyId in legacy) {
+                        updatedJson = CallNativeQueuePolicy.enqueue(updatedJson, legacyId, nowMs)
+                    }
+                }
+                updatedJson = CallNativeQueuePolicy.enqueue(updatedJson, clean, nowMs)
+                prefs.edit()
+                    .putString(KEY_PENDING_BUSY_CALL_QUEUE_JSON, updatedJson)
+                    .remove(KEY_PENDING_BUSY_CALL_IDS)
+                    .commit()
+            } catch (_: Exception) {}
+        }
+    }
+
+    fun peekPendingBusyCallIds(context: Context): List<String> {
+        synchronized(busyQueueLock) {
+            return try {
+                val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+                val nowMs = System.currentTimeMillis()
+                val existingRaw = prefs.getString(KEY_PENDING_BUSY_CALL_QUEUE_JSON, null)
+                val legacy = prefs.getStringSet(KEY_PENDING_BUSY_CALL_IDS, emptySet())
+                var mergedJson = existingRaw
+                if (!legacy.isNullOrEmpty()) {
+                    for (legacyId in legacy) {
+                        mergedJson = CallNativeQueuePolicy.enqueue(mergedJson, legacyId, nowMs)
+                    }
+                    prefs.edit()
+                        .putString(KEY_PENDING_BUSY_CALL_QUEUE_JSON, mergedJson)
+                        .remove(KEY_PENDING_BUSY_CALL_IDS)
+                        .commit()
+                } else if (existingRaw != null) {
+                    val pruned = CallNativeQueuePolicy.encodeEntries(
+                        CallNativeQueuePolicy.parseEntries(existingRaw, nowMs)
+                    )
+                    if (pruned != existingRaw) {
+                        prefs.edit().putString(KEY_PENDING_BUSY_CALL_QUEUE_JSON, pruned).commit()
+                        mergedJson = pruned
+                    }
+                }
+                CallNativeQueuePolicy.peekIds(mergedJson, nowMs)
+            } catch (_: Exception) {
+                emptyList()
             }
-            current.add(clean)
-            prefs.edit().putStringSet(KEY_PENDING_BUSY_CALL_IDS, current).apply()
-        } catch (_: Exception) {}
+        }
+    }
+
+    fun ackPendingBusyCallIds(context: Context, callIds: Collection<String>): Boolean {
+        if (callIds.isEmpty()) return true
+        synchronized(busyQueueLock) {
+            return try {
+                val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+                val nowMs = System.currentTimeMillis()
+                val existingRaw = prefs.getString(KEY_PENDING_BUSY_CALL_QUEUE_JSON, null)
+                val remaining = CallNativeQueuePolicy.ackIds(existingRaw, callIds, nowMs)
+                prefs.edit()
+                    .putString(KEY_PENDING_BUSY_CALL_QUEUE_JSON, remaining)
+                    .remove(KEY_PENDING_BUSY_CALL_IDS)
+                    .commit()
+            } catch (_: Exception) {
+                false
+            }
+        }
     }
 
     fun consumePendingBusyCallIds(context: Context): List<String> {
-        return try {
-            val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
-            val current = prefs.getStringSet(KEY_PENDING_BUSY_CALL_IDS, emptySet())
-                ?.toList() ?: emptyList()
-            if (current.isNotEmpty()) {
-                prefs.edit().remove(KEY_PENDING_BUSY_CALL_IDS).apply()
+        synchronized(busyQueueLock) {
+            val ids = peekPendingBusyCallIds(context)
+            if (ids.isNotEmpty()) {
+                ackPendingBusyCallIds(context, ids)
             }
-            current
-        } catch (_: Exception) {
-            emptyList()
+            return ids
         }
     }
 
@@ -420,6 +477,7 @@ object AegisNativeBridge {
         if (normalized == "duress") {
             editor.remove(KEY_HIDDEN_ROOMS)
             editor.remove(KEY_HIDDEN_CONTACTS)
+            editor.putBoolean("vault_synced", false)
             editor.putBoolean(KEY_VAULT_UNLOCKED, false)
             clearAvatarCache(context)
         }
@@ -722,6 +780,14 @@ object AegisNativeBridge {
             .edit()
             .clear()
             .apply()
+        context.getSharedPreferences(MekaarCallActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
+        context.getSharedPreferences(MekaarMessageActionReceiver.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .clear()
+            .commit()
         clearAvatarCache(context)
         MekaarMessageNotificationManager.clearUnreadState(context)
         debugLog(context, TAG, "Seluruh state native dibersihkan")

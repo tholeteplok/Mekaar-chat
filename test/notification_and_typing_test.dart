@@ -16,6 +16,47 @@ import 'package:mekaar_chat/features/chat/widgets/nearby_friends_canvas.dart';
 import 'package:mekaar_chat/data/services/notification_service.dart';
 import 'package:mekaar_chat/features/chat/screens/incoming_call_screen.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mekaar_chat/data/models/contact_model.dart';
+import 'package:mekaar_chat/data/repositories/contact_repository.dart';
+import 'package:mekaar_chat/data/repositories/private_contact_repository.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
+import 'package:mekaar_chat/features/auth/providers/auto_lock_provider.dart';
+import 'package:mekaar_chat/features/chat/providers/private_vault_provider.dart';
+
+class _KnownVaultRepo extends Fake implements PrivateContactRepository {
+  @override
+  bool get isVaultCacheReady => true;
+  @override
+  bool get isNativeVaultSynced => true;
+  @override
+  Set<String> get cachedHiddenRoomIds => const <String>{};
+  @override
+  Set<String> get cachedHiddenContactUserIds => const <String>{};
+  @override
+  Future<void> preloadCache() async {}
+  @override
+  Future<Set<String>> getHiddenContactUserIds() async => const <String>{};
+  @override
+  Future<Set<String>> getHiddenRoomIds() async => const <String>{};
+}
+
+class _EmptyContacts extends StateNotifier<AsyncValue<List<ContactItem>>>
+    implements ContactsNotifier {
+  _EmptyContacts() : super(const AsyncValue.data(<ContactItem>[]));
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _UnlockedAuthNotifier extends StateNotifier<AuthState>
+    implements AuthNotifier {
+  _UnlockedAuthNotifier() : super(AuthState());
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _UnlockedAutoLockNotifier extends AutoLockController {
+  _UnlockedAutoLockNotifier() : super();
+}
 
 void main() {
   group('MessageNotificationListener.formatNotificationBody Tests', () {
@@ -336,8 +377,14 @@ void main() {
 
     testWidgets('IncomingCallScreen merender nama asli saat isVaultLocked bernilai false', (tester) async {
       await tester.pumpWidget(
-        const ProviderScope(
-          child: MaterialApp(
+        ProviderScope(
+          overrides: [
+            privateContactRepositoryProvider.overrideWithValue(_KnownVaultRepo()),
+            userContactsProvider.overrideWith((ref) => _EmptyContacts()),
+            authProvider.overrideWith((ref) => _UnlockedAuthNotifier()),
+            autoLockControllerProvider.overrideWith((ref) => _UnlockedAutoLockNotifier()),
+          ],
+          child: const MaterialApp(
             home: IncomingCallScreen(
               callId: 'call-2',
               roomId: 'room-2',

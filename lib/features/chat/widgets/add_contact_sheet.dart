@@ -181,9 +181,14 @@ class _AddContactSheetContentState
       );
 
       if (isCloaked) {
+        final targetSlot = VaultIsolationHelper.getContactVaultSlot(
+          ref,
+          targetUserId,
+        );
         final unlocked = await PrivateVaultDialogs.verifyVaultAccessWithPin(
           context,
           ref,
+          targetSlot,
         );
         if (!unlocked || !mounted) return;
       }

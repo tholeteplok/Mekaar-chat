@@ -8,6 +8,7 @@ import 'package:mekaar_chat/data/services/e2ee_key_trust_service.dart';
 import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_decryption_coordinator.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _Wave1Bridge implements ProtocolV2NativeBridge {
   int? lastExportDeviceEpoch;
@@ -395,6 +396,7 @@ void main() {
 
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
   group('Gelombang 1 Perbaikan Audit Protokol v2', () {
