@@ -88,10 +88,16 @@ class SosOfflineFlushJobService : JobService() {
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
                 ?: return
             val componentName = ComponentName(context, SosOfflineFlushJobService::class.java)
-            val jobInfo = JobInfo.Builder(JOB_ID, componentName)
+            val baseBuilder = JobInfo.Builder(JOB_ID, componentName)
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setBackoffCriteria(15_000L, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
-                .build()
+            val jobInfo = try {
+                baseBuilder.setPersisted(true).build()
+            } catch (_: IllegalArgumentException) {
+                baseBuilder.setPersisted(false).build()
+            } catch (_: SecurityException) {
+                baseBuilder.setPersisted(false).build()
+            }
             scheduler.schedule(jobInfo)
         }
 
@@ -119,13 +125,29 @@ class SosOfflineFlushJobService : JobService() {
                 editor.putStringSet(KEY_CANCELLED_GENERATIONS, updated)
             }
 
-            // Hapus kredensial vault terenkripsi secara sinkron (.commit()).
-            editor.remove(KEY_VAULT_IV)
-            editor.remove(KEY_VAULT_CT)
+            // P1-3: Jangan hapus vault atau batalkan job bila vault saat ini milik
+            // generasi berbeda yang lebih baru dari cancel yang masuk.
+            val currentVault = loadEncryptedPayload(context)
+            val keepNewerVault = if (!generation.isNullOrBlank() && currentVault != null) {
+                val vaultGen = currentVault.optString("generation", "").trim()
+                val vaultEpoch = currentVault.optLong("cancelEpoch", 0L)
+                vaultGen.isNotEmpty() &&
+                    vaultGen != generation &&
+                    vaultEpoch >= (cancelEpoch ?: 0L)
+            } else {
+                false
+            }
+
+            if (!keepNewerVault) {
+                editor.remove(KEY_VAULT_IV)
+                editor.remove(KEY_VAULT_CT)
+            }
             editor.commit()
 
-            val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
-            scheduler?.cancel(JOB_ID)
+            if (!keepNewerVault) {
+                val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+                scheduler?.cancel(JOB_ID)
+            }
         }
 
         private fun isCancelled(
@@ -307,9 +329,66 @@ class SosOfflineFlushJobService : JobService() {
         return userId.isNotEmpty() && entries.any { it.optString("userId", "").trim() == userId }
     }
 
-    private fun clearQueueAndVault(prefs: android.content.SharedPreferences) {
-        prefs.edit().remove(KEY_PENDING_SOS).commit()
-        clearEncryptedPayload(applicationContext)
+    /**
+     * P1-3: Hapus hanya entri antrean & vault yang cocok dengan (userId, generation)
+     * agar entri/akun baru yang masuk selama POST tidak ikut terhapus.
+     */
+    private fun clearQueueAndVaultFor(
+        prefs: android.content.SharedPreferences,
+        userId: String,
+        generation: String,
+        cancelEpoch: Long
+    ) {
+        val currentEntries = parsePendingQueueEntries(prefs.all[KEY_PENDING_SOS])
+        val remaining = currentEntries.filter { entry ->
+            val entryOwner = entry.optString("userId", "").trim()
+            val entryGen = entry.optString("generation", "").trim()
+            val entryEpoch = entry.optLong("cancelEpoch", 0L)
+            if (entryOwner != userId) {
+                // Pertahankan entri akun lain (ditangani guard owner Dart/native).
+                return@filter entryOwner.isNotEmpty()
+            }
+            if (generation.isNotEmpty() && entryGen.isNotEmpty() && entryGen != generation) {
+                return@filter entryEpoch > cancelEpoch
+            }
+            false
+        }
+        if (remaining.isEmpty()) {
+            prefs.edit().remove(KEY_PENDING_SOS).commit()
+        } else {
+            val arr = JSONArray()
+            remaining.forEach { arr.put(it) }
+            prefs.edit().putString(KEY_PENDING_SOS, arr.toString()).commit()
+        }
+
+        val currentVault = loadEncryptedPayload(applicationContext)
+        if (currentVault == null) return
+        val vaultOwner = currentVault.optString("userId", "").trim()
+        val vaultGen = currentVault.optString("generation", "").trim()
+        val sameOwner = vaultOwner == userId
+        val sameGen = generation.isEmpty() || vaultGen.isEmpty() || vaultGen == generation
+        if (sameOwner && sameGen) {
+            clearEncryptedPayload(applicationContext)
+        }
+    }
+
+    private fun isReturnedSessionActive(responseBody: String): Boolean {
+        val trimmed = responseBody.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return false
+        return try {
+            val obj = if (trimmed.startsWith("[")) {
+                val arr = JSONArray(trimmed)
+                if (arr.length() == 0) return false
+                arr.optJSONObject(0) ?: return false
+            } else {
+                JSONObject(trimmed)
+            }
+            val id = obj.optString("id", "").trim()
+            val status = obj.optString("status", "").trim()
+            id.isNotEmpty() && status == "active"
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun isDispatchAllowed(
@@ -394,7 +473,7 @@ class SosOfflineFlushJobService : JobService() {
         expiresAtMs = effectiveExpiresMs
 
         if (nowMs > expiresAtMs) {
-            clearQueueAndVault(prefs)
+            clearQueueAndVaultFor(prefs, userId, generation, cancelEpoch)
             showExpiredSosNotification()
             return false
         }
@@ -459,12 +538,20 @@ class SosOfflineFlushJobService : JobService() {
             val responseBody = result.second
             when {
                 code in 200..299 -> {
-                    clearQueueAndVault(prefs)
+                    clearQueueAndVaultFor(prefs, userId, generation, cancelEpoch)
+                    if (!isReturnedSessionActive(responseBody)) {
+                        // P1-2: server mengembalikan sesi terminal/null — jangan klaim aktif.
+                        return false
+                    }
                     false
                 }
                 code == 400 && responseBody.contains("SOS_REQUEST_EXPIRED") -> {
-                    clearQueueAndVault(prefs)
+                    clearQueueAndVaultFor(prefs, userId, generation, cancelEpoch)
                     showExpiredSosNotification()
+                    false
+                }
+                code == 400 && responseBody.contains("SOS_REQUEST_ALREADY_TERMINAL") -> {
+                    clearQueueAndVaultFor(prefs, userId, generation, cancelEpoch)
                     false
                 }
                 code == 429 || code >= 500 -> {

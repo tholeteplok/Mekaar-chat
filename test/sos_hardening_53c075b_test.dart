@@ -132,6 +132,25 @@ class _HardeningFakeSosRepository extends SOSRepository {
   @override
   Future<List<String>> getMyActiveGuardians() async => activeGuardians;
 
+  @override
+  Future<void> pingLocation(
+    String sessionId,
+    double latitude,
+    double longitude, {
+    double? accuracy,
+    String? signature,
+    String? publicKey,
+    String? canonicalPayload,
+  }) async {}
+
+  @override
+  Future<Map<String, dynamic>?> getSessionById(String sessionId) async {
+    if (activeSession?.id == sessionId) {
+      return activeSession!.toJson();
+    }
+    return null;
+  }
+
   void dispose() {
     sessionStreamController.close();
   }
@@ -643,5 +662,172 @@ void main() {
 
     final v2Src = File('lib/data/services/protocol_v2_service.dart').readAsStringSync();
     expect(v2Src, contains("defaultValue: false"));
+  });
+
+  test('migrasi 203, manifest boot, Kotlin P1-2/3/4, dan auth teardown P1-7', () {
+    final mig203 = File(
+      'supabase/migrations/203_sos_ended_reason_rls_and_rpc_fixes.sql',
+    ).readAsStringSync();
+    // P0: seluruh nilai ended_reason baru masuk CHECK constraint.
+    for (final reason in const [
+      'manual',
+      'timer',
+      'inactivity',
+      'deduped_migration',
+      'auto_ended_idle',
+      'auto_ended_max_duration',
+      'cancelled_after_dispatch',
+      'renew_signature',
+    ]) {
+      expect(mig203, contains("'$reason'"));
+    }
+    // P1-1: idempotensi diperiksa SEBELUM cek expiry 30 menit.
+    final idempIdx = mig203.indexOf('AND client_request_id = v_req_id');
+    final expIdx = mig203.indexOf("interval '30 minutes'");
+    expect(idempIdx, greaterThan(0));
+    expect(expIdx, greaterThan(idempIdx));
+    // P1-2 & P1-6: tolak terminal & retry anti composite-NULL.
+    expect(mig203, contains('SOS_REQUEST_ALREADY_TERMINAL'));
+    expect(mig203, contains('SOS_START_CONFLICT_RETRY'));
+    // P1-5: hapus policy FOR ALL, buat SELECT & UPDATE saja + guard last_seen_at.
+    expect(
+      mig203,
+      contains('DROP POLICY IF EXISTS "Users can manage own SOS sessions"'),
+    );
+    expect(mig203, contains('FOR SELECT'));
+    expect(mig203, contains('FOR UPDATE'));
+    expect(mig203, isNot(contains('FOR INSERT')));
+    expect(mig203, isNot(contains('FOR DELETE')));
+    expect(mig203, contains("now() + interval '1 minute'"));
+
+    // P1-4: RECEIVE_BOOT_COMPLETED & setPersisted(true).
+    final manifest =
+        File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+    expect(manifest, contains('android.permission.RECEIVE_BOOT_COMPLETED'));
+    final kt = File(
+      'android/app/src/main/kotlin/com/mekaar/mekaar_chat/SosOfflineFlushJobService.kt',
+    ).readAsStringSync();
+    expect(kt, contains('setPersisted(true)'));
+    expect(kt, contains('clearQueueAndVaultFor('));
+    expect(kt, contains('keepNewerVault'));
+    expect(kt, contains('isReturnedSessionActive('));
+    expect(kt, contains('SOS_REQUEST_ALREADY_TERMINAL'));
+
+    // P1-7: kedua signOut langsung di AuthRepository meng-await teardown.
+    final authRepo =
+        File('lib/data/repositories/auth_repository.dart').readAsStringSync();
+    expect(authRepo, contains("reason: 'login_suspended'"));
+    expect(authRepo, contains("reason: 'delete_account_empty_uid'"));
+
+    // P1-10: sos_active_screen tidak auto-activate di atas notice terminal/expired.
+    final activeScreen =
+        File('lib/features/sos/screens/sos_active_screen.dart').readAsStringSync();
+    expect(activeScreen, contains('!sosState.endedByServer'));
+    expect(activeScreen, contains('!sosState.queueExpiredNotice'));
+
+    // P1-10: EmergencyActiveBanner merender notice global dismissible.
+    final bannerSrc =
+        File('lib/features/sos/widgets/emergency_active_banner.dart')
+            .readAsStringSync();
+    expect(bannerSrc, contains('dismissSosNotice()'));
+
+    // P1-12: zeroizeAllKeys wajib di-await sebelum generateKeyPair.
+    final providerSrc =
+        File('lib/features/sos/providers/sos_provider.dart').readAsStringSync();
+    expect(
+      providerSrc,
+      contains('await AegisMemoryGuardService.instance.zeroizeAllKeys();'),
+    );
+  });
+
+  test('P1-9/P1-10/P1-11/P1-12: resume >30m heartbeat segera, not_found terminal, pending offline end, signPayload gagal, dan dismissSosNotice',
+      () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+
+    // 1) P1-9: resume sesi >30m tetap set signatureDegraded, kirim heartbeat segera, & tangani not_found.
+    repo.activeSession = SOSSession(
+      id: 'sos-old-35m',
+      userId: 'u-alice',
+      startedAt: now.subtract(const Duration(minutes: 35)),
+      status: 'active',
+      gpsEnabled: false,
+      sosPublicKey: 'PINNED-OLD-KEY',
+      createdAt: now.subtract(const Duration(minutes: 35)),
+    );
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now);
+    addTearDown(notifier.dispose);
+
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(notifier.state.status, SOSStatus.active);
+    expect(notifier.state.needsResumeConfirmation, isTrue);
+    expect(notifier.state.signatureDegraded, isTrue);
+    expect(repo.heartbeatCalls, contains('sos-old-35m'));
+
+    repo.nextHeartbeatResponse = {
+      'updated': false,
+      'status': 'not_found',
+    };
+    await notifier.sendHeartbeatNow('sos-old-35m');
+    expect(notifier.state.status, SOSStatus.idle);
+    expect(notifier.state.endedByServer, isTrue);
+    expect(notifier.state.serverEndedReason, 'not_found');
+
+    // 2) P1-10: dismissSosNotice membersihkan notice global saat idle.
+    notifier.dismissSosNotice();
+    expect(notifier.state.endedByServer, isFalse);
+    expect(notifier.state.queueExpiredNotice, isFalse);
+
+    // 3) P1-12: gagal signPayload mengubah signatureDegraded menjadi true.
+    repo.activeSession = SOSSession(
+      id: 'sos-sign-fail',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      gpsEnabled: true,
+      sosPublicKey: 'PUB-EXIST',
+      createdAt: now,
+    );
+    notifier.seedActiveSessionForTest(repo.activeSession!);
+    expect(notifier.state.signatureDegraded, isFalse);
+    await notifier.sendLocationPingForTest(
+      sessionId: 'sos-sign-fail',
+      userId: 'u-alice',
+      latitude: -6.2,
+      longitude: 106.8,
+      keySlotIdOverride: BigInt.from(999999),
+      publicKeyOverride: 'PUB-EXIST',
+    );
+    expect(notifier.state.signatureDegraded, isTrue);
+
+    // 4) P1-11: pending offline end menutup sesi saat restart alih-alih me-resume SOS.
+    SharedPreferences.setMockInitialValues({
+      SOSNotifier.pendingSosEndPrefKey: jsonEncode({
+        'userId': 'u-alice',
+        'sessionId': 'sos-pending-end',
+        'reason': 'manual',
+      }),
+    });
+    repo.activeSession = SOSSession(
+      id: 'sos-pending-end',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      gpsEnabled: false,
+      createdAt: now,
+    );
+    final restarted = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now);
+    addTearDown(restarted.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(
+      repo.endCalls.any((c) => c.sessionId == 'sos-pending-end'),
+      isTrue,
+    );
+    expect(restarted.state.status, SOSStatus.idle);
   });
 }

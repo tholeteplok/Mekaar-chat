@@ -375,6 +375,9 @@ class AuthRepository {
             (statusRow['suspension_reason'] as String?)?.trim() ?? '';
         await ActiveCallHangupCoordinator.instance
             .hangupActiveCallBeforeSignOut();
+        await SosTeardownCoordinator.instance.teardownOnSessionExit(
+          reason: 'login_suspended',
+        );
         await _supabaseService.client.auth.signOut();
         throw Exception(
           reason.isNotEmpty
@@ -1002,6 +1005,14 @@ class AuthRepository {
         }
       } catch (e) {
         failedSteps.add('cleanup_kosong:$e');
+      }
+      try {
+        await SosTeardownCoordinator.instance.teardownOnSessionExit(
+          reason: 'delete_account_empty_uid',
+          rethrowOnError: true,
+        );
+      } catch (e) {
+        failedSteps.add('sos_teardown:$e');
       }
       try {
         if (signOutOverride != null) {

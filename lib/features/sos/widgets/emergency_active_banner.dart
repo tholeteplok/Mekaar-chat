@@ -30,9 +30,74 @@ class EmergencyActiveBanner extends ConsumerWidget {
     final sosState = ref.watch(sosProvider);
     final isActive = sosState.status == SOSStatus.active;
     final isQueued = sosState.status == SOSStatus.queuedOffline;
+    final showNotice = sosState.status == SOSStatus.idle &&
+        (sosState.endedByServer || sosState.queueExpiredNotice);
 
-    if (!isActive && !isQueued) {
+    if (!isActive && !isQueued && !showNotice) {
       return const SizedBox.shrink();
+    }
+
+    if (showNotice) {
+      final isAutoEnded =
+          sosState.serverEndedReason?.startsWith('auto_ended') == true;
+      final noticeTitle = sosState.endedByServer
+          ? (isAutoEnded ? 'SOS Berakhir Otomatis' : 'SOS Diakhiri di Server')
+          : 'Permintaan SOS Kedaluwarsa';
+      final noticeBody = sosState.message ??
+          (sosState.endedByServer
+              ? 'Sesi darurat sudah ditutup oleh server.'
+              : 'Permintaan SOS offline melewati batas 30 menit dan tidak dikirim.');
+      return Padding(
+        padding: padding,
+        child: MekaarBanner(
+          color: sosState.endedByServer
+              ? MekaarColors.warning
+              : MekaarColors.info,
+          margin: EdgeInsets.zero,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+          icon: sosState.endedByServer
+              ? SolarIconsBold.danger
+              : SolarIconsBold.infoCircle,
+          content: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                noticeTitle,
+                style: MekaarTypography.labelLG.copyWith(
+                  color: MekaarColors.textPrimaryOf(context),
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                noticeBody,
+                style: MekaarTypography.bodySM.copyWith(
+                  color: MekaarColors.textSecondaryOf(context),
+                ),
+              ),
+            ],
+          ),
+          action: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (sosState.endedByServer)
+                TextButton(
+                  onPressed: () {
+                    Navigator.of(context).pushNamed(AppRoutes.sosActive);
+                  },
+                  child: const Text('Buka'),
+                ),
+              TextButton(
+                onPressed: () {
+                  ref.read(sosProvider.notifier).dismissSosNotice();
+                },
+                child: const Text('Tutup'),
+              ),
+            ],
+          ),
+        ),
+      );
     }
 
     final title = isQueued ? 'SOS Tertunda Offline' : 'Mode Darurat SOS Aktif';

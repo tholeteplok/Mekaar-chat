@@ -136,7 +136,9 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
           .read(screenProtectionControllerProvider)
           .enterMandatorySurface('sos_active');
       final sosState = ref.read(sosProvider);
-      if (sosState.status == SOSStatus.idle) {
+      if (sosState.status == SOSStatus.idle &&
+          !sosState.endedByServer &&
+          !sosState.queueExpiredNotice) {
         final allowMic = hasAnyActiveGuardianWithMicPermission(
           ref.read(guardianProvider),
         );
