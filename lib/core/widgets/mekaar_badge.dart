@@ -45,9 +45,11 @@ class MekaarBadge extends StatelessWidget {
             Icon(icon, size: 11, color: color),
             const SizedBox(width: 4),
           ],
-          Text(
-            label,
-            style: MekaarTypography.labelSM.copyWith(color: color),
+          Flexible(
+            child: Text(
+              label,
+              style: MekaarTypography.labelSM.copyWith(color: color),
+            ),
           ),
         ],
       ),
