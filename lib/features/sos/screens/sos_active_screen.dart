@@ -10,6 +10,7 @@ import '../../../core/constants/motion.dart';
 import '../../../core/routes/app_routes.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/animations.dart';
+import '../../../core/widgets/mekaar_banner.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
@@ -800,14 +801,111 @@ class _SOSActiveScreenState extends ConsumerState<SOSActiveScreen> {
                             ),
                           ),
                         ],
+                        if (sosState.endedByServer || sosState.queueExpiredNotice) ...[
+                          const SizedBox(height: 12),
+                          MekaarBanner(
+                            color: sosState.endedByServer
+                                ? MekaarColors.warning
+                                : MekaarColors.info,
+                            icon: sosState.endedByServer
+                                ? MekaarIcons.warning
+                                : MekaarIcons.info,
+                            content: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  sosState.endedByServer
+                                      ? (sosState.serverEndedReason
+                                                  ?.startsWith('auto_ended') ==
+                                              true
+                                          ? 'SOS Berakhir Otomatis'
+                                          : 'SOS Diakhiri di Server')
+                                      : 'Permintaan SOS Kedaluwarsa',
+                                  style: MekaarTypography.bodySM.copyWith(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  sosState.message ??
+                                      (sosState.endedByServer
+                                          ? 'Sesi darurat sudah ditutup oleh server.'
+                                          : 'Permintaan SOS offline melewati batas 30 menit dan tidak dikirim.'),
+                                  style: MekaarTypography.bodySM.copyWith(
+                                    color: Colors.white70,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            action: sosState.endedByServer
+                                ? TextButton(
+                                    onPressed: () {
+                                      ref
+                                          .read(sosProvider.notifier)
+                                          .activateSOS();
+                                    },
+                                    child: const Text('Aktifkan Ulang SOS'),
+                                  )
+                                : null,
+                          ),
+                        ],
                         if (isActive && sosState.signatureDegraded) ...[
                           const SizedBox(height: 12),
                           _buildTelemetryChip(
                             icon: MekaarIcons.warning,
                             iconColor: MekaarColors.stealthWarning,
-                            label: 'TANDA TANGAN NONAKTIF',
-                            sublabel: 'Tanda tangan keamanan tidak aktif',
+                            label: 'TANDA TANGAN NONAKTIF (DEGRADED)',
+                            sublabel:
+                                'Tanda tangan keamanan tidak aktif (kunci tidak ada di RAM pasca-restart). Ping tetap dikirim tanpa tanda tangan.',
                             statusColor: MekaarColors.stealthWarning,
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              icon: const Icon(SolarIconsOutline.shieldCheck),
+                              label: const Text(
+                                'Mulai Sesi Baru (Pulihkan Tanda Tangan)',
+                              ),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: MekaarColors.stealthWarning,
+                                side: const BorderSide(
+                                  color: MekaarColors.stealthWarning,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    MekaarRadius.sm,
+                                  ),
+                                ),
+                              ),
+                              onPressed: () async {
+                                final confirmed =
+                                    await MekaarDialog.showConfirmation<bool>(
+                                  context: context,
+                                  title: 'Mulai Sesi SOS Baru?',
+                                  message:
+                                      'Sesi saat ini akan diakhiri dan sesi SOS baru akan dibuat agar tanda tangan Ed25519 kembali aktif. Lanjutkan?',
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.of(context).pop(false),
+                                      child: const Text('Batal'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () =>
+                                          Navigator.of(context).pop(true),
+                                      child: const Text('Mulai Baru'),
+                                    ),
+                                  ],
+                                );
+                                if (confirmed != true || !mounted) return;
+                                await ref
+                                    .read(sosProvider.notifier)
+                                    .renewPinnedSessionForSignature();
+                              },
+                            ),
                           ),
                         ],
                         const SizedBox(height: 14),

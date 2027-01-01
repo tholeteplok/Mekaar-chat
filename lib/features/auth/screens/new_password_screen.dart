@@ -12,6 +12,7 @@ import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../chat/providers/call_state_provider.dart';
+import '../../sos/utils/sos_teardown_coordinator.dart';
 import '../providers/auth_provider.dart';
 import '../providers/password_change_alert_listener.dart';
 
@@ -86,6 +87,9 @@ class _NewPasswordScreenState extends ConsumerState<NewPasswordScreen> {
 
   Future<void> _performSignOut() async {
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'new_password_sign_out',
+    );
     if (widget.onSignOut != null) {
       await widget.onSignOut!();
       return;

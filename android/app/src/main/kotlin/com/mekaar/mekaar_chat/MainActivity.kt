@@ -246,7 +246,13 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
                     "cancelSosOfflineFlush" -> {
-                        SosOfflineFlushJobService.cancel(this@MainActivity)
+                        val generation = call.argument<String>("generation")
+                        val cancelEpoch = (call.argument<Number>("cancelEpoch"))?.toLong()
+                        SosOfflineFlushJobService.cancel(
+                            this@MainActivity,
+                            generation = generation,
+                            cancelEpoch = cancelEpoch
+                        )
                         result.success(true)
                     }
                     "syncSessionMode" -> {

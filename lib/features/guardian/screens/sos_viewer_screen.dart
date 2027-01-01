@@ -97,7 +97,9 @@ class _SOSViewerScreenState extends ConsumerState<SOSViewerScreen> {
   bool _hasError = false;
   DateTime? _updatedAt;
   Map<String, dynamic>? _ping;
-  bool? _isSignatureValid;
+  SosPingSignatureStatus? _signatureStatus;
+  String? _sessionStatus;
+  String? _sessionEndedReason;
   String? _currentMessage;
   Timer? _autoRefreshTimer;
 
@@ -240,21 +242,24 @@ class _SOSViewerScreenState extends ConsumerState<SOSViewerScreen> {
       final sessionData = await repo.getSessionById(widget.sessionId);
       if (!mounted) return;
 
-      bool? isSigValid;
+      SosPingSignatureStatus? sigStatus;
       if (ping != null) {
         final senderId = widget.userId ??
             (sessionData != null ? sessionData['user_id'] as String? ?? '' : '');
-        isSigValid = await AegisSafetySignatureService.instance.verifySessionPing(
-          sessionId: widget.sessionId,
-          expectedSenderId: senderId,
-          sessionPublicKeyB64: sessionData?['sos_public_key'] as String?,
-          ping: ping,
-        );
+        sigStatus = await AegisSafetySignatureService.instance
+            .verifySessionPingDetailed(
+              sessionId: widget.sessionId,
+              expectedSenderId: senderId,
+              sessionPublicKeyB64: sessionData?['sos_public_key'] as String?,
+              ping: ping,
+            );
       }
 
       setState(() {
         _ping = ping;
-        _isSignatureValid = isSigValid;
+        _signatureStatus = sigStatus;
+        _sessionStatus = sessionData?['status'] as String?;
+        _sessionEndedReason = sessionData?['ended_reason'] as String?;
         if (sessionData != null && sessionData['message'] != null) {
           _currentMessage = sessionData['message'] as String?;
         }
@@ -777,25 +782,44 @@ class _SOSViewerScreenState extends ConsumerState<SOSViewerScreen> {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
-                  const MekaarBadge(
-                    label: 'SOS Aktif',
-                    color: MekaarColors.sosRed,
-                  ),
+                  if (_sessionStatus == 'auto_ended')
+                    const MekaarBadge(
+                      label: 'Berakhir Otomatis',
+                      color: MekaarColors.warning,
+                    )
+                  else if (_sessionStatus != null && _sessionStatus != 'active')
+                    MekaarBadge(
+                      label: _sessionEndedReason == 'cancelled_after_dispatch'
+                          ? 'Dibatalkan'
+                          : 'SOS Selesai',
+                      color: MekaarColors.textMutedOf(context),
+                    )
+                  else
+                    const MekaarBadge(
+                      label: 'SOS Aktif',
+                      color: MekaarColors.sosRed,
+                    ),
                   const SizedBox(height: 4),
-                  if (_isSignatureValid == true)
+                  if (_signatureStatus == SosPingSignatureStatus.verifiedPinned)
                     const MekaarBadge(
                       label: '🛡️ Terverifikasi Ed25519',
                       color: MekaarColors.success,
                     )
-                  else if (_isSignatureValid == false)
+                  else if (_signatureStatus ==
+                      SosPingSignatureStatus.verifiedTofu)
                     const MekaarBadge(
-                      label: '⚠️ Indikasi Spoofing',
+                      label: '🔐 Terverifikasi (TOFU)',
+                      color: MekaarColors.info,
+                    )
+                  else if (_signatureStatus == SosPingSignatureStatus.mismatch)
+                    const MekaarBadge(
+                      label: '🚨 Indikasi Spoofing',
                       color: MekaarColors.sosRed,
                     )
                   else
-                    MekaarBadge(
-                      label: 'ℹ️ Telemetri Standar',
-                      color: MekaarColors.textMutedOf(context),
+                    const MekaarBadge(
+                      label: '⚠️ Tanpa Tanda Tangan (Degraded)',
+                      color: MekaarColors.warning,
                     ),
                 ],
               ),
@@ -909,16 +933,41 @@ class _SOSViewerScreenState extends ConsumerState<SOSViewerScreen> {
                     _formatTimestamp(timestamp),
                   ),
                 ],
-                if (_isSignatureValid != null) ...[
+                if (_signatureStatus != null) ...[
                   const SizedBox(height: 8),
                   _buildInfoRow(
-                    _isSignatureValid!
-                        ? SolarIconsOutline.shieldCheck
-                        : SolarIconsOutline.shieldWarning,
+                    switch (_signatureStatus!) {
+                      SosPingSignatureStatus.verifiedPinned ||
+                      SosPingSignatureStatus.verifiedTofu =>
+                        SolarIconsOutline.shieldCheck,
+                      SosPingSignatureStatus.unsignedDegraded =>
+                        SolarIconsOutline.shieldWarning,
+                      SosPingSignatureStatus.mismatch =>
+                        SolarIconsOutline.shieldWarning,
+                    },
                     'Integritas Sinyal',
-                    _isSignatureValid!
-                        ? 'Ed25519 Terverifikasi'
-                        : 'Peringatan: Tanda Tangan Tidak Sah',
+                    switch (_signatureStatus!) {
+                      SosPingSignatureStatus.verifiedPinned =>
+                        'Ed25519 Terverifikasi (Ter-pin)',
+                      SosPingSignatureStatus.verifiedTofu =>
+                        'Ed25519 Terverifikasi (TOFU)',
+                      SosPingSignatureStatus.unsignedDegraded =>
+                        'Tanpa Tanda Tangan / Degraded',
+                      SosPingSignatureStatus.mismatch =>
+                        'Peringatan: Tanda Tangan Tidak Sah',
+                    },
+                  ),
+                ],
+                if (_sessionStatus != null && _sessionStatus != 'active') ...[
+                  const SizedBox(height: 8),
+                  _buildInfoRow(
+                    SolarIconsOutline.infoCircle,
+                    'Status Sesi',
+                    _sessionStatus == 'auto_ended'
+                        ? 'Berakhir otomatis (korban diam / batas waktu)'
+                        : (_sessionEndedReason == 'cancelled_after_dispatch'
+                              ? 'Dibatalkan sesudah terkirim'
+                              : 'Diakhiri oleh pengguna'),
                   ),
                 ],
               ],

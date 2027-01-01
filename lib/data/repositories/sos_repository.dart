@@ -19,61 +19,73 @@ class SOSRepository {
 
   SOSRepository(this._supabaseService);
 
-  // Activate SOS
+  // Activate SOS via RPC idempoten `start_sos` (tanpa check-then-insert langsung).
   Future<SOSSession> startSOS({
     bool gps = true,
     bool mic = false,
     bool video = false,
     String? sosPublicKey,
+    String? clientRequestId,
+    DateTime? pressedAt,
   }) async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) throw Exception('User belum masuk');
 
-    // High 5: Cek apakah sudah ada sesi SOS yang aktif
-    final active = await _supabaseService.client
-        .from('sos_sessions')
-        .select()
-        .eq('user_id', userId)
-        .eq('status', 'active')
-        .maybeSingle();
-
-    if (active != null) {
-      return SOSSession.fromJson(active);
-    }
-
-    final now = DateTime.now().toIso8601String();
-    final payload = <String, dynamic>{
-      'user_id': userId,
-      'status': 'active',
-      'started_at': now,
-      'gps_enabled': gps,
-      'mic_enabled': mic,
-      'video_enabled': video,
-      if (sosPublicKey != null && sosPublicKey.isNotEmpty)
-        'sos_public_key': sosPublicKey,
+    final params = <String, dynamic>{
+      'p_gps': gps,
+      'p_mic': mic,
+      'p_video': video,
+      'p_sos_public_key':
+          (sosPublicKey != null && sosPublicKey.isNotEmpty) ? sosPublicKey : null,
+      'p_client_request_id':
+          (clientRequestId != null && clientRequestId.isNotEmpty)
+              ? clientRequestId
+              : null,
+      'p_pressed_at': pressedAt?.toUtc().toIso8601String(),
     };
 
-    final response = await _supabaseService.client
-        .from('sos_sessions')
-        .insert(payload)
-        .select()
-        .single();
-    return SOSSession.fromJson(response);
+    final raw = await _supabaseService.client.rpc('start_sos', params: params);
+    final Map<String, dynamic> row;
+    if (raw is Map<String, dynamic>) {
+      row = raw;
+    } else if (raw is Map) {
+      row = Map<String, dynamic>.from(raw);
+    } else if (raw is List && raw.isNotEmpty && raw.first is Map) {
+      row = Map<String, dynamic>.from(raw.first as Map);
+    } else {
+      throw StateError('RPC start_sos mengembalikan payload tidak valid.');
+    }
+    return SOSSession.fromJson(row);
   }
 
-  // End SOS Session
-  Future<void> endSession(String sessionId, {String reason = 'manual'}) async {
-    await _supabaseService.client
+  // Heartbeat tanpa koordinat untuk memperbarui `last_seen_at` (Keputusan §3).
+  Future<Map<String, dynamic>?> heartbeatSession(String sessionId) async {
+    final raw = await _supabaseService.client.rpc(
+      'heartbeat_sos',
+      params: {'p_session_id': sessionId},
+    );
+    if (raw is Map<String, dynamic>) return raw;
+    if (raw is Map) return Map<String, dynamic>.from(raw);
+    return null;
+  }
+
+  // End SOS Session dengan CAS status ('active' -> 'ended').
+  // Mengembalikan `true` bila sesi aktif benar-benar ditutup oleh panggilan ini.
+  Future<bool> endSession(String sessionId, {String reason = 'manual'}) async {
+    final rows = await _supabaseService.client
         .from('sos_sessions')
         .update({
           'status': 'ended',
-          'ended_at': DateTime.now().toIso8601String(),
+          'ended_at': DateTime.now().toUtc().toIso8601String(),
           'ended_reason': reason,
         })
-        .eq('id', sessionId);
+        .eq('id', sessionId)
+        .eq('status', 'active')
+        .select('id, status');
+    return (rows as List).isNotEmpty;
   }
 
-  // Fetch active SOS session for current user
+  // Fetch active SOS session for current user (defensif order + limit)
   Future<SOSSession?> getActiveSOS() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return null;
@@ -83,13 +95,15 @@ class SOSRepository {
         .select()
         .eq('user_id', userId)
         .eq('status', 'active')
+        .order('started_at', ascending: false)
+        .limit(1)
         .maybeSingle();
 
     if (response == null) return null;
     return SOSSession.fromJson(response);
   }
 
-  // Stream active SOS session changes for current user
+  // Stream active SOS session changes for current user (defensif order terbaru)
   Stream<SOSSession?> streamActiveSOS() {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return Stream.value(null);
@@ -100,9 +114,29 @@ class SOSRepository {
         .eq('user_id', userId)
         .map((events) {
           final activeEvents =
-              events.where((e) => e['status'] == 'active').toList();
+              events.where((e) => e['status'] == 'active').toList()
+                ..sort((a, b) {
+                  final ta = DateTime.tryParse(a['started_at'] as String? ?? '') ??
+                      DateTime.fromMillisecondsSinceEpoch(0);
+                  final tb = DateTime.tryParse(b['started_at'] as String? ?? '') ??
+                      DateTime.fromMillisecondsSinceEpoch(0);
+                  return tb.compareTo(ta);
+                });
           if (activeEvents.isEmpty) return null;
           return SOSSession.fromJson(activeEvents.first);
+        });
+  }
+
+  // Stream satu sesi SOS spesifik termasuk status terminal ('auto_ended'/'ended').
+  Stream<SOSSession?> streamSessionById(String sessionId) {
+    if (sessionId.isEmpty) return Stream.value(null);
+    return _supabaseService.client
+        .from('sos_sessions')
+        .stream(primaryKey: ['id'])
+        .eq('id', sessionId)
+        .map((events) {
+          if (events.isEmpty) return null;
+          return SOSSession.fromJson(events.first);
         });
   }
 
@@ -369,6 +403,8 @@ class SOSRepository {
           .select()
           .eq('user_id', userId)
           .eq('status', 'active')
+          .order('started_at', ascending: false)
+          .limit(1)
           .maybeSingle();
 
       if (sessionResponse == null) return null;

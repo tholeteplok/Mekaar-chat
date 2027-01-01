@@ -12,6 +12,7 @@ import '../../chat/providers/call_state_provider.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
 import '../../sos/providers/sos_provider.dart';
+import '../../sos/utils/sos_teardown_coordinator.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../providers/password_change_alert_listener.dart';
@@ -180,6 +181,9 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         is2faVerified: is2faVerified,
       )) {
         try {
+          await SosTeardownCoordinator.instance.teardownOnSessionExit(
+            reason: 'splash_missing_2fa_secret',
+          );
           await authRepo.signOut();
         } catch (_) {}
         if (!mounted) return;

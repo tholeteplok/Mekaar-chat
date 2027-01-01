@@ -4,11 +4,14 @@ class SOSSession {
   final String? guardianId;
   final DateTime startedAt;
   final DateTime? endedAt;
+  final DateTime? pressedAt;
+  final DateTime? lastSeenAt;
+  final String? clientRequestId;
   final String status; // 'active' | 'ended' | 'auto_ended'
   final bool gpsEnabled;
   final bool micEnabled;
   final bool videoEnabled;
-  final String? endedReason; // 'manual' | 'timer' | 'inactivity'
+  final String? endedReason; // 'manual' | 'timer' | 'inactivity' | 'auto_ended_idle' | 'auto_ended_max_duration' | 'cancelled_after_dispatch' | 'renew_signature'
   final String? message;
   final String? sosPublicKey;
   final DateTime createdAt;
@@ -19,6 +22,9 @@ class SOSSession {
     this.guardianId,
     required this.startedAt,
     this.endedAt,
+    this.pressedAt,
+    this.lastSeenAt,
+    this.clientRequestId,
     required this.status,
     this.gpsEnabled = true,
     this.micEnabled = false,
@@ -35,7 +41,16 @@ class SOSSession {
       userId: json['user_id'] as String,
       guardianId: json['guardian_id'] as String?,
       startedAt: DateTime.parse(json['started_at'] as String),
-      endedAt: json['ended_at'] != null ? DateTime.parse(json['ended_at'] as String) : null,
+      endedAt: json['ended_at'] != null
+          ? DateTime.parse(json['ended_at'] as String)
+          : null,
+      pressedAt: json['pressed_at'] != null
+          ? DateTime.tryParse(json['pressed_at'] as String)
+          : null,
+      lastSeenAt: json['last_seen_at'] != null
+          ? DateTime.tryParse(json['last_seen_at'] as String)
+          : null,
+      clientRequestId: json['client_request_id'] as String?,
       status: json['status'] as String? ?? 'active',
       gpsEnabled: json['gps_enabled'] as bool? ?? true,
       micEnabled: json['mic_enabled'] as bool? ?? false,
@@ -54,6 +69,9 @@ class SOSSession {
       'guardian_id': guardianId,
       'started_at': startedAt.toIso8601String(),
       'ended_at': endedAt?.toIso8601String(),
+      if (pressedAt != null) 'pressed_at': pressedAt!.toIso8601String(),
+      if (lastSeenAt != null) 'last_seen_at': lastSeenAt!.toIso8601String(),
+      if (clientRequestId != null) 'client_request_id': clientRequestId,
       'status': status,
       'gps_enabled': gpsEnabled,
       'mic_enabled': micEnabled,
@@ -71,6 +89,9 @@ class SOSSession {
     String? guardianId,
     DateTime? startedAt,
     DateTime? endedAt,
+    DateTime? pressedAt,
+    DateTime? lastSeenAt,
+    String? clientRequestId,
     String? status,
     bool? gpsEnabled,
     bool? micEnabled,
@@ -86,6 +107,9 @@ class SOSSession {
       guardianId: guardianId ?? this.guardianId,
       startedAt: startedAt ?? this.startedAt,
       endedAt: endedAt ?? this.endedAt,
+      pressedAt: pressedAt ?? this.pressedAt,
+      lastSeenAt: lastSeenAt ?? this.lastSeenAt,
+      clientRequestId: clientRequestId ?? this.clientRequestId,
       status: status ?? this.status,
       gpsEnabled: gpsEnabled ?? this.gpsEnabled,
       micEnabled: micEnabled ?? this.micEnabled,

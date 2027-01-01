@@ -265,6 +265,7 @@ void main() {
             'id': 'session-sig-1',
             'user_id': 'victim-valid',
             'user_name': 'Korban Valid',
+            'sos_public_key': keyPair.publicKeyB64,
           },
         ],
         ping: {
@@ -297,7 +298,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 300));
 
       expect(find.text('🛡️ Terverifikasi Ed25519'), findsOneWidget);
-      expect(find.text('Ed25519 Terverifikasi'), findsOneWidget);
+      expect(find.text('Ed25519 Terverifikasi (Ter-pin)'), findsOneWidget);
     });
 
     testWidgets('Menampilkan badge Indikasi Spoofing saat signature tidak cocok', (tester) async {
@@ -361,7 +362,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.text('⚠️ Indikasi Spoofing'), findsOneWidget);
+      expect(find.text('🚨 Indikasi Spoofing'), findsOneWidget);
       expect(find.text('Peringatan: Tanda Tangan Tidak Sah'), findsOneWidget);
     });
 
@@ -400,7 +401,7 @@ void main() {
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.text('ℹ️ Telemetri Standar'), findsOneWidget);
+      expect(find.text('⚠️ Tanpa Tanda Tangan (Degraded)'), findsOneWidget);
     });
   });
 

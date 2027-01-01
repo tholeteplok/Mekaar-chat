@@ -42,7 +42,8 @@ class FakeSOSRepo extends Fake implements SOSRepository {
   Future<SOSSession?> getActiveSOS() async => session;
 
   @override
-  Future<void> endSession(String sessionId, {String reason = 'manual'}) async {}
+  Future<bool> endSession(String sessionId, {String reason = 'manual'}) async =>
+      true;
 }
 
 class FakeAuthNotifier extends AuthNotifier {

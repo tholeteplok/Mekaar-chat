@@ -18,6 +18,7 @@ import '../../../data/repositories/auth_repository.dart';
 import '../../../data/repositories/chat_repository.dart';
 import '../../../data/services/supabase_service.dart';
 import '../../chat/providers/call_state_provider.dart';
+import '../../sos/utils/sos_teardown_coordinator.dart';
 
 // Dependency Providers
 final supabaseServiceProvider = Provider<SupabaseService>(
@@ -156,6 +157,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
             isPinUnlocked: false,
             isDecoy: false,
             isGuest: false,
+          );
+          unawaited(
+            SosTeardownCoordinator.instance.teardownOnSessionExit(
+              reason: 'auth_signed_out_event',
+            ),
           );
           unawaited(ProtocolV2Service.instance.closeSession());
           unawaited(PushNotificationService.syncSessionUnlockMode('master'));
@@ -541,6 +547,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
   Future<void> logout() async {
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'logout',
+    );
     OptInDiagnosticsService.instance.updateSessionGate(
       isAuthenticated: false,
       isPinUnlocked: false,
@@ -615,6 +624,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
         userId: userId ?? state.user?.id,
       );
     }
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'delete_account',
+    );
     OptInDiagnosticsService.instance.updateSessionGate(
       isAuthenticated: false,
       isPinUnlocked: false,

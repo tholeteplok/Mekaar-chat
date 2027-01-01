@@ -6,6 +6,21 @@ import '../../src/rust/api/safety_signature.dart' as rust_sig;
 import 'aegis_memory_guard_service.dart';
 import 'aegis_shredder_service.dart';
 
+/// Klasifikasi jujur hasil verifikasi tanda tangan Ed25519 pada ping lokasi SOS.
+enum SosPingSignatureStatus {
+  /// Valid dan terverifikasi terhadap `sos_sessions.sos_public_key` ter-pin server.
+  verifiedPinned,
+
+  /// Valid secara kriptografis melalui pinning TOFU (sesi server belum memiliki pin).
+  verifiedTofu,
+
+  /// Tidak bertanda tangan atau sesi dalam mode degraded (mis. pasca-restart).
+  unsignedDegraded,
+
+  /// Kunci tidak cocok, payload tidak konsisten, atau tanda tangan tidak sah.
+  mismatch,
+}
+
 /// Hasil pasangan kunci SOS (Anti-Spoofing Guardian Signature)
 class SafetyKeyPair {
   /// ID slot memori aman di Aegis Memory Guard
@@ -148,10 +163,9 @@ class AegisSafetySignatureService {
   @visibleForTesting
   void clearPinnedSessions() => _pinnedSessionKeys.clear();
 
-  /// Memverifikasi integritas ping SOS terhadap kunci sesi yang terpinning
-  /// (`sessionPublicKeyB64` dari `sos_sessions.sos_public_key`, atau TOFU ping #1 per `sessionId`)
-  /// sekaligus memastikan `canonical_payload` konsisten dengan kolom baris ping (`senderId`, `latitude`, `longitude`).
-  Future<bool?> verifySessionPing({
+  /// Memverifikasi integritas ping SOS secara terperinci menjadi 4 status jujur:
+  /// `verifiedPinned`, `verifiedTofu`, `unsignedDegraded`, dan `mismatch`.
+  Future<SosPingSignatureStatus> verifySessionPingDetailed({
     required String sessionId,
     required String expectedSenderId,
     String? sessionPublicKeyB64,
@@ -160,31 +174,33 @@ class AegisSafetySignatureService {
     final sig = ping['signature'] as String?;
     final pingPubKey = ping['public_key'] as String?;
     if (sig == null || sig.isEmpty) {
-      return null;
+      return SosPingSignatureStatus.unsignedDegraded;
     }
 
     final normalizedSessionKey = sessionPublicKeyB64?.trim();
+    final hasServerPin =
+        normalizedSessionKey != null && normalizedSessionKey.isNotEmpty;
     final pinnedInMemory = _pinnedSessionKeys[sessionId];
-    final referenceKey = (normalizedSessionKey != null && normalizedSessionKey.isNotEmpty)
+    final referenceKey = hasServerPin
         ? normalizedSessionKey
         : (pinnedInMemory ?? pingPubKey?.trim());
 
     if (referenceKey == null || referenceKey.isEmpty) {
-      return null;
+      return SosPingSignatureStatus.unsignedDegraded;
     }
 
     // K-01: Jika ping membawa public_key, nilainya wajib identik dengan kunci sesi yang di-pin
     if (pingPubKey != null &&
         pingPubKey.trim().isNotEmpty &&
         pingPubKey.trim() != referenceKey) {
-      return false;
+      return SosPingSignatureStatus.mismatch;
     }
 
     final latNum = ping['latitude'] as num?;
     final lngNum = ping['longitude'] as num?;
     final tsStr = ping['timestamp'] as String?;
     if (latNum == null || lngNum == null || tsStr == null) {
-      return false;
+      return SosPingSignatureStatus.mismatch;
     }
 
     final lat = latNum.toDouble();
@@ -194,11 +210,11 @@ class AegisSafetySignatureService {
 
     if (canonical != null && canonical.isNotEmpty) {
       if (!canonical.startsWith('MEKAAR_SOS_V1:$expectedSenderId:')) {
-        return false;
+        return SosPingSignatureStatus.mismatch;
       }
       final parts = canonical.split(':');
       if (parts.length < 6) {
-        return false;
+        return SosPingSignatureStatus.mismatch;
       }
       // Bagian 0=MEKAAR_SOS_V1, 1=senderId, lalu ISO timestamp (mengandung ':'), diikuti lat, lng, emergencyType
       final cLat = double.tryParse(parts[parts.length - 3]);
@@ -207,7 +223,7 @@ class AegisSafetySignatureService {
           cLng == null ||
           (cLat - lat).abs() > 1e-5 ||
           (cLng - lng).abs() > 1e-5) {
-        return false;
+        return SosPingSignatureStatus.mismatch;
       }
       payloadToVerify = canonical;
     } else {
@@ -220,7 +236,7 @@ class AegisSafetySignatureService {
           emergencyType: 'sos',
         );
       } catch (_) {
-        return false;
+        return SosPingSignatureStatus.mismatch;
       }
     }
 
@@ -230,11 +246,37 @@ class AegisSafetySignatureService {
       publicKeyB64: referenceKey,
     );
 
-    if (valid &&
-        sessionId.isNotEmpty &&
-        !_pinnedSessionKeys.containsKey(sessionId)) {
+    if (!valid) {
+      return SosPingSignatureStatus.mismatch;
+    }
+
+    if (sessionId.isNotEmpty && !_pinnedSessionKeys.containsKey(sessionId)) {
       _pinnedSessionKeys[sessionId] = referenceKey;
     }
-    return valid;
+    return hasServerPin
+        ? SosPingSignatureStatus.verifiedPinned
+        : SosPingSignatureStatus.verifiedTofu;
+  }
+
+  /// Kompatibel ke belakang: memetakan hasil [verifySessionPingDetailed] ke `bool?`.
+  Future<bool?> verifySessionPing({
+    required String sessionId,
+    required String expectedSenderId,
+    String? sessionPublicKeyB64,
+    required Map<String, dynamic> ping,
+  }) async {
+    final status = await verifySessionPingDetailed(
+      sessionId: sessionId,
+      expectedSenderId: expectedSenderId,
+      sessionPublicKeyB64: sessionPublicKeyB64,
+      ping: ping,
+    );
+    return switch (status) {
+      SosPingSignatureStatus.verifiedPinned ||
+      SosPingSignatureStatus.verifiedTofu =>
+        true,
+      SosPingSignatureStatus.mismatch => false,
+      SosPingSignatureStatus.unsignedDegraded => null,
+    };
   }
 }

@@ -15,6 +15,7 @@ import '../../../data/models/sos_session_model.dart';
 import '../../../data/repositories/sos_repository.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/aegis_safety_signature_service.dart';
+import '../../../data/services/local_message_database.dart';
 import '../../../data/services/location_service.dart';
 import '../../../data/services/sos_streaming_service.dart';
 import '../../../data/services/supabase_service.dart';
@@ -23,6 +24,7 @@ import '../../../data/services/turn_credentials_service.dart';
 import '../../../data/services/notification_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../../guardian/providers/guardian_provider.dart';
+import '../utils/sos_teardown_coordinator.dart';
 import '../../../core/services/haptic_service.dart';
 
 // Repository Provider
@@ -66,6 +68,12 @@ final sosFeatureEnabledProvider =
 
 /// Ambang umur sesi SOS yang memerlukan konfirmasi ulang pengguna saat aplikasi dibuka (`SG-02`).
 const Duration sosResumeConfirmationThreshold = Duration(minutes: 30);
+
+/// TTL antrean SOS offline di Dart & native (Keputusan §2).
+const Duration sosQueueExpiryDuration = Duration(minutes: 30);
+
+/// Interval heartbeat server tanpa koordinat agar sesi tetap hidup saat korban diam / GPS mati (Keputusan §3).
+const Duration sosHeartbeatInterval = Duration(minutes: 5);
 
 /// Menentukan apakah sesi SOS lama perlu konfirmasi ulang pengguna sebelum lanjut stream (`SG-02`).
 bool shouldRequireSosResumeConfirmation({
@@ -121,8 +129,11 @@ class SOSState {
   final bool micPermissionDenied; // true jika mic gagal diakses
   final bool locationPermissionDenied; // true jika izin lokasi ditolak permanen
   final bool needsInactivityAck; // prompt "Apakah Anda Aman?" sebelum auto-end
-  final bool signatureDegraded; // true jika pembuatan kunci Ed25519 gagal (SG-08)
+  final bool signatureDegraded; // true jika kunci Ed25519 hilang/gagal/mismatch (Keputusan §6)
   final bool needsResumeConfirmation; // konfirmasi ulang bila sesi SOS lama dilanjutkan (SG-02)
+  final bool endedByServer; // true bila sesi ditutup server (auto_ended / ended)
+  final String? serverEndedReason; // alasan terminal dari server
+  final bool queueExpiredNotice; // true bila antrean SOS offline kedaluwarsa (> 30 menit)
 
   SOSState({
     this.status = SOSStatus.idle,
@@ -137,6 +148,9 @@ class SOSState {
     this.needsInactivityAck = false,
     this.signatureDegraded = false,
     this.needsResumeConfirmation = false,
+    this.endedByServer = false,
+    this.serverEndedReason,
+    this.queueExpiredNotice = false,
   });
 
   bool get isSOSActive => status == SOSStatus.active && activeSession != null;
@@ -154,8 +168,12 @@ class SOSState {
     bool? needsInactivityAck,
     bool? signatureDegraded,
     bool? needsResumeConfirmation,
+    bool? endedByServer,
+    String? serverEndedReason,
+    bool? queueExpiredNotice,
     bool clearActiveSession = false,
     bool clearMessage = false,
+    bool clearServerEndedReason = false,
   }) {
     return SOSState(
       status: status ?? this.status,
@@ -174,6 +192,11 @@ class SOSState {
       signatureDegraded: signatureDegraded ?? this.signatureDegraded,
       needsResumeConfirmation:
           needsResumeConfirmation ?? this.needsResumeConfirmation,
+      endedByServer: endedByServer ?? this.endedByServer,
+      serverEndedReason: clearServerEndedReason
+          ? null
+          : (serverEndedReason ?? this.serverEndedReason),
+      queueExpiredNotice: queueExpiredNotice ?? this.queueExpiredNotice,
     );
   }
 }
@@ -203,7 +226,9 @@ class SOSNotifier extends StateNotifier<SOSState> {
   }
 
   Timer? _timer;
+  Timer? _heartbeatTimer;
   StreamSubscription? _locationSubscription;
+  StreamSubscription<SOSSession?>? _ownSessionSubscription;
   Timer? _inactivityTimer;
 
   // Aegis Safety Signature: Kunci privat di memory guard & kunci publik Ed25519
@@ -218,14 +243,72 @@ class SOSNotifier extends StateNotifier<SOSState> {
   bool _deviceIsMoving = false;
 
   // Offline Outbox Queue (SG-10): simpan SOS multi-slot saat tidak ada sinyal,
-  // kirim otomatis via timer foreground maupun WorkManager Android.
-  static const String _pendingKey = 'pending_sos_queue';
+  // kirim otomatis via timer foreground maupun JobScheduler Android.
+  static const String _pendingKey = SosTeardownCoordinator.pendingSosQueueKey;
   static const MethodChannel _workChannel =
       MethodChannel('com.mekaar.mekaar_chat/call_intent');
   Timer? _flushTimer;
   Future<void>? _pendingFlushOperation;
+  int _cancelEpoch = 0;
+  String? _activeQueueGeneration;
+  int _heartbeatFailures = 0;
   late final Future<void> _initialization;
   final Ref? _ref;
+
+  @visibleForTesting
+  String? Function()? currentUserIdOverrideForTest;
+
+  @visibleForTesting
+  DateTime Function()? nowOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function(Map<String, dynamic> payload)?
+      scheduleNativeOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function({String? generation, int? cancelEpoch})?
+      cancelNativeOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function({
+    required String guardianId,
+    required String sessionId,
+    required bool gps,
+    required bool mic,
+    required bool video,
+  })? onSendSosNotificationOverrideForTest;
+
+  @visibleForTesting
+  Future<void> Function({
+    required String guardianId,
+    required String sessionId,
+    required String reason,
+  })? onSendSosCancelledNotificationOverrideForTest;
+
+  Future<void> Function()? _onTeardownResetRef;
+
+  DateTime _nowUtc() => (nowOverrideForTest?.call() ?? DateTime.now()).toUtc();
+
+  String? _resolveCurrentUserId() {
+    if (currentUserIdOverrideForTest != null) {
+      return currentUserIdOverrideForTest!.call();
+    }
+    if (_ref != null) {
+      final uid = _ref.read(authProvider).user?.id;
+      if (uid != null && uid.isNotEmpty) return uid;
+    }
+    if (SupabaseService.isInitialized) {
+      return SupabaseService().currentUserId;
+    }
+    return null;
+  }
+
+  String _generateOpaqueId(String prefix) {
+    final rng = math.Random.secure();
+    final bytes = List<int>.generate(8, (_) => rng.nextInt(256));
+    final hex = bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+    return '${prefix}_${_nowUtc().millisecondsSinceEpoch}_$hex';
+  }
 
   /// Menentukan daftar penerima notifikasi SOS sesuai kebijakan 1A:
   /// - Guest (sesi aktif, bukan layar PIN): hanya guardian terlihat.
@@ -245,80 +328,284 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
   SOSNotifier(this._sosRepository, [this._ref])
     : super(SOSState(status: SOSStatus.activating)) {
+    _onTeardownResetRef = _handleExternalTeardownReset;
+    SosTeardownCoordinator.instance.registerNotifierReset(_onTeardownResetRef!);
     _initialization = _initialize();
   }
 
+  Future<void> _handleExternalTeardownReset() async {
+    ++_cancelEpoch;
+    _activeQueueGeneration = null;
+    _stopAllLocalTimersAndStreams();
+    if (_sosKeySlotId != null) {
+      unawaited(AegisMemoryGuardService.instance.zeroizeKey(_sosKeySlotId!));
+      _sosKeySlotId = null;
+      _sosPublicKeyB64 = null;
+    }
+    if (mounted) {
+      state = SOSState();
+    }
+  }
+
+  void _stopAllLocalTimersAndStreams() {
+    _timer?.cancel();
+    _timer = null;
+    _heartbeatTimer?.cancel();
+    _heartbeatTimer = null;
+    _heartbeatFailures = 0;
+    _flushTimer?.cancel();
+    _flushTimer = null;
+    _locationSubscription?.cancel();
+    _locationSubscription = null;
+    _ownSessionSubscription?.cancel();
+    _ownSessionSubscription = null;
+    _lastLocationPingAtUtc = null;
+    _lastPingLat = null;
+    _lastPingLng = null;
+    _isLocationPingInFlight = false;
+    _inactivityTimer?.cancel();
+    _inactivityTimer = null;
+    _inactivityPromptTimer?.cancel();
+    _inactivityPromptTimer = null;
+    _inactivityAutoEndTimer?.cancel();
+    _inactivityAutoEndTimer = null;
+    _accelerometerSubscription?.cancel();
+    _accelerometerSubscription = null;
+    _audioBroadcastPausedForVideo = false;
+    unawaited(_stopAudioOnlyBroadcast());
+  }
+
   Future<void> _initialize() async {
+    // Zero-Leak Decoy Mode: jangan baca atau flush antrean SOS akun Master.
+    if (LocalMessageDatabase.instance.isDecoy) {
+      state = SOSState();
+      return;
+    }
     final restored = await _checkActiveSOS();
-    if (restored) return;
+    if (!mounted || restored) return;
 
     state = SOSState();
+    final persistedEpoch =
+        await SosTeardownCoordinator.instance.readPersistedCancelEpoch();
+    if (!mounted) return;
+    if (persistedEpoch > _cancelEpoch) {
+      _cancelEpoch = persistedEpoch;
+    }
     final queued = await _tryFlushPendingSOS();
-    if (!queued) state = SOSState();
+    if (!mounted) return;
+    if (!queued && state.status == SOSStatus.activating) {
+      state = SOSState();
+    }
   }
 
   Future<void> _scheduleNativeOfflineFlush({
+    required String userId,
+    required String generation,
+    required int cancelEpoch,
+    required String clientRequestId,
+    required DateTime pressedAtUtc,
     required bool gps,
     required bool mic,
     required bool video,
     String? sosPublicKey,
   }) async {
+    final pressedAtMs = pressedAtUtc.toUtc().millisecondsSinceEpoch;
+    final expiresAtMs = pressedAtMs + sosQueueExpiryDuration.inMilliseconds;
+    String supabaseUrl = const String.fromEnvironment('SUPABASE_URL');
+    String supabaseAnonKey = const String.fromEnvironment('SUPABASE_ANON_KEY');
+    final service = SupabaseService();
+    if (SupabaseService.isInitialized) {
+      try {
+        final restUrl = service.client.rest.url;
+        if (restUrl.isNotEmpty) {
+          supabaseUrl = restUrl.replaceFirst(RegExp(r'/rest/v1/?$'), '');
+        }
+        final headerKey = service.client.rest.headers['apikey']?.trim();
+        if (headerKey != null && headerKey.isNotEmpty) {
+          supabaseAnonKey = headerKey;
+        }
+      } catch (_) {}
+    }
+    final session =
+        SupabaseService.isInitialized ? service.client.auth.currentSession : null;
+    final payload = <String, dynamic>{
+      'supabaseUrl': supabaseUrl,
+      'anonKey': supabaseAnonKey,
+      'userId': userId,
+      'generation': generation,
+      'cancelEpoch': cancelEpoch,
+      'clientRequestId': clientRequestId,
+      'pressedAtMs': pressedAtMs,
+      'expiresAtMs': expiresAtMs,
+      'accessToken': session?.accessToken ?? '',
+      'refreshToken': session?.refreshToken ?? '',
+      'gps': gps,
+      'mic': mic,
+      'video': video,
+      'sosPublicKey': sosPublicKey ?? '',
+    };
+
+    if (scheduleNativeOverrideForTest != null) {
+      try {
+        await scheduleNativeOverrideForTest!(payload);
+      } catch (_) {}
+      return;
+    }
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
     try {
-      const supabaseUrl = String.fromEnvironment('SUPABASE_URL');
-      const supabaseAnonKey = String.fromEnvironment('SUPABASE_ANON_KEY');
-      final service = SupabaseService();
-      final session =
-          SupabaseService.isInitialized ? service.client.auth.currentSession : null;
-      await _workChannel.invokeMethod('scheduleSosOfflineFlush', {
-        'supabaseUrl': supabaseUrl,
-        'anonKey': supabaseAnonKey,
-        'userId': service.currentUserId ?? '',
-        'accessToken': session?.accessToken ?? '',
-        'refreshToken': session?.refreshToken ?? '',
-        'gps': gps,
-        'mic': mic,
-        'video': video,
-        'sosPublicKey': sosPublicKey ?? '',
-      });
+      await _workChannel.invokeMethod('scheduleSosOfflineFlush', payload);
     } catch (_) {}
   }
 
-  Future<void> _cancelNativeOfflineFlush() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
-    try {
-      await _workChannel.invokeMethod('cancelSosOfflineFlush');
-    } catch (_) {}
+  Future<void> _cancelNativeOfflineFlush({
+    String? generation,
+    int? cancelEpoch,
+  }) async {
+    if (cancelNativeOverrideForTest != null) {
+      try {
+        await cancelNativeOverrideForTest!(
+          generation: generation,
+          cancelEpoch: cancelEpoch,
+        );
+      } catch (_) {}
+      return;
+    }
+    await SosTeardownCoordinator.instance.cancelNativeOfflineFlush(
+      generation: generation,
+      cancelEpoch: cancelEpoch,
+    );
   }
 
-  // Simpan payload SOS ke antrean multi-slot lokal (SharedPreferences).
+  Future<List<Map<String, dynamic>>> _loadValidOwnedQueueEntries(
+    SharedPreferences prefs, {
+    required String activeUserId,
+  }) async {
+    try {
+      await prefs.reload();
+    } catch (_) {}
+    final rawList = prefs.getStringList(_pendingKey) ?? const <String>[];
+    if (rawList.isEmpty) return const [];
+
+    final valid = <Map<String, dynamic>>[];
+    var droppedForeignOrLegacy = false;
+    for (final raw in rawList) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) {
+          droppedForeignOrLegacy = true;
+          continue;
+        }
+        final entryOwner = (decoded['userId'] as String? ?? '').trim();
+        // Fail-closed: buang entri lama tanpa pemilik atau milik akun berbeda.
+        if (entryOwner.isEmpty || entryOwner != activeUserId) {
+          droppedForeignOrLegacy = true;
+          continue;
+        }
+        valid.add(decoded);
+      } catch (_) {
+        droppedForeignOrLegacy = true;
+      }
+    }
+    if (droppedForeignOrLegacy) {
+      if (valid.isEmpty) {
+        await prefs.remove(_pendingKey);
+      } else {
+        await prefs.setStringList(
+          _pendingKey,
+          valid.map(jsonEncode).toList(growable: false),
+        );
+      }
+    }
+    return valid;
+  }
+
+  DateTime? _earliestPressedAt(List<Map<String, dynamic>> entries) {
+    DateTime? earliest;
+    for (final e in entries) {
+      final raw = e['pressed_at'] as String?;
+      if (raw == null || raw.isEmpty) continue;
+      final parsed = DateTime.tryParse(raw)?.toUtc();
+      if (parsed == null) continue;
+      if (earliest == null || parsed.isBefore(earliest)) {
+        earliest = parsed;
+      }
+    }
+    return earliest;
+  }
+
+  // Simpan payload SOS ke antrean multi-slot lokal (SharedPreferences) dengan metadata lengkap.
   Future<bool> _enqueuePendingSOS(
     bool gps,
     bool mic,
     bool video,
     DateTime pressedAt, {
+    required String userId,
+    required int startEpoch,
     String? sosPublicKey,
+    String? clientRequestId,
   }) async {
     try {
+      if (startEpoch != _cancelEpoch) return false;
+      final activeUid = _resolveCurrentUserId();
+      if (userId.isEmpty || activeUid != userId) return false;
+
       final prefs = await SharedPreferences.getInstance();
-      final existing = prefs.getStringList(_pendingKey) ?? const <String>[];
+      final existingEntries = await _loadValidOwnedQueueEntries(
+        prefs,
+        activeUserId: userId,
+      );
+      if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != userId) {
+        return false;
+      }
+
+      final generation = _generateOpaqueId('sos_gen');
+      final reqId = (clientRequestId != null && clientRequestId.isNotEmpty)
+          ? clientRequestId
+          : _generateOpaqueId('sos_req');
+      final pressedUtc = pressedAt.toUtc();
       final entryJson = jsonEncode({
+        'userId': userId,
+        'generation': generation,
+        'cancelEpoch': startEpoch,
+        'client_request_id': reqId,
         'gps': gps,
         'mic': mic,
         'video': video,
-        'pressed_at': pressedAt.toUtc().toIso8601String(),
+        'pressed_at': pressedUtc.toIso8601String(),
+        if (sosPublicKey != null && sosPublicKey.isNotEmpty)
+          'sos_public_key': sosPublicKey,
       });
-      final queue = appendPendingSosPayload(existing, entryJson);
+      final queue = appendPendingSosPayload(
+        existingEntries.map(jsonEncode).toList(growable: false),
+        entryJson,
+      );
       final saved = await prefs.setStringList(_pendingKey, queue);
       if (saved) {
+        if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != userId) {
+          await prefs.remove(_pendingKey);
+          return false;
+        }
+        _activeQueueGeneration = generation;
         final parsedEntries = queue
             .map((raw) => jsonDecode(raw) as Map<String, dynamic>)
             .toList(growable: false);
+        final earliestPressed = _earliestPressedAt(parsedEntries) ?? pressedUtc;
+        final firstPub = parsedEntries
+            .map((e) => (e['sos_public_key'] as String? ?? '').trim())
+            .firstWhere((s) => s.isNotEmpty, orElse: () => sosPublicKey ?? '');
+        final firstReqId = parsedEntries
+            .map((e) => (e['client_request_id'] as String? ?? '').trim())
+            .firstWhere((s) => s.isNotEmpty, orElse: () => reqId);
         await _scheduleNativeOfflineFlush(
+          userId: userId,
+          generation: generation,
+          cancelEpoch: startEpoch,
+          clientRequestId: firstReqId,
+          pressedAtUtc: earliestPressed,
           gps: parsedEntries.any((e) => e['gps'] == true),
           mic: parsedEntries.any((e) => e['mic'] == true),
           video: parsedEntries.any((e) => e['video'] == true),
-          sosPublicKey: sosPublicKey,
+          sosPublicKey: firstPub.isNotEmpty ? firstPub : null,
         );
       }
       return saved;
@@ -327,13 +614,18 @@ class SOSNotifier extends StateNotifier<SOSState> {
     }
   }
 
-  Future<bool> _clearPendingSOS() async {
+  Future<bool> _clearPendingSOS({
+    String? generation,
+    int? cancelEpoch,
+  }) async {
     try {
       final prefs = await SharedPreferences.getInstance();
       final removed = await prefs.remove(_pendingKey);
-      if (removed) {
-        await _cancelNativeOfflineFlush();
-      }
+      _activeQueueGeneration = null;
+      await _cancelNativeOfflineFlush(
+        generation: generation,
+        cancelEpoch: cancelEpoch,
+      );
       return removed;
     } catch (_) {
       return false;
@@ -342,24 +634,52 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
   // Coba kirim ulang SOS yang tertunda saat sinyal kembali.
   Future<bool> _tryFlushPendingSOS() async {
+    if (LocalMessageDatabase.instance.isDecoy) return false;
     if (state.status == SOSStatus.active ||
         state.status == SOSStatus.activating ||
         state.status == SOSStatus.ending) {
       return false;
     }
+    final activeUid = _resolveCurrentUserId();
+    if (activeUid == null || activeUid.isEmpty) return false;
 
     try {
       final prefs = await SharedPreferences.getInstance();
-      final queue = prefs.getStringList(_pendingKey) ?? [];
-      if (queue.isEmpty) return false;
+      final entries = await _loadValidOwnedQueueEntries(
+        prefs,
+        activeUserId: activeUid,
+      );
+      if (entries.isEmpty) return false;
+
+      final earliestPressed = _earliestPressedAt(entries);
+      if (earliestPressed == null ||
+          _nowUtc().difference(earliestPressed) > sosQueueExpiryDuration) {
+        final gen = entries.last['generation'] as String?;
+        final nextEpoch = await SosTeardownCoordinator.instance
+            .bumpCancelEpochAndRecordTombstone(generation: gen, prefs: prefs);
+        _cancelEpoch = nextEpoch;
+        await _clearPendingSOS(generation: gen, cancelEpoch: nextEpoch);
+        state = SOSState(
+          status: SOSStatus.idle,
+          queueExpiredNotice: true,
+          message:
+              'Permintaan SOS tertunda sudah kedaluwarsa (> 30 menit) dan tidak dikirim.',
+        );
+        return false;
+      }
+
       if (state.status == SOSStatus.active ||
           state.status == SOSStatus.activating ||
           state.status == SOSStatus.ending) {
         return false;
       }
 
+      _activeQueueGeneration = entries.last['generation'] as String?;
       state = state.copyWith(
         status: SOSStatus.queuedOffline,
+        queueExpiredNotice: false,
+        endedByServer: false,
+        clearServerEndedReason: true,
         message:
             'SOS tersimpan di perangkat dan akan dikirim saat koneksi tersedia.',
         clearActiveSession: true,
@@ -388,67 +708,187 @@ class SOSNotifier extends StateNotifier<SOSState> {
     });
   }
 
+  @visibleForTesting
+  Future<void> flushPendingSosNowForTest() async {
+    final operation = _flushPendingSOS();
+    _pendingFlushOperation = operation;
+    await operation;
+    if (identical(_pendingFlushOperation, operation)) {
+      _pendingFlushOperation = null;
+    }
+  }
+
+  Future<void> _autoEndCancelledSession(SOSSession session) async {
+    bool endedOnServer = false;
+    try {
+      endedOnServer = await _sosRepository.endSession(
+        session.id,
+        reason: 'cancelled_after_dispatch',
+      );
+    } catch (_) {
+      state = SOSState(
+        status: SOSStatus.active,
+        activeSession: session,
+        signatureDegraded: _isSignatureDegradedForSession(session),
+        message:
+            'SOS terlanjur terkirim dan gagal dibatalkan di server. Akhiri Mode Darurat lagi saat online.',
+      );
+      _startSessionTimers(session.id);
+      _startHeartbeatTimer(session.id);
+      _startSessionStatusListener(session.id);
+      if (session.gpsEnabled) _startLocationStreaming(session.id);
+      _startAccelerometerWatch();
+      return;
+    }
+
+    if (endedOnServer) {
+      await _notifyGuardiansCancelled(
+        sessionId: session.id,
+        reason: 'cancelled_after_dispatch',
+      );
+    }
+    _stopAllLocalTimersAndStreams();
+    if (_sosKeySlotId != null) {
+      unawaited(AegisMemoryGuardService.instance.zeroizeKey(_sosKeySlotId!));
+      _sosKeySlotId = null;
+      _sosPublicKeyB64 = null;
+    }
+    state = SOSState();
+  }
+
+  Future<void> _notifyGuardiansCancelled({
+    required String sessionId,
+    required String reason,
+  }) async {
+    try {
+      final rawGuardians = await _sosRepository.getMyActiveGuardians();
+      final ref = _ref;
+      final authState = ref?.read(authProvider);
+      final guardians = (ref != null && authState != null)
+          ? resolveSosNotificationRecipients(
+              rawGuardians: rawGuardians,
+              isGuestActive: authState.isGuestActive,
+              isPinLocked: authState.isPinLocked,
+              gate: ref.read(sessionVisibilityGateProvider),
+            )
+          : rawGuardians;
+      for (final guardian in guardians) {
+        if (onSendSosCancelledNotificationOverrideForTest != null) {
+          await onSendSosCancelledNotificationOverrideForTest!(
+            guardianId: guardian,
+            sessionId: sessionId,
+            reason: reason,
+          );
+        } else {
+          await NotificationService.sendSOSCancelledNotification(
+            guardianId: guardian,
+            sessionId: sessionId,
+            reason: reason,
+          );
+        }
+      }
+    } catch (e) {
+      _logger.e('Gagal mengirim notifikasi pembatalan SOS ke guardian', error: e);
+    }
+  }
+
   Future<void> _flushPendingSOS() async {
+    if (LocalMessageDatabase.instance.isDecoy) return;
+    final startEpoch = _cancelEpoch;
+    final activeUid = _resolveCurrentUserId();
+    if (activeUid == null || activeUid.isEmpty) {
+      _flushTimer?.cancel();
+      _flushTimer = null;
+      state = SOSState();
+      return;
+    }
+
     try {
       final prefs = await SharedPreferences.getInstance();
-      final queue = prefs.getStringList(_pendingKey) ?? [];
-      if (queue.isEmpty) {
+      final parsedEntries = await _loadValidOwnedQueueEntries(
+        prefs,
+        activeUserId: activeUid,
+      );
+      if (parsedEntries.isEmpty) {
         _flushTimer?.cancel();
         _flushTimer = null;
-        state = SOSState();
+        if (state.status == SOSStatus.queuedOffline) {
+          state = SOSState();
+        }
         return;
       }
 
-      final parsedEntries = queue
-          .map((raw) => jsonDecode(raw) as Map<String, dynamic>)
-          .toList(growable: false);
+      final earliestPressed = _earliestPressedAt(parsedEntries);
+      final generation = parsedEntries.last['generation'] as String?;
+      if (earliestPressed == null ||
+          _nowUtc().difference(earliestPressed) > sosQueueExpiryDuration) {
+        final nextEpoch = await SosTeardownCoordinator.instance
+            .bumpCancelEpochAndRecordTombstone(
+              generation: generation,
+              prefs: prefs,
+            );
+        _cancelEpoch = nextEpoch;
+        await _clearPendingSOS(generation: generation, cancelEpoch: nextEpoch);
+        _flushTimer?.cancel();
+        _flushTimer = null;
+        state = SOSState(
+          status: SOSStatus.idle,
+          queueExpiredNotice: true,
+          message:
+              'Permintaan SOS tertunda sudah kedaluwarsa (> 30 menit) dan tidak dikirim.',
+        );
+        return;
+      }
+
+      final isTombstoned = await SosTeardownCoordinator.instance
+          .isCancelledTombstone(generation: generation, prefs: prefs);
+      if (isTombstoned ||
+          startEpoch != _cancelEpoch ||
+          _resolveCurrentUserId() != activeUid) {
+        await _clearPendingSOS(generation: generation, cancelEpoch: _cancelEpoch);
+        _flushTimer?.cancel();
+        _flushTimer = null;
+        if (state.status == SOSStatus.queuedOffline) {
+          state = SOSState();
+        }
+        return;
+      }
+
       final gps = parsedEntries.any((e) => e['gps'] == true);
       final mic = parsedEntries.any((e) => e['mic'] == true);
       final video = parsedEntries.any((e) => e['video'] == true);
+      final queuedPubKey = parsedEntries
+          .map((e) => (e['sos_public_key'] as String? ?? '').trim())
+          .firstWhere((s) => s.isNotEmpty, orElse: () => '');
+      final queuedReqId = parsedEntries
+          .map((e) => (e['client_request_id'] as String? ?? '').trim())
+          .firstWhere((s) => s.isNotEmpty, orElse: () => '');
+
       final session = await _sosRepository.startSOS(
         gps: gps,
         mic: mic,
         video: video,
+        sosPublicKey: queuedPubKey.isNotEmpty ? queuedPubKey : null,
+        clientRequestId: queuedReqId.isNotEmpty ? queuedReqId : null,
+        pressedAt: earliestPressed,
       );
 
-      if (state.status != SOSStatus.queuedOffline) {
-        try {
-          await _sosRepository.endSession(session.id);
-        } catch (_) {
-          state = SOSState(
-            status: SOSStatus.active,
-            activeSession: session,
-            message: 'SOS sudah aktif. Akhiri Mode Darurat dulu.',
-          );
-          _startSessionTimers(session.id);
-          _startLocationStreaming(session.id);
-          _startAccelerometerWatch();
-        }
+      // Cek batal / ganti akun sesudah await RPC `start_sos`.
+      if (state.status != SOSStatus.queuedOffline ||
+          startEpoch != _cancelEpoch ||
+          _resolveCurrentUserId() != activeUid) {
+        await _autoEndCancelledSession(session);
         return;
       }
 
       final saved = await prefs.remove(_pendingKey);
-      if (saved) {
-        await _cancelNativeOfflineFlush();
-      }
+      _activeQueueGeneration = null;
+      await _cancelNativeOfflineFlush(
+        generation: generation,
+        cancelEpoch: _cancelEpoch,
+      );
       if (!saved) {
-        try {
-          await _sosRepository.endSession(session.id);
-        } catch (_) {
-          await _clearPendingSOS();
-          _flushTimer?.cancel();
-          _flushTimer = null;
-          await _confirmActiveSession(
-            session,
-            gps: gps,
-            mic: mic,
-            video: video,
-          );
-          state = state.copyWith(
-            message:
-                'Sesi SOS sudah aktif, tetapi antrean lokal gagal diperbarui.',
-          );
-        }
+        await _autoEndCancelledSession(session);
         return;
       }
 
@@ -459,11 +899,47 @@ class SOSNotifier extends StateNotifier<SOSState> {
         gps: gps,
         mic: mic,
         video: video,
+        signatureDegraded: _isSignatureDegradedForSession(session),
+        startEpoch: startEpoch,
+        ownerUserId: activeUid,
       );
     } catch (e) {
+      if (e.toString().contains('SOS_REQUEST_EXPIRED')) {
+        await _clearPendingSOS(cancelEpoch: _cancelEpoch);
+        _flushTimer?.cancel();
+        _flushTimer = null;
+        state = SOSState(
+          status: SOSStatus.idle,
+          queueExpiredNotice: true,
+          message:
+              'Permintaan SOS tertunda sudah kedaluwarsa (> 30 menit) dan tidak dikirim.',
+        );
+        return;
+      }
       _logger.w('_flushPendingSOS: gagal memproses antrean SOS tertunda: $e');
       // Tetap queued; timer akan mencoba lagi saat koneksi tersedia.
     }
+  }
+
+  /// Keputusan §6: bila sesi memiliki `sos_public_key` ter-pin namun RAM tidak
+  /// memiliki kunci privat yang cocok (mis. pasca-restart / flush native), wajib
+  /// degraded eksplisit dan dilarang menandatangani dengan keypair RAM berbeda.
+  bool _isSignatureDegradedForSession(SOSSession session) {
+    final pinned = session.sosPublicKey?.trim();
+    if (pinned == null || pinned.isEmpty) {
+      return _sosKeySlotId == null ||
+          _sosPublicKeyB64 == null ||
+          _sosPublicKeyB64!.isEmpty;
+    }
+    if (_sosKeySlotId == null || _sosPublicKeyB64 != pinned) {
+      if (_sosKeySlotId != null) {
+        unawaited(AegisMemoryGuardService.instance.zeroizeKey(_sosKeySlotId!));
+      }
+      _sosKeySlotId = null;
+      _sosPublicKeyB64 = null;
+      return true;
+    }
+    return false;
   }
 
   Future<bool> _checkActiveSOS() async {
@@ -501,15 +977,21 @@ class SOSNotifier extends StateNotifier<SOSState> {
   }
 
   Future<void> _resumeSessionStreams(SOSSession active) async {
+    final isDegraded = _isSignatureDegradedForSession(active);
     state = state.copyWith(
       status: SOSStatus.active,
       activeSession: active,
       needsResumeConfirmation: false,
+      endedByServer: false,
+      clearServerEndedReason: true,
+      signatureDegraded: isDegraded,
       isGpsStreaming: active.gpsEnabled,
       isVideoStreaming: active.videoEnabled,
       clearMessage: true,
     );
     _startSessionTimers(active.id);
+    _startHeartbeatTimer(active.id);
+    _startSessionStatusListener(active.id);
     if (active.gpsEnabled) {
       _startLocationStreaming(active.id);
     }
@@ -532,6 +1014,10 @@ class SOSNotifier extends StateNotifier<SOSState> {
     bool video = false,
   }) async {
     await _initialization;
+    if (LocalMessageDatabase.instance.isDecoy) {
+      _logger.w('activateSOS diabaikan pada sesi Decoy.');
+      return;
+    }
     if (_ref != null && !_ref.read(sosFeatureEnabledProvider)) {
       _logger.w('activateSOS diabaikan karena fitur SOS dinonaktifkan oleh pengguna.');
       return;
@@ -542,6 +1028,11 @@ class SOSNotifier extends StateNotifier<SOSState> {
         state.status == SOSStatus.queuedOffline) {
       return;
     }
+
+    final startEpoch = _cancelEpoch;
+    final ownerUserId = _resolveCurrentUserId() ?? '';
+    final clientRequestId = _generateOpaqueId('sos_req');
+    final pressedAtUtc = _nowUtc();
 
     state = SOSState(status: SOSStatus.activating);
     // Panic SOS Lockdown: Hancurkan seluruh kunci privat dan vault di RAM seketika
@@ -559,6 +1050,10 @@ class SOSNotifier extends StateNotifier<SOSState> {
     }
     if (_sosPublicKeyB64 == null || _sosPublicKeyB64!.isEmpty) {
       signatureDegraded = true;
+    }
+
+    if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != ownerUserId) {
+      return;
     }
 
     // SG-04: Jangan menyalakan mic/mencatat mic_enabled = true jika tidak ada guardian berizin mic
@@ -583,6 +1078,8 @@ class SOSNotifier extends StateNotifier<SOSState> {
         mic: effectiveMic,
         video: video,
         sosPublicKey: _sosPublicKeyB64,
+        clientRequestId: clientRequestId,
+        pressedAt: pressedAtUtc,
       );
     } catch (e, stack) {
       _logger.e('activateSOS: gagal memulai sesi SOS di server: $e', error: e, stackTrace: stack);
@@ -591,9 +1088,15 @@ class SOSNotifier extends StateNotifier<SOSState> {
         gps,
         effectiveMic,
         video,
-        DateTime.now(),
+        pressedAtUtc,
+        userId: ownerUserId,
+        startEpoch: startEpoch,
         sosPublicKey: _sosPublicKeyB64,
+        clientRequestId: clientRequestId,
       );
+      if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != ownerUserId) {
+        return;
+      }
       if (queued) {
         state = SOSState(
           status: SOSStatus.queuedOffline,
@@ -612,13 +1115,34 @@ class SOSNotifier extends StateNotifier<SOSState> {
       return;
     }
 
+    if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != ownerUserId) {
+      await _autoEndCancelledSession(session);
+      return;
+    }
+
     await _confirmActiveSession(
       session,
       gps: gps,
       mic: effectiveMic,
       video: video,
-      signatureDegraded: signatureDegraded,
+      signatureDegraded:
+          signatureDegraded || _isSignatureDegradedForSession(session),
+      startEpoch: startEpoch,
+      ownerUserId: ownerUserId,
     );
+  }
+
+  /// Opsi manual korban untuk memulihkan tanda tangan Ed25519 sesudah restart (Keputusan §6).
+  Future<void> renewPinnedSessionForSignature() async {
+    final session = state.activeSession;
+    if (state.status != SOSStatus.active || session == null) return;
+    final gps = session.gpsEnabled;
+    final mic = session.micEnabled;
+    final video = session.videoEnabled;
+    await endSOS(reason: 'renew_signature');
+    if (state.status == SOSStatus.idle) {
+      await activateSOS(gps: gps, mic: mic, video: video);
+    }
   }
 
   Future<bool> _startAudioOnlyBroadcast(String sessionId) async {
@@ -748,7 +1272,19 @@ class SOSNotifier extends StateNotifier<SOSState> {
     required bool mic,
     required bool video,
     bool signatureDegraded = false,
+    int? startEpoch,
+    String? ownerUserId,
   }) async {
+    final effectiveEpoch = startEpoch ?? _cancelEpoch;
+    final effectiveOwner = ownerUserId ?? session.userId;
+    if (effectiveEpoch != _cancelEpoch ||
+        (effectiveOwner.isNotEmpty &&
+            _resolveCurrentUserId() != null &&
+            _resolveCurrentUserId() != effectiveOwner)) {
+      await _autoEndCancelledSession(session);
+      return;
+    }
+
     bool audioStarted = false;
     bool micDenied = false;
 
@@ -760,6 +1296,14 @@ class SOSNotifier extends StateNotifier<SOSState> {
     final isLocationDenied =
         await LocationService.isLocationPermanentlyDenied();
 
+    if (effectiveEpoch != _cancelEpoch ||
+        (effectiveOwner.isNotEmpty &&
+            _resolveCurrentUserId() != null &&
+            _resolveCurrentUserId() != effectiveOwner)) {
+      await _autoEndCancelledSession(session);
+      return;
+    }
+
     state = SOSState(
       status: SOSStatus.active,
       activeSession: session,
@@ -769,9 +1313,13 @@ class SOSNotifier extends StateNotifier<SOSState> {
       micPermissionDenied: micDenied,
       locationPermissionDenied: isLocationDenied,
       signatureDegraded: signatureDegraded,
+      endedByServer: false,
+      queueExpiredNotice: false,
     );
 
     _startSessionTimers(session.id);
+    _startHeartbeatTimer(session.id);
+    _startSessionStatusListener(session.id);
     try {
       if (gps && !isLocationDenied) {
         _startLocationStreaming(session.id);
@@ -796,28 +1344,48 @@ class SOSNotifier extends StateNotifier<SOSState> {
             )
           : rawGuardians;
       for (final guardian in guardians) {
-        await NotificationService.sendSOSNotification(
-          guardianId: guardian,
-          sessionId: session.id,
-          gps: gps,
-          mic: mic,
-          video: video,
-        );
+        if (onSendSosNotificationOverrideForTest != null) {
+          await onSendSosNotificationOverrideForTest!(
+            guardianId: guardian,
+            sessionId: session.id,
+            gps: gps,
+            mic: mic,
+            video: video,
+          );
+        } else {
+          await NotificationService.sendSOSNotification(
+            guardianId: guardian,
+            sessionId: session.id,
+            gps: gps,
+            mic: mic,
+            video: video,
+          );
+        }
       }
     } catch (e) {
       _logger.e('Gagal mengirimkan notifikasi SOS ke guardian', error: e);
     }
   }
 
-  /// Akhiri SOS: hentikan semua stream, update session
+  /// Akhiri SOS: hentikan semua stream, update session dengan CAS status
   Future<void> endSOS({String reason = 'manual'}) async {
     if (state.status == SOSStatus.queuedOffline) {
       state = state.copyWith(status: SOSStatus.ending, clearMessage: true);
       _flushTimer?.cancel();
       _flushTimer = null;
-      final cleared = await _clearPendingSOS();
+      final gen = _activeQueueGeneration;
+      final nextEpoch = await SosTeardownCoordinator.instance
+          .bumpCancelEpochAndRecordTombstone(generation: gen);
+      _cancelEpoch = nextEpoch;
+      final cleared = await _clearPendingSOS(
+        generation: gen,
+        cancelEpoch: nextEpoch,
+      );
       await _pendingFlushOperation;
-      if (state.status == SOSStatus.active) return;
+      if (state.status == SOSStatus.active && state.activeSession != null) {
+        await _autoEndCancelledSession(state.activeSession!);
+        return;
+      }
       state = cleared
           ? SOSState()
           : SOSState(
@@ -842,6 +1410,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
     try {
       await _sosRepository.endSession(session.id, reason: reason);
     } catch (_) {
+      // Jangan tinggalkan media mati diam-diam — tampilkan status jujur.
       state = state.copyWith(
         status: SOSStatus.active,
         isAudioStreaming: false,
@@ -851,15 +1420,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
       return;
     }
 
-    _timer?.cancel();
-    _locationSubscription?.cancel();
-    _lastLocationPingAtUtc = null;
-    _lastPingLat = null;
-    _lastPingLng = null;
-    _isLocationPingInFlight = false;
-    _inactivityTimer?.cancel();
-    _accelerometerSubscription?.cancel();
-    _audioBroadcastPausedForVideo = false;
+    _stopAllLocalTimersAndStreams();
 
     // Sanitasi RAM: zeroize kunci Ed25519 sesi SOS seketika
     if (_sosKeySlotId != null) {
@@ -869,6 +1430,92 @@ class SOSNotifier extends StateNotifier<SOSState> {
     }
 
     state = SOSState(); // Reset state
+  }
+
+  void _handleServerTerminatedSession({
+    required String status,
+    String? endedReason,
+  }) {
+    if (!mounted) return;
+    _stopAllLocalTimersAndStreams();
+    if (_sosKeySlotId != null) {
+      unawaited(AegisMemoryGuardService.instance.zeroizeKey(_sosKeySlotId!));
+      _sosKeySlotId = null;
+      _sosPublicKeyB64 = null;
+    }
+    final isAutoEnded = status == 'auto_ended';
+    state = SOSState(
+      status: SOSStatus.idle,
+      endedByServer: true,
+      serverEndedReason: endedReason ?? status,
+      message: isAutoEnded
+          ? 'Sesi SOS berakhir otomatis oleh server (tidak ada aktivitas atau melewati batas durasi). Aktifkan ulang bila masih dalam bahaya.'
+          : 'Sesi SOS telah diakhiri di server.',
+    );
+  }
+
+  void _startHeartbeatTimer(String sessionId) {
+    _heartbeatTimer?.cancel();
+    _heartbeatFailures = 0;
+    _heartbeatTimer = Timer.periodic(sosHeartbeatInterval, (_) {
+      unawaited(sendHeartbeatNow(sessionId));
+    });
+  }
+
+  /// Mengirim satu heartbeat tanpa koordinat untuk memperbarui `last_seen_at` server.
+  @visibleForTesting
+  Future<void> sendHeartbeatNow(String sessionId) async {
+    if (!mounted ||
+        state.status != SOSStatus.active ||
+        state.activeSession?.id != sessionId) {
+      return;
+    }
+    try {
+      final res = await _sosRepository.heartbeatSession(sessionId);
+      _heartbeatFailures = 0;
+      final serverStatus = res?['status'] as String?;
+      if (serverStatus != null &&
+          serverStatus != 'active' &&
+          serverStatus != 'not_found') {
+        _handleServerTerminatedSession(
+          status: serverStatus,
+          endedReason: res?['ended_reason'] as String?,
+        );
+      }
+    } catch (e) {
+      _heartbeatFailures++;
+      _logger.w(
+        'Heartbeat SOS gagal (#$_heartbeatFailures, session=$sessionId): $e',
+      );
+    }
+  }
+
+  void _startSessionStatusListener(String sessionId) {
+    _ownSessionSubscription?.cancel();
+    try {
+      _ownSessionSubscription = _sosRepository
+          .streamSessionById(sessionId)
+          .listen(
+            (session) {
+              if (!mounted ||
+                  state.status != SOSStatus.active ||
+                  state.activeSession?.id != sessionId) {
+                return;
+              }
+              if (session != null && session.status != 'active') {
+                _handleServerTerminatedSession(
+                  status: session.status,
+                  endedReason: session.endedReason,
+                );
+              }
+            },
+            onError: (Object e) {
+              _logger.w('Stream status sesi SOS error: $e');
+            },
+          );
+    } catch (e) {
+      _logger.w('Gagal berlangganan stream status sesi SOS: $e');
+    }
   }
 
   void _startSessionTimers(String sessionId) {
@@ -1040,16 +1687,20 @@ class SOSNotifier extends StateNotifier<SOSState> {
   /// Pantau akselerometer — deteksi apakah perangkat bergerak atau diam
   void _startAccelerometerWatch() {
     _accelerometerSubscription?.cancel();
-    _accelerometerSubscription = accelerometerEventStream().listen((
-      AccelerometerEvent event,
-    ) {
-      // Magnitude linear akselerasi dalam m/s^2 (akar dari sum of squares)
-      final magnitude =
-          math.sqrt(event.x * event.x + event.y * event.y + event.z * event.z);
-      final delta = (magnitude - _lastAccelMagnitude).abs();
-      _deviceIsMoving = delta > _movementThreshold;
-      _lastAccelMagnitude = magnitude;
-    });
+    try {
+      _accelerometerSubscription = accelerometerEventStream().listen(
+        (AccelerometerEvent event) {
+          // Magnitude linear akselerasi dalam m/s^2 (akar dari sum of squares)
+          final magnitude = math.sqrt(
+            event.x * event.x + event.y * event.y + event.z * event.z,
+          );
+          final delta = (magnitude - _lastAccelMagnitude).abs();
+          _deviceIsMoving = delta > _movementThreshold;
+          _lastAccelMagnitude = magnitude;
+        },
+        onError: (_) {},
+      );
+    } catch (_) {}
   }
 
   Timer? _inactivityPromptTimer;
@@ -1141,18 +1792,11 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
   @override
   void dispose() {
-    _timer?.cancel();
-    _locationSubscription?.cancel();
-    _lastLocationPingAtUtc = null;
-    _lastPingLat = null;
-    _lastPingLng = null;
-    _isLocationPingInFlight = false;
-    _inactivityTimer?.cancel();
-    _inactivityPromptTimer?.cancel();
-    _inactivityAutoEndTimer?.cancel();
-    _accelerometerSubscription?.cancel();
-    _flushTimer?.cancel();
-    unawaited(_stopAudioOnlyBroadcast());
+    if (_onTeardownResetRef != null) {
+      SosTeardownCoordinator.instance
+          .unregisterNotifierReset(_onTeardownResetRef!);
+    }
+    _stopAllLocalTimersAndStreams();
     if (_sosKeySlotId != null) {
       unawaited(AegisMemoryGuardService.instance.zeroizeKey(_sosKeySlotId!));
       _sosKeySlotId = null;

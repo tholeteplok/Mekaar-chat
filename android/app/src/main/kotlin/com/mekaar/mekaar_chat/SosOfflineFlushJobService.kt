@@ -37,7 +37,8 @@ import javax.crypto.spec.GCMParameterSpec
  * bahkan saat proses aplikasi mati (SG-10).
  *
  * Kredensial sesi disimpan sementara di brankas terenkripsi Android Keystore
- * (AES-256-GCM) dan langsung dihapus setelah sesi SOS berhasil terkirim atau dibatalkan.
+ * (AES-256-GCM) dan langsung dihapus secara sinkron (`.commit()`) setelah sesi
+ * SOS berhasil terkirim, kedaluwarsa, atau dibatalkan.
  */
 class SosOfflineFlushJobService : JobService() {
 
@@ -48,16 +49,41 @@ class SosOfflineFlushJobService : JobService() {
         private const val PREFS_VAULT = "mekaar_sos_offline_vault"
         private const val KEY_VAULT_IV = "vault_iv"
         private const val KEY_VAULT_CT = "vault_ct"
+        private const val KEY_CANCEL_EPOCH = "cancel_epoch"
+        private const val KEY_CANCELLED_GENERATIONS = "cancelled_generations"
+        private const val MAX_CANCELLED_GENERATIONS = 20
+        private const val QUEUE_EXPIRY_MS = 30L * 60L * 1000L
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "mekaar_sos_offline_aes_key"
         private const val FLUSH_CHANNEL_ID = "mekaar_sos_offline_sync"
         private const val FLUSH_NOTIFICATION_ID = 60999
+        private const val EXPIRED_NOTIFICATION_ID = 61000
+        private const val FLUTTER_STRING_LIST_PREFIX = "VGhpcyBpcyB0aGUgcHJlZml4IGZvciBhIGxpc3Qu"
 
         private val executor = Executors.newSingleThreadExecutor()
 
         fun schedule(context: Context, payloadJson: String? = null) {
             if (!payloadJson.isNullOrBlank()) {
-                saveEncryptedPayload(context, payloadJson)
+                val parsed = try {
+                    JSONObject(payloadJson)
+                } catch (_: Exception) {
+                    return
+                }
+                val userId = parsed.optString("userId", "").trim()
+                val generation = parsed.optString("generation", "").trim()
+                val cancelEpoch = parsed.optLong("cancelEpoch", 0L)
+                val pressedAtMs = parsed.optLong("pressedAtMs", System.currentTimeMillis())
+                val expiresAtMs = parsed.optLong("expiresAtMs", pressedAtMs + QUEUE_EXPIRY_MS)
+                val nowMs = System.currentTimeMillis()
+
+                // Tolak penjadwalan bila tanpa pemilik, sudah di-tombstone, atau sudah kedaluwarsa.
+                if (userId.isEmpty() ||
+                    expiresAtMs <= nowMs ||
+                    isCancelled(context, generation, cancelEpoch)
+                ) {
+                    return
+                }
+                saveEncryptedPayload(context, parsed.toString())
             }
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
                 ?: return
@@ -69,10 +95,57 @@ class SosOfflineFlushJobService : JobService() {
             scheduler.schedule(jobInfo)
         }
 
-        fun cancel(context: Context) {
+        fun cancel(context: Context, generation: String? = null, cancelEpoch: Long? = null) {
+            val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            val storedEpoch = prefs.getLong(KEY_CANCEL_EPOCH, 0L)
+            val nextEpoch = if (cancelEpoch != null && cancelEpoch > storedEpoch) {
+                cancelEpoch
+            } else {
+                storedEpoch + 1L
+            }
+            editor.putLong(KEY_CANCEL_EPOCH, nextEpoch)
+
+            if (!generation.isNullOrBlank()) {
+                val updated = LinkedHashSet<String>(
+                    prefs.getStringSet(KEY_CANCELLED_GENERATIONS, emptySet()) ?: emptySet()
+                )
+                updated.remove(generation)
+                updated.add(generation)
+                while (updated.size > MAX_CANCELLED_GENERATIONS) {
+                    val first = updated.iterator().next()
+                    updated.remove(first)
+                }
+                editor.putStringSet(KEY_CANCELLED_GENERATIONS, updated)
+            }
+
+            // Hapus kredensial vault terenkripsi secara sinkron (.commit()).
+            editor.remove(KEY_VAULT_IV)
+            editor.remove(KEY_VAULT_CT)
+            editor.commit()
+
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
             scheduler?.cancel(JOB_ID)
-            clearEncryptedPayload(context)
+        }
+
+        private fun isCancelled(
+            context: Context,
+            generation: String,
+            cancelEpoch: Long
+        ): Boolean {
+            val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
+            val storedEpoch = prefs.getLong(KEY_CANCEL_EPOCH, 0L)
+            if (cancelEpoch < storedEpoch) {
+                return true
+            }
+            if (generation.isNotEmpty()) {
+                val cancelled = prefs.getStringSet(KEY_CANCELLED_GENERATIONS, emptySet())
+                    ?: emptySet()
+                if (cancelled.contains(generation)) {
+                    return true
+                }
+            }
+            return false
         }
 
         private fun getOrCreateSecretKey(): SecretKey {
@@ -106,7 +179,7 @@ class SosOfflineFlushJobService : JobService() {
                     .edit()
                     .putString(KEY_VAULT_IV, ivB64)
                     .putString(KEY_VAULT_CT, ctB64)
-                    .apply()
+                    .commit()
             } catch (_: Exception) {}
         }
 
@@ -129,8 +202,85 @@ class SosOfflineFlushJobService : JobService() {
         private fun clearEncryptedPayload(context: Context) {
             context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
                 .edit()
-                .clear()
-                .apply()
+                .remove(KEY_VAULT_IV)
+                .remove(KEY_VAULT_CT)
+                .commit()
+        }
+
+        private fun parsePendingQueueEntries(rawValue: Any?): List<JSONObject> {
+            val out = mutableListOf<JSONObject>()
+            when (rawValue) {
+                is Set<*> -> {
+                    for (item in rawValue) {
+                        val str = item as? String ?: continue
+                        try {
+                            out.add(JSONObject(str))
+                        } catch (_: Exception) {}
+                    }
+                }
+                is String -> {
+                    if (rawValue.isBlank() || rawValue == "[]") return emptyList()
+                    val jsonStr = if (rawValue.startsWith(FLUTTER_STRING_LIST_PREFIX)) {
+                        try {
+                            val decoded = Base64.decode(
+                                rawValue.substring(FLUTTER_STRING_LIST_PREFIX.length),
+                                Base64.DEFAULT
+                            )
+                            val ois = java.io.ObjectInputStream(java.io.ByteArrayInputStream(decoded))
+                            val list = ois.readObject() as? List<*>
+                            list?.forEach { item ->
+                                val s = item as? String ?: return@forEach
+                                try {
+                                    out.add(JSONObject(s))
+                                } catch (_: Exception) {}
+                            }
+                            return out
+                        } catch (_: Exception) {
+                            return emptyList()
+                        }
+                    } else {
+                        rawValue
+                    }
+                    try {
+                        val arr = JSONArray(jsonStr)
+                        for (i in 0 until arr.length()) {
+                            val elem = arr.opt(i)
+                            when (elem) {
+                                is JSONObject -> out.add(elem)
+                                is String -> try {
+                                    out.add(JSONObject(elem))
+                                } catch (_: Exception) {}
+                            }
+                        }
+                    } catch (_: Exception) {}
+                }
+            }
+            return out
+        }
+
+        private fun parseIsoToMillis(iso: String): Long? {
+            if (iso.isBlank()) return null
+            val patterns = listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+                "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            )
+            for (pattern in patterns) {
+                try {
+                    val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                    val parsed = sdf.parse(iso)
+                    if (parsed != null) return parsed.time
+                } catch (_: Exception) {}
+            }
+            return null
+        }
+
+        private fun formatIsoUtc(millis: Long): String {
+            return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("UTC")
+            }.format(Date(millis))
         }
     }
 
@@ -143,19 +293,44 @@ class SosOfflineFlushJobService : JobService() {
     }
 
     override fun onStopJob(params: JobParameters?): Boolean {
-        return true
+        // Hormati pembatalan/expiry: jangan reschedule buta bila tombstone aktif atau vault kosong.
+        val vault = loadEncryptedPayload(applicationContext) ?: return false
+        val generation = vault.optString("generation", "").trim()
+        val cancelEpoch = vault.optLong("cancelEpoch", 0L)
+        val pressedAtMs = vault.optLong("pressedAtMs", 0L)
+        val expiresAtMs = vault.optLong("expiresAtMs", pressedAtMs + QUEUE_EXPIRY_MS)
+        if (isCancelled(applicationContext, generation, cancelEpoch)) return false
+        if (System.currentTimeMillis() > expiresAtMs) return false
+        val prefs = applicationContext.getSharedPreferences(PREFS_FLUTTER, Context.MODE_PRIVATE)
+        val entries = parsePendingQueueEntries(prefs.all[KEY_PENDING_SOS])
+        val userId = vault.optString("userId", "").trim()
+        return userId.isNotEmpty() && entries.any { it.optString("userId", "").trim() == userId }
+    }
+
+    private fun clearQueueAndVault(prefs: android.content.SharedPreferences) {
+        prefs.edit().remove(KEY_PENDING_SOS).commit()
+        clearEncryptedPayload(applicationContext)
+    }
+
+    private fun isDispatchAllowed(
+        prefs: android.content.SharedPreferences,
+        userId: String,
+        generation: String,
+        cancelEpoch: Long,
+        expiresAtMs: Long
+    ): Boolean {
+        if (userId.isEmpty()) return false
+        if (isCancelled(applicationContext, generation, cancelEpoch)) return false
+        if (System.currentTimeMillis() > expiresAtMs) return false
+        if (loadEncryptedPayload(applicationContext) == null) return false
+        val entries = parsePendingQueueEntries(prefs.all[KEY_PENDING_SOS])
+        return entries.any { it.optString("userId", "").trim() == userId }
     }
 
     private fun executeFlush(): Boolean {
         val prefs = applicationContext.getSharedPreferences(PREFS_FLUTTER, Context.MODE_PRIVATE)
-        val rawValue = prefs.all[KEY_PENDING_SOS]
-        val hasPending = when (rawValue) {
-            is String -> rawValue.isNotBlank() && rawValue != "[]"
-            is Set<*> -> rawValue.isNotEmpty()
-            else -> false
-        }
-
-        if (!hasPending) {
+        val entries = parsePendingQueueEntries(prefs.all[KEY_PENDING_SOS])
+        if (entries.isEmpty()) {
             clearEncryptedPayload(applicationContext)
             return false
         }
@@ -168,124 +343,177 @@ class SosOfflineFlushJobService : JobService() {
 
         val supabaseUrl = vault.optString("supabaseUrl", "").trimEnd('/')
         val anonKey = vault.optString("anonKey", "")
-        val userId = vault.optString("userId", "")
+        val userId = vault.optString("userId", "").trim()
+        val generation = vault.optString("generation", "").trim()
+        val cancelEpoch = vault.optLong("cancelEpoch", 0L)
+        var clientRequestId = vault.optString("clientRequestId", "").trim()
+        val vaultPressedAtMs = vault.optLong("pressedAtMs", 0L)
+        var expiresAtMs = vault.optLong("expiresAtMs", vaultPressedAtMs + QUEUE_EXPIRY_MS)
         var accessToken = vault.optString("accessToken", "")
         var refreshToken = vault.optString("refreshToken", "")
-        val gps = vault.optBoolean("gps", true)
-        val mic = vault.optBoolean("mic", false)
-        val video = vault.optBoolean("video", false)
-        val sosPublicKey = vault.optString("sosPublicKey", "")
+        var gps = vault.optBoolean("gps", true)
+        var mic = vault.optBoolean("mic", false)
+        var video = vault.optBoolean("video", false)
+        var sosPublicKey = vault.optString("sosPublicKey", "").trim()
 
-        if (supabaseUrl.isEmpty() || anonKey.isEmpty() || userId.isEmpty() || accessToken.isEmpty()) {
+        // Guard tombstone awal
+        if (isCancelled(applicationContext, generation, cancelEpoch)) {
+            clearEncryptedPayload(applicationContext)
+            return false
+        }
+
+        // Guard kepemilikan fail-closed: hanya proses entri dengan userId cocok persis.
+        val matchingEntries = entries.filter {
+            it.optString("userId", "").trim() == userId
+        }
+        if (userId.isEmpty() || matchingEntries.isEmpty()) {
+            clearEncryptedPayload(applicationContext)
+            return false
+        }
+
+        // Hitung waktu tekan awal (earliest) & validasi expiry 30 menit.
+        val nowMs = System.currentTimeMillis()
+        var earliestPressedMs: Long? = if (vaultPressedAtMs > 0L) vaultPressedAtMs else null
+        for (entry in matchingEntries) {
+            val parsedMs = parseIsoToMillis(entry.optString("pressed_at", ""))
+            if (parsedMs != null && (earliestPressedMs == null || parsedMs < earliestPressedMs)) {
+                earliestPressedMs = parsedMs
+            }
+            if (clientRequestId.isEmpty()) {
+                clientRequestId = entry.optString("client_request_id", "").trim()
+            }
+            if (sosPublicKey.isEmpty()) {
+                sosPublicKey = entry.optString("sos_public_key", "").trim()
+            }
+            gps = gps || entry.optBoolean("gps", false)
+            mic = mic || entry.optBoolean("mic", false)
+            video = video || entry.optBoolean("video", false)
+        }
+        val effectivePressedMs = earliestPressedMs ?: nowMs
+        val effectiveExpiresMs = minOf(expiresAtMs, effectivePressedMs + QUEUE_EXPIRY_MS)
+        expiresAtMs = effectiveExpiresMs
+
+        if (nowMs > expiresAtMs) {
+            clearQueueAndVault(prefs)
+            showExpiredSosNotification()
+            return false
+        }
+
+        if (supabaseUrl.isEmpty() || anonKey.isEmpty() || accessToken.isEmpty()) {
             showFallbackReminderNotification()
             return false
         }
 
+        val pressedAtIso = formatIsoUtc(effectivePressedMs)
+
         return try {
-            var code = dispatchSosSession(
+            // Recheck tombstone + queue + expiry tepat sebelum POST
+            if (!isDispatchAllowed(prefs, userId, generation, cancelEpoch, expiresAtMs)) {
+                clearEncryptedPayload(applicationContext)
+                return false
+            }
+
+            var result = dispatchSosSessionRpc(
                 supabaseUrl = supabaseUrl,
                 anonKey = anonKey,
                 accessToken = accessToken,
-                userId = userId,
                 gps = gps,
                 mic = mic,
                 video = video,
-                sosPublicKey = sosPublicKey
+                sosPublicKey = sosPublicKey,
+                clientRequestId = clientRequestId,
+                pressedAtIso = pressedAtIso
             )
 
-            if (code == 401 && refreshToken.isNotEmpty()) {
+            if (result.first == 401 && refreshToken.isNotEmpty()) {
                 val refreshed = refreshAuthSession(supabaseUrl, anonKey, refreshToken)
                 if (refreshed != null) {
                     accessToken = refreshed.first
                     if (refreshed.second.isNotEmpty()) {
                         refreshToken = refreshed.second
                     }
+                    // Jangan tulis balik vault bila batal/expiry terjadi saat refresh.
+                    if (!isDispatchAllowed(prefs, userId, generation, cancelEpoch, expiresAtMs)) {
+                        clearEncryptedPayload(applicationContext)
+                        return false
+                    }
                     vault.put("accessToken", accessToken)
                     vault.put("refreshToken", refreshToken)
                     saveEncryptedPayload(applicationContext, vault.toString())
 
-                    code = dispatchSosSession(
+                    result = dispatchSosSessionRpc(
                         supabaseUrl = supabaseUrl,
                         anonKey = anonKey,
                         accessToken = accessToken,
-                        userId = userId,
                         gps = gps,
                         mic = mic,
                         video = video,
-                        sosPublicKey = sosPublicKey
+                        sosPublicKey = sosPublicKey,
+                        clientRequestId = clientRequestId,
+                        pressedAtIso = pressedAtIso
                     )
                 }
             }
 
+            val code = result.first
+            val responseBody = result.second
             when {
                 code in 200..299 -> {
-                    prefs.edit().remove(KEY_PENDING_SOS).apply()
-                    clearEncryptedPayload(applicationContext)
+                    clearQueueAndVault(prefs)
                     false
                 }
-                code == 429 || code >= 500 -> true
+                code == 400 && responseBody.contains("SOS_REQUEST_EXPIRED") -> {
+                    clearQueueAndVault(prefs)
+                    showExpiredSosNotification()
+                    false
+                }
+                code == 429 || code >= 500 -> {
+                    isDispatchAllowed(prefs, userId, generation, cancelEpoch, expiresAtMs)
+                }
                 else -> {
                     showFallbackReminderNotification()
                     false
                 }
             }
         } catch (_: IOException) {
-            true
+            isDispatchAllowed(prefs, userId, generation, cancelEpoch, expiresAtMs)
         } catch (_: Exception) {
-            true
+            isDispatchAllowed(prefs, userId, generation, cancelEpoch, expiresAtMs)
         }
     }
 
-    private fun dispatchSosSession(
+    /**
+     * Panggil RPC idempoten `start_sos` (tanpa check-then-insert langsung ke tabel).
+     */
+    private fun dispatchSosSessionRpc(
         supabaseUrl: String,
         anonKey: String,
         accessToken: String,
-        userId: String,
         gps: Boolean,
         mic: Boolean,
         video: Boolean,
-        sosPublicKey: String
-    ): Int {
-        // Cek apakah sudah ada sesi aktif lebih dulu (idempoten)
-        val checkUrl = URL("$supabaseUrl/rest/v1/sos_sessions?select=id&user_id=eq.$userId&status=eq.active&limit=1")
-        val checkConn = (checkUrl.openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = 10_000
-            readTimeout = 10_000
-            setRequestProperty("apikey", anonKey)
-            setRequestProperty("Authorization", "Bearer $accessToken")
-        }
-        try {
-            val checkCode = checkConn.responseCode
-            if (checkCode in 200..299) {
-                val body = checkConn.inputStream.bufferedReader().use { it.readText() }
-                if (JSONArray(body).length() > 0) {
-                    return 200
-                }
-            } else if (checkCode == 401) {
-                return 401
-            }
-        } finally {
-            checkConn.disconnect()
-        }
-
-        val nowIso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }.format(Date())
-
+        sosPublicKey: String,
+        clientRequestId: String,
+        pressedAtIso: String
+    ): Pair<Int, String> {
         val payload = JSONObject().apply {
-            put("user_id", userId)
-            put("status", "active")
-            put("started_at", nowIso)
-            put("gps_enabled", gps)
-            put("mic_enabled", mic)
-            put("video_enabled", video)
+            put("p_gps", gps)
+            put("p_mic", mic)
+            put("p_video", video)
             if (sosPublicKey.isNotEmpty()) {
-                put("sos_public_key", sosPublicKey)
+                put("p_sos_public_key", sosPublicKey)
+            } else {
+                put("p_sos_public_key", JSONObject.NULL)
             }
+            if (clientRequestId.isNotEmpty()) {
+                put("p_client_request_id", clientRequestId)
+            } else {
+                put("p_client_request_id", JSONObject.NULL)
+            }
+            put("p_pressed_at", pressedAtIso)
         }
 
-        val postUrl = URL("$supabaseUrl/rest/v1/sos_sessions")
+        val postUrl = URL("$supabaseUrl/rest/v1/rpc/start_sos")
         val postConn = (postUrl.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -294,13 +522,15 @@ class SosOfflineFlushJobService : JobService() {
             setRequestProperty("apikey", anonKey)
             setRequestProperty("Authorization", "Bearer $accessToken")
             setRequestProperty("Content-Type", "application/json")
-            setRequestProperty("Prefer", "return=minimal")
         }
         return try {
             postConn.outputStream.use { os ->
                 os.write(payload.toString().toByteArray(Charsets.UTF_8))
             }
-            postConn.responseCode
+            val code = postConn.responseCode
+            val stream = if (code in 200..299) postConn.inputStream else postConn.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            Pair(code, body)
         } finally {
             postConn.disconnect()
         }
@@ -339,10 +569,7 @@ class SosOfflineFlushJobService : JobService() {
         }
     }
 
-    private fun showFallbackReminderNotification() {
-        val notificationManager =
-            applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-
+    private fun ensureNotificationChannel(notificationManager: NotificationManager) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 FLUSH_CHANNEL_ID,
@@ -351,6 +578,12 @@ class SosOfflineFlushJobService : JobService() {
             )
             notificationManager.createNotificationChannel(channel)
         }
+    }
+
+    private fun showFallbackReminderNotification() {
+        val notificationManager =
+            applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ensureNotificationChannel(notificationManager)
 
         val launchIntent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -374,5 +607,33 @@ class SosOfflineFlushJobService : JobService() {
             .build()
 
         notificationManager.notify(FLUSH_NOTIFICATION_ID, notification)
+    }
+
+    private fun showExpiredSosNotification() {
+        val notificationManager =
+            applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        ensureNotificationChannel(notificationManager)
+
+        val launchIntent = Intent(applicationContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            AegisNativeBridge.attachIntentNonce(applicationContext, this)
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            applicationContext,
+            EXPIRED_NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(applicationContext, FLUSH_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_mekaar)
+            .setContentTitle("Permintaan SOS Tertunda Kedaluwarsa")
+            .setContentText("Sinyal SOS offline melewati batas 30 menit dan tidak dikirim otomatis.")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        notificationManager.notify(EXPIRED_NOTIFICATION_ID, notification)
     }
 }

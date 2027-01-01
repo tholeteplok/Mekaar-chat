@@ -1549,6 +1549,34 @@ class NotificationService {
     }
   }
 
+  /// Notifikasi pembatalan jujur ke Guardian bila SOS terlanjur terkirim sesudah
+  /// korban menekan batal (Keputusan §5).
+  static Future<void> sendSOSCancelledNotification({
+    required String guardianId,
+    required String sessionId,
+    String reason = 'cancelled_after_dispatch',
+  }) async {
+    try {
+      final client = SupabaseService().client;
+      await client.rpc(
+        'log_sos_event',
+        params: {
+          'target_session_id': sessionId,
+          'target_event_type': 'guardian_alert_cancelled',
+          'event_details': {
+            'guardian_id': guardianId,
+            'reason': reason,
+          },
+        },
+      );
+      _logger.i(
+        "Pembatalan SOS dikirim ke Guardian $guardianId (session $sessionId, reason=$reason)",
+      );
+    } catch (e) {
+      _logger.e("Gagal mengirim pembatalan SOS ke Guardian $guardianId: $e");
+    }
+  }
+
   static Future<void> handleAppLaunchNotification() async {
     try {
       final details = await _localNotificationsPlugin

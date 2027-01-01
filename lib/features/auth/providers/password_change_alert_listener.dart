@@ -14,6 +14,7 @@ import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../data/models/sos_session_model.dart';
 import '../../../data/services/notification_service.dart';
 import '../../sos/providers/sos_provider.dart';
+import '../../sos/utils/sos_teardown_coordinator.dart';
 import '../../chat/providers/call_state_provider.dart';
 import 'auth_provider.dart';
 
@@ -473,6 +474,9 @@ class PasswordChangeAlertListener {
     }
 
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'account_suspended',
+    );
 
     try {
       if (_localSignOutOverride != null) {

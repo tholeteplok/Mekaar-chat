@@ -22,8 +22,9 @@ class _RecordingSosRepository extends Fake implements SOSRepository {
   Future<SOSSession?> getActiveSOS() async => null;
 
   @override
-  Future<void> endSession(String sessionId, {String reason = 'manual'}) async {
+  Future<bool> endSession(String sessionId, {String reason = 'manual'}) async {
     events.add('db:endSession:$sessionId:$reason');
+    return true;
   }
 
   @override

@@ -10,6 +10,7 @@ import '../services/supabase_service.dart';
 import '../../core/routes/app_routes.dart';
 import '../../core/navigation/app_navigator.dart';
 import '../../features/chat/providers/call_state_provider.dart';
+import '../../features/sos/utils/sos_teardown_coordinator.dart';
 
 /// Handler untuk mengeksekusi remote command yang diterima via FCM data message.
 ///
@@ -82,6 +83,9 @@ class DeviceCommandHandler {
         case 'logout':
           await ActiveCallHangupCoordinator.instance
               .hangupActiveCallBeforeSignOut();
+          await SosTeardownCoordinator.instance.teardownOnSessionExit(
+            reason: 'remote_logout',
+          );
           if (SupabaseService.isInitialized) {
             try {
               await SupabaseService().client.auth.signOut(scope: SignOutScope.local);

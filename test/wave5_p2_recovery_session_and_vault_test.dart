@@ -16,6 +16,7 @@ import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/auth/providers/password_change_alert_listener.dart';
 import 'package:mekaar_chat/features/auth/screens/new_password_screen.dart';
 import 'package:mekaar_chat/features/auth/screens/splash_screen.dart';
+import 'package:mekaar_chat/features/sos/utils/sos_teardown_coordinator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeSupabaseService extends Fake implements SupabaseService {
@@ -72,6 +73,16 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('Gelombang 5 Paket P2 — Recovery OTP Server & Klien (T-P2-1, T-P2-2, T-P2-10c)', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      SosTeardownCoordinator.instance.cancelNativeOverrideForTest = ({
+        generation,
+        cancelEpoch,
+      }) async {};
+    });
+    tearDown(() {
+      SosTeardownCoordinator.instance.resetForTest();
+    });
     test('T-P2-1: Edge Function request-password-reset mendukung action verify di server tanpa membocorkan email/token', () {
       final efSrc = File(
         'supabase/functions/request-password-reset/index.ts',
@@ -215,6 +226,16 @@ void main() {
   });
 
   group('Gelombang 5 Paket P2 — Peristiwa Keamanan & Suspensi Fail-Closed (T-P2-3, T-P2-8)', () {
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      SosTeardownCoordinator.instance.cancelNativeOverrideForTest = ({
+        generation,
+        cancelEpoch,
+      }) async {};
+    });
+    tearDown(() {
+      SosTeardownCoordinator.instance.resetForTest();
+    });
     test(
       'alert keamanan tidak berulang pada update profil biasa sesudah ganti kata sandi',
       () async {

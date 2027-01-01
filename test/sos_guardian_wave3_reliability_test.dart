@@ -219,7 +219,7 @@ void main() {
       expect(jobService, contains('flutter.pending_sos_queue'));
       expect(jobService, contains('AndroidKeyStore'));
       expect(jobService, contains('AES/GCM/NoPadding'));
-      expect(jobService, contains('/rest/v1/sos_sessions'));
+      expect(jobService, contains('/rest/v1/rpc/start_sos'));
       expect(jobService, contains('/auth/v1/token?grant_type=refresh_token'));
       expect(jobService, contains('jobFinished(params, needsReschedule)'));
       expect(mainActivity, contains('SosOfflineFlushJobService.schedule('));

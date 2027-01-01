@@ -26,6 +26,7 @@ import '../services/protocol_v2_service.dart';
 import '../services/supabase_service.dart';
 import '../services/turn_credentials_service.dart';
 import '../services/video_playback_lifecycle_service.dart';
+import '../../features/sos/utils/sos_teardown_coordinator.dart';
 import 'chat_repository.dart';
 import 'device_repository.dart';
 import '../../features/chat/providers/call_state_provider.dart';
@@ -794,6 +795,9 @@ class AuthRepository {
   Future<void> signOut() async {
     // Akhiri panggilan aktif (kirim hangup + status DB) sebelum token/sesi dicabut.
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'auth_repository_sign_out',
+    );
 
     // Hapus FCM token dari server SEBELUM signout
     // Menggunakan DeviceRepository agar hanya token device ini yang dihapus
@@ -1180,6 +1184,16 @@ class AuthRepository {
     }
 
     try {
+      await SosTeardownCoordinator.instance.teardownOnSessionExit(
+        reason: 'delete_account_wipe',
+        rethrowOnError: true,
+      );
+    } catch (e) {
+      failedSteps.add('sos_teardown:$e');
+      debugPrint('DeleteAccount sos teardown warning: $e');
+    }
+
+    try {
       if (signOutOverride != null) {
         await signOutOverride();
       } else if (SupabaseService.isInitialized) {
@@ -1296,6 +1310,11 @@ class AuthRepository {
         E2eeService.instance.clearSession();
         GroupE2eeService.instance.clearSession();
         GroupKeyDistributionService.instance.clearSession();
+        try {
+          await SosTeardownCoordinator.instance.teardownOnSessionExit(
+            reason: 'user_changed',
+          );
+        } catch (_) {}
         try {
           await LocalMessageDatabase.instance.clearAll();
         } catch (_) {}
