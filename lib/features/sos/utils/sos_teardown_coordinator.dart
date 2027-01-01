@@ -185,9 +185,9 @@ class SosTeardownCoordinator {
       }
     }
 
-    // 2. Naikkan cancel epoch persisten + kumpulkan generation terakhir di antrean.
+    // 2. Naikkan cancel epoch persisten + kumpulkan seluruh generation di antrean.
     int? nextEpoch;
-    String? lastGeneration;
+    final queueGenerations = <String>[];
     SharedPreferences? prefs;
     try {
       prefs = await _getPrefsOrNull();
@@ -196,17 +196,24 @@ class SosTeardownCoordinator {
           await prefs.reload();
         } catch (_) {}
         final queue = prefs.getStringList(pendingSosQueueKey) ?? const [];
-        if (queue.isNotEmpty) {
-          // Ambil generation terakhir jika ada untuk tombstone native eksplisit.
-          final last = queue.last;
-          final genMatch = RegExp(r'"generation"\s*:\s*"([^"]+)"').firstMatch(last);
-          lastGeneration = genMatch?.group(1);
+        for (final entry in queue) {
+          final genMatch = RegExp(r'"generation"\s*:\s*"([^"]+)"').firstMatch(entry);
+          final gen = genMatch?.group(1);
+          if (gen != null && gen.isNotEmpty) {
+            queueGenerations.add(gen);
+          }
         }
       }
-      nextEpoch = await bumpCancelEpochAndRecordTombstone(
-        generation: lastGeneration,
-        prefs: prefs,
-      );
+      if (queueGenerations.isEmpty) {
+        nextEpoch = await bumpCancelEpochAndRecordTombstone(prefs: prefs);
+      } else {
+        for (final gen in queueGenerations) {
+          nextEpoch = await bumpCancelEpochAndRecordTombstone(
+            generation: gen,
+            prefs: prefs,
+          );
+        }
+      }
     } on MissingPluginException {
       // Abaikan di lingkungan headless/test tanpa plugin prefs.
     } catch (e) {
@@ -214,10 +221,11 @@ class SosTeardownCoordinator {
       _logger.w('SOS teardown epoch warning ($reason): $e');
     }
 
-    // 3. Batalkan job & hapus vault terenkripsi native Android (beserta tombstone).
+    // 3. Batalkan job & hapus vault terenkripsi native Android secara global
+    // (generation: null) agar logout/wipe selalu membersihkan seluruh generasi.
     try {
       await cancelNativeOfflineFlush(
-        generation: lastGeneration,
+        generation: null,
         cancelEpoch: nextEpoch ?? (_inMemoryCancelEpoch + 1),
         rethrowOnError: rethrowOnError,
       );

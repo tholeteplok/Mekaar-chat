@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -46,7 +47,7 @@ class _FakeSOSRepo extends Fake implements SOSRepository {
   _FakeSOSRepo([this.session]);
 
   @override
-  Future<SOSSession?> getActiveSOS() async => session;
+  Future<SOSSession?> getActiveSOS() => Completer<SOSSession?>().future;
 }
 
 class _FakeSOSNotifier extends SOSNotifier {

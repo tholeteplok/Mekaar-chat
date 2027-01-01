@@ -105,35 +105,49 @@ class SosOfflineFlushJobService : JobService() {
             val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
             val editor = prefs.edit()
             val storedEpoch = prefs.getLong(KEY_CANCEL_EPOCH, 0L)
-            val nextEpoch = if (cancelEpoch != null && cancelEpoch > storedEpoch) {
-                cancelEpoch
-            } else {
-                storedEpoch + 1L
-            }
-            editor.putLong(KEY_CANCEL_EPOCH, nextEpoch)
 
-            if (!generation.isNullOrBlank()) {
-                val updated = LinkedHashSet<String>(
-                    prefs.getStringSet(KEY_CANCELLED_GENERATIONS, emptySet()) ?: emptySet()
-                )
-                updated.remove(generation)
-                updated.add(generation)
-                while (updated.size > MAX_CANCELLED_GENERATIONS) {
-                    val first = updated.iterator().next()
-                    updated.remove(first)
-                }
-                editor.putStringSet(KEY_CANCELLED_GENERATIONS, updated)
+            if (generation.isNullOrBlank()) {
+                // Global teardown cancel (logout / wipe / ganti akun): naikkan epoch
+                // dan bersihkan seluruh vault + job scheduler.
+                val nextEpoch = maxOf(storedEpoch + 1L, cancelEpoch ?: 0L)
+                editor.putLong(KEY_CANCEL_EPOCH, nextEpoch)
+                editor.remove(KEY_VAULT_IV)
+                editor.remove(KEY_VAULT_CT)
+                editor.commit()
+                val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
+                scheduler?.cancel(JOB_ID)
+                return
             }
+
+            // Generation-scoped cancel: catat tombstone generasi tanpa menaikkan
+            // KEY_CANCEL_EPOCH bila cancelEpoch basi (<= storedEpoch).
+            var effectiveEpoch = storedEpoch
+            if (cancelEpoch != null && cancelEpoch > storedEpoch) {
+                effectiveEpoch = cancelEpoch
+                editor.putLong(KEY_CANCEL_EPOCH, effectiveEpoch)
+            }
+
+            val updated = LinkedHashSet<String>(
+                prefs.getStringSet(KEY_CANCELLED_GENERATIONS, emptySet()) ?: emptySet()
+            )
+            updated.remove(generation)
+            updated.add(generation)
+            while (updated.size > MAX_CANCELLED_GENERATIONS) {
+                val first = updated.iterator().next()
+                updated.remove(first)
+            }
+            editor.putStringSet(KEY_CANCELLED_GENERATIONS, updated)
 
             // P1-3: Jangan hapus vault atau batalkan job bila vault saat ini milik
-            // generasi berbeda yang lebih baru dari cancel yang masuk.
+            // generasi berbeda yang tidak ikut dibatalkan.
             val currentVault = loadEncryptedPayload(context)
-            val keepNewerVault = if (!generation.isNullOrBlank() && currentVault != null) {
+            val keepNewerVault = if (currentVault != null) {
                 val vaultGen = currentVault.optString("generation", "").trim()
                 val vaultEpoch = currentVault.optLong("cancelEpoch", 0L)
                 vaultGen.isNotEmpty() &&
                     vaultGen != generation &&
-                    vaultEpoch >= (cancelEpoch ?: 0L)
+                    vaultEpoch >= effectiveEpoch &&
+                    !updated.contains(vaultGen)
             } else {
                 false
             }
@@ -299,6 +313,15 @@ class SosOfflineFlushJobService : JobService() {
             return null
         }
 
+        private fun encodeFlutterStringList(items: List<String>): String {
+            val baos = java.io.ByteArrayOutputStream()
+            java.io.ObjectOutputStream(baos).use { oos ->
+                oos.writeObject(ArrayList(items))
+                oos.flush()
+            }
+            return FLUTTER_STRING_LIST_PREFIX + Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+        }
+
         private fun formatIsoUtc(millis: Long): String {
             return SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
                 timeZone = TimeZone.getTimeZone("UTC")
@@ -326,7 +349,10 @@ class SosOfflineFlushJobService : JobService() {
         val prefs = applicationContext.getSharedPreferences(PREFS_FLUTTER, Context.MODE_PRIVATE)
         val entries = parsePendingQueueEntries(prefs.all[KEY_PENDING_SOS])
         val userId = vault.optString("userId", "").trim()
-        return userId.isNotEmpty() && entries.any { it.optString("userId", "").trim() == userId }
+        return userId.isNotEmpty() && entries.any { entry ->
+            entry.optString("userId", "").trim() == userId &&
+                (generation.isEmpty() || entry.optString("generation", "").trim() == generation)
+        }
     }
 
     /**
@@ -349,16 +375,15 @@ class SosOfflineFlushJobService : JobService() {
                 return@filter entryOwner.isNotEmpty()
             }
             if (generation.isNotEmpty() && entryGen.isNotEmpty() && entryGen != generation) {
-                return@filter entryEpoch > cancelEpoch
+                return@filter !isCancelled(applicationContext, entryGen, entryEpoch)
             }
             false
         }
         if (remaining.isEmpty()) {
             prefs.edit().remove(KEY_PENDING_SOS).commit()
         } else {
-            val arr = JSONArray()
-            remaining.forEach { arr.put(it) }
-            prefs.edit().putString(KEY_PENDING_SOS, arr.toString()).commit()
+            val encoded = encodeFlutterStringList(remaining.map { it.toString() })
+            prefs.edit().putString(KEY_PENDING_SOS, encoded).commit()
         }
 
         val currentVault = loadEncryptedPayload(applicationContext)
@@ -401,9 +426,16 @@ class SosOfflineFlushJobService : JobService() {
         if (userId.isEmpty()) return false
         if (isCancelled(applicationContext, generation, cancelEpoch)) return false
         if (System.currentTimeMillis() > expiresAtMs) return false
-        if (loadEncryptedPayload(applicationContext) == null) return false
+        val currentVault = loadEncryptedPayload(applicationContext) ?: return false
+        val vaultOwner = currentVault.optString("userId", "").trim()
+        val vaultGen = currentVault.optString("generation", "").trim()
+        if (vaultOwner != userId) return false
+        if (generation.isNotEmpty() && vaultGen != generation) return false
         val entries = parsePendingQueueEntries(prefs.all[KEY_PENDING_SOS])
-        return entries.any { it.optString("userId", "").trim() == userId }
+        return entries.any { entry ->
+            entry.optString("userId", "").trim() == userId &&
+                (generation.isEmpty() || entry.optString("generation", "").trim() == generation)
+        }
     }
 
     private fun executeFlush(): Boolean {

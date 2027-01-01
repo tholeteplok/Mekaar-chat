@@ -35,6 +35,8 @@ class _HardeningFakeSosRepository extends SOSRepository {
   Object? endError;
   Object? heartbeatError;
   Completer<void>? startGate;
+  Completer<void>? endGate;
+  Completer<void>? heartbeatGate;
   Map<String, dynamic>? nextHeartbeatResponse;
   bool endReturnsTrue = true;
   List<String> activeGuardians = const ['g-1'];
@@ -94,6 +96,9 @@ class _HardeningFakeSosRepository extends SOSRepository {
   @override
   Future<bool> endSession(String sessionId, {String reason = 'manual'}) async {
     endCalls.add((sessionId: sessionId, reason: reason));
+    if (endGate != null) {
+      await endGate!.future;
+    }
     if (endError != null) throw endError!;
     if (activeSession != null && activeSession!.id == sessionId) {
       if (activeSession!.status != 'active') return false;
@@ -110,6 +115,9 @@ class _HardeningFakeSosRepository extends SOSRepository {
   @override
   Future<Map<String, dynamic>?> heartbeatSession(String sessionId) async {
     heartbeatCalls.add(sessionId);
+    if (heartbeatGate != null) {
+      await heartbeatGate!.future;
+    }
     if (heartbeatError != null) throw heartbeatError!;
     return nextHeartbeatResponse ??
         {
@@ -599,7 +607,9 @@ void main() {
     );
     expect(resetCalled, isTrue);
     expect(nativeCancelled, isTrue);
-    expect(cancelledGen, 'gen-td-1');
+    // Teardown keluar sesi selalu mengirim global cancel (generation: null)
+    // sambil mencatat tombstone per-generasi di prefs.
+    expect(cancelledGen, isNull);
     expect(
       await SosTeardownCoordinator.instance.isCancelledTombstone(
         generation: 'gen-td-1',
@@ -829,5 +839,237 @@ void main() {
       isTrue,
     );
     expect(restarted.state.status, SOSStatus.idle);
+  });
+
+  test('logout_mid_endSession_in_autoEndCancelledSession_does_not_resurrect_active_streams',
+      () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    String? activeUid = 'u-alice';
+
+    SharedPreferences.setMockInitialValues({
+      SosTeardownCoordinator.pendingSosQueueKey: [
+        jsonEncode({
+          'userId': 'u-alice',
+          'generation': 'gen-mid-logout',
+          'client_request_id': 'req-mid-logout',
+          'gps': true,
+          'mic': false,
+          'video': false,
+          'pressed_at': now.toIso8601String(),
+        }),
+      ],
+    });
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => activeUid)
+      ..nowOverrideForTest = (() => now.add(const Duration(seconds: 20)));
+    addTearDown(notifier.dispose);
+
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(notifier.state.status, SOSStatus.queuedOffline);
+
+    final startGate = Completer<void>();
+    final endGate = Completer<void>();
+    repo.startGate = startGate;
+    repo.endGate = endGate;
+    repo.endError = Exception('network dropped');
+
+    final flushFuture = notifier.flushPendingSosNowForTest();
+    await Future<void>.delayed(Duration.zero);
+    final cancelFuture = notifier.endSOS();
+    await Future<void>.delayed(Duration.zero);
+    startGate.complete();
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+
+    // Simulasi logout/teardown di tengah endSession yang sedang berjalan.
+    activeUid = null;
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'logout_mid_auto_end',
+    );
+    endGate.complete();
+    await Future.wait([flushFuture, cancelFuture]);
+
+    expect(notifier.state.status, SOSStatus.idle);
+    expect(notifier.state.activeSession, isNull);
+    expect(notifier.state.isGpsStreaming, isFalse);
+  });
+
+  test('logout_mid_endSOS_error_does_not_resurrect_active_state', () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    String? activeUid = 'u-alice';
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => activeUid)
+      ..nowOverrideForTest = (() => now);
+    addTearDown(notifier.dispose);
+
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    final active = SOSSession(
+      id: 'sos-end-race',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      gpsEnabled: true,
+      createdAt: now,
+    );
+    repo.activeSession = active;
+    notifier.seedActiveSessionForTest(active);
+
+    final endGate = Completer<void>();
+    repo.endGate = endGate;
+    repo.endError = Exception('offline');
+
+    final endFuture = notifier.endSOS(reason: 'manual');
+    await Future<void>.delayed(Duration.zero);
+
+    activeUid = null;
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'logout_mid_end_sos',
+    );
+    endGate.complete();
+    await endFuture;
+
+    expect(notifier.state.status, SOSStatus.idle);
+    expect(notifier.state.activeSession, isNull);
+  });
+
+  test('stale_heartbeat_from_old_session_does_not_kill_new_session', () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    final sessionA = SOSSession(
+      id: 'sess-A',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      gpsEnabled: false,
+      createdAt: now,
+    );
+    final sessionB = SOSSession(
+      id: 'sess-B',
+      userId: 'u-alice',
+      startedAt: now.add(const Duration(seconds: 5)),
+      status: 'active',
+      gpsEnabled: false,
+      createdAt: now.add(const Duration(seconds: 5)),
+    );
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now);
+    addTearDown(notifier.dispose);
+
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    notifier.seedActiveSessionForTest(sessionA);
+
+    final hbGate = Completer<void>();
+    repo.heartbeatGate = hbGate;
+    repo.nextHeartbeatResponse = {
+      'updated': false,
+      'status': 'ended',
+      'ended_reason': 'renew_signature',
+    };
+
+    final staleHbFuture = notifier.sendHeartbeatNow('sess-A');
+    await Future<void>.delayed(Duration.zero);
+
+    // Sesi baru B aktif sebelum respons heartbeat A kembali.
+    notifier.seedActiveSessionForTest(sessionB);
+    hbGate.complete();
+    await staleHbFuture;
+
+    expect(notifier.state.status, SOSStatus.active);
+    expect(notifier.state.activeSession?.id, 'sess-B');
+    expect(notifier.state.endedByServer, isFalse);
+  });
+
+  test('failed_reconcile_pending_end_does_not_resume_cancelled_sos_streams',
+      () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    final pendingJson = jsonEncode({
+      'userId': 'u-alice',
+      'sessionId': 'sos-pending-fail',
+      'reason': 'manual',
+    });
+    SharedPreferences.setMockInitialValues({
+      SOSNotifier.pendingSosEndPrefKey: pendingJson,
+    });
+    repo.activeSession = SOSSession(
+      id: 'sos-pending-fail',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      gpsEnabled: true,
+      micEnabled: true,
+      createdAt: now,
+    );
+    repo.endError = Exception('still offline');
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now);
+    addTearDown(notifier.dispose);
+
+    await Future<void>.delayed(const Duration(milliseconds: 60));
+    expect(notifier.state.status, SOSStatus.active);
+    expect(notifier.state.isGpsStreaming, isFalse);
+    expect(notifier.state.isAudioStreaming, isFalse);
+    expect(notifier.state.isVideoStreaming, isFalse);
+    expect(notifier.state.message, contains('gagal disinkronkan'));
+    expect(repo.heartbeatCalls, isEmpty);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(SOSNotifier.pendingSosEndPrefKey), pendingJson);
+  });
+
+  test('generation_scoped_clear_pending_sos_preserves_newer_generation',
+      () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    final newerEntry = jsonEncode({
+      'userId': 'u-alice',
+      'generation': 'gen-new',
+      'client_request_id': 'req-new',
+      'gps': true,
+      'mic': false,
+      'video': false,
+      'pressed_at': now.toIso8601String(),
+    });
+    final oldEntry = jsonEncode({
+      'userId': 'u-alice',
+      'generation': 'gen-old',
+      'client_request_id': 'req-old',
+      'gps': true,
+      'mic': false,
+      'video': false,
+      'pressed_at': now.subtract(const Duration(minutes: 2)).toIso8601String(),
+    });
+    SharedPreferences.setMockInitialValues({
+      SosTeardownCoordinator.pendingSosQueueKey: [oldEntry, newerEntry],
+    });
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now.add(const Duration(minutes: 1)));
+    addTearDown(notifier.dispose);
+
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    // Server menolak permintaan aktif dengan SOS_REQUEST_EXPIRED -> hanya gen-new (last) yang dihapus,
+    // gen-old tetap utuh karena clear bersifat generation-scoped.
+    repo.startError = Exception('SOS_REQUEST_EXPIRED');
+    await notifier.flushPendingSosNowForTest();
+
+    final prefs = await SharedPreferences.getInstance();
+    final remaining =
+        prefs.getStringList(SosTeardownCoordinator.pendingSosQueueKey) ?? [];
+    expect(remaining.length, 1);
+    expect(remaining.first, contains('"generation":"gen-old"'));
   });
 }
