@@ -443,6 +443,7 @@ class _NullKeyTrustService extends Fake implements E2eeKeyTrustService {
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
     KeyTrustNamespace namespace = KeyTrustNamespace.v1,
+    bool? persistIfEmpty,
   }) =>
       Future.error(StateError('trust unavailable'));
 }

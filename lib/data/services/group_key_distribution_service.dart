@@ -73,6 +73,7 @@ enum SkdmFailureReason {
   parseFailed,
   sendFailed,
   peerIdentityFrozen,
+  v2DowngradeBlocked,
   unexpectedError,
 }
 
@@ -83,6 +84,7 @@ class SkdmDistributionReport {
   final int failed;
   final List<String> succeededMemberIds;
   final List<String> frozenMemberIds;
+  final List<String> v2DowngradeBlockedMemberIds;
   final List<String> failedMemberIds;
   final List<String> deniedMemberIds;
   final bool identityPublished;
@@ -94,6 +96,7 @@ class SkdmDistributionReport {
     required this.failed,
     this.succeededMemberIds = const [],
     this.frozenMemberIds = const [],
+    this.v2DowngradeBlockedMemberIds = const [],
     this.failedMemberIds = const [],
     this.deniedMemberIds = const [],
     this.identityPublished = true,
@@ -104,12 +107,14 @@ class SkdmDistributionReport {
       identityPublished &&
       !ledgerPersistFailed &&
       failed == 0 &&
-      frozenMemberIds.isEmpty;
+      frozenMemberIds.isEmpty &&
+      v2DowngradeBlockedMemberIds.isEmpty;
   bool get hasAnyFailure =>
       !identityPublished ||
       ledgerPersistFailed ||
       failed > 0 ||
-      frozenMemberIds.isNotEmpty;
+      frozenMemberIds.isNotEmpty ||
+      v2DowngradeBlockedMemberIds.isNotEmpty;
 }
 
 /// Hasil terstruktur pemrosesan pesan kontrol sistem E2EE beserta alasan aman.
@@ -1254,6 +1259,7 @@ class GroupKeyDistributionService {
 
     final newlyDistributed = <String>[];
     final frozenMemberIds = <String>[];
+    final v2DowngradeBlockedMemberIds = <String>[];
     final failedMemberIds = <String>[];
     final deniedMemberIds = <String>[];
     var ledgerPersistFailed = false;
@@ -1327,6 +1333,16 @@ class GroupKeyDistributionService {
           'Distribusi SKDM ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
         );
         continue;
+      } on ProtocolV2DowngradeBlockedException {
+        v2DowngradeBlockedMemberIds.add(memberId);
+        _recordResult(
+          SystemControlProcessOutcome.transientFailure,
+          SkdmFailureReason.v2DowngradeBlocked,
+        );
+        _logger.w(
+          'Distribusi SKDM ke $memberId tertahan: ruang 1:1 sudah Protokol v2 sedangkan aplikasi berjalan tanpa Protokol v2.',
+        );
+        continue;
       } catch (e) {
         failedMemberIds.add(memberId);
         _logger.w('Gagal mendistribusikan SKDM ke anggota $memberId: $e');
@@ -1365,9 +1381,13 @@ class GroupKeyDistributionService {
     return SkdmDistributionReport(
       attempted: pendingTargets.length,
       succeeded: newlyDistributed.length,
-      failed: frozenMemberIds.length + failedMemberIds.length,
+      failed: frozenMemberIds.length +
+          v2DowngradeBlockedMemberIds.length +
+          failedMemberIds.length,
       succeededMemberIds: List.unmodifiable(newlyDistributed),
       frozenMemberIds: List.unmodifiable(frozenMemberIds),
+      v2DowngradeBlockedMemberIds:
+          List.unmodifiable(v2DowngradeBlockedMemberIds),
       failedMemberIds: List.unmodifiable(failedMemberIds),
       deniedMemberIds: List.unmodifiable(deniedMemberIds),
       identityPublished: true,

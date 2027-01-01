@@ -3300,6 +3300,13 @@ class ChatRepository {
         'Identitas Ed25519 belum terbit di server; pengiriman pesan grup ditunda.',
       );
     }
+    if (report.v2DowngradeBlockedMemberIds.isNotEmpty) {
+      throw ProtocolV2DowngradeBlockedException(
+        roomId: roomId,
+        message:
+            'Distribusi kunci grup tertahan karena ruang 1:1 anggota sudah Protokol v2, sedangkan aplikasi ini berjalan tanpa Protokol v2.',
+      );
+    }
     if (report.hasAnyFailure) {
       throw StateError(
         'Distribusi sender key grup belum tuntas '

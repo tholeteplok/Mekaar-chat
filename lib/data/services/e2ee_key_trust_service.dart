@@ -687,10 +687,14 @@ class E2eeKeyTrustService {
     required String currentFingerprint,
     String? currentEd25519Fingerprint,
     KeyTrustNamespace namespace = KeyTrustNamespace.v1,
+    bool? persistIfEmpty,
   }) =>
       _runTrustSerialized(ownerUserId, peerUserId, namespace, () async {
-        // W4a: Jangan mempin TOFU record kosong di namespace v2 sebelum gerbang verifikasi/SDP sah.
-        final bool persist = namespace == KeyTrustNamespace.v1;
+        // W4a: Jangan mempin TOFU record kosong di namespace v2 sebelum gerbang verifikasi/SDP sah,
+        // kecuali pemanggil sah (mis. ProtocolV2Service._evaluatePeerV2IdentityTrust) meneruskan
+        // `persistIfEmpty: true`.
+        final bool persist =
+            persistIfEmpty ?? (namespace == KeyTrustNamespace.v1);
         final normalizedFp = currentFingerprint.trim();
         final normalizedEdFp = currentEd25519Fingerprint?.trim();
         final validEdFp =

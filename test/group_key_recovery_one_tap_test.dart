@@ -16,6 +16,7 @@ import 'package:mekaar_chat/data/services/group_key_distribution_service.dart';
 import 'package:mekaar_chat/data/services/group_sender_key_store.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/chat/services/group_key_recovery_coordinator.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeChatRepoForSkRequest extends ChatRepository {
   _FakeChatRepoForSkRequest() : super(SupabaseService());
@@ -66,6 +67,7 @@ void main() {
 
   setUp(() {
     FlutterSecureStorage.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues(<String, Object>{});
   });
 
   Future<({

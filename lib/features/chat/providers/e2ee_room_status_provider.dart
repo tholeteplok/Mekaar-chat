@@ -80,9 +80,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
 
   void _onV1IdentityStatusChanged() {
     if (!mounted) return;
-    if (!_isGroup &&
-        ProtocolV2Service.instance.isEnabled &&
-        _encryptionVersion >= 2) {
+    if (!_isGroup && _encryptionVersion >= 2) {
       return;
     }
     if (_isGroup && _encryptionVersion >= 1) {
@@ -124,15 +122,16 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
 
   void _onProtocolV2StateChanged() {
     if (!mounted) return;
-    if (!_isGroup &&
-        ProtocolV2Service.instance.isEnabled &&
-        _encryptionVersion >= 2) {
+    if (!_isGroup && _encryptionVersion >= 2) {
       state = _resolveDirectV2Status(_peerUserId);
     }
   }
 
   E2eeRoomStatus _resolveDirectV2Status(String? peerUserId) {
     final v2 = ProtocolV2Service.instance;
+    if (!v2.isEnabled) {
+      return E2eeRoomStatus.v2DowngradeBlocked;
+    }
     if (v2.bootstrapStateNotifier.value.hasFailed) {
       return E2eeRoomStatus.v2BootstrapFailed;
     }
@@ -176,7 +175,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
-    } else if (ProtocolV2Service.instance.isEnabled && encryptionVersion >= 2) {
+    } else if (encryptionVersion >= 2) {
       state = _resolveDirectV2Status(_peerUserId);
     } else if (state == E2eeRoomStatus.groupServerEncrypted ||
         state == E2eeRoomStatus.groupE2eeReady ||
@@ -251,7 +250,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
 
     // Protokol v2 (D-8 A): bila room sudah v2, jangan pernah downgrade diam-diam ke v1.
-    if (ProtocolV2Service.instance.isEnabled && encryptionVersion >= 2) {
+    if (encryptionVersion >= 2) {
       state = _resolveDirectV2Status(_peerUserId);
       return;
     }

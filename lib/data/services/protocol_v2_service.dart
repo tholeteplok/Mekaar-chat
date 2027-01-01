@@ -1776,6 +1776,7 @@ class ProtocolV2Service {
           currentFingerprint: xFp,
           currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
           namespace: KeyTrustNamespace.v2,
+          persistIfEmpty: true,
         );
         _lastEvaluatedTrustOwnerByPeer[peerUserId] = ownerId;
         if (eval.hasKeyChanged) {
