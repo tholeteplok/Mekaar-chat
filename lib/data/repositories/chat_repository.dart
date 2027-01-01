@@ -960,11 +960,20 @@ class ChatRepository {
   })? hasOutboundReplySinceOverrideForTest;
 
   @visibleForTesting
-  Future<bool> Function({
+  Future<bool?> Function({
     required String groupId,
     required String currentUserId,
     required String peerUserId,
   })? areBothActiveGroupMembersOverrideForTest;
+
+  /// Hook pengujian untuk melatih pemetaan baris `room_participants` produksi
+  /// pada jalur meta-SKDM (mis. baris kosong `[]` = transient).
+  @visibleForTesting
+  Future<List<Map<String, dynamic>>> Function({
+    required String groupId,
+    required String currentUserId,
+    required String peerUserId,
+  })? activeGroupMemberRowsOverrideForTest;
 
   @visibleForTesting
   Future<bool> Function({
@@ -1026,7 +1035,26 @@ class ChatRepository {
     );
   }
 
-  Future<bool> _areBothActiveGroupMembers({
+  /// Memetakan baris `room_participants` aktif menjadi tri-state:
+  /// - `true`: keduanya aktif
+  /// - `false`: terkonfirmasi bukan anggota aktif (minimal satu baris ada, salah satu absen)
+  /// - `null`: nol baris (transient, tidak boleh menjadi penolakan permanen)
+  @visibleForTesting
+  static bool? classifyActiveGroupMemberRows({
+    required List<dynamic> rows,
+    required String currentUserId,
+    required String peerUserId,
+  }) {
+    final activeIds = <String>{
+      for (final row in rows)
+        if (((row as Map)['profile_id']?.toString() ?? '').isNotEmpty)
+          row['profile_id'].toString(),
+    };
+    if (activeIds.isEmpty) return null;
+    return activeIds.contains(currentUserId) && activeIds.contains(peerUserId);
+  }
+
+  Future<bool?> _areBothActiveGroupMembers({
     required String groupId,
     required String currentUserId,
     required String peerUserId,
@@ -1035,24 +1063,40 @@ class ChatRepository {
       return false;
     }
     if (areBothActiveGroupMembersOverrideForTest != null) {
-      return areBothActiveGroupMembersOverrideForTest!(
-        groupId: groupId,
+      try {
+        return await areBothActiveGroupMembersOverrideForTest!(
+          groupId: groupId,
+          currentUserId: currentUserId,
+          peerUserId: peerUserId,
+        );
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      final List<dynamic> rows;
+      if (activeGroupMemberRowsOverrideForTest != null) {
+        rows = await activeGroupMemberRowsOverrideForTest!(
+          groupId: groupId,
+          currentUserId: currentUserId,
+          peerUserId: peerUserId,
+        );
+      } else {
+        rows = await _supabaseService.client
+            .from('room_participants')
+            .select('profile_id')
+            .eq('room_id', groupId)
+            .inFilter('profile_id', [currentUserId, peerUserId])
+            .isFilter('deleted_at', null) as List;
+      }
+      return classifyActiveGroupMemberRows(
+        rows: rows,
         currentUserId: currentUserId,
         peerUserId: peerUserId,
       );
+    } catch (_) {
+      return null;
     }
-    final rows = await _supabaseService.client
-        .from('room_participants')
-        .select('profile_id')
-        .eq('room_id', groupId)
-        .inFilter('profile_id', [currentUserId, peerUserId])
-        .isFilter('deleted_at', null);
-    final activeIds = <String>{
-      for (final row in (rows as List))
-        if (((row as Map)['profile_id']?.toString() ?? '').isNotEmpty)
-          row['profile_id'].toString(),
-    };
-    return activeIds.contains(currentUserId) && activeIds.contains(peerUserId);
   }
 
   bool _isSemanticallyValidV2AppendOnlyMeta(
@@ -1474,6 +1518,16 @@ class ChatRepository {
               peerUserId: requestMsg.senderId,
             );
             if (isSessionStale()) return false;
+            if (bothActive == null) {
+              // R3b: query kosong/gagal sesaat = transient; jangan hapus state sebagai terminal.
+              _scheduleOutboundControlResendRetry(
+                roomId: roomId,
+                requestMsg: requestMsg,
+                currentUserId: currentUserId,
+                expectedEpoch: startEpoch,
+              );
+              return false;
+            }
             if (!bothActive) {
               await _deleteResendRequestState(requestId);
               permanentReject = true;
@@ -3197,11 +3251,37 @@ class ChatRepository {
   /// Fast-path nol network untuk memastikan sender key aktif telah terdistribusi
   /// sebelum enkripsi pesan grup.
   ///
-  /// - Bila `ourKey != null`, `lastKnownMemberIds != null`, dan seluruh anggota
-  ///   selain [currentUserId] sudah tercatat terdistribusi untuk `ourKey.keyId`,
-  ///   fungsi langsung mengembalikan `false` **tanpa** memanggil [fetchActiveMemberIds]
-  ///   maupun [distributeToMembers] (0 network pada pesan ke-2 dst.).
-  /// - Mengembalikan `true` bila slow path (query anggota + distribusi) dijalankan.
+  /// Closure produksi report→throw untuk distribusi SKDM pra-enkripsi grup (R1b/R4b).
+  @visibleForTesting
+  static Future<void> distributeOrThrowForGroupSend({
+    required GroupKeyDistributionService distributionService,
+    required String roomId,
+    required String currentUserId,
+    required List<String> memberIds,
+  }) async {
+    final report = await distributionService
+        .distributeSenderKeyToGroupMembersDetailed(
+      groupId: roomId,
+      currentUserId: currentUserId,
+      memberUserIds: memberIds,
+    );
+    if (!report.identityPublished) {
+      throw StateError(
+        'Identitas Ed25519 belum terbit di server; pengiriman pesan grup ditunda.',
+      );
+    }
+    if (report.hasAnyFailure) {
+      throw StateError(
+        'Distribusi sender key grup belum tuntas '
+        '(failed=${report.failed}, frozen=${report.frozenMemberIds.length}, '
+        'markerPersistFailed=${report.markerPersistFailed}).',
+      );
+    }
+  }
+
+  /// R1b/R4b: Selalu mengambil daftar anggota aktif segar dan menjalankan
+  /// distribusi (termasuk bila peer kosong agar cek identitas selalu berjalan).
+  /// Penanda penuh hanya disimpan sesudah [distributeToMembers] berhasil tuntas.
   @visibleForTesting
   static Future<bool> ensureSenderKeyDistributedBeforeEncrypt({
     required String roomId,
@@ -3210,28 +3290,10 @@ class ChatRepository {
     required Future<List<String>> Function() fetchActiveMemberIds,
     required Future<void> Function(List<String> memberIds) distributeToMembers,
   }) async {
-    final ourKey = await store.getOurSenderKey(roomId);
-    if (ourKey != null) {
-      final knownMembers = await store.getLastKnownMemberIds(roomId);
-      if (knownMembers != null) {
-        final expectedPeers =
-            knownMembers.where((id) => id != currentUserId).toSet();
-        if (expectedPeers.isNotEmpty) {
-          final distributed =
-              await store.getDistributedMemberIds(roomId, ourKey.keyId);
-          if (expectedPeers.every(distributed.contains)) {
-            return false;
-          }
-        }
-      }
-    }
-
     final memberIds = await fetchActiveMemberIds();
     final peers = memberIds.where((id) => id != currentUserId).toList();
-    if (peers.isNotEmpty) {
-      await distributeToMembers(peers);
-    }
-    // D1e: Penanda anggota terakhir hanya dimajukan SESUDAH distribusi berhasil.
+    await distributeToMembers(peers);
+    // D1e/R1b: Penanda anggota terakhir penuh hanya dimajukan SESUDAH distribusi tuntas.
     await store.saveLastKnownMemberIds(roomId, memberIds);
     return true;
   }
@@ -3255,25 +3317,12 @@ class ChatRepository {
             .map((r) => r['profile_id'] as String)
             .toList();
       },
-      distributeToMembers: (memberIds) async {
-        final report = await GroupKeyDistributionService.instance
-            .distributeSenderKeyToGroupMembersDetailed(
-          groupId: roomId,
-          currentUserId: currentUserId,
-          memberUserIds: memberIds,
-        );
-        if (!report.identityPublished) {
-          throw StateError(
-            'Identitas Ed25519 belum terbit di server; pengiriman pesan grup ditunda.',
-          );
-        }
-        if (report.hasAnyFailure) {
-          throw StateError(
-            'Distribusi sender key grup belum tuntas '
-            '(failed=${report.failed}, frozen=${report.frozenMemberIds.length}).',
-          );
-        }
-      },
+      distributeToMembers: (memberIds) => distributeOrThrowForGroupSend(
+        distributionService: GroupKeyDistributionService.instance,
+        roomId: roomId,
+        currentUserId: currentUserId,
+        memberIds: memberIds,
+      ),
     );
   }
 
@@ -8407,10 +8456,11 @@ class ChatRepository {
 
       if (activeMemberIds.isNotEmpty) {
         unawaited(
-          GroupKeyDistributionService.instance.distributeSenderKeyToGroupMembers(
+          distributeAfterCreateGroup(
+            distributionService: GroupKeyDistributionService.instance,
             groupId: response,
             currentUserId: userId,
-            memberUserIds: activeMemberIds,
+            activeMemberIds: activeMemberIds,
           ),
         );
       }
@@ -8541,6 +8591,85 @@ class ChatRepository {
     }
   }
 
+  /// R4c: Distribusi SKDM sesudah pembuatan grup tanpa menelan laporan gagal.
+  /// Penerima yang berhasil tercatat oleh jalur detailed untuk deteksi shrink.
+  @visibleForTesting
+  static Future<SkdmDistributionReport> distributeAfterCreateGroup({
+    required GroupKeyDistributionService distributionService,
+    required String groupId,
+    required String currentUserId,
+    required List<String> activeMemberIds,
+  }) async {
+    try {
+      final report =
+          await distributionService.distributeSenderKeyToGroupMembers(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        memberUserIds: activeMemberIds,
+      );
+      if (report.hasAnyFailure) {
+        debugPrint(
+          '[ChatRepository] Distribusi SKDM awal grup belum tuntas '
+          '(room=$groupId, identityPublished=${report.identityPublished}, '
+          'succeeded=${report.succeeded}, failed=${report.failed}, '
+          'markerPersistFailed=${report.markerPersistFailed})',
+        );
+      }
+      return report;
+    } catch (e) {
+      debugPrint(
+        '[ChatRepository] Gagal distribusi SKDM awal grup '
+        '(room=$groupId): ${e.runtimeType}',
+      );
+      return const SkdmDistributionReport(
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+        identityPublished: false,
+      );
+    }
+  }
+
+  /// R2a: Distribusi SKDM ke anggota yang baru ditambahkan tanpa memajukan
+  /// penanda sebelum distribusi berhasil.
+  @visibleForTesting
+  static Future<SkdmDistributionReport> distributeToAddedGroupParticipants({
+    required GroupKeyDistributionService distributionService,
+    required String roomId,
+    required String currentUserId,
+    required List<String> addedIds,
+  }) async {
+    try {
+      final report =
+          await distributionService.distributeSenderKeyToGroupMembers(
+        groupId: roomId,
+        currentUserId: currentUserId,
+        memberUserIds: addedIds,
+        forceResend: true,
+      );
+      if (report.hasAnyFailure) {
+        debugPrint(
+          '[ChatRepository] Distribusi SKDM ke anggota baru belum tuntas '
+          '(room=$roomId, identityPublished=${report.identityPublished}, '
+          'succeeded=${report.succeeded}, failed=${report.failed}, '
+          'markerPersistFailed=${report.markerPersistFailed})',
+        );
+      }
+      return report;
+    } catch (e) {
+      debugPrint(
+        '[ChatRepository] Gagal distribusi SKDM ke anggota baru '
+        '(room=$roomId): ${e.runtimeType}',
+      );
+      return const SkdmDistributionReport(
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+        identityPublished: false,
+      );
+    }
+  }
+
   /// Menambahkan anggota baru (atau menghidupkan kembali mantan anggota) ke
   /// grup yang sudah ada via RPC `add_group_members` SECURITY DEFINER.
   ///
@@ -8568,35 +8697,16 @@ class ChatRepository {
     if (addedIds.isEmpty) return addedIds;
 
     // Distribusikan Sender Key pengundang ke anggota yang benar-benar aktif jika grup E2EE (v1+)
+    // R2a: Jangan memajukan penanda sebelum distribusi; detailed mencatat penerima yang berhasil.
     final encVersion = await getRoomEncryptionVersion(roomId);
     if (encVersion >= 1) {
-      try {
-        final known =
-            await SqlCipherSenderKeyStore.instance.getLastKnownMemberIds(roomId);
-        final updated = <String>{...?known, userId, ...addedIds}.toList();
-        await SqlCipherSenderKeyStore.instance
-            .saveLastKnownMemberIds(roomId, updated);
-      } catch (_) {}
       unawaited(
-        GroupKeyDistributionService.instance
-            .distributeSenderKeyToGroupMembers(
-          groupId: roomId,
+        distributeToAddedGroupParticipants(
+          distributionService: GroupKeyDistributionService.instance,
+          roomId: roomId,
           currentUserId: userId,
-          memberUserIds: addedIds,
-          forceResend: true,
-        )
-            .catchError((Object e) {
-          debugPrint(
-            '[ChatRepository] Gagal distribusi SKDM ke anggota baru '
-            '(room=$roomId): ${e.runtimeType}',
-          );
-          return const SkdmDistributionReport(
-            attempted: 0,
-            succeeded: 0,
-            failed: 0,
-            identityPublished: false,
-          );
-        }),
+          addedIds: addedIds,
+        ),
       );
     }
 

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -9,7 +10,6 @@ import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
-import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
@@ -415,9 +415,37 @@ class AppRealtimeListener {
     );
   }
 
+  /// R2b: Menjalankan distribusi SKDM untuk anggota baru dari event realtime
+  /// tanpa memajukan penanda lebih dulu dan tanpa membuang laporan kegagalan.
+  @visibleForTesting
+  static Future<SkdmDistributionReport> syncRealtimeNewGroupMember({
+    required String roomId,
+    required String profileId,
+    required String currentUserId,
+    required GroupKeyDistributionService distributionService,
+    Logger? logger,
+  }) async {
+    final report = await distributionService.distributeSenderKeyToGroupMembers(
+      groupId: roomId,
+      currentUserId: currentUserId,
+      memberUserIds: [profileId],
+      forceResend: false,
+    );
+    if (report.hasAnyFailure) {
+      logger?.w(
+        '[REALTIME] Distribusi SKDM anggota baru belum tuntas '
+        '(room=$roomId, profile=$profileId, '
+        'identityPublished=${report.identityPublished}, '
+        'succeeded=${report.succeeded}, failed=${report.failed}, '
+        'markerPersistFailed=${report.markerPersistFailed})',
+      );
+    }
+    return report;
+  }
+
   /// Handler realtime `room_participants` INSERT / rejoin agar anggota lama
-  /// non-pengundang memperbarui `lastKnownMemberIds` dan mendistribusikan
-  /// sender key aktifnya ke anggota baru secara realtime tanpa pending key.
+  /// non-pengundang mendistribusikan sender key aktifnya ke anggota baru
+  /// secara realtime tanpa memajukan penanda sebelum distribusi berhasil.
   void handleRoomParticipantMembershipChange(PostgresChangePayload payload) {
     final userId = _ref.read(supabaseServiceProvider).currentUserId;
     if (userId == null || LocalMessageDatabase.instance.isDecoy) return;
@@ -439,18 +467,12 @@ class AppRealtimeListener {
         final encVersion = await chatRepo.getRoomEncryptionVersion(roomId);
         if (encVersion < 1) return;
 
-        final store = SqlCipherSenderKeyStore.instance;
-        final known = await store.getLastKnownMemberIds(roomId);
-        if (known != null && known.contains(profileId)) return;
-
-        final updated = <String>{...?known, userId, profileId}.toList();
-        await store.saveLastKnownMemberIds(roomId, updated);
-        await GroupKeyDistributionService.instance
-            .distributeSenderKeyToGroupMembers(
-          groupId: roomId,
+        await syncRealtimeNewGroupMember(
+          roomId: roomId,
+          profileId: profileId,
           currentUserId: userId,
-          memberUserIds: [profileId],
-          forceResend: true,
+          distributionService: GroupKeyDistributionService.instance,
+          logger: _log,
         );
       } catch (e) {
         _log.w(

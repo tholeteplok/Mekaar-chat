@@ -81,36 +81,12 @@ void main() {
         );
         await store.markMembersDistributed(groupId, 1, [otherOldPeer]);
 
-        // Sebelum member-c masuk: fast-path benar-benar 0 network
+        // R1b: Meski penanda lokal belum memuat member-c, kirim grup tetap
+        // mengambil daftar anggota aktif segar dan mendistribusikan ke member-c.
         var fetchCalls = 0;
         var distributeCalls = 0;
-        final ranSlowBefore =
-            await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
-          roomId: groupId,
-          currentUserId: oldMemberId,
-          store: store,
-          fetchActiveMemberIds: () async {
-            fetchCalls++;
-            return [oldMemberId, otherOldPeer, newMemberId];
-          },
-          distributeToMembers: (peers) async {
-            distributeCalls++;
-            await store.markMembersDistributed(groupId, 1, peers);
-          },
-        );
-        expect(ranSlowBefore, isFalse);
-        expect(fetchCalls, 0);
-        expect(distributeCalls, 0);
-
-        // Setelah listener realtime / getGroupDetails memperbarui lastKnownMemberIds
-        // dengan member-c (anggota baru), anggota lama bukan pengundang wajib keluar
-        // dari fast-path dan mendistribusikan sender key ke member-c tanpa pending key.
-        await store.saveLastKnownMemberIds(
-          groupId,
-          [oldMemberId, otherOldPeer, newMemberId],
-        );
         final distributedTargets = <String>[];
-        final ranSlowAfter =
+        final ranFreshCheck =
             await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
           roomId: groupId,
           currentUserId: oldMemberId,
@@ -125,7 +101,7 @@ void main() {
             await store.markMembersDistributed(groupId, 1, peers);
           },
         );
-        expect(ranSlowAfter, isTrue);
+        expect(ranFreshCheck, isTrue);
         expect(fetchCalls, 1);
         expect(distributeCalls, 1);
         expect(distributedTargets, contains(newMemberId));

@@ -81,23 +81,33 @@ class SkdmDistributionReport {
   final int attempted;
   final int succeeded;
   final int failed;
+  final List<String> succeededMemberIds;
   final List<String> frozenMemberIds;
   final List<String> failedMemberIds;
   final bool identityPublished;
+  final bool markerPersistFailed;
 
   const SkdmDistributionReport({
     required this.attempted,
     required this.succeeded,
     required this.failed,
+    this.succeededMemberIds = const [],
     this.frozenMemberIds = const [],
     this.failedMemberIds = const [],
     this.identityPublished = true,
+    this.markerPersistFailed = false,
   });
 
   bool get allSucceeded =>
-      identityPublished && failed == 0 && frozenMemberIds.isEmpty;
+      identityPublished &&
+      !markerPersistFailed &&
+      failed == 0 &&
+      frozenMemberIds.isEmpty;
   bool get hasAnyFailure =>
-      !identityPublished || failed > 0 || frozenMemberIds.isNotEmpty;
+      !identityPublished ||
+      markerPersistFailed ||
+      failed > 0 ||
+      frozenMemberIds.isNotEmpty;
 }
 
 /// Hasil terstruktur pemrosesan pesan kontrol sistem E2EE beserta alasan aman.
@@ -221,14 +231,45 @@ class GroupKeyDistributionService {
     await _senderKeyStore.markControlMessagesTerminal(ids);
   }
 
+  /// Memetakan baris `room_participants` aktif menjadi tri-state:
+  /// - `true`: keduanya aktif
+  /// - `false`: terkonfirmasi bukan anggota aktif (minimal satu baris ada, salah satu absen)
+  /// - `null`: nol baris (transient, tidak boleh menjadi penolakan permanen)
+  @visibleForTesting
+  static bool? classifyActiveMembershipRows({
+    required List<dynamic> rows,
+    required String senderId,
+    required String currentUserId,
+  }) {
+    final activeIds = <String>{
+      for (final row in rows)
+        if (((row as Map)['profile_id']?.toString() ?? '').isNotEmpty)
+          row['profile_id'].toString(),
+    };
+    if (activeIds.isEmpty) return null;
+    return activeIds.contains(senderId) && activeIds.contains(currentUserId);
+  }
+
+  /// Hook pengujian untuk melatih pemetaan baris `room_participants` produksi
+  /// (mis. mengembalikan `[]` untuk membuktikan baris kosong = transient).
+  @visibleForTesting
+  Future<List<Map<String, dynamic>>> Function(
+    String groupId,
+    String senderId,
+    String currentUserId,
+  )? membershipRowsFetcherForTest;
+
   /// Memverifikasi apakah pengirim dan pengguna saat ini sama-sama anggota aktif grup (PCS enforcement).
-  /// Mengembalikan `true` jika keduanya anggota aktif, `false` jika terkonfirmasi bukan anggota,
-  /// atau `null` jika pemeriksaan gagal sementara (error jaringan/timeout).
+  /// Mengembalikan `true` jika keduanya anggota aktif, `false` jika terkonfirmasi bukan anggota
+  /// atau ID kosong, atau `null` jika baris kosong / pemeriksaan gagal sementara.
   Future<bool?> _verifyBothActiveGroupMembersDetailed(
     String groupId,
     String senderId,
     String currentUserId,
   ) async {
+    if (groupId.isEmpty || senderId.isEmpty || currentUserId.isEmpty) {
+      return false;
+    }
     final verifier = _membershipVerifier;
     if (verifier != null) {
       try {
@@ -239,19 +280,54 @@ class GroupKeyDistributionService {
       }
     }
     try {
-      final rows = await _supabase.client
-          .from('room_participants')
-          .select('profile_id')
-          .eq('room_id', groupId)
-          .inFilter('profile_id', [senderId, currentUserId])
-          .isFilter('deleted_at', null);
-      final activeIds =
-          (rows as List).map((r) => r['profile_id'] as String).toSet();
-      return activeIds.contains(senderId) && activeIds.contains(currentUserId);
+      final List<dynamic> rows;
+      if (membershipRowsFetcherForTest != null) {
+        rows = await membershipRowsFetcherForTest!(
+          groupId,
+          senderId,
+          currentUserId,
+        );
+      } else {
+        rows = await _supabase.client
+            .from('room_participants')
+            .select('profile_id')
+            .eq('room_id', groupId)
+            .inFilter('profile_id', [senderId, currentUserId])
+            .isFilter('deleted_at', null) as List;
+      }
+      return classifyActiveMembershipRows(
+        rows: rows,
+        senderId: senderId,
+        currentUserId: currentUserId,
+      );
     } catch (e) {
       _logger.w('Gagal memverifikasi keanggotaan aktif grup $groupId (transient): ${e.runtimeType}');
       return null;
     }
+  }
+
+  /// Menggabungkan pemegang sender key aktif (penanda lama ∪ pengirim ∪ sudah
+  /// terdistribusi untuk [keyId] ∪ [newlySucceeded]) lalu menyimpannya secara
+  /// persisten agar penghapusan penerima parsial tetap memicu rekeying shrink.
+  Future<void> _mergeAndSaveActiveKeyHoldersMarker({
+    required String groupId,
+    required String currentUserId,
+    required int keyId,
+    required Iterable<String> newlySucceeded,
+  }) async {
+    final existing = _lastKnownMemberIdsCache[groupId] ??
+        await _senderKeyStore.getLastKnownMemberIds(groupId);
+    final distributedForKey =
+        await _senderKeyStore.getDistributedMemberIds(groupId, keyId);
+    final merged = <String>{
+      ...?existing,
+      currentUserId,
+      ...distributedForKey,
+      ...newlySucceeded,
+    }.toList()
+      ..sort();
+    await _senderKeyStore.saveLastKnownMemberIds(groupId, merged);
+    _lastKnownMemberIdsCache[groupId] = merged;
   }
 
   /// Hook pengujian untuk mensimulasikan keberhasilan/kegagalan publikasi
@@ -969,14 +1045,8 @@ class GroupKeyDistributionService {
     final pendingTargets = memberUserIds
         .where((id) => id != currentUserId && !alreadyDistributed.contains(id))
         .toList();
-    if (pendingTargets.isEmpty) {
-      return const SkdmDistributionReport(
-        attempted: 0,
-        succeeded: 0,
-        failed: 0,
-      );
-    }
 
+    // R1a: Selalu periksa identitas Ed25519 terbit SEBELUM jalan pintas target kosong.
     final built = await _buildSignedSkdmWithPublishStatus(
       ourRecord,
       currentUserId,
@@ -992,6 +1062,15 @@ class GroupKeyDistributionService {
         failed: pendingTargets.length,
         failedMemberIds: List.unmodifiable(pendingTargets),
         identityPublished: false,
+      );
+    }
+
+    if (pendingTargets.isEmpty) {
+      return const SkdmDistributionReport(
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+        identityPublished: true,
       );
     }
 
@@ -1059,21 +1138,39 @@ class GroupKeyDistributionService {
       }
     }
 
+    var markerPersistFailed = false;
     if (newlyDistributed.isNotEmpty) {
       await _senderKeyStore.markMembersDistributed(
         groupId,
         ourRecord.keyId,
         newlyDistributed,
       );
+      // R4a: Catat penerima berhasil (termasuk saat distribusi parsial) ke penanda
+      // pemegang sender key aktif agar penghapusannya tetap memicu rekey shrink.
+      try {
+        await _mergeAndSaveActiveKeyHoldersMarker(
+          groupId: groupId,
+          currentUserId: currentUserId,
+          keyId: ourRecord.keyId,
+          newlySucceeded: newlyDistributed,
+        );
+      } catch (e) {
+        markerPersistFailed = true;
+        _logger.w(
+          'Gagal menyimpan penanda pemegang sender key grup $groupId: ${e.runtimeType}',
+        );
+      }
     }
 
     return SkdmDistributionReport(
       attempted: pendingTargets.length,
       succeeded: newlyDistributed.length,
       failed: frozenMemberIds.length + failedMemberIds.length,
+      succeededMemberIds: List.unmodifiable(newlyDistributed),
       frozenMemberIds: List.unmodifiable(frozenMemberIds),
       failedMemberIds: List.unmodifiable(failedMemberIds),
       identityPublished: true,
+      markerPersistFailed: markerPersistFailed,
     );
   }
 
@@ -1374,12 +1471,30 @@ class GroupKeyDistributionService {
             SkdmFailureReason.sendFailed,
           );
         }
-        _skReplyCooldown[replyCooldownKey] = now;
         await _senderKeyStore.markMembersDistributed(
           req.groupId,
           ourRecord.keyId,
           [senderId],
         );
+        // R4e: Catat penerima auto-reply berhasil ke penanda pemegang sender key aktif.
+        try {
+          await _mergeAndSaveActiveKeyHoldersMarker(
+            groupId: req.groupId,
+            currentUserId: currentUserId,
+            keyId: ourRecord.keyId,
+            newlySucceeded: [senderId],
+          );
+        } catch (e) {
+          _logger.w(
+            'Gagal menyimpan penanda pemegang sender key sesudah auto-reply '
+            'grup ${req.groupId}: ${e.runtimeType}',
+          );
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.unexpectedError,
+          );
+        }
+        _skReplyCooldown[replyCooldownKey] = now;
         _logger.i('Auto-reply SKDM dikirimkan balik ke $senderId untuk grup ${req.groupId}');
         return _recordResult(
           SystemControlProcessOutcome.processed,

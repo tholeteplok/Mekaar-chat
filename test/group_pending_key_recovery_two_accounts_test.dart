@@ -359,7 +359,7 @@ void main() {
     );
 
     test(
-      'ensureSenderKeyDistributedBeforeEncrypt benar-benar nol network pada pesan ke-2 dst.',
+      'ensureSenderKeyDistributedBeforeEncrypt selalu memeriksa anggota aktif segar dan identitas sebelum enkripsi (R1b)',
       () async {
         var fetchCalls = 0;
         var distributeCalls = 0;
@@ -376,7 +376,7 @@ void main() {
           await storeA.markMembersDistributed(groupId, rec.keyId, peers);
         }
 
-        // Pesan ke-1: slow path (belum ada key/knownMembers)
+        // Pesan ke-1: fetch anggota + distribusi dijalankan sebelum enkripsi
         final ran1 = await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
           roomId: groupId,
           currentUserId: userA,
@@ -388,7 +388,8 @@ void main() {
         expect(fetchCalls, equals(1));
         expect(distributeCalls, equals(1));
 
-        // Pesan ke-2 & ke-3: fast path 0 network (tidak ada fetch maupun distribusi!)
+        // Pesan ke-2 & ke-3: R1b menghapus fast-path nol-network agar cek
+        // identitas & anggota baru selalu berjalan sebelum enkripsi.
         for (var i = 0; i < 2; i++) {
           final ranN =
               await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
@@ -398,14 +399,13 @@ void main() {
             fetchActiveMemberIds: fetchMembers,
             distributeToMembers: distribute,
           );
-          expect(ranN, isFalse);
+          expect(ranN, isTrue);
         }
-        expect(fetchCalls, equals(1));
-        expect(distributeCalls, equals(1));
+        expect(fetchCalls, equals(3));
+        expect(distributeCalls, equals(3));
 
-        // Anggota baru C masuk ke daftar lokal -> slow path aktif lagi sebelum enkripsi
+        // Anggota baru C masuk di server -> terambil dan didistribusikan sebelum enkripsi
         serverMembers = [userA, userB, userC];
-        await storeA.saveLastKnownMemberIds(groupId, serverMembers);
         final ranAfterJoin =
             await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
           roomId: groupId,
@@ -415,10 +415,10 @@ void main() {
           distributeToMembers: distribute,
         );
         expect(ranAfterJoin, isTrue);
-        expect(fetchCalls, equals(2));
-        expect(distributeCalls, equals(2));
+        expect(fetchCalls, equals(4));
+        expect(distributeCalls, equals(4));
 
-        // Rotasi keyId -> slow path aktif lagi sebelum enkripsi pertama keyId baru
+        // Rotasi keyId -> distribusi aktif lagi untuk keyId baru
         await e2eeA.generateSenderKey(groupId, keyId: 2);
         final ranAfterRotate =
             await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
@@ -429,8 +429,8 @@ void main() {
           distributeToMembers: distribute,
         );
         expect(ranAfterRotate, isTrue);
-        expect(fetchCalls, equals(3));
-        expect(distributeCalls, equals(3));
+        expect(fetchCalls, equals(5));
+        expect(distributeCalls, equals(5));
       },
     );
 
@@ -660,7 +660,7 @@ void main() {
         expect(distIdx, greaterThan(-1));
         expect(encIdx, greaterThan(distIdx));
 
-        // createGroupRoom jalur RPC memanggil distributeSenderKeyToGroupMembers
+        // createGroupRoom jalur RPC memanggil distributeAfterCreateGroup -> distributeSenderKeyToGroupMembers
         final createGroupIdx = src.indexOf('Future<String> createGroupRoom(');
         final fallbackIdx = src.indexOf(
           "from('chat_rooms')",
@@ -668,18 +668,25 @@ void main() {
         );
         final rpcSegment = src.substring(createGroupIdx, fallbackIdx);
         expect(
-          rpcSegment.contains('distributeSenderKeyToGroupMembers('),
+          rpcSegment.contains('distributeAfterCreateGroup('),
+          isTrue,
+        );
+        expect(
+          src.contains('distributeSenderKeyToGroupMembers('),
           isTrue,
         );
 
-        // addGroupParticipants meneruskan forceResend: true
+        // addGroupParticipants memakai distributeToAddedGroupParticipants yang meneruskan forceResend: true
         final addIdx = src.indexOf('Future<List<String>> addGroupParticipants(');
         final removeIdx = src.indexOf(
           'Future<void> removeGroupParticipant(',
           addIdx,
         );
         final addSegment = src.substring(addIdx, removeIdx);
-        expect(addSegment.contains('forceResend: true'), isTrue);
+        expect(addSegment.contains('distributeToAddedGroupParticipants('), isTrue);
+        final helperIdx = src.indexOf('distributeToAddedGroupParticipants({');
+        final helperSegment = src.substring(helperIdx, addIdx);
+        expect(helperSegment.contains('forceResend: true'), isTrue);
       },
     );
   });
