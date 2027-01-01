@@ -180,9 +180,11 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         twoFaSecret: twoFaSecret,
         is2faVerified: is2faVerified,
       )) {
+        final exitingUserId = authState.user?.id ?? effectiveProfile?.id;
         try {
           await SosTeardownCoordinator.instance.teardownOnSessionExit(
             reason: 'splash_missing_2fa_secret',
+            expectedUserId: exitingUserId,
           );
           await authRepo.signOut();
         } catch (_) {}

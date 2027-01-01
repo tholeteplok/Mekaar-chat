@@ -476,6 +476,7 @@ class PasswordChangeAlertListener {
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'account_suspended',
+      expectedUserId: suspendedUserId,
     );
 
     try {

@@ -2,16 +2,85 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_webrtc/flutter_webrtc.dart';
 import 'package:mekaar_chat/data/models/sos_session_model.dart';
+import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/sos_repository.dart';
 import 'package:mekaar_chat/data/services/aegis_safety_signature_service.dart';
 import 'package:mekaar_chat/data/services/local_message_database.dart';
+import 'package:mekaar_chat/data/services/sos_streaming_service.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
 import 'package:mekaar_chat/features/sos/providers/sos_provider.dart';
 import 'package:mekaar_chat/features/sos/utils/sos_teardown_coordinator.dart';
+import 'package:mekaar_chat/features/sos/widgets/emergency_active_banner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+class _FakeMediaStream extends Fake implements MediaStream {}
+
+class _GatedFakeSosStreamingService extends Fake implements SosStreamingService {
+  _GatedFakeSosStreamingService({required this.mediaGate});
+
+  final Completer<MediaStream?> mediaGate;
+  bool initCalled = false;
+  bool startBroadcastCalled = false;
+  bool cleanUpCalled = false;
+  bool stopStreamCalled = false;
+
+  @override
+  Future<MediaStream?> initLocalMedia({
+    bool audio = true,
+    bool video = true,
+    bool isFrontCamera = true,
+  }) {
+    initCalled = true;
+    return mediaGate.future;
+  }
+
+  @override
+  Future<void> startBroadcast({
+    required String sessionId,
+    required String myUserId,
+    Set<String>? allowedGuardianIds,
+    List<String>? viewerUserIds,
+    Future<bool> Function(String guardianUserId)? verifyGuardianAuthorized,
+  }) async {
+    startBroadcastCalled = true;
+  }
+
+  @override
+  Future<void> cleanUp() async {
+    cleanUpCalled = true;
+  }
+
+  @override
+  Future<void> stopStream(String sessionId, String userId) async {
+    stopStreamCalled = true;
+  }
+}
+
+class _FakePinAuthRepo extends Fake implements AuthRepository {
+  @override
+  Future<String> getUnlockMode() async => 'master';
+}
+
+class _FakePinAuthNotifier extends AuthNotifier {
+  _FakePinAuthNotifier() : super(_FakePinAuthRepo()) {
+    state = AuthState(
+      unlockMode: AuthUnlockMode.master,
+      isLoading: false,
+      isPinSet: true,
+    );
+  }
+
+  @override
+  Future<bool> validatePIN(String pin, {bool allowDecoy = false}) async => true;
+}
 
 class _HardeningFakeSosRepository extends SOSRepository {
   _HardeningFakeSosRepository() : super(SupabaseService());
@@ -38,8 +107,10 @@ class _HardeningFakeSosRepository extends SOSRepository {
   Completer<void>? endGate;
   Completer<void>? heartbeatGate;
   Map<String, dynamic>? nextHeartbeatResponse;
+  Completer<void>? guardiansGate;
   bool endReturnsTrue = true;
   List<String> activeGuardians = const ['g-1'];
+  Set<String> activeMediaGuardians = const {'g-1'};
   int _seq = 0;
 
   @override
@@ -102,12 +173,13 @@ class _HardeningFakeSosRepository extends SOSRepository {
     if (endError != null) throw endError!;
     if (activeSession != null && activeSession!.id == sessionId) {
       if (activeSession!.status != 'active') return false;
+      if (!endReturnsTrue) return false;
       activeSession = activeSession!.copyWith(
         status: 'ended',
         endedAt: DateTime.now().toUtc(),
         endedReason: reason,
       );
-      return endReturnsTrue;
+      return true;
     }
     return false;
   }
@@ -138,7 +210,20 @@ class _HardeningFakeSosRepository extends SOSRepository {
   }
 
   @override
-  Future<List<String>> getMyActiveGuardians() async => activeGuardians;
+  Future<List<String>> getMyActiveGuardians() async {
+    if (guardiansGate != null) {
+      await guardiansGate!.future;
+    }
+    return activeGuardians;
+  }
+
+  @override
+  Future<Set<String>> getMyActiveMediaGuardians() async {
+    if (guardiansGate != null) {
+      await guardiansGate!.future;
+    }
+    return activeMediaGuardians;
+  }
 
   @override
   Future<void> pingLocation(
@@ -168,11 +253,17 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   setUp(() {
+    FlutterSecureStorage.setMockInitialValues({});
     SharedPreferences.setMockInitialValues({});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           const MethodChannel('dev.fluttercommunity.plus/sensors/method'),
           (_) async => null,
+        );
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockStreamHandler(
+          const EventChannel('dev.fluttercommunity.plus/sensors/accelerometer'),
+          MockStreamHandler.inline(onListen: (_, __) {}),
         );
     SosTeardownCoordinator.instance.resetForTest();
     AegisSafetySignatureService.instance.clearPinnedSessions();
@@ -219,7 +310,10 @@ void main() {
     expect(notifier.state.status, SOSStatus.idle);
 
     final prefs = await SharedPreferences.getInstance();
-    expect(prefs.getStringList(SosTeardownCoordinator.pendingSosQueueKey), isNull);
+    // K5 / P0 #3: load read-only oleh akun B tidak boleh menghapus entri akun A atau legacy.
+    final stored =
+        prefs.getStringList(SosTeardownCoordinator.pendingSosQueueKey) ?? [];
+    expect(stored.length, 2);
   });
 
   test('stationary_victim_heartbeat_keeps_sos_active', () async {
@@ -606,6 +700,7 @@ void main() {
 
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'logout_matrix',
+      expectedUserId: 'u-alice',
     );
     expect(resetCalled, isTrue);
     expect(nativeCancelled, isTrue);
@@ -614,6 +709,7 @@ void main() {
     expect(cancelledGen, isNull);
     expect(
       await SosTeardownCoordinator.instance.isCancelledTombstone(
+        userId: 'u-alice',
         generation: 'gen-td-1',
       ),
       isTrue,
@@ -641,6 +737,17 @@ void main() {
         contains('SosTeardownCoordinator.instance.teardownOnSessionExit('),
         reason: '$path wajib memanggil teardown SOS bersama',
       );
+      // K4: nol pemanggil produksi tanpa expectedUserId.
+      final calls = RegExp(
+        r'teardownOnSessionExit\(([\s\S]*?)\);',
+      ).allMatches(src);
+      for (final match in calls) {
+        expect(
+          match.group(1),
+          contains('expectedUserId:'),
+          reason: '$path memiliki teardownOnSessionExit tanpa expectedUserId',
+        );
+      }
     }
 
     final repoSrc = File('lib/data/repositories/sos_repository.dart').readAsStringSync();
@@ -903,6 +1010,7 @@ void main() {
     activeUid = null;
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'logout_mid_auto_end',
+      expectedUserId: 'u-alice',
     );
     endGate.complete();
     await Future.wait([flushFuture, cancelFuture]);
@@ -945,6 +1053,7 @@ void main() {
     activeUid = null;
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'logout_mid_end_sos',
+      expectedUserId: 'u-alice',
     );
     endGate.complete();
     await endFuture;
@@ -1344,5 +1453,367 @@ void main() {
 
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString(SOSNotifier.pendingSosEndPrefKey), '{korup-bukan-json');
+  });
+
+  test('sos_clear_repeated_same_epoch_third_offline_flush_still_sends',
+      () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    final scheduledPayloads = <Map<String, dynamic>>[];
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now)
+      ..scheduleNativeOverrideForTest = (payload) async {
+        scheduledPayloads.add(payload);
+      };
+    addTearDown(notifier.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    final baseEpoch = notifier.cancelEpochForTest;
+
+    // SOS offline #1 -> clear bergenerasi pada epoch sama.
+    expect(
+      await notifier.enqueuePendingSosForTest(
+        userId: 'u-alice',
+        pressedAt: now,
+        startEpoch: baseEpoch,
+      ),
+      isTrue,
+    );
+    final gen1 = scheduledPayloads.last['generation'] as String;
+    await notifier.clearPendingSosForTest(
+      userId: 'u-alice',
+      generations: [gen1],
+      cancelEpoch: baseEpoch,
+    );
+
+    // SOS offline #2 -> clear bergenerasi pada epoch sama.
+    expect(
+      await notifier.enqueuePendingSosForTest(
+        userId: 'u-alice',
+        pressedAt: now.add(const Duration(seconds: 10)),
+        startEpoch: baseEpoch,
+      ),
+      isTrue,
+    );
+    final gen2 = scheduledPayloads.last['generation'] as String;
+    await notifier.clearPendingSosForTest(
+      userId: 'u-alice',
+      generations: [gen2],
+      cancelEpoch: baseEpoch,
+    );
+
+    // Owner epoch tidak boleh naik akibat clear bergenerasi pada epoch yang sama.
+    expect(
+      await SosTeardownCoordinator.instance.readPersistedOwnerCancelEpoch(
+        'u-alice',
+      ),
+      baseEpoch,
+    );
+
+    // SOS offline #3 pada epoch yang sama wajib tetap terjadwal dan terkirim.
+    expect(
+      await notifier.enqueuePendingSosForTest(
+        userId: 'u-alice',
+        pressedAt: now.add(const Duration(seconds: 20)),
+        startEpoch: baseEpoch,
+      ),
+      isTrue,
+    );
+    expect(scheduledPayloads.length, 3);
+    final gen3 = scheduledPayloads.last['generation'] as String;
+    expect(gen3, isNot(equals(gen1)));
+    expect(gen3, isNot(equals(gen2)));
+
+    // Set queuedOffline lalu flush: server wajib menerima startSOS ketiga.
+    notifier.state = SOSState(status: SOSStatus.queuedOffline);
+    await notifier.flushPendingSosNowForTest();
+    expect(repo.startCalls.length, 1);
+    expect(notifier.state.status, SOSStatus.active);
+  });
+
+  test('sos_late_teardown_of_a_preserves_b_queue_vault_and_notice', () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    final nativeCancels = <({String? userId, String? generation, Iterable<String>? generations})>[];
+
+    final bEntry = jsonEncode({
+      'userId': 'u-bob',
+      'generation': 'gen-b-live',
+      'cancelEpoch': 0,
+      'client_request_id': 'req-b-live',
+      'gps': true,
+      'mic': false,
+      'video': false,
+      'pressed_at': now.toIso8601String(),
+    });
+    final bNotice = jsonEncode({
+      'userId': 'u-bob',
+      'endedByServer': true,
+      'queueExpiredNotice': false,
+      'reason': 'auto_ended_idle',
+      'message': 'Notice milik Bob.',
+    });
+    SharedPreferences.setMockInitialValues({
+      SosTeardownCoordinator.pendingSosQueueKey: [bEntry],
+      SosTeardownCoordinator.terminalNoticePrefKey: bNotice,
+    });
+
+    SosTeardownCoordinator.instance.cancelNativeBatchOverrideForTest = ({
+      userId,
+      generation,
+      generations,
+      cancelEpoch,
+    }) async {
+      nativeCancels.add((
+        userId: userId,
+        generation: generation,
+        generations: generations,
+      ));
+    };
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-bob')
+      ..nowOverrideForTest = (() => now.add(const Duration(seconds: 10)));
+    addTearDown(notifier.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    final bobSession = SOSSession(
+      id: 'sos-bob-active',
+      userId: 'u-bob',
+      startedAt: now,
+      status: 'active',
+      gpsEnabled: false,
+      createdAt: now,
+    );
+    notifier.seedActiveSessionForTest(bobSession);
+
+    // Teardown A tiba terlambat saat B sudah aktif dan punya antrean + notice.
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'late_teardown_a',
+      expectedUserId: 'u-alice',
+    );
+    // Teardown tanpa owner / cancel native tanpa owner tidak boleh menghapus apa pun.
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'unknown_owner',
+      expectedUserId: null,
+    );
+    await SosTeardownCoordinator.instance.cancelNativeOfflineFlush(
+      userId: null,
+      generation: null,
+      generations: const [],
+    );
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(
+      prefs.getStringList(SosTeardownCoordinator.pendingSosQueueKey),
+      [bEntry],
+    );
+    expect(
+      prefs.getString(SosTeardownCoordinator.terminalNoticePrefKey),
+      bNotice,
+    );
+    expect(notifier.state.status, SOSStatus.active);
+    expect(notifier.state.activeSession?.id, 'sos-bob-active');
+    expect(nativeCancels.length, 1);
+    expect(nativeCancels.first.userId, 'u-alice');
+    expect(
+      await SosTeardownCoordinator.instance.isCancelledTombstone(
+        userId: 'u-bob',
+        generation: 'gen-b-live',
+        epoch: 0,
+      ),
+      isFalse,
+    );
+  });
+
+  test('sos_queue_load_preserves_other_account_and_mid_await_generation',
+      () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+
+    final bobEntry = jsonEncode({
+      'userId': 'u-bob',
+      'generation': 'gen-bob-keep',
+      'cancelEpoch': 0,
+      'client_request_id': 'req-bob-keep',
+      'gps': true,
+      'mic': false,
+      'video': false,
+      'pressed_at': now.toIso8601String(),
+    });
+    final legacyEntry = jsonEncode({
+      'gps': true,
+      'mic': false,
+      'video': false,
+      'pressed_at': now.toIso8601String(),
+    });
+    SharedPreferences.setMockInitialValues({
+      SosTeardownCoordinator.pendingSosQueueKey: [bobEntry, legacyEntry],
+    });
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now.add(const Duration(seconds: 5)));
+    addTearDown(notifier.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    // Load milik Alice tidak boleh menghapus entri Bob maupun entri legacy.
+    await notifier.flushPendingSosNowForTest();
+    final prefs = await SharedPreferences.getInstance();
+    final afterLoad =
+        prefs.getStringList(SosTeardownCoordinator.pendingSosQueueKey) ?? [];
+    expect(afterLoad, contains(bobEntry));
+    expect(afterLoad, contains(legacyEntry));
+
+    // Dua penulisan antrean bersamaan (terserialisasi lock) tidak boleh saling menimpa.
+    final e1 = notifier.enqueuePendingSosForTest(
+      userId: 'u-alice',
+      pressedAt: now,
+    );
+    final e2 = notifier.enqueuePendingSosForTest(
+      userId: 'u-alice',
+      pressedAt: now.add(const Duration(seconds: 2)),
+    );
+    final results = await Future.wait([e1, e2]);
+    expect(results, [true, true]);
+
+    final afterConcurrent =
+        prefs.getStringList(SosTeardownCoordinator.pendingSosQueueKey) ?? [];
+    expect(afterConcurrent, contains(bobEntry));
+    expect(afterConcurrent, contains(legacyEntry));
+    final aliceCount = afterConcurrent
+        .where((raw) => raw.contains('"userId":"u-alice"'))
+        .length;
+    expect(aliceCount, 2);
+  });
+
+  testWidgets('sos_end_session_false_keeps_active_state_and_honest_ack',
+      (tester) async {
+    final repo = _HardeningFakeSosRepository()..endReturnsTrue = false;
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    final active = SOSSession(
+      id: 'sos-end-false-1',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      gpsEnabled: false,
+      createdAt: now,
+    );
+    repo.activeSession = active;
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => 'u-alice')
+      ..nowOverrideForTest = (() => now);
+    notifier.seedActiveSessionForTest(active);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authProvider.overrideWith((ref) => _FakePinAuthNotifier()),
+          sosProvider.overrideWith((ref) => notifier),
+        ],
+        child: const MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(disableAnimations: true),
+            child: Scaffold(body: EmergencyActiveBanner()),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    await tester.tap(find.text('Akhiri'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    // Masukkan 6 digit PIN pada MekaarPinVerificationSheet nyata.
+    for (var i = 0; i < 6; i++) {
+      await tester.tap(find.text('1').last);
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    // Tunggu Argon2id fallback & penutupan bottom sheet menyelesaikan endSOS().
+    for (var i = 0; i < 50; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      if (repo.endCalls.isNotEmpty &&
+          find.textContaining('belum terkonfirmasi').evaluate().isNotEmpty) {
+        break;
+      }
+    }
+
+    // Pastikan endSession benar-benar dipanggil dari tombol Akhiri + PIN.
+    expect(repo.endCalls.length, 1);
+
+    // State tidak boleh idle, pending-end harus tersimpan, dan tidak ada snackbar sukses.
+    expect(notifier.state.status, SOSStatus.active);
+    expect(notifier.state.activeSession?.id, 'sos-end-false-1');
+    expect(find.textContaining('telah dinonaktifkan'), findsNothing);
+    expect(find.textContaining('berhasil dibatalkan'), findsNothing);
+    expect(find.textContaining('belum terkonfirmasi'), findsWidgets);
+
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString(SOSNotifier.pendingSosEndPrefKey), isNotNull);
+
+    // Pastikan cancel antrean tanpa generasi tidak pernah dilaporkan sukses.
+    notifier.state = SOSState(status: SOSStatus.queuedOffline);
+    final cancelOk = await notifier.endSOS(reason: 'manual');
+    expect(cancelOk, isFalse);
+    expect(notifier.state.status, SOSStatus.queuedOffline);
+  });
+
+  test('sos_audio_broadcast_aborts_when_logout_mid_prepare', () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    String? activeUid = 'u-alice';
+    final mediaGate = Completer<MediaStream?>();
+    final fakeAudio = _GatedFakeSosStreamingService(mediaGate: mediaGate);
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => activeUid)
+      ..nowOverrideForTest = (() => now)
+      ..audioServiceFactoryForTest = (() => fakeAudio);
+    addTearDown(notifier.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    final active = SOSSession(
+      id: 'sos-audio-race',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      micEnabled: true,
+      createdAt: now,
+    );
+    notifier.seedActiveSessionForTest(active);
+    final startEpoch = notifier.cancelEpochForTest;
+
+    final startFuture = notifier.startAudioOnlyBroadcastForTest(
+      sessionId: active.id,
+      ownerUserId: active.userId,
+      startEpoch: startEpoch,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(fakeAudio.initCalled, isTrue);
+
+    // Logout di tengah persiapan initLocalMedia.
+    activeUid = null;
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'logout_mid_audio_prepare',
+      expectedUserId: 'u-alice',
+    );
+    mediaGate.complete(_FakeMediaStream());
+    final started = await startFuture;
+
+    expect(started, isFalse);
+    expect(fakeAudio.startBroadcastCalled, isFalse);
+    expect(fakeAudio.cleanUpCalled, isTrue);
+    expect(notifier.state.isAudioStreaming, isFalse);
   });
 }

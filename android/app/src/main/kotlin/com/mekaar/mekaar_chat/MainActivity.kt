@@ -259,14 +259,14 @@ class MainActivity : FlutterActivity() {
                             ?.mapNotNull { it as? String }
                             ?: emptyList()
                         val cancelEpoch = (call.argument<Number>("cancelEpoch"))?.toLong()
-                        SosOfflineFlushJobService.cancel(
+                        val cancelled = SosOfflineFlushJobService.cancel(
                             this@MainActivity,
                             userId = userId,
                             generation = generation,
                             generations = generations,
                             cancelEpoch = cancelEpoch
                         )
-                        result.success(true)
+                        result.success(cancelled)
                     }
                     "syncSessionMode" -> {
                         val mode = call.argument<String>("mode")

@@ -377,6 +377,7 @@ class AuthRepository {
             .hangupActiveCallBeforeSignOut();
         await SosTeardownCoordinator.instance.teardownOnSessionExit(
           reason: 'login_suspended',
+          expectedUserId: user.id,
         );
         await _supabaseService.client.auth.signOut();
         throw Exception(
@@ -796,10 +797,12 @@ class AuthRepository {
 
   // Sign out
   Future<void> signOut() async {
+    final exitingUserId = _supabaseService.currentUserId;
     // Akhiri panggilan aktif (kirim hangup + status DB) sebelum token/sesi dicabut.
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'auth_repository_sign_out',
+      expectedUserId: exitingUserId,
     );
 
     // Hapus FCM token dari server SEBELUM signout
@@ -1009,6 +1012,7 @@ class AuthRepository {
       try {
         await SosTeardownCoordinator.instance.teardownOnSessionExit(
           reason: 'delete_account_empty_uid',
+          expectedUserId: cleanUserId,
           rethrowOnError: true,
         );
       } catch (e) {
@@ -1197,6 +1201,7 @@ class AuthRepository {
     try {
       await SosTeardownCoordinator.instance.teardownOnSessionExit(
         reason: 'delete_account_wipe',
+        expectedUserId: cleanUserId,
         rethrowOnError: true,
       );
     } catch (e) {
@@ -1324,6 +1329,7 @@ class AuthRepository {
         try {
           await SosTeardownCoordinator.instance.teardownOnSessionExit(
             reason: 'user_changed',
+            expectedUserId: prevUserId,
           );
         } catch (_) {}
         try {

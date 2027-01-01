@@ -81,10 +81,14 @@ class DeviceCommandHandler {
           break;
 
         case 'logout':
+          final exitingUserId = SupabaseService.isInitialized
+              ? SupabaseService().currentUserId
+              : null;
           await ActiveCallHangupCoordinator.instance
               .hangupActiveCallBeforeSignOut();
           await SosTeardownCoordinator.instance.teardownOnSessionExit(
             reason: 'remote_logout',
+            expectedUserId: exitingUserId,
           );
           if (SupabaseService.isInitialized) {
             try {

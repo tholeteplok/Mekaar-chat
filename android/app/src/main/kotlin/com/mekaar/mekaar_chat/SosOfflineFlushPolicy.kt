@@ -101,6 +101,12 @@ object SosOfflineFlushPolicy {
                 cancelledGenerations = cancelledGenerations
             )
         ) {
+            // Jangan timpa vault valid milik akun berbeda (K10 / P0 #2).
+            if (existingVault.userId.isNotEmpty() &&
+                existingVault.userId != incoming.userId
+            ) {
+                return false
+            }
             // Tolak schedule generasi lama yang menimpa vault generasi lebih baru.
             if (existingVault.userId == incoming.userId &&
                 existingVault.generation.isNotEmpty() &&
@@ -143,24 +149,24 @@ object SosOfflineFlushPolicy {
             updatedCancelled.remove(first)
         }
 
-        // 1. Global cancel (tanpa userId & tanpa generation): naikkan global epoch.
+        // 1. K1 / P0 #2: Cancel tanpa userId & tanpa daftar generasi = NO-OP fail-closed
+        //    (tidak pernah menghapus vault atau membatalkan job siapa pun).
         if (normUserId.isEmpty() && targetGens.isEmpty()) {
-            val nextGlobal = maxOf(globalStoredEpoch + 1L, cancelEpoch ?: 0L)
             return CancelDecision(
-                nextGlobalEpoch = nextGlobal,
+                nextGlobalEpoch = globalStoredEpoch,
                 nextOwnerEpoch = ownerStoredEpoch,
                 updateOwnerEpoch = false,
-                updatedCancelledGenerations = updatedCancelled,
-                shouldClearVault = true,
-                shouldCancelJob = true
+                updatedCancelledGenerations = existingCancelledGenerations,
+                shouldClearVault = false,
+                shouldCancelJob = false
             )
         }
 
-        // 2. Owner-scoped teardown (userId ada, tanpa single generation):
+        // 2. Owner-scoped teardown (userId ada, TANPA target generasi sama sekali):
         //    jangan pernah hapus vault milik akun lain!
-        if (normUserId.isNotEmpty() && normGen.isEmpty()) {
+        if (normUserId.isNotEmpty() && targetGens.isEmpty()) {
             val nextOwnerEpoch = maxOf(ownerStoredEpoch + 1L, cancelEpoch ?: 0L)
-            val vaultMatchesOwner = currentVault == null || currentVault.userId == normUserId
+            val vaultMatchesOwner = currentVault != null && currentVault.userId == normUserId
             return CancelDecision(
                 nextGlobalEpoch = globalStoredEpoch,
                 nextOwnerEpoch = nextOwnerEpoch,
@@ -171,7 +177,10 @@ object SosOfflineFlushPolicy {
             )
         }
 
-        // 3. Generation-scoped cancel: hanya naikkan ownerEpoch bila cancelEpoch > ownerStoredEpoch.
+        // 3. K1 / P0 #1: Generation-scoped cancel (ditentukan oleh targetGens.isNotEmpty(),
+        //    bukan normGen.isEmpty()): hanya naikkan ownerEpoch bila cancelEpoch > ownerStoredEpoch.
+        //    Clear berulang pada epoch Dart yang sama TIDAK PERNAH menaikkan ownerEpoch
+        //    sehingga SOS offline ketiga tetap terjadwal dan terkirim.
         var effectiveOwnerEpoch = ownerStoredEpoch
         var updateOwner = false
         if (normUserId.isNotEmpty() && cancelEpoch != null && cancelEpoch > ownerStoredEpoch) {
@@ -179,15 +188,18 @@ object SosOfflineFlushPolicy {
             updateOwner = true
         }
 
-        val keepVault = if (currentVault == null) {
+        val shouldClear = if (currentVault == null) {
             false
         } else if (normUserId.isNotEmpty() && currentVault.userId != normUserId) {
-            true
+            false
+        } else if (normUserId.isEmpty()) {
+            targetGens.contains(currentVault.generation)
         } else {
-            currentVault.generation.isNotEmpty() &&
-                !targetGens.contains(currentVault.generation) &&
-                currentVault.cancelEpoch >= maxOf(effectiveOwnerEpoch, globalStoredEpoch) &&
-                !updatedCancelled.contains(currentVault.generation)
+            val vaultIsTargeted =
+                currentVault.generation.isNotEmpty() && targetGens.contains(currentVault.generation)
+            val vaultIsStaleByEpoch =
+                currentVault.cancelEpoch < maxOf(effectiveOwnerEpoch, globalStoredEpoch)
+            vaultIsTargeted || vaultIsStaleByEpoch
         }
 
         return CancelDecision(
@@ -195,8 +207,8 @@ object SosOfflineFlushPolicy {
             nextOwnerEpoch = effectiveOwnerEpoch,
             updateOwnerEpoch = updateOwner,
             updatedCancelledGenerations = updatedCancelled,
-            shouldClearVault = !keepVault,
-            shouldCancelJob = !keepVault
+            shouldClearVault = shouldClear,
+            shouldCancelJob = shouldClear
         )
     }
 

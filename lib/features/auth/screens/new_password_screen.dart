@@ -11,6 +11,7 @@ import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/custom_app_bar.dart';
 import '../../../core/widgets/mekaar_scaffold.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
+import '../../../data/services/supabase_service.dart';
 import '../../chat/providers/call_state_provider.dart';
 import '../../sos/utils/sos_teardown_coordinator.dart';
 import '../providers/auth_provider.dart';
@@ -86,9 +87,13 @@ class _NewPasswordScreenState extends ConsumerState<NewPasswordScreen> {
   }
 
   Future<void> _performSignOut() async {
+    final exitingUserId = SupabaseService.isInitialized
+        ? SupabaseService().currentUserId
+        : ref.read(authProvider).user?.id;
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'new_password_sign_out',
+      expectedUserId: exitingUserId,
     );
     if (widget.onSignOut != null) {
       await widget.onSignOut!();

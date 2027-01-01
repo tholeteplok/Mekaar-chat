@@ -60,6 +60,7 @@ class SosOfflineFlushJobService : JobService() {
         private const val TERMINAL_NOTIFICATION_ID = 61001
 
         private val executor = Executors.newSingleThreadExecutor()
+        private val vaultLock = Any()
 
         private fun ownerEpochKey(userId: String): String =
             KEY_CANCEL_EPOCH_OWNER_PREFIX + userId
@@ -77,13 +78,13 @@ class SosOfflineFlushJobService : JobService() {
         fun schedule(
             context: Context,
             payloadJson: String? = null
-        ): SosOfflineFlushPolicy.ScheduleResult {
+        ): SosOfflineFlushPolicy.ScheduleResult = synchronized(vaultLock) {
             var persisted = true
             if (!payloadJson.isNullOrBlank()) {
                 val parsed = try {
                     JSONObject(payloadJson)
                 } catch (e: Exception) {
-                    return SosOfflineFlushPolicy.ScheduleResult(
+                    return@synchronized SosOfflineFlushPolicy.ScheduleResult(
                         scheduled = false,
                         persisted = false,
                         error = "INVALID_PAYLOAD"
@@ -108,7 +109,7 @@ class SosOfflineFlushJobService : JobService() {
                         cancelledGenerations = cancelledGens
                     )
                 ) {
-                    return SosOfflineFlushPolicy.ScheduleResult(
+                    return@synchronized SosOfflineFlushPolicy.ScheduleResult(
                         scheduled = false,
                         persisted = false,
                         error = "REJECTED_BY_CAS_OR_TOMBSTONE"
@@ -116,7 +117,7 @@ class SosOfflineFlushJobService : JobService() {
                 }
                 persisted = saveEncryptedPayload(context, parsed.toString())
                 if (!persisted) {
-                    return SosOfflineFlushPolicy.ScheduleResult(
+                    return@synchronized SosOfflineFlushPolicy.ScheduleResult(
                         scheduled = false,
                         persisted = false,
                         error = "VAULT_ENCRYPT_FAILED"
@@ -124,7 +125,7 @@ class SosOfflineFlushJobService : JobService() {
                 }
             }
             val scheduler = context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
-                ?: return SosOfflineFlushPolicy.ScheduleResult(
+                ?: return@synchronized SosOfflineFlushPolicy.ScheduleResult(
                     scheduled = false,
                     persisted = persisted,
                     error = "JOB_SCHEDULER_UNAVAILABLE"
@@ -139,7 +140,7 @@ class SosOfflineFlushJobService : JobService() {
                 baseBuilder.setPersisted(false).build()
             }
             val code = scheduler.schedule(jobInfo)
-            return if (code == JobScheduler.RESULT_SUCCESS) {
+            return@synchronized if (code == JobScheduler.RESULT_SUCCESS) {
                 SosOfflineFlushPolicy.ScheduleResult(
                     scheduled = true,
                     persisted = persisted
@@ -159,9 +160,16 @@ class SosOfflineFlushJobService : JobService() {
             generation: String? = null,
             generations: Collection<String> = emptyList(),
             cancelEpoch: Long? = null
-        ) {
+        ): Boolean = synchronized(vaultLock) {
             val prefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
             val normUserId = userId?.trim().orEmpty()
+            val normGen = generation?.trim().orEmpty()
+            val hasTargetGens = normGen.isNotEmpty() || generations.any { it.isNotBlank() }
+            if (normUserId.isEmpty() && !hasTargetGens) {
+                // K1 / P0 #2: cancel tanpa pemilik dan tanpa target generasi = NO-OP.
+                return@synchronized false
+            }
+
             val currentVault = loadEncryptedPayload(context)?.let { toSnapshot(it) }
             val ownerStoredEpoch = if (normUserId.isNotEmpty()) {
                 prefs.getLong(ownerEpochKey(normUserId), 0L)
@@ -195,13 +203,14 @@ class SosOfflineFlushJobService : JobService() {
                 editor.remove(KEY_VAULT_IV)
                 editor.remove(KEY_VAULT_CT)
             }
-            editor.commit()
+            val committed = editor.commit()
 
             if (decision.shouldCancelJob) {
                 val scheduler =
                     context.getSystemService(Context.JOB_SCHEDULER_SERVICE) as? JobScheduler
                 scheduler?.cancel(JOB_ID)
             }
+            return@synchronized committed
         }
 
         private fun isCancelled(
@@ -269,7 +278,7 @@ class SosOfflineFlushJobService : JobService() {
             expectedUserId: String,
             expectedGeneration: String,
             jsonString: String
-        ): Boolean {
+        ): Boolean = synchronized(vaultLock) {
             val current = loadEncryptedPayload(context)?.let { toSnapshot(it) }
             if (!SosOfflineFlushPolicy.shouldClearVaultFor(
                     currentVault = current,
@@ -277,9 +286,9 @@ class SosOfflineFlushJobService : JobService() {
                     expectedGeneration = expectedGeneration
                 )
             ) {
-                return false
+                return@synchronized false
             }
-            return saveEncryptedPayload(context, jsonString)
+            return@synchronized saveEncryptedPayload(context, jsonString)
         }
 
         private fun loadEncryptedPayload(context: Context): JSONObject? {
@@ -302,7 +311,7 @@ class SosOfflineFlushJobService : JobService() {
             context: Context,
             expectedUserId: String,
             expectedGeneration: String
-        ) {
+        ) = synchronized(vaultLock) {
             val current = loadEncryptedPayload(context)?.let { toSnapshot(it) }
             if (SosOfflineFlushPolicy.shouldClearVaultFor(
                     currentVault = current,
@@ -375,7 +384,7 @@ class SosOfflineFlushJobService : JobService() {
         userId: String,
         flushedGenerations: Set<String>,
         vaultGeneration: String
-    ) {
+    ) = synchronized(vaultLock) {
         val currentEntries =
             SosOfflineFlushPolicy.parsePendingQueueEntries(prefs.all[KEY_PENDING_SOS])
         val remaining = SosOfflineFlushPolicy.filterRemainingQueueEntries(

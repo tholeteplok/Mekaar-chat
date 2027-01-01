@@ -152,6 +152,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
             // D-C3: Engine Protokol v2 hanya di-bootstrap sesudah layar PIN terbuka.
           }
         case AuthChangeEvent.signedOut:
+          final exitingUserId = state.user?.id;
           OptInDiagnosticsService.instance.updateSessionGate(
             isAuthenticated: false,
             isPinUnlocked: false,
@@ -161,6 +162,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
           unawaited(
             SosTeardownCoordinator.instance.teardownOnSessionExit(
               reason: 'auth_signed_out_event',
+              expectedUserId: exitingUserId,
             ),
           );
           unawaited(ProtocolV2Service.instance.closeSession());
@@ -546,9 +548,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> logout() async {
+    final exitingUserId = state.user?.id ??
+        (SupabaseService.isInitialized ? SupabaseService().currentUserId : null);
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'logout',
+      expectedUserId: exitingUserId,
     );
     OptInDiagnosticsService.instance.updateSessionGate(
       isAuthenticated: false,
@@ -608,6 +613,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
     if (state.isDecoyActive || state.unlockMode != AuthUnlockMode.master) {
       throw StateError('Hapus akun hanya dari sesi master');
     }
+    final exitingUserId = (userId ??
+            state.user?.id ??
+            (SupabaseService.isInitialized
+                ? SupabaseService().currentUserId
+                : null))
+        ?.trim();
     if (password != null &&
         password.isNotEmpty &&
         (googleIdToken == null || googleIdToken.isEmpty) &&
@@ -621,11 +632,12 @@ class AuthNotifier extends StateNotifier<AuthState> {
         googleIdToken: googleIdToken,
         suspendedDeletion: suspendedDeletion,
         identifier: identifier,
-        userId: userId ?? state.user?.id,
+        userId: exitingUserId,
       );
     }
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'delete_account',
+      expectedUserId: exitingUserId,
     );
     OptInDiagnosticsService.instance.updateSessionGate(
       isAuthenticated: false,

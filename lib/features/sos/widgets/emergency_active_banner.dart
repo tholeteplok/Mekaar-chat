@@ -25,6 +25,45 @@ class EmergencyActiveBanner extends ConsumerWidget {
     this.padding = const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
   });
 
+  @visibleForTesting
+  static Future<void> handleEndSosTap(
+    BuildContext context,
+    WidgetRef ref, {
+    required bool isQueued,
+  }) async {
+    HapticService.trigger(MekaarHapticIntent.selection);
+    final pinVerified = await MekaarPinVerificationSheet.verify(
+      context,
+      title: isQueued ? 'Batalkan SOS Tertunda' : 'Nonaktifkan Mode Darurat',
+      subtitle: 'Masukkan 6 digit PIN untuk menghentikan pelacakan SOS',
+    );
+
+    if (pinVerified == true && context.mounted) {
+      final ended = await ref.read(sosProvider.notifier).endSOS();
+      if (!context.mounted) return;
+      if (ended) {
+        HapticService.trigger(MekaarHapticIntent.success);
+        MekaarSnackbar.info(
+          context,
+          isQueued
+              ? 'SOS tertunda berhasil dibatalkan'
+              : 'Mode Darurat telah dinonaktifkan',
+        );
+      } else {
+        HapticService.trigger(MekaarHapticIntent.warning);
+        final errMsg = ref.read(sosProvider).message;
+        MekaarSnackbar.error(
+          context,
+          (errMsg != null && errMsg.isNotEmpty)
+              ? errMsg
+              : (isQueued
+                    ? 'SOS tertunda gagal dibatalkan. Coba lagi.'
+                    : 'Mode Darurat gagal dinonaktifkan. Coba lagi.'),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final sosState = ref.watch(sosProvider);
@@ -124,53 +163,9 @@ class EmergencyActiveBanner extends ConsumerWidget {
               label: isQueued
                   ? 'Batalkan SOS tertunda'
                   : 'Akhiri mode darurat SOS',
-              onTap: () async {
-                HapticService.trigger(MekaarHapticIntent.selection);
-                final pinVerified = await MekaarPinVerificationSheet.verify(
-                  context,
-                  title: isQueued
-                      ? 'Batalkan SOS Tertunda'
-                      : 'Nonaktifkan Mode Darurat',
-                  subtitle:
-                      'Masukkan 6 digit PIN untuk menghentikan pelacakan SOS',
-                );
-
-                if (pinVerified == true && context.mounted) {
-                  await ref.read(sosProvider.notifier).endSOS();
-                  HapticService.trigger(MekaarHapticIntent.success);
-                  if (!context.mounted) return;
-                  MekaarSnackbar.info(
-                    context,
-                    isQueued
-                        ? 'SOS tertunda berhasil dibatalkan'
-                        : 'Mode Darurat telah dinonaktifkan',
-                  );
-                }
-              },
+              onTap: () => handleEndSosTap(context, ref, isQueued: isQueued),
               child: InkWell(
-                onTap: () async {
-                  HapticService.trigger(MekaarHapticIntent.selection);
-                  final pinVerified = await MekaarPinVerificationSheet.verify(
-                    context,
-                    title: isQueued
-                        ? 'Batalkan SOS Tertunda'
-                        : 'Nonaktifkan Mode Darurat',
-                    subtitle:
-                        'Masukkan 6 digit PIN untuk menghentikan pelacakan SOS',
-                  );
-
-                  if (pinVerified == true && context.mounted) {
-                    await ref.read(sosProvider.notifier).endSOS();
-                    HapticService.trigger(MekaarHapticIntent.success);
-                    if (!context.mounted) return;
-                    MekaarSnackbar.info(
-                      context,
-                      isQueued
-                          ? 'SOS tertunda berhasil dibatalkan'
-                          : 'Mode Darurat telah dinonaktifkan',
-                    );
-                  }
-                },
+                onTap: () => handleEndSosTap(context, ref, isQueued: isQueued),
                 borderRadius: BorderRadius.circular(MekaarRadius.sm),
                 child: Container(
                   constraints: const BoxConstraints(
