@@ -90,6 +90,9 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       state = blocker ?? E2eeRoomStatus.groupE2eeReady;
       return;
     }
+    if (_isGroup) {
+      return;
+    }
     final status = E2eeService.instance.identityStatusNotifier.value;
     if (status.isConflict) {
       state = E2eeRoomStatus.v1IdentityConflict;
@@ -193,18 +196,33 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
     if (isGroup) {
       if (encryptionVersion >= 1) {
+        final initialBlocker = _resolveOwnIdentityBlockerStatus();
+        if (initialBlocker != null) {
+          state = initialBlocker;
+          return;
+        }
+        final ownStatus = E2eeService.instance.identityStatusNotifier.value;
+        if (ownStatus.status == OwnIdentitySyncStatus.uninitialized) {
+          final uid = SupabaseService().currentUserId;
+          final skip = await NewDeviceCleanSlateService.instance
+              .shouldSkipBackgroundIdentityInit(uid);
+          if (isStale() || !_isGroup) return;
+          if (!skip) {
+            try {
+              await E2eeService.instance.ensureIdentity();
+            } on E2eeIdentityConflictException {
+              if (isStale() || !_isGroup) return;
+              state = E2eeRoomStatus.v1IdentityConflict;
+              return;
+            } on E2eeStorageReadException {
+              if (isStale() || !_isGroup) return;
+              state = E2eeRoomStatus.v1StorageUnavailable;
+              return;
+            } catch (_) {}
+          }
+          if (isStale() || !_isGroup) return;
+        }
         state = _resolveOwnIdentityBlockerStatus() ?? E2eeRoomStatus.groupE2eeReady;
-        final uid = SupabaseService().currentUserId;
-        unawaited(
-          NewDeviceCleanSlateService.instance
-              .shouldSkipBackgroundIdentityInit(uid)
-              .then((skip) {
-            if (!skip) {
-              return E2eeService.instance.ensureIdentity();
-            }
-            return null;
-          }),
-        );
       } else {
         state = E2eeRoomStatus.groupServerEncrypted;
       }
@@ -312,7 +330,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
   }
 
   Future<void> retry({bool isGroup = false}) async {
-    if (!isGroup && state == E2eeRoomStatus.v1PublishPending) {
+    if (state == E2eeRoomStatus.v1PublishPending) {
       await E2eeService.instance.retryPendingIdentityPublishIfNeeded();
       if (!mounted) return;
       final st = E2eeService.instance.identityStatusNotifier.value;
@@ -333,9 +351,8 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       }
       return;
     }
-    if (!isGroup &&
-        (state == E2eeRoomStatus.v1IdentityUnconfirmed ||
-            state == E2eeRoomStatus.v1StorageUnavailable)) {
+    if (state == E2eeRoomStatus.v1IdentityUnconfirmed ||
+        state == E2eeRoomStatus.v1StorageUnavailable) {
       await E2eeService.instance.reconcileOwnIdentityWithServer();
       if (!mounted) return;
       await initializeRoomSecurity(

@@ -93,7 +93,12 @@ class ChatBottomArea extends ConsumerWidget {
       context,
     );
     final e2eeStatus = ref.watch(e2eeRoomStatusProvider(chatId));
-    final isComposerEnabled = isGroup || e2eeStatus.isE2ee;
+    final isOwnIdentityBlocked = e2eeStatus == E2eeRoomStatus.v1IdentityConflict ||
+        e2eeStatus == E2eeRoomStatus.v1PublishPending ||
+        e2eeStatus == E2eeRoomStatus.v1IdentityUnconfirmed ||
+        e2eeStatus == E2eeRoomStatus.v1StorageUnavailable;
+    final isComposerEnabled =
+        isGroup ? !isOwnIdentityBlocked : e2eeStatus.isE2ee;
     final isOtherTyping = ref.watch(typingStateProvider(chatId));
 
     final Widget content;

@@ -252,12 +252,11 @@ class NewDeviceCleanSlateService {
     }
 
     // 0. Gerbang tri-state X25519 & Ed25519 sebelum menyentuh server/riwayat lokal:
-    //    error baca storage TIDAK BOLEH memicu arming atau clean-slate destruktif,
-    //    termasuk saat melanjutkan pending marker yang sudah ter-arming.
+    //    error baca storage TIDAK BOLEH memicu clean-slate destruktif maupun
+    //    melepas status armed (agar jalur latar tidak membuat identitas baru).
     if (ports.checkLocalEd25519IdentityState != null) {
       final edState = await ports.checkLocalEd25519IdentityState!();
       if (edState == LocalIdentityStorageState.error) {
-        clearOnboardingArmed(userId);
         return const CleanSlateResult(
           completed: false,
           errorMessage:
@@ -268,7 +267,6 @@ class NewDeviceCleanSlateService {
     if (ports.checkLocalIdentityState != null) {
       final storageState = await ports.checkLocalIdentityState!();
       if (storageState == LocalIdentityStorageState.error) {
-        clearOnboardingArmed(userId);
         return const CleanSlateResult(
           completed: false,
           errorMessage:

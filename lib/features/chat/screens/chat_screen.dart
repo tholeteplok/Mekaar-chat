@@ -1202,8 +1202,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       String? peerPub;
       String? peerEdPub;
       var usedV2Identity = false;
+      int? freezeGen;
       if (ProtocolV2Service.instance.isEnabled &&
-          ProtocolV2Service.instance.isEngineReady) {
+          ProtocolV2Service.instance.isEngineReady &&
+          await ref
+              .read(chatRepositoryProvider)
+              .isRoomProtocolV2Active(widget.chatId)) {
+        freezeGen =
+            ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
         final v2Id =
             await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
         if (v2Id != null) {
@@ -1217,7 +1223,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         peerPub = peerKeys.x25519PublicKey;
         peerEdPub = peerKeys.ed25519IdentityKey;
       }
+      final namespaceChanged = _isUsingV2KeyTrust != usedV2Identity;
       _isUsingV2KeyTrust = usedV2Identity;
+      if (namespaceChanged && mounted) {
+        setState(() => _peerKeyTrust = null);
+      }
       if (!mounted || peerPub == null || peerPub.isEmpty) return;
       final fp = E2eeService.getPublicKeyFingerprint(peerPub);
       if (fp.isEmpty) return;
@@ -1233,8 +1243,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             usedV2Identity ? KeyTrustNamespace.v2 : KeyTrustNamespace.v1,
       );
       if (usedV2Identity) {
-        final freezeGen =
-            ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
         await ProtocolV2Service.instance.syncPeerIdentityFreezeStateSerialized(
           peerId,
           eval,
@@ -1264,10 +1272,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
     if (_isUsingV2KeyTrust && ProtocolV2Service.instance.isEnabled) {
       // Jangan pernah memanggil acceptVerifiedPeerIdentityChange diam-diam dari
-      // tombol tutup banner atau tanpa eval/sidik jari yang sudah ditampilkan.
+      // tombol tutup banner atau mengakui changedFromVerified tanpa verifikasi.
       if (ProtocolV2Service.instance.isPeerFrozen(peerId) ||
           eval == null ||
-          eval.currentFingerprint.isEmpty) {
+          eval.currentFingerprint.isEmpty ||
+          eval.status == PeerKeyTrustStatus.changedFromVerified) {
         unawaited(_handleShowSafetyNumber());
         return;
       }
@@ -1891,6 +1900,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     try {
+      final freezeGen =
+          ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
       final peerIdentity =
           await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
       if (peerIdentity == null || !mounted) {
@@ -1916,8 +1927,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       );
       var isVerified = _peerKeyTrust?.isVerified ?? false;
       if (ownerId.isNotEmpty && xFp.isNotEmpty) {
-        final freezeGen =
-            ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
         final eval = await E2eeKeyTrustService.instance.evaluatePeerFingerprint(
           ownerUserId: ownerId,
           peerUserId: peerId,
@@ -2671,6 +2680,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       isGroup: _effectiveIsGroup,
     );
     if (markers[originalMsg.id]?.canApprove != true) return;
+    if (originalMsg.autoDeleteAt != null &&
+        !originalMsg.autoDeleteAt!.toUtc().isAfter(DateTime.now().toUtc())) {
+      MekaarSnackbar.info(
+        context,
+        'Pesan sudah kedaluwarsa dan tidak dapat dikirim ulang.',
+      );
+      return;
+    }
     _inFlightApproveResendIds.add(originalMsg.id);
     try {
       await ref.read(chatActionsProvider).sendMessage(
@@ -2682,6 +2699,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             autoDeleteHours: _autoDeleteHours,
             autoDeleteMinutes: _autoDeleteMinutes > 0 ? _autoDeleteMinutes : null,
             scheduledWipeTargetAt: _scheduledWipeTargetAt,
+            maxAutoDeleteAtUtc: originalMsg.autoDeleteAt,
             isGroup: _effectiveIsGroup,
           );
     } catch (_) {
@@ -3994,37 +4012,91 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       ? _participantNames[pinnedMsg.senderId]
                       : null;
 
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      appBar,
-                      if (showPinnedBar && _pinnedMessageId != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
-                          child: MekaarPinnedMessageBar(
-                            previewText: formatPinnedMessagePreview(pinnedMsg),
-                            senderName: pinnedSenderName,
-                            canUnpin:
-                                _myGroupRole == 'owner' ||
-                                _myGroupRole == 'admin',
-                            onTap: () => _jumpToMessage(
-                              _pinnedMessageId!,
-                              fromBottom: true,
-                            ),
-                            onUnpin: _confirmUnpinMessage,
+                  return ValueListenableBuilder<Set<String>>(
+                    valueListenable:
+                        ProtocolV2Service.instance.frozenVerifiedPeersNotifier,
+                    builder: (context, frozenPeers, _) {
+                      Widget? reactiveBanner = keyChangedBanner;
+                      final directPeerId = _effectiveOtherUserId;
+                      final nowFrozen = !_effectiveIsGroup &&
+                          directPeerId != null &&
+                          directPeerId.isNotEmpty &&
+                          ProtocolV2Service.instance.isEnabled &&
+                          frozenPeers.contains(directPeerId);
+                      if (nowFrozen && !isV2PeerFrozen) {
+                        reactiveBanner = MekaarBanner(
+                          key: const ValueKey('e2ee_key_changed_banner'),
+                          color: MekaarColors.sosCoral,
+                          icon: SolarIconsBold.shieldWarning,
+                          margin: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 8,
                           ),
-                        ),
-                      if (liveBanner != null)
-                        KeyedSubtree(
-                          key: _liveBannerKey,
-                          child: liveBanner,
-                        ),
-                      if (keyChangedBanner != null)
-                        KeyedSubtree(
-                          key: _keyChangedBannerKey,
-                          child: keyChangedBanner,
-                        ),
-                    ],
+                          onTap: () => unawaited(_handleShowSafetyNumber()),
+                          content: Semantics(
+                            button: true,
+                            excludeSemantics: true,
+                            onTap: () => unawaited(_handleShowSafetyNumber()),
+                            label:
+                                'Periksa perubahan kunci keamanan $_effectiveChatName',
+                            child: Text(
+                              'Kunci keamanan $_effectiveChatName berubah (pengiriman dibekukan). Ketuk untuk meninjau.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: MekaarColors.textPrimaryOf(context),
+                              ),
+                            ),
+                          ),
+                          action: TextButton(
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(48, 48),
+                              foregroundColor: MekaarColors.sosCoral,
+                            ),
+                            onPressed: () =>
+                                unawaited(_handleShowSafetyNumber()),
+                            child: const Text('Tinjau'),
+                          ),
+                        );
+                      } else if (!nowFrozen &&
+                          isV2PeerFrozen &&
+                          _peerKeyTrust?.shouldShowBanner != true) {
+                        reactiveBanner = null;
+                      }
+                      return Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          appBar,
+                          if (showPinnedBar && _pinnedMessageId != null)
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
+                              child: MekaarPinnedMessageBar(
+                                previewText: formatPinnedMessagePreview(pinnedMsg),
+                                senderName: pinnedSenderName,
+                                canUnpin:
+                                    _myGroupRole == 'owner' ||
+                                    _myGroupRole == 'admin',
+                                onTap: () => _jumpToMessage(
+                                  _pinnedMessageId!,
+                                  fromBottom: true,
+                                ),
+                                onUnpin: _confirmUnpinMessage,
+                              ),
+                            ),
+                          if (liveBanner != null)
+                            KeyedSubtree(
+                              key: _liveBannerKey,
+                              child: liveBanner,
+                            ),
+                          if (reactiveBanner != null)
+                            KeyedSubtree(
+                              key: _keyChangedBannerKey,
+                              child: reactiveBanner,
+                            ),
+                        ],
+                      );
+                    },
                   );
                 },
               ),

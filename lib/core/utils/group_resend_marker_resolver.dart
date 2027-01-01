@@ -68,6 +68,20 @@ class _ResendRequestAccumulator {
 class GroupResendMarkerResolver {
   const GroupResendMarkerResolver._();
 
+  static const String controlAppendOnlyResentReplyText =
+      'Pembaruan pesan telah dikirim ulang.';
+  static const String controlSkdmResentReplyText =
+      'Kunci pesan grup telah dikirim ulang.';
+  static const String controlMetaMissingSkdmResyncedReplyText =
+      'Kunci grup aktif sudah disinkronkan ulang, tetapi pembaruan pesan lama (seperti edit atau reaksi) tidak lagi tersimpan di perangkat pengirim.';
+  static const String controlMetaMissingUnavailableReplyText =
+      'Pembaruan pesan lama tidak lagi tersimpan di perangkat pengirim sehingga tidak dapat dipulihkan.';
+
+  static const Set<String> fullRecoveryControlReplyTexts = {
+    controlAppendOnlyResentReplyText,
+    controlSkdmResentReplyText,
+  };
+
   /// Apakah [msg] merupakan pesan permintaan kirim ulang grup berbasis teks
   /// yang mengutip pesan asli (`replyToId` terisi).
   static bool isResendRequestMessage(Message msg) {
@@ -80,8 +94,9 @@ class GroupResendMarkerResolver {
   }
 
   /// Apakah [message] merupakan sentinel kontrol permanen yang sudah
-  /// diselesaikan oleh balasan pemenuhan/pemulihan non-sentinel dari pengirim
-  /// asli yang mengutip `message.id`.
+  /// benar-benar dipulihkan penuh oleh balasan resmi pengirim asli yang
+  /// mengutip `message.id`. Balasan jujur meta-absen/tidak tersedia TIDAK
+  /// menyembunyikan sentinel agar peminta tidak kehilangan informasi.
   static bool isFulfilledPermanentControlSentinel({
     required Message message,
     required List<Message> messages,
@@ -96,7 +111,7 @@ class GroupResendMarkerResolver {
       if (r.replyToId != message.id) return false;
       if (isResendRequestMessage(r)) return false;
       if (E2eeSentinelPresenter.isSentinel(r.content)) return false;
-      return r.content.trim().isNotEmpty || (r.mediaUrl?.isNotEmpty ?? false);
+      return fullRecoveryControlReplyTexts.contains(r.content.trim());
     });
   }
 
@@ -196,10 +211,14 @@ class GroupResendMarkerResolver {
       final requestedByMe =
           currentUserId != null && info.requesterIds.contains(currentUserId);
 
+      final nowUtc = (now ?? DateTime.now().toUtc()).toUtc();
+      final isExpired = original.autoDeleteAt != null &&
+          !original.autoDeleteAt!.toUtc().isAfter(nowUtc);
       final GroupResendMarkerRole role;
       if (isOriginalSender) {
         final canApprove = !original.isViewOnce &&
             !originalIsSentinel &&
+            !isExpired &&
             (original.content.isNotEmpty ||
                 (original.mediaUrl?.isNotEmpty ?? false));
         role = canApprove

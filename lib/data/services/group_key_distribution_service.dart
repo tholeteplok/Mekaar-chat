@@ -76,6 +76,26 @@ enum SkdmFailureReason {
   unexpectedError,
 }
 
+/// Ringkasan hasil distribusi SKDM per anggota (non-senyap).
+class SkdmDistributionReport {
+  final int attempted;
+  final int succeeded;
+  final int failed;
+  final List<String> frozenMemberIds;
+  final List<String> failedMemberIds;
+
+  const SkdmDistributionReport({
+    required this.attempted,
+    required this.succeeded,
+    required this.failed,
+    this.frozenMemberIds = const [],
+    this.failedMemberIds = const [],
+  });
+
+  bool get allSucceeded => failed == 0 && frozenMemberIds.isEmpty;
+  bool get hasAnyFailure => failed > 0 || frozenMemberIds.isNotEmpty;
+}
+
 /// Hasil terstruktur pemrosesan pesan kontrol sistem E2EE beserta alasan aman.
 class SystemControlProcessResult {
   const SystemControlProcessResult({
@@ -920,6 +940,22 @@ class GroupKeyDistributionService {
     required List<String> memberUserIds,
     bool forceResend = false,
   }) async {
+    await distributeSenderKeyToGroupMembersDetailed(
+      groupId: groupId,
+      currentUserId: currentUserId,
+      memberUserIds: memberUserIds,
+      forceResend: forceResend,
+    );
+  }
+
+  /// Versi terperinci dari [distributeSenderKeyToGroupMembers] yang melaporkan
+  /// kegagalan maupun pembekuan identitas per anggota tanpa menelan hasil secara senyap.
+  Future<SkdmDistributionReport> distributeSenderKeyToGroupMembersDetailed({
+    required String groupId,
+    required String currentUserId,
+    required List<String> memberUserIds,
+    bool forceResend = false,
+  }) async {
     final ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(groupId);
     final alreadyDistributed = forceResend
         ? <String>{}
@@ -928,7 +964,13 @@ class GroupKeyDistributionService {
     final pendingTargets = memberUserIds
         .where((id) => id != currentUserId && !alreadyDistributed.contains(id))
         .toList();
-    if (pendingTargets.isEmpty) return;
+    if (pendingTargets.isEmpty) {
+      return const SkdmDistributionReport(
+        attempted: 0,
+        succeeded: 0,
+        failed: 0,
+      );
+    }
 
     final built = await _buildSignedSkdmWithPublishStatus(
       ourRecord,
@@ -941,6 +983,8 @@ class GroupKeyDistributionService {
     });
 
     final newlyDistributed = <String>[];
+    final frozenMemberIds = <String>[];
+    final failedMemberIds = <String>[];
     for (final memberId in pendingTargets) {
       try {
         // Dapatkan atau buat kanal obrolan 1:1 langsung
@@ -956,6 +1000,7 @@ class GroupKeyDistributionService {
         newlyDistributed.add(memberId);
         _logger.d('SKDM terkirim ke anggota $memberId untuk grup $groupId (keyId: ${ourRecord.keyId}, ctr: ${ourRecord.counter})');
       } on ProtocolV2IdentityFreezeException {
+        frozenMemberIds.add(memberId);
         _recordResult(
           SystemControlProcessOutcome.transientFailure,
           SkdmFailureReason.peerIdentityFrozen,
@@ -964,6 +1009,7 @@ class GroupKeyDistributionService {
           'Distribusi SKDM ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
         );
       } catch (e) {
+        failedMemberIds.add(memberId);
         _logger.w('Gagal mendistribusikan SKDM ke anggota $memberId: $e');
       }
     }
@@ -983,6 +1029,14 @@ class GroupKeyDistributionService {
         );
       }
     }
+
+    return SkdmDistributionReport(
+      attempted: pendingTargets.length,
+      succeeded: newlyDistributed.length,
+      failed: frozenMemberIds.length + failedMemberIds.length,
+      frozenMemberIds: List.unmodifiable(frozenMemberIds),
+      failedMemberIds: List.unmodifiable(failedMemberIds),
+    );
   }
 
   /// Meminta kunci ulang (resync / self-healing) ke pengirim spesifik saat dekripsi pesan tertunda.

@@ -1069,6 +1069,7 @@ DateTime? resolveEffectiveAutoDeleteAt({
   int? autoDeleteMinutes,
   int? autoDeleteHours,
   DateTime? scheduledWipeTargetAt,
+  DateTime? maxAutoDeleteAtUtc,
 }) {
   DateTime? disappearingTarget;
   if (autoDeleteMinutes != null && autoDeleteMinutes > 0) {
@@ -1082,12 +1083,22 @@ DateTime? resolveEffectiveAutoDeleteAt({
       ? scheduledWipeTargetAt.toUtc()
       : null;
 
+  DateTime? result;
   if (disappearingTarget != null && wipeTarget != null) {
-    return disappearingTarget.isBefore(wipeTarget)
+    result = disappearingTarget.isBefore(wipeTarget)
         ? disappearingTarget
         : wipeTarget;
+  } else {
+    result = disappearingTarget ?? wipeTarget;
   }
-  return disappearingTarget ?? wipeTarget;
+
+  if (maxAutoDeleteAtUtc != null) {
+    final cap = maxAutoDeleteAtUtc.toUtc();
+    if (result == null || cap.isBefore(result)) {
+      result = cap;
+    }
+  }
+  return result;
 }
 
 // ─────────────────────────────────────────
@@ -1117,6 +1128,7 @@ class ChatActionsNotifier {
     int? autoDeleteHours,
     int? autoDeleteMinutes,
     DateTime? scheduledWipeTargetAt,
+    DateTime? maxAutoDeleteAtUtc,
     bool isGroup = false,
     bool isForwarded = false,
   }) async {
@@ -1125,6 +1137,7 @@ class ChatActionsNotifier {
       autoDeleteMinutes: autoDeleteMinutes,
       autoDeleteHours: autoDeleteHours,
       scheduledWipeTargetAt: scheduledWipeTargetAt,
+      maxAutoDeleteAtUtc: maxAutoDeleteAtUtc,
     );
 
     final sentMessage = await _chatRepository.sendMessage(

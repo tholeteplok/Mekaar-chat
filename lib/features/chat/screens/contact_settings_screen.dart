@@ -219,6 +219,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
       final isV2Room = directRoom.isNotEmpty &&
           await repo.isRoomProtocolV2Active(directRoom);
       if (isV2Room) {
+        final freezeGen = ProtocolV2Service.instance
+            .currentPeerFreezeGeneration(widget.otherUserId);
         final v2Id = await ProtocolV2Service.instance.refreshPeerIdentity(
           widget.otherUserId,
         );
@@ -227,15 +229,94 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
           peerEdPub = base64Encode(v2Id.ed25519);
           trustNamespace = KeyTrustNamespace.v2;
         }
+        if (peerPub == null || peerPub.isEmpty) {
+          final peerKeys = await E2eeService.instance.getPeerPublicKeys(
+            widget.otherUserId,
+          );
+          peerPub = peerKeys.x25519PublicKey;
+          peerEdPub = peerKeys.ed25519IdentityKey;
+        }
+        _activeTrustNamespace = trustNamespace;
+        final fingerprint = peerPub != null
+            ? E2eeService.getPublicKeyFingerprint(peerPub)
+            : '';
+        final ed25519Fingerprint = (peerEdPub != null && peerEdPub.isNotEmpty)
+            ? E2eeService.getPublicKeyFingerprint(peerEdPub)
+            : '';
+        final ownerUserId = ref.read(authProvider).user?.id ?? '';
+        PeerKeyEvaluation? keyTrustEvaluation;
+        if (fingerprint.isNotEmpty &&
+            ownerUserId.isNotEmpty &&
+            widget.otherUserId.isNotEmpty) {
+          keyTrustEvaluation = await E2eeKeyTrustService.instance
+              .evaluatePeerFingerprint(
+                ownerUserId: ownerUserId,
+                peerUserId: widget.otherUserId,
+                currentFingerprint: fingerprint,
+                currentEd25519Fingerprint: ed25519Fingerprint,
+                namespace: trustNamespace,
+              );
+          if (trustNamespace == KeyTrustNamespace.v2) {
+            await ProtocolV2Service.instance
+                .syncPeerIdentityFreezeStateSerialized(
+                  widget.otherUserId,
+                  keyTrustEvaluation,
+                  expectedGeneration: freezeGen,
+                );
+          }
+          if (keyTrustEvaluation.hasKeyChanged ||
+              keyTrustEvaluation.shouldShowBanner) {
+            unawaited(
+              repo.invalidateDirectRoomKeyAndRetry(
+                roomId: directRoom.isNotEmpty ? directRoom : null,
+                peerUserId: widget.otherUserId,
+                refreshV2: trustNamespace == KeyTrustNamespace.v2,
+              ),
+            );
+          }
+        }
+        final lastSeen = await repo.getLastSeen(widget.otherUserId);
+        String? peerAvatarUrl;
+        String? peerUsername;
+        String? peerBio;
+        String invitationMode = 'approved_only';
+        try {
+          final profileRow = await ref
+              .read(supabaseServiceProvider)
+              .client
+              .from('public_profiles')
+              .select('avatar_url, username, bio, chat_invitation_mode')
+              .eq('id', widget.otherUserId)
+              .maybeSingle();
+          peerAvatarUrl = profileRow?['avatar_url'] as String?;
+          peerUsername = profileRow?['username'] as String?;
+          peerBio = profileRow?['bio'] as String?;
+          invitationMode =
+              profileRow?['chat_invitation_mode'] as String? ?? 'approved_only';
+        } catch (_) {}
+        if (!mounted) return;
+        setState(() {
+          _resolvedRoomId = directRoom;
+          _chatInvitationMode = invitationMode;
+          _isMuted = prefs?.isMuted ?? false;
+          _isBlocked = blocked;
+          _e2eeFingerprint = fingerprint;
+          _ed25519Fingerprint = ed25519Fingerprint;
+          _keyTrustEvaluation = keyTrustEvaluation;
+          _avatarUrl = peerAvatarUrl;
+          _username = peerUsername;
+          _bio = peerBio;
+          _lastSeenAt = lastSeen;
+          _isLoading = false;
+        });
+        return;
       }
     }
-    if (peerPub == null || peerPub.isEmpty) {
-      final peerKeys = await E2eeService.instance.getPeerPublicKeys(
-        widget.otherUserId,
-      );
-      peerPub = peerKeys.x25519PublicKey;
-      peerEdPub = peerKeys.ed25519IdentityKey;
-    }
+    final peerKeys = await E2eeService.instance.getPeerPublicKeys(
+      widget.otherUserId,
+    );
+    peerPub = peerKeys.x25519PublicKey;
+    peerEdPub = peerKeys.ed25519IdentityKey;
     _activeTrustNamespace = trustNamespace;
     final fingerprint = peerPub != null
         ? E2eeService.getPublicKeyFingerprint(peerPub)
@@ -317,6 +398,8 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
   Future<void> _handleShowSafetyNumberV2() async {
     final peerId = widget.otherUserId;
     try {
+      final freezeGen =
+          ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
       final peerIdentity =
           await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
       if (!mounted) return;
@@ -348,7 +431,11 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
           currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
           namespace: KeyTrustNamespace.v2,
         );
-        ProtocolV2Service.instance.syncPeerIdentityFreezeState(peerId, eval);
+        await ProtocolV2Service.instance.syncPeerIdentityFreezeStateSerialized(
+          peerId,
+          eval,
+          expectedGeneration: freezeGen,
+        );
       }
       if (!mounted) return;
       final ownStatus =

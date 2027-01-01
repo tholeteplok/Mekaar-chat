@@ -179,12 +179,14 @@ class _InFlightRoomKey {
   String? peerId;
   int? peerGen;
   final bool isFreshFetch;
+  final bool isVerifyCaller;
   final Completer<_RoomKeyLookupResult?> completer;
 
   _InFlightRoomKey({
     required this.roomGen,
     required this.globalGen,
     required this.isFreshFetch,
+    required this.isVerifyCaller,
     required this.completer,
   });
 }
@@ -1843,7 +1845,13 @@ class E2eeService {
         verifyPeerFingerprint: verifyPeerFingerprint,
         canRetryOnInvalidation: attempt < maxAttempts - 1,
       );
-      if (result != null) return result;
+      if (result != null) {
+        if (verifyPeerFingerprint && !result.fetchedFreshFromServer) {
+          useForceRefresh = true;
+          continue;
+        }
+        return result;
+      }
       useForceRefresh = true;
     }
     if (verifyPeerFingerprint) {
@@ -1904,7 +1912,8 @@ class E2eeService {
         inflight.globalGen == currentGlobalGen &&
         (inflight.peerId == null ||
             (_peerKeyGeneration[inflight.peerId!] ?? 0) == inflight.peerGen) &&
-        ((!forceRefresh && !verifyPeerFingerprint) || inflight.isFreshFetch)) {
+        ((!forceRefresh && !verifyPeerFingerprint) || inflight.isFreshFetch) &&
+        (!verifyPeerFingerprint || inflight.isVerifyCaller)) {
       return inflight.completer.future;
     }
 
@@ -1914,6 +1923,7 @@ class E2eeService {
       roomGen: currentRoomGen,
       globalGen: currentGlobalGen,
       isFreshFetch: true,
+      isVerifyCaller: verifyPeerFingerprint,
       completer: completer,
     );
     _roomKeyInflight[roomId] = entry;

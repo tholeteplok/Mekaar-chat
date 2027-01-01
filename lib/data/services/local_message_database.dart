@@ -2276,6 +2276,8 @@ class LocalMessageDatabase {
         await deleteTableIfExists(_roomFilterMetaTableName);
         await deleteTableIfExists(_pendingV2ControlTableName);
         await deleteTableIfExists(_outboundControlResendTableName);
+        await deleteTableIfExists(_fulfilledOutboundControlResendTableName);
+        await deleteTableIfExists(_outboundControlResendRequestsTableName);
       });
       _deletedRoomGenerations.clear();
       _roomFilterMetaMemory.clear();
@@ -3027,5 +3029,119 @@ class LocalMessageDatabase {
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+  }
+
+  static const String _outboundControlResendRequestsTableName =
+      'outbound_control_resend_requests';
+
+  Future<void> _ensureOutboundControlResendRequestsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_outboundControlResendRequestsTableName (
+        request_msg_id TEXT PRIMARY KEY,
+        control_msg_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Membaca state idempoten per-permintaan (`in_progress` | `control_sent` |
+  /// `completed`) secara strict; error DB dilempar ke pemanggil (fail-closed).
+  Future<
+      ({
+        String requestMsgId,
+        String controlMsgId,
+        String status,
+        DateTime updatedAtUtc,
+      })?> getOutboundControlResendRequestState(String requestMsgId) async {
+    if (requestMsgId.isEmpty) return null;
+    final db = await database;
+    await _ensureOutboundControlResendRequestsTable(db);
+    final rows = await db.query(
+      _outboundControlResendRequestsTableName,
+      where: 'request_msg_id = ?',
+      whereArgs: [requestMsgId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final r = rows.first;
+    final reqId = r['request_msg_id']?.toString() ?? '';
+    final ctrlId = r['control_msg_id']?.toString() ?? '';
+    final status = r['status']?.toString() ?? '';
+    final updatedRaw = r['updated_at']?.toString() ?? '';
+    if (reqId.isEmpty || ctrlId.isEmpty || status.isEmpty) return null;
+    return (
+      requestMsgId: reqId,
+      controlMsgId: ctrlId,
+      status: status,
+      updatedAtUtc: DateTime.tryParse(updatedRaw)?.toUtc() ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    );
+  }
+
+  /// Menyimpan/memperbarui state idempoten per-permintaan secara strict.
+  Future<void> upsertOutboundControlResendRequestState({
+    required String requestMsgId,
+    required String controlMsgId,
+    required String status,
+    DateTime? updatedAtUtc,
+  }) async {
+    if (requestMsgId.isEmpty || controlMsgId.isEmpty || status.isEmpty) {
+      throw ArgumentError('Parameter state kirim ulang kontrol tidak valid.');
+    }
+    final db = await database;
+    await _ensureOutboundControlResendRequestsTable(db);
+    await db.insert(
+      _outboundControlResendRequestsTableName,
+      {
+        'request_msg_id': requestMsgId,
+        'control_msg_id': controlMsgId,
+        'status': status,
+        'updated_at': (updatedAtUtc ?? DateTime.now().toUtc())
+            .toUtc()
+            .toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  /// Menghapus baris state idempoten saat pengiriman kontrol gagal (non-terminal).
+  Future<void> deleteOutboundControlResendRequestState(
+    String requestMsgId,
+  ) async {
+    if (requestMsgId.isEmpty) return;
+    final db = await database;
+    await _ensureOutboundControlResendRequestsTable(db);
+    await db.delete(
+      _outboundControlResendRequestsTableName,
+      where: 'request_msg_id = ?',
+      whereArgs: [requestMsgId],
+    );
+  }
+
+  /// Mengecek apakah balasan keluar kita yang mengutip `replyToId` sudah
+  /// tersimpan di DB lokal sejak `sinceUtc` (deduplikasi pasca-crash).
+  Future<bool> hasOutboundReplyToMessageSince({
+    required String roomId,
+    required String replyToId,
+    required String senderId,
+    required DateTime sinceUtc,
+  }) async {
+    if (roomId.isEmpty || replyToId.isEmpty || senderId.isEmpty) return false;
+    final db = await database;
+    final rows = await db.query(
+      _tableName,
+      columns: ['id'],
+      where:
+          'room_id = ? AND reply_to_id = ? AND sender_id = ? AND is_deleted = 0 AND is_silent_deleted = 0 AND created_at >= ?',
+      whereArgs: [
+        roomId,
+        replyToId,
+        senderId,
+        sinceUtc.toUtc().toIso8601String(),
+      ],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
   }
 }

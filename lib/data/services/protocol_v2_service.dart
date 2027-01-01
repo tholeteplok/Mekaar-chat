@@ -1053,6 +1053,7 @@ class ProtocolV2Service {
   })? _lastBootstrapArgs;
   final Map<String, ({List<int> x25519, List<int> ed25519})>
       _peerIdentityCache = {};
+  final Map<String, String> _lastEvaluatedTrustOwnerByPeer = {};
   final Map<String, String> _peerSignedBundleCache = {};
   final Map<String, ({List<int> x25519, List<int> ed25519})>
       _activeSessionIdentityByPeer = {};
@@ -1099,6 +1100,7 @@ class ProtocolV2Service {
     return false;
   }
 
+  int _globalFreezeGeneration = 0;
   final Map<String, int> _peerFreezeGeneration = {};
 
   void _setPeerFrozen(String peerUserId, bool frozen) {
@@ -1393,6 +1395,7 @@ class ProtocolV2Service {
       _logger.w('Gagal menghapus key trust Protokol v2 saat wipe akun: $e');
     }
     _peerIdentityCache.clear();
+    _lastEvaluatedTrustOwnerByPeer.clear();
     _peerSignedBundleCache.clear();
     _activeSessionIdentityByPeer.clear();
     _lastDeviceId = null;
@@ -1421,11 +1424,13 @@ class ProtocolV2Service {
   }
 
   Future<void> _closeEngineOnly({bool resetBootstrapState = false}) async {
+    _globalFreezeGeneration++;
     final h = _handleId;
     _handleId = null;
     _activeUserId = null;
     _needsNetworkPublishSync = false;
     _peerIdentityCache.clear();
+    _lastEvaluatedTrustOwnerByPeer.clear();
     _peerSignedBundleCache.clear();
     _activeSessionIdentityByPeer.clear();
     frozenVerifiedPeersNotifier.value = const <String>{};
@@ -1772,6 +1777,7 @@ class ProtocolV2Service {
           currentEd25519Fingerprint: edFp.isNotEmpty ? edFp : null,
           namespace: KeyTrustNamespace.v2,
         );
+        _lastEvaluatedTrustOwnerByPeer[peerUserId] = ownerId;
         if (eval.hasKeyChanged) {
           _logger.w(
             'Peringatan F-8: identitas Protokol v2 peer $peerUserId berubah.',
@@ -1835,20 +1841,22 @@ class ProtocolV2Service {
   }) async {
     if (isPeerFrozen(peerUserId)) return false;
     final ownerId = _activeUserId;
-    if (ownerId != null && ownerId.isNotEmpty) {
-      try {
-        final stored = await _keyTrustService.readRecordStrict(
-          ownerUserId: ownerId,
-          peerUserId: peerUserId,
-          namespace: KeyTrustNamespace.v2,
-        );
-        if (stored != null && stored.isVerified) {
-          _setPeerFrozen(peerUserId, true);
-          return false;
-        }
-      } catch (_) {
+    if (ownerId == null || ownerId.isEmpty) {
+      _setPeerFrozen(peerUserId, true);
+      return false;
+    }
+    try {
+      final stored = await _keyTrustService.readRecordStrict(
+        ownerUserId: ownerId,
+        peerUserId: peerUserId,
+        namespace: KeyTrustNamespace.v2,
+      );
+      if (stored != null && stored.isVerified) {
+        _setPeerFrozen(peerUserId, true);
         return false;
       }
+    } catch (_) {
+      return false;
     }
     final wasReset = await _resetPeerSessionSinglePath(
       peerUserId: peerUserId,
@@ -2112,7 +2120,7 @@ class ProtocolV2Service {
   }
 
   int currentPeerFreezeGeneration(String peerUserId) =>
-      _peerFreezeGeneration[peerUserId] ?? 0;
+      _globalFreezeGeneration * 1000000 + (_peerFreezeGeneration[peerUserId] ?? 0);
 
   Future<bool> ensurePeerSession({
     required String peerUserId,
@@ -2121,15 +2129,16 @@ class ProtocolV2Service {
   }) async {
     final h = _requireHandle;
     final ownerId = _activeUserId;
-    PeerKeyTrustRecord? storedRecord;
-    if (ownerId != null && ownerId.isNotEmpty) {
-      // Fail-closed: error baca trust store tidak boleh ditelan.
-      storedRecord = await _keyTrustService.readRecordStrict(
-        ownerUserId: ownerId,
-        peerUserId: peerUserId,
-        namespace: KeyTrustNamespace.v2,
-      );
+    if (ownerId == null || ownerId.isEmpty) {
+      _setPeerFrozen(peerUserId, true);
+      throw StateError('TRUST_OWNER_UNAVAILABLE');
     }
+    // Fail-closed: error baca trust store tidak boleh ditelan.
+    final storedRecord = await _keyTrustService.readRecordStrict(
+      ownerUserId: ownerId,
+      peerUserId: peerUserId,
+      namespace: KeyTrustNamespace.v2,
+    );
     final Map<String, dynamic> claimed;
     try {
       claimed = await _transport.claimPrekeyBundle(peerUserId);
@@ -2227,7 +2236,7 @@ class ProtocolV2Service {
       x25519: List<int>.unmodifiable(xBytes),
       ed25519: List<int>.unmodifiable(edBytes),
     );
-    if (ownerId != null && ownerId.isNotEmpty && bEpoch >= 1 && bSerial >= 1) {
+    if (ownerId.isNotEmpty && bEpoch >= 1 && bSerial >= 1) {
       try {
         await _keyTrustService.recordVerifiedBundleFloorStrict(
           ownerUserId: ownerId,
@@ -2297,6 +2306,16 @@ class ProtocolV2Service {
       _fetchPeerIdentityWithBundleUnlocked(String peerUserId) async {
     final cached = _peerIdentityCache[peerUserId];
     if (cached != null) {
+      final ownerId = _activeUserId;
+      if (ownerId != null &&
+          ownerId.isNotEmpty &&
+          _lastEvaluatedTrustOwnerByPeer[peerUserId] != ownerId) {
+        await _evaluatePeerV2IdentityTrust(
+          peerUserId,
+          x25519: cached.x25519,
+          ed25519: cached.ed25519,
+        );
+      }
       return (
         x25519: cached.x25519,
         ed25519: cached.ed25519,
@@ -2600,21 +2619,22 @@ class ProtocolV2Service {
         'SENDER_ID_MISMATCH: expectedSenderId ($expectedSenderId) != peerUserId ($peerUserId)',
       );
     }
+    final ownerId = _activeUserId;
+    if (ownerId == null || ownerId.isEmpty) {
+      _setPeerFrozen(peerUserId, true);
+      throw StateError('TRUST_OWNER_UNAVAILABLE');
+    }
     final eval = await _evaluatePeerV2IdentityTrust(
       peerUserId,
       x25519: peerX25519,
       ed25519: peerEd25519,
     );
-    PeerKeyTrustRecord? storedRecord;
-    final ownerId = _activeUserId;
-    if (ownerId != null && ownerId.isNotEmpty) {
-      // Fail-closed: error baca trust store tidak boleh ditelan saat dekripsi.
-      storedRecord = await _keyTrustService.readRecordStrict(
-        ownerUserId: ownerId,
-        peerUserId: peerUserId,
-        namespace: KeyTrustNamespace.v2,
-      );
-    }
+    // Fail-closed: error baca trust store tidak boleh ditelan saat dekripsi.
+    final storedRecord = await _keyTrustService.readRecordStrict(
+      ownerUserId: ownerId,
+      peerUserId: peerUserId,
+      namespace: KeyTrustNamespace.v2,
+    );
     if (eval != null &&
         eval.status == PeerKeyTrustStatus.changedFromVerified &&
         eval.shouldShowBanner) {
@@ -2917,6 +2937,7 @@ class ProtocolV2Service {
     required String ownerUserId,
     required String peerUserId,
   }) async {
+    final freezeGen = currentPeerFreezeGeneration(peerUserId);
     PeerKeyTrustRecord? trustRecord;
     try {
       trustRecord = await _keyTrustService.readRecordStrict(
@@ -3001,7 +3022,11 @@ class ProtocolV2Service {
       );
     }
 
-    syncPeerIdentityFreezeState(peerUserId, eval);
+    await syncPeerIdentityFreezeStateSerialized(
+      peerUserId,
+      eval,
+      expectedGeneration: freezeGen,
+    );
     final isFrozen = isPeerFrozen(peerUserId) ||
         (eval.status == PeerKeyTrustStatus.changedFromVerified &&
             eval.shouldShowBanner);

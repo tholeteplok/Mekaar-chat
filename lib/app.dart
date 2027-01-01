@@ -97,6 +97,8 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       if (!LocalMessageDatabase.instance.isDecoy &&
           ref.read(authProvider).user != null) {
         try {
+          ref.read(chatRepositoryProvider).isAppLockedCheck =
+              () => ref.read(autoLockControllerProvider).isLockScreenActive;
           unawaited(ref.read(chatActionsProvider).cleanupOrphanedLiveSession());
         } catch (_) {}
       }
