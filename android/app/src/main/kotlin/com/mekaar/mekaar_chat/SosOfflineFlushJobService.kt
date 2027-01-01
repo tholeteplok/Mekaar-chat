@@ -95,7 +95,12 @@ class SosOfflineFlushJobService : JobService() {
                 val vaultPrefs = context.getSharedPreferences(PREFS_VAULT, Context.MODE_PRIVATE)
                 val existingJson = loadEncryptedPayload(context)
                 val existingSnapshot = existingJson?.let { toSnapshot(it) }
-                val ownerEpoch = vaultPrefs.getLong(ownerEpochKey(incoming.userId), 0L)
+                val incomingOwnerEpoch = vaultPrefs.getLong(ownerEpochKey(incoming.userId), 0L)
+                val existingOwnerEpoch = if (existingSnapshot != null && existingSnapshot.userId.isNotEmpty()) {
+                    vaultPrefs.getLong(ownerEpochKey(existingSnapshot.userId), 0L)
+                } else {
+                    0L
+                }
                 val globalEpoch = vaultPrefs.getLong(KEY_CANCEL_EPOCH, 0L)
                 val cancelledGens =
                     vaultPrefs.getStringSet(KEY_CANCELLED_GENERATIONS, emptySet()) ?: emptySet()
@@ -104,7 +109,8 @@ class SosOfflineFlushJobService : JobService() {
                         existingVault = existingSnapshot,
                         incoming = incoming,
                         nowMs = nowMs,
-                        ownerStoredEpoch = ownerEpoch,
+                        incomingOwnerStoredEpoch = incomingOwnerEpoch,
+                        existingOwnerStoredEpoch = existingOwnerEpoch,
                         globalStoredEpoch = globalEpoch,
                         cancelledGenerations = cancelledGens
                     )

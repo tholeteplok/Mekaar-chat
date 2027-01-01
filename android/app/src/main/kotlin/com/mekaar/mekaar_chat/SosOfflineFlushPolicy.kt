@@ -67,15 +67,18 @@ object SosOfflineFlushPolicy {
     }
 
     /**
-     * Vault CAS untuk `schedule(...)`: menolak penjadwalan basi, tanpa pemilik,
-     * sudah di-tombstone, kedaluwarsa, atau jika vault saat ini milik generasi
-     * yang lebih baru (epoch lebih tinggi / berbeda & belum dibatalkan).
+     * Vault CAS untuk `schedule(...)`:
+     * - Vault `incoming` dinilai terhadap [incomingOwnerStoredEpoch].
+     * - Vault `existingVault` dinilai terhadap [existingOwnerStoredEpoch] (pemiliknya sendiri),
+     *   bukan epoch `incoming`, sehingga schedule akun lain ber-epoch tinggi tidak pernah
+     *   menganggap vault valid milik pemilik lain sebagai batal (K10b).
      */
     fun shouldAcceptSchedule(
         existingVault: VaultSnapshot?,
         incoming: VaultSnapshot,
         nowMs: Long,
-        ownerStoredEpoch: Long,
+        incomingOwnerStoredEpoch: Long,
+        existingOwnerStoredEpoch: Long,
         globalStoredEpoch: Long,
         cancelledGenerations: Set<String>
     ): Boolean {
@@ -84,7 +87,7 @@ object SosOfflineFlushPolicy {
         if (isCancelled(
                 generation = incoming.generation,
                 cancelEpoch = incoming.cancelEpoch,
-                ownerStoredEpoch = ownerStoredEpoch,
+                ownerStoredEpoch = incomingOwnerStoredEpoch,
                 globalStoredEpoch = globalStoredEpoch,
                 cancelledGenerations = cancelledGenerations
             )
@@ -96,12 +99,12 @@ object SosOfflineFlushPolicy {
             !isCancelled(
                 generation = existingVault.generation,
                 cancelEpoch = existingVault.cancelEpoch,
-                ownerStoredEpoch = ownerStoredEpoch,
+                ownerStoredEpoch = existingOwnerStoredEpoch,
                 globalStoredEpoch = globalStoredEpoch,
                 cancelledGenerations = cancelledGenerations
             )
         ) {
-            // Jangan timpa vault valid milik akun berbeda (K10 / P0 #2).
+            // Jangan timpa vault valid milik akun berbeda (K10b).
             if (existingVault.userId.isNotEmpty() &&
                 existingVault.userId != incoming.userId
             ) {

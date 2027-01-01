@@ -44,6 +44,10 @@ class SosStreamingService {
   bool _hasReceivedAnswer = false;
   bool _isCleaningUp = false;
   bool _isCleanedUp = false;
+  int _lifecycleGeneration = 0;
+
+  bool _isGenerationActive(int gen) =>
+      gen == _lifecycleGeneration && !_isCleaningUp && !_isCleanedUp;
 
   static const Duration defaultDeniedRecheckCooldown = Duration(seconds: 15);
   static const Duration defaultTransientErrorRetryCooldown =
@@ -204,6 +208,7 @@ class SosStreamingService {
       onStreamStateChange?.call(SosStreamState.error);
       return;
     }
+    final startGen = ++_lifecycleGeneration;
     _isBroadcaster = true;
     _isCleanedUp = false;
     _isCleaningUp = false;
@@ -227,31 +232,70 @@ class SosStreamingService {
 
     onStreamStateChange?.call(SosStreamState.initializing);
 
+    RTCPeerConnection? localPc;
+    RealtimeChannel? localChannel;
     try {
       final pcFactory = createPeerConnectionOverride ?? createPeerConnection;
-      _peerConnection = await pcFactory(_configuration);
+      localPc = await pcFactory(_configuration);
+      if (!_isGenerationActive(startGen)) {
+        try {
+          await localPc.close();
+          await localPc.dispose();
+        } catch (_) {}
+        return;
+      }
+      _peerConnection = localPc;
       _setupPeerConnectionListeners(normalizedSessionId, myUserId);
 
       // Tambahkan track media lokal ke peer connection
-      if (_localStream != null) {
-        for (final track in _localStream!.getTracks()) {
-          await _peerConnection!.addTrack(track, _localStream!);
+      final localStream = _localStream;
+      if (localStream != null) {
+        for (final track in localStream.getTracks()) {
+          if (!_isGenerationActive(startGen)) {
+            if (identical(_peerConnection, localPc)) _peerConnection = null;
+            try {
+              await localPc.close();
+              await localPc.dispose();
+            } catch (_) {}
+            return;
+          }
+          await localPc.addTrack(track, localStream);
         }
+      }
+
+      if (!_isGenerationActive(startGen)) {
+        if (identical(_peerConnection, localPc)) _peerConnection = null;
+        try {
+          await localPc.close();
+          await localPc.dispose();
+        } catch (_) {}
+        return;
       }
 
       // Kanal private sos_stream:<sessionId>
       final channelTopic = 'sos_stream:$normalizedSessionId';
-      _channel = _client.channel(
+      localChannel = _client.channel(
         channelTopic,
         opts: const RealtimeChannelConfig(private: true),
       );
+      _channel = localChannel;
 
-      _channel!.onBroadcast(
+      localChannel.onBroadcast(
         event: 'sos_signal',
-        callback: (payload) => _handleSignal(payload, myUserId),
+        callback: (payload) {
+          if (!_isGenerationActive(startGen)) return;
+          _handleSignal(payload, myUserId);
+        },
       );
 
-      _channel!.subscribe((status, [error]) {
+      final capturedChannel = localChannel;
+      localChannel.subscribe((status, [error]) {
+        if (!_isGenerationActive(startGen)) {
+          try {
+            unawaited(_client.removeChannel(capturedChannel));
+          } catch (_) {}
+          return;
+        }
         if (status == RealtimeSubscribeStatus.subscribed) {
           _logger.i('SosStreaming: Broadcaster terhubung ke $channelTopic');
           onStreamStateChange?.call(SosStreamState.waitingForViewer);
@@ -266,6 +310,20 @@ class SosStreamingService {
         }
       });
     } catch (e, st) {
+      if (!_isGenerationActive(startGen)) {
+        if (localChannel != null) {
+          try {
+            await _client.removeChannel(localChannel);
+          } catch (_) {}
+        }
+        if (localPc != null) {
+          try {
+            await localPc.close();
+            await localPc.dispose();
+          } catch (_) {}
+        }
+        return;
+      }
       _logger.e('SosStreamingService.startBroadcast error: $e\n$st');
       onError?.call(e);
       onStreamStateChange?.call(SosStreamState.error);
@@ -728,6 +786,8 @@ class SosStreamingService {
   // ──────────────────────────────────────────────────────────────────────────
 
   Future<void> stopStream(String sessionId, String myUserId) {
+    // K9b/K9c: batalkan startBroadcast in-flight seketika sebelum await stream_ended.
+    ++_lifecycleGeneration;
     final existing = _inFlightStop;
     if (existing != null) return existing;
     late final Future<void> stopFuture;
@@ -752,6 +812,10 @@ class SosStreamingService {
   }
 
   Future<void> cleanUp() async {
+    // K9c: naikkan generasi SEBELUM return dini agar startBroadcast yang sedang
+    // tertahan di await tetap dibatalkan meski PC/channel belum terisi atau
+    // cleanUp sebelumnya sudah selesai.
+    ++_lifecycleGeneration;
     if (_isCleaningUp || _isCleanedUp) return;
     _isCleaningUp = true;
 

@@ -20,8 +20,81 @@ import 'package:mekaar_chat/features/sos/providers/sos_provider.dart';
 import 'package:mekaar_chat/features/sos/utils/sos_teardown_coordinator.dart';
 import 'package:mekaar_chat/features/sos/widgets/emergency_active_banner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 
-class _FakeMediaStream extends Fake implements MediaStream {}
+class _FakeMediaStream extends Fake implements MediaStream {
+  @override
+  List<MediaStreamTrack> getTracks() => const [];
+
+  @override
+  List<MediaStreamTrack> getAudioTracks() => const [];
+
+  @override
+  List<MediaStreamTrack> getVideoTracks() => const [];
+
+  @override
+  Future<void> dispose() async {}
+}
+
+class _SpyPeerConnection extends Fake implements RTCPeerConnection {
+  bool closeCalled = false;
+  bool disposeCalled = false;
+
+  @override
+  set onIceCandidate(Function(RTCIceCandidate candidate)? callback) {}
+
+  @override
+  set onConnectionState(Function(RTCPeerConnectionState state)? callback) {}
+
+  @override
+  set onTrack(Function(RTCTrackEvent event)? callback) {}
+
+  @override
+  Future<void> close() async {
+    closeCalled = true;
+  }
+
+  @override
+  Future<void> dispose() async {
+    disposeCalled = true;
+  }
+}
+
+class _SpySupabaseClient extends Fake implements SupabaseClient {
+  int channelCallCount = 0;
+  int removeChannelCallCount = 0;
+
+  @override
+  RealtimeChannel channel(
+    String name, {
+    RealtimeChannelConfig opts = const RealtimeChannelConfig(),
+  }) {
+    channelCallCount++;
+    throw StateError('Channel seharusnya tidak dibuat untuk startBroadcast basi: $name');
+  }
+
+  @override
+  Future<String> removeChannel(RealtimeChannel channel) async {
+    removeChannelCallCount++;
+    return 'ok';
+  }
+}
+
+class _RealStartBroadcastTestService extends SosStreamingService {
+  _RealStartBroadcastTestService(
+    super.client, {
+    required super.configuration,
+  });
+
+  @override
+  Future<MediaStream?> initLocalMedia({
+    bool audio = true,
+    bool video = true,
+    bool isFrontCamera = true,
+  }) async {
+    return _FakeMediaStream();
+  }
+}
 
 class _GatedFakeSosStreamingService extends Fake implements SosStreamingService {
   _GatedFakeSosStreamingService({required this.mediaGate});
@@ -1814,6 +1887,177 @@ void main() {
     expect(started, isFalse);
     expect(fakeAudio.startBroadcastCalled, isFalse);
     expect(fakeAudio.cleanUpCalled, isTrue);
+    expect(notifier.state.isAudioStreaming, isFalse);
+  });
+
+  test('sos_offline_entry_after_account_switch_not_dropped_by_stale_epoch',
+      () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    String? activeUid = 'u-alice';
+
+    // K11: owner-epoch persisten Bob = 3, aplikasi mulai sebagai Alice (epoch global 0).
+    SharedPreferences.setMockInitialValues({
+      SosTeardownCoordinator.ownerCancelEpochPrefKey('u-bob'): 3,
+      SosTeardownCoordinator.cancelEpochPrefKey: 0,
+    });
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => activeUid)
+      ..nowOverrideForTest = (() => now);
+    addTearDown(notifier.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    // Logout Alice, login Bob pada proses yang sama (tanpa membuat SOSNotifier baru).
+    activeUid = null;
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'logout_a_before_b',
+      expectedUserId: 'u-alice',
+    );
+    activeUid = 'u-bob';
+
+    // Aktivasi SOS offline Bob (startSOS melempar error jaringan -> fallback enqueue).
+    repo.startError = Exception('offline');
+    await notifier.activateSOS(gps: true, mic: false, video: false);
+    expect(notifier.state.status, SOSStatus.queuedOffline);
+
+    final prefs = await SharedPreferences.getInstance();
+    final rawQueue =
+        prefs.getStringList(SosTeardownCoordinator.pendingSosQueueKey) ?? [];
+    expect(rawQueue.length, 1);
+    final bobEntry = jsonDecode(rawQueue.first) as Map<String, dynamic>;
+    expect(bobEntry['userId'], 'u-bob');
+    expect((bobEntry['cancelEpoch'] as num).toInt(), greaterThanOrEqualTo(3));
+
+    // Flush pertama saat koneksi pulih tidak boleh membuang entri Bob sebagai basi.
+    // Call #1 adalah activateSOS yang gagal offline; call #2 adalah flush entri Bob.
+    repo.startError = null;
+    await notifier.flushPendingSosNowForTest();
+    expect(repo.startCalls.length, 2);
+    expect(
+      repo.startCalls.last.clientRequestId,
+      repo.startCalls.first.clientRequestId,
+    );
+    expect(notifier.state.status, SOSStatus.active);
+    expect(notifier.state.activeSession, isNotNull);
+  });
+
+  test('sos_audio_broadcast_aborts_when_logout_mid_start_broadcast', () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    String? activeUid = 'u-alice';
+    final pcGate = Completer<RTCPeerConnection>();
+    final spyPc = _SpyPeerConnection();
+    final spyClient = _SpySupabaseClient();
+    final states = <SosStreamState>[];
+
+    final realService = _RealStartBroadcastTestService(
+      spyClient,
+      configuration: const {},
+    );
+    realService.createPeerConnectionOverride = (_) => pcGate.future;
+    realService.onStreamStateChange = states.add;
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => activeUid)
+      ..nowOverrideForTest = (() => now)
+      ..audioServiceFactoryForTest = (() => realService);
+    addTearDown(notifier.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    final active = SOSSession(
+      id: 'sos-k9-logout',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      micEnabled: true,
+      createdAt: now,
+    );
+    notifier.seedActiveSessionForTest(active);
+    final startEpoch = notifier.cancelEpochForTest;
+
+    final startFuture = notifier.startAudioOnlyBroadcastForTest(
+      sessionId: active.id,
+      ownerUserId: active.userId,
+      startEpoch: startEpoch,
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    // Logout di tengah await pcFactory (sebelum PC/channel terbentuk).
+    activeUid = null;
+    await SosTeardownCoordinator.instance.teardownOnSessionExit(
+      reason: 'logout_mid_start_broadcast',
+      expectedUserId: 'u-alice',
+    );
+    pcGate.complete(spyPc);
+    final started = await startFuture;
+
+    expect(started, isFalse);
+    expect(spyPc.closeCalled, isTrue);
+    expect(spyPc.disposeCalled, isTrue);
+    expect(spyClient.channelCallCount, 0);
+    expect(states, isNot(contains(SosStreamState.waitingForViewer)));
+    expect(notifier.state.isAudioStreaming, isFalse);
+  });
+
+  test('sos_audio_broadcast_aborts_when_end_sos_mid_start_broadcast', () async {
+    final repo = _HardeningFakeSosRepository();
+    addTearDown(repo.dispose);
+    final now = DateTime.utc(2027, 1, 1, 12, 0);
+    String? activeUid = 'u-alice';
+    final pcGate = Completer<RTCPeerConnection>();
+    final spyPc = _SpyPeerConnection();
+    final spyClient = _SpySupabaseClient();
+    final states = <SosStreamState>[];
+
+    final realService = _RealStartBroadcastTestService(
+      spyClient,
+      configuration: const {},
+    );
+    realService.createPeerConnectionOverride = (_) => pcGate.future;
+    realService.onStreamStateChange = states.add;
+
+    final notifier = SOSNotifier(repo)
+      ..currentUserIdOverrideForTest = (() => activeUid)
+      ..nowOverrideForTest = (() => now)
+      ..audioServiceFactoryForTest = (() => realService);
+    addTearDown(notifier.dispose);
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+
+    final active = SOSSession(
+      id: 'sos-k9-endsos',
+      userId: 'u-alice',
+      startedAt: now,
+      status: 'active',
+      micEnabled: true,
+      createdAt: now,
+    );
+    repo.activeSession = active;
+    notifier.seedActiveSessionForTest(active);
+    final startEpoch = notifier.cancelEpochForTest;
+
+    final startFuture = notifier.startAudioOnlyBroadcastForTest(
+      sessionId: active.id,
+      ownerUserId: active.userId,
+      startEpoch: startEpoch,
+    );
+    await Future<void>.delayed(Duration.zero);
+
+    // endSOS dipanggil di tengah await pcFactory di dalam startBroadcast.
+    final endFuture = notifier.endSOS(reason: 'manual');
+    await Future<void>.delayed(Duration.zero);
+    pcGate.complete(spyPc);
+    final results = await Future.wait([startFuture, endFuture]);
+
+    expect(results[0], isFalse);
+    expect(results[1], isTrue);
+    expect(spyPc.closeCalled, isTrue);
+    expect(spyPc.disposeCalled, isTrue);
+    expect(spyClient.channelCallCount, 0);
+    expect(states, isNot(contains(SosStreamState.waitingForViewer)));
+    expect(notifier.state.status, SOSStatus.idle);
     expect(notifier.state.isAudioStreaming, isFalse);
   });
 }

@@ -266,6 +266,17 @@ class SOSNotifier extends StateNotifier<SOSState> {
     }
   }
 
+  /// K11a: menyinkronkan epoch global notifier ke owner-epoch persisten pemilik
+  /// aktif (tanpa pernah menurunkan epoch) sebelum stempel entri/payload.
+  Future<int> _syncCancelEpochForOwner(String userId) async {
+    final uid = userId.trim();
+    if (uid.isEmpty) return _cancelEpoch;
+    final ownerEpoch = await SosTeardownCoordinator.instance
+        .readPersistedOwnerCancelEpoch(uid);
+    _advanceCancelEpoch(ownerEpoch);
+    return _cancelEpoch;
+  }
+
   @visibleForTesting
   String? Function()? currentUserIdOverrideForTest;
 
@@ -310,11 +321,12 @@ class SOSNotifier extends StateNotifier<SOSState> {
     required String userId,
     required Iterable<String> generations,
     int? cancelEpoch,
-  }) {
+  }) async {
+    final epoch = cancelEpoch ?? await _syncCancelEpochForOwner(userId);
     return _clearPendingSOS(
       userId: userId,
       generations: generations,
-      cancelEpoch: cancelEpoch ?? _cancelEpoch,
+      cancelEpoch: epoch,
     );
   }
 
@@ -326,14 +338,15 @@ class SOSNotifier extends StateNotifier<SOSState> {
     bool video = false,
     DateTime? pressedAt,
     int? startEpoch,
-  }) {
+  }) async {
+    final epoch = startEpoch ?? await _syncCancelEpochForOwner(userId);
     return _enqueuePendingSOS(
       gps,
       mic,
       video,
       pressedAt ?? _nowUtc(),
       userId: userId,
-      startEpoch: startEpoch ?? _cancelEpoch,
+      startEpoch: epoch,
     );
   }
 
@@ -701,14 +714,25 @@ class SOSNotifier extends StateNotifier<SOSState> {
     bool video,
     DateTime pressedAt, {
     required String userId,
-    required int startEpoch,
+    int? startEpoch,
     String? sosPublicKey,
     String? clientRequestId,
   }) async {
     try {
-      if (startEpoch != _cancelEpoch) return false;
       final activeUid = _resolveCurrentUserId();
       if (userId.isEmpty || activeUid != userId) return false;
+      final ownerEpoch = await SosTeardownCoordinator.instance
+          .readPersistedOwnerCancelEpoch(userId);
+      final effectiveEpoch = startEpoch ?? math.max(_cancelEpoch, ownerEpoch);
+      if (startEpoch == null) {
+        _advanceCancelEpoch(effectiveEpoch);
+      } else if (startEpoch < ownerEpoch || startEpoch != _cancelEpoch) {
+        _advanceCancelEpoch(ownerEpoch);
+        return false;
+      }
+      if (_resolveCurrentUserId() != userId || effectiveEpoch != _cancelEpoch) {
+        return false;
+      }
 
       final generation = _generateOpaqueId('sos_gen');
       final reqId = (clientRequestId != null && clientRequestId.isNotEmpty)
@@ -718,7 +742,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
       final entryJson = jsonEncode({
         'userId': userId,
         'generation': generation,
-        'cancelEpoch': startEpoch,
+        'cancelEpoch': effectiveEpoch,
         'client_request_id': reqId,
         'gps': gps,
         'mic': mic,
@@ -734,7 +758,8 @@ class SOSNotifier extends StateNotifier<SOSState> {
         try {
           await prefs.reload();
         } catch (_) {}
-        if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != userId) {
+        if (effectiveEpoch != _cancelEpoch ||
+            _resolveCurrentUserId() != userId) {
           return (saved: false, ownerEntries: const <Map<String, dynamic>>[]);
         }
 
@@ -771,11 +796,11 @@ class SOSNotifier extends StateNotifier<SOSState> {
       });
 
       if (!writeOutcome.saved) return false;
-      if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != userId) {
+      if (effectiveEpoch != _cancelEpoch || _resolveCurrentUserId() != userId) {
         await _clearPendingSOS(
           userId: userId,
           generation: generation,
-          cancelEpoch: _cancelEpoch,
+          cancelEpoch: effectiveEpoch,
         );
         return false;
       }
@@ -793,7 +818,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
       final scheduled = await _scheduleNativeOfflineFlush(
         userId: userId,
         generation: generation,
-        cancelEpoch: startEpoch,
+        cancelEpoch: effectiveEpoch,
         clientRequestId: firstReqId,
         pressedAtUtc: earliestPressed,
         gps: parsedEntries.any((e) => e['gps'] == true),
@@ -801,11 +826,11 @@ class SOSNotifier extends StateNotifier<SOSState> {
         video: parsedEntries.any((e) => e['video'] == true),
         sosPublicKey: firstPub.isNotEmpty ? firstPub : null,
       );
-      if (startEpoch != _cancelEpoch || _resolveCurrentUserId() != userId) {
+      if (effectiveEpoch != _cancelEpoch || _resolveCurrentUserId() != userId) {
         await _clearPendingSOS(
           userId: userId,
           generation: generation,
-          cancelEpoch: _cancelEpoch,
+          cancelEpoch: effectiveEpoch,
         );
         return false;
       }
@@ -1357,7 +1382,6 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
   Future<void> _flushPendingSOS() async {
     if (LocalMessageDatabase.instance.isDecoy) return;
-    final startEpoch = _cancelEpoch;
     final activeUid = _resolveCurrentUserId();
     if (activeUid == null || activeUid.isEmpty) {
       _flushTimer?.cancel();
@@ -1365,6 +1389,8 @@ class SOSNotifier extends StateNotifier<SOSState> {
       state = SOSState();
       return;
     }
+    final startEpoch = await _syncCancelEpochForOwner(activeUid);
+    if (_resolveCurrentUserId() != activeUid) return;
 
     String? generation;
     Set<String> allGenerations = const <String>{};
@@ -1443,7 +1469,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
           await _clearPendingSOS(
             userId: activeUid,
             generations: allGenerations,
-            cancelEpoch: _cancelEpoch,
+            cancelEpoch: startEpoch,
           );
         }
         _flushTimer?.cancel();
@@ -1486,7 +1512,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
           : await _clearPendingSOS(
               userId: activeUid,
               generations: allGenerations,
-              cancelEpoch: _cancelEpoch,
+              cancelEpoch: startEpoch,
             );
       // P1-2: Tolak sesi terminal yang dikembalikan RPC start_sos.
       if (session.status != 'active') {
@@ -1532,7 +1558,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
           userId: activeUid,
           generation: generation,
           generations: allGenerations,
-          cancelEpoch: _cancelEpoch,
+          cancelEpoch: startEpoch,
         );
         _flushTimer?.cancel();
         _flushTimer = null;
@@ -1556,7 +1582,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
           userId: activeUid,
           generation: generation,
           generations: allGenerations,
-          cancelEpoch: _cancelEpoch,
+          cancelEpoch: startEpoch,
         );
         _flushTimer?.cancel();
         _flushTimer = null;
@@ -1624,10 +1650,12 @@ class SOSNotifier extends StateNotifier<SOSState> {
           );
           final gens = _extractGenerations(ownedEntries);
           if (gens.isNotEmpty) {
+            final activeOwnerEpoch = await SosTeardownCoordinator.instance
+                .readPersistedOwnerCancelEpoch(active.userId);
             await _clearPendingSOS(
               userId: active.userId,
               generations: gens,
-              cancelEpoch: _cancelEpoch,
+              cancelEpoch: activeOwnerEpoch,
             );
           }
         } catch (_) {}
@@ -1794,8 +1822,14 @@ class SOSNotifier extends StateNotifier<SOSState> {
       return;
     }
 
-    final startEpoch = _cancelEpoch;
     final ownerUserId = _resolveCurrentUserId() ?? '';
+    // K11b: sinkronkan epoch global notifier ke owner-epoch persisten pemilik aktif
+    // SEBELUM startEpoch diambil & distempel ke entri/payload offline.
+    final startEpoch = await _syncCancelEpochForOwner(ownerUserId);
+    if (!mounted ||
+        (ownerUserId.isNotEmpty && _resolveCurrentUserId() != ownerUserId)) {
+      return;
+    }
     final clientRequestId = _generateOpaqueId('sos_req');
     final pressedAtUtc = _nowUtc();
 
@@ -1946,6 +1980,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
       return state.status != SOSStatus.idle && state.status != SOSStatus.ending;
     }
 
+    SosStreamingService? localService;
     try {
       if (!isStillValid()) return false;
 
@@ -1971,6 +2006,7 @@ class SOSNotifier extends StateNotifier<SOSState> {
           configuration: rtcConfig,
         );
       }
+      localService = service;
       final stream = await service.initLocalMedia(audio: true, video: false);
       if (stream == null) {
         await service.cleanUp();
@@ -1992,16 +2028,25 @@ class SOSNotifier extends StateNotifier<SOSState> {
         allowedGuardianIds: allowedGuardians,
       );
       if (!isStillValid()) {
-        await _stopAudioOnlyBroadcast(
-          sessionId: sessionId,
-          userId: ownerUserId,
-        );
+        // K9a: bersihkan instance `service` lokal itu sendiri — jangan bergantung
+        // pada field `_audioBroadcastService` yang mungkin sudah di-null-kan teardown.
+        if (identical(_audioBroadcastService, service)) {
+          _audioBroadcastService = null;
+        }
+        await service.stopStream(sessionId, ownerUserId);
         return false;
       }
       return true;
     } catch (e) {
       _logger.w('Gagal memulai siaran audio-only WebRTC SOS: $e');
-      await _stopAudioOnlyBroadcast();
+      if (localService != null) {
+        if (identical(_audioBroadcastService, localService)) {
+          _audioBroadcastService = null;
+        }
+        await localService.cleanUp();
+      } else {
+        await _stopAudioOnlyBroadcast();
+      }
       return false;
     }
   }

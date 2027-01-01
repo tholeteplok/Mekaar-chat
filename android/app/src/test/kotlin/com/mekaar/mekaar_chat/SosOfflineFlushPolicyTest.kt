@@ -66,7 +66,8 @@ class SosOfflineFlushPolicyTest {
                 existingVault = null,
                 incoming = third,
                 nowMs = 1000L,
-                ownerStoredEpoch = ownerEpoch,
+                incomingOwnerStoredEpoch = ownerEpoch,
+                existingOwnerStoredEpoch = 0L,
                 globalStoredEpoch = 0L,
                 cancelledGenerations = cancelled
             )
@@ -94,6 +95,37 @@ class SosOfflineFlushPolicyTest {
     }
 
     @Test
+    fun scheduleCas_rejectsDifferentOwnerEvenWhenIncomingEpochHigher() {
+        val bobVault = SosOfflineFlushPolicy.VaultSnapshot("u-bob", "gen-b1", 1L, 999999L)
+        val aliceHighEpoch = SosOfflineFlushPolicy.VaultSnapshot("u-alice", "gen-a1", 5L, 999999L)
+        // K10b: owner-epoch Alice = 5 tidak boleh membuat vault valid Bob (owner-epoch Bob = 1) dianggap batal.
+        assertFalse(
+            SosOfflineFlushPolicy.shouldAcceptSchedule(
+                existingVault = bobVault,
+                incoming = aliceHighEpoch,
+                nowMs = 1000L,
+                incomingOwnerStoredEpoch = 5L,
+                existingOwnerStoredEpoch = 1L,
+                globalStoredEpoch = 0L,
+                cancelledGenerations = emptySet()
+            )
+        )
+        // Kontrol positif: schedule sah milik Bob dengan epoch sama/lebih baru tetap diterima.
+        val bobNext = SosOfflineFlushPolicy.VaultSnapshot("u-bob", "gen-b2", 1L, 999999L)
+        assertTrue(
+            SosOfflineFlushPolicy.shouldAcceptSchedule(
+                existingVault = bobVault,
+                incoming = bobNext,
+                nowMs = 1000L,
+                incomingOwnerStoredEpoch = 1L,
+                existingOwnerStoredEpoch = 1L,
+                globalStoredEpoch = 0L,
+                cancelledGenerations = emptySet()
+            )
+        )
+    }
+
+    @Test
     fun scheduleCas_rejectsDifferentOwnerOverwritingActiveVault() {
         val bobVault = SosOfflineFlushPolicy.VaultSnapshot("u-bob", "gen-b1", 1L, 999999L)
         val aliceStale = SosOfflineFlushPolicy.VaultSnapshot("u-alice", "gen-a1", 5L, 999999L)
@@ -102,7 +134,8 @@ class SosOfflineFlushPolicyTest {
                 existingVault = bobVault,
                 incoming = aliceStale,
                 nowMs = 1000L,
-                ownerStoredEpoch = 0L,
+                incomingOwnerStoredEpoch = 0L,
+                existingOwnerStoredEpoch = 0L,
                 globalStoredEpoch = 0L,
                 cancelledGenerations = emptySet()
             )
@@ -178,7 +211,8 @@ class SosOfflineFlushPolicyTest {
                 existingVault = existing,
                 incoming = staleIncoming,
                 nowMs = 1000L,
-                ownerStoredEpoch = 0L,
+                incomingOwnerStoredEpoch = 0L,
+                existingOwnerStoredEpoch = 0L,
                 globalStoredEpoch = 0L,
                 cancelledGenerations = emptySet()
             )
