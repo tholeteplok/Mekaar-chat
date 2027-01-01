@@ -373,8 +373,18 @@ void main() {
         Future<void> distribute(List<String> peers) async {
           distributeCalls++;
           final rec = await e2eeA.getOrGenerateOurSenderKey(groupId);
-          await storeA.recordDistributionIntent(groupId, rec.keyId, peers);
-          await storeA.confirmDistributionSent(groupId, rec.keyId, peers);
+          await storeA.recordDistributionIntent(
+            groupId,
+            rec.keyId,
+            peers,
+            expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+          );
+          await storeA.confirmDistributionSent(
+            groupId,
+            rec.keyId,
+            peers,
+            expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+          );
         }
 
         // Pesan ke-1: fetch anggota + distribusi dijalankan sebelum enkripsi
@@ -655,7 +665,7 @@ void main() {
           'await _ensureSenderKeyDistributedToGroupMembers(roomId, userId);',
         );
         final encIdx = src.indexOf(
-          'await GroupE2eeService.instance.encryptGroupMessage(',
+          'GroupE2eeService.instance.encryptGroupMessage(',
           distIdx > -1 ? distIdx : 0,
         );
         expect(distIdx, greaterThan(-1));

@@ -61,6 +61,17 @@ class GroupE2eeMissingSenderStateException extends GroupE2eeException {
 /// - Ratchet: HKDF-SHA256 untuk message key (`mekaar-sk-msg`) dan chain key berikutnya (`mekaar-sk-next`).
 /// - Signing: Ed25519 digital signature terikat pada canonical AAD + Ciphertext.
 /// - Hard Limit: `maxSkippedKeys = 1000` per rantai pengirim.
+/// Hasil rotasi sender key berbasis CAS (C1).
+class SenderKeyCasResult {
+  final SenderKeyRecord record;
+  final bool won;
+
+  const SenderKeyCasResult({
+    required this.record,
+    required this.won,
+  });
+}
+
 class GroupE2eeService {
   GroupE2eeService({
     SenderKeyStore? store,
@@ -355,7 +366,7 @@ class GroupE2eeService {
     return existingKeyId == 1 ? 2 : 1;
   }
 
-  Future<SenderKeyRecord> _generateSenderKeyUnlocked(
+  Future<SenderKeyRecord> _buildCandidateSenderKeyRecord(
     String groupId, {
     int? keyId,
   }) async {
@@ -371,7 +382,7 @@ class GroupE2eeService {
     final pubKey = await keyPair.extractPublicKey();
 
     final now = DateTime.now().toUtc();
-    final record = SenderKeyRecord(
+    return SenderKeyRecord(
       groupId: groupId,
       keyId: effectiveKeyId,
       chainKey: chainKey,
@@ -382,21 +393,79 @@ class GroupE2eeService {
       updatedAt: now,
       ledgerCutoverRequired: false,
     );
+  }
 
+  Future<SenderKeyRecord> _generateSenderKeyUnlocked(
+    String groupId, {
+    int? keyId,
+  }) async {
+    final record = await _buildCandidateSenderKeyRecord(groupId, keyId: keyId);
     await _store.saveOurSenderKey(record);
-    _logger.d('Sender key baru digenerate untuk grup $groupId (keyId: $effectiveKeyId)');
+    _logger.d(
+      'Sender key baru digenerate untuk grup $groupId (keyId: ${record.keyId})',
+    );
     return record;
+  }
+
+  /// Rotasi sender key berbasis CAS (C1/C5): kandidat dibuat tanpa disimpan,
+  /// lalu disimpan hanya lewat `trySaveOurSenderKeyCas`. Kalah CAS mengembalikan
+  /// record pemenang (atau melempar bila pemenang absen/error baca).
+  Future<SenderKeyCasResult> rotateOurSenderKeyCas(
+    String groupId, {
+    required SenderKeyRecord? expected,
+  }) {
+    return _withChainLock('enc:$groupId', () async {
+      final nextKeyId = nextRotationKeyId(expected?.keyId);
+      final candidate = await _buildCandidateSenderKeyRecord(
+        groupId,
+        keyId: nextKeyId,
+      );
+      final won = await _store.trySaveOurSenderKeyCas(
+        expected: expected,
+        next: candidate,
+      );
+      if (won) {
+        _logger.d(
+          'Sender key CAS menang untuk grup $groupId (keyId: ${candidate.keyId})',
+        );
+        return SenderKeyCasResult(record: candidate, won: true);
+      }
+      final winner = await _store.getOurSenderKeyStrict(groupId);
+      if (winner == null) {
+        throw StateError(
+          'CAS rotasi sender key kalah untuk grup $groupId tetapi record pemenang tidak ditemukan.',
+        );
+      }
+      return SenderKeyCasResult(record: winner, won: false);
+    });
   }
 
   Future<SenderKeyRecord> _getOrGenerateOurSenderKeyUnlocked(
     String groupId,
   ) async {
-    final existing = await _store.getOurSenderKey(groupId);
+    final existing = await _store.getOurSenderKeyStrict(groupId);
     if (existing != null) return existing;
-    return await _generateSenderKeyUnlocked(
+    final candidate = await _buildCandidateSenderKeyRecord(
       groupId,
       keyId: _generateRandomPositiveKeyId(),
     );
+    final won = await _store.trySaveOurSenderKeyCas(
+      expected: null,
+      next: candidate,
+    );
+    if (won) {
+      _logger.d(
+        'Sender key baru digenerate (CAS) untuk grup $groupId (keyId: ${candidate.keyId})',
+      );
+      return candidate;
+    }
+    final winner = await _store.getOurSenderKeyStrict(groupId);
+    if (winner == null) {
+      throw StateError(
+        'Insert-if-absent sender key kalah untuk grup $groupId tetapi record pemenang tidak ditemukan.',
+      );
+    }
+    return winner;
   }
 
   /// Menghasilkan pasangan sender key aktif baru untuk akun kita di suatu grup.
@@ -674,13 +743,22 @@ class GroupE2eeService {
     );
     final signatureB64 = base64Encode(signature.bytes);
 
-    // 7. Simpan state ter-ratchet milik kita (counter bertambah 1, chainKey diperbarui)
+    // 7. Simpan state ter-ratchet lewat CAS eksak (C1/C4: tidak boleh menimpa rotasi/ratchet konkuren).
     final updatedRecord = currentKey.copyWith(
       chainKey: nextChainKeyBytes,
       counter: currentKey.counter + 1,
       updatedAt: DateTime.now().toUtc(),
     );
-    await _store.saveOurSenderKey(updatedRecord);
+    final saved = await _store.trySaveOurSenderKeyCas(
+      expected: currentKey,
+      next: updatedRecord,
+      exactSnapshot: true,
+    );
+    if (!saved) {
+      throw SenderKeyStaleEpochException(
+        'Ratchet enkripsi grup $groupId ditolak karena record aktif berubah secara konkuren.',
+      );
+    }
 
     return GroupMessageEnvelope(
       version: 1,

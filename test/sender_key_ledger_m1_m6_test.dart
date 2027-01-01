@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:cryptography/cryptography.dart';
@@ -16,9 +17,58 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 class _FailableLedgerStore extends InMemorySenderKeyStore {
   bool failRead = false;
+  bool failStrictRead = false;
   final Set<String> failIntentFor = {};
   final Set<String> failConfirmFor = {};
   final List<String> events = [];
+  int casSaveAttempts = 0;
+  int casSaveWins = 0;
+  Future<void> Function(String groupId, SenderKeyRecord? snap)? onStrictRead;
+  Future<void> Function(
+    SenderKeyRecord? expected,
+    SenderKeyRecord next,
+    bool exactSnapshot,
+  )? onBeforeCasSave;
+  Future<void> Function(String groupId, int keyId, SenderKeyHolderLedger snap)?
+      onAfterLedgerRead;
+
+  @override
+  Future<SenderKeyRecord?> getOurSenderKeyStrict(String groupId) async {
+    events.add('strict_read:$groupId');
+    if (failStrictRead) {
+      throw StateError('strict_read_failed');
+    }
+    final snap = await super.getOurSenderKeyStrict(groupId);
+    if (onStrictRead != null) {
+      await onStrictRead!(groupId, snap);
+    }
+    return snap;
+  }
+
+  @override
+  Future<bool> trySaveOurSenderKeyCas({
+    required SenderKeyRecord? expected,
+    required SenderKeyRecord next,
+    bool exactSnapshot = false,
+  }) async {
+    casSaveAttempts++;
+    events.add('cas_attempt:${next.groupId}:${next.keyId}');
+    if (onBeforeCasSave != null) {
+      await onBeforeCasSave!(expected, next, exactSnapshot);
+    }
+    final won = await super.trySaveOurSenderKeyCas(
+      expected: expected,
+      next: next,
+      exactSnapshot: exactSnapshot,
+    );
+    if (won) {
+      casSaveWins++;
+      events.add('cas_won:${next.groupId}:${next.keyId}');
+    } else {
+      events.add('cas_lost:${next.groupId}:${next.keyId}');
+    }
+    return won;
+  }
 
   @override
   Future<SenderKeyHolderLedger> getHolderLedger(
@@ -29,35 +79,51 @@ class _FailableLedgerStore extends InMemorySenderKeyStore {
     if (failRead) {
       throw StateError('ledger_read_failed');
     }
-    return super.getHolderLedger(groupId, keyId);
+    final snap = await super.getHolderLedger(groupId, keyId);
+    if (onAfterLedgerRead != null) {
+      await onAfterLedgerRead!(groupId, keyId, snap);
+    }
+    return snap;
   }
 
   @override
   Future<void> recordDistributionIntent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  ) async {
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  }) async {
     final ids = memberIds.toList();
     events.add('intent:$groupId:$keyId:${ids.join(",")}');
     if (ids.any(failIntentFor.contains)) {
       throw StateError('ledger_intent_failed');
     }
-    return super.recordDistributionIntent(groupId, keyId, ids);
+    return super.recordDistributionIntent(
+      groupId,
+      keyId,
+      ids,
+      expectedSigningPublicKeyBytes: expectedSigningPublicKeyBytes,
+    );
   }
 
   @override
   Future<void> confirmDistributionSent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  ) async {
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  }) async {
     final ids = memberIds.toList();
     events.add('confirm:$groupId:$keyId:${ids.join(",")}');
     if (ids.any(failConfirmFor.contains)) {
       throw StateError('ledger_confirm_failed');
     }
-    return super.confirmDistributionSent(groupId, keyId, ids);
+    return super.confirmDistributionSent(
+      groupId,
+      keyId,
+      ids,
+      expectedSigningPublicKeyBytes: expectedSigningPublicKeyBytes,
+    );
   }
 }
 
@@ -65,6 +131,7 @@ class _EventDirectChatRepo implements ChatRepository {
   final List<({String roomId, String content})> sentMessages = [];
   final Set<String> failRooms = {};
   final List<String>? events;
+  Future<void> Function(String roomId, String content)? onBeforeSend;
 
   _EventDirectChatRepo({this.events});
 
@@ -88,6 +155,9 @@ class _EventDirectChatRepo implements ChatRepository {
     bool isGroup = false,
     bool isForwarded = false,
   }) async {
+    if (onBeforeSend != null) {
+      await onBeforeSend!(roomId, content);
+    }
     events?.add('send:$roomId');
     if (failRooms.contains(roomId)) {
       throw StateError('send_failed:$roomId');
@@ -214,8 +284,18 @@ void main() {
     const groupId = 'grp-m2-intent';
     final rec1 = await e2ee.generateSenderKey(groupId, keyId: 1);
     // bob hanya berstate 'intent' (mis. gagal konfirmasi), carol 'sent'.
-    await store.recordDistributionIntent(groupId, rec1.keyId, ['bob', 'carol']);
-    await store.confirmDistributionSent(groupId, rec1.keyId, ['carol']);
+    await store.recordDistributionIntent(
+      groupId,
+      rec1.keyId,
+      ['bob', 'carol'],
+      expectedSigningPublicKeyBytes: rec1.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec1.keyId,
+      ['carol'],
+      expectedSigningPublicKeyBytes: rec1.signingPublicKeyBytes,
+    );
 
     // bob dikeluarkan -> wajib terdeteksi shrink dan memicu rekey ke keyId baru.
     final rekeyed = await service.checkAndRekeyIfMembershipShrunk(
@@ -343,8 +423,18 @@ void main() {
 
     const groupId = 'grp-m3-states';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, rec.keyId, ['bob', 'carol']);
-    await store.confirmDistributionSent(groupId, rec.keyId, ['bob']);
+    await store.recordDistributionIntent(
+      groupId,
+      rec.keyId,
+      ['bob', 'carol'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
 
     // Distribusi biasa: bob (sent) dilewati, carol (intent) dikirim ulang & dikonfirmasi.
     final normal = await service.distributeSenderKeyToGroupMembersDetailed(
@@ -479,8 +569,18 @@ void main() {
     const groupId = 'grp-m4-legacy';
     final legacyKey = await _makeLegacyCutoverKey(groupId, 7);
     await store.saveOurSenderKey(legacyKey);
-    await store.recordDistributionIntent(groupId, 7, ['ex_member']);
-    await store.confirmDistributionSent(groupId, 7, ['ex_member']);
+    await store.recordDistributionIntent(
+      groupId,
+      7,
+      ['ex_member'],
+      expectedSigningPublicKeyBytes: legacyKey.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      7,
+      ['ex_member'],
+      expectedSigningPublicKeyBytes: legacyKey.signingPublicKeyBytes,
+    );
 
     // Enkripsi langsung dengan kunci cutover WAJIB melempar sebelum ratchet.
     await expectLater(
@@ -637,8 +737,18 @@ void main() {
     const groupId = 'grp-m5-prune';
 
     final k1 = await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, k1.keyId, ['bob']);
-    await store.confirmDistributionSent(groupId, k1.keyId, ['bob']);
+    await store.recordDistributionIntent(
+      groupId,
+      k1.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: k1.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      k1.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: k1.signingPublicKeyBytes,
+    );
     expect((await store.getHolderLedger(groupId, 1)).holders, {'bob'});
 
     // Generate keyId baru membuang baris ledger keyId lama secara atomik.
@@ -664,8 +774,18 @@ void main() {
 
     const groupId = 'grp-m2-empty';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, rec.keyId, ['bob']);
-    await store.confirmDistributionSent(groupId, rec.keyId, ['bob']);
+    await store.recordDistributionIntent(
+      groupId,
+      rec.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
 
     // checkAndRekeyIfMembershipShrunk dengan daftar kosong -> tidak clear, tidak rotasi, false.
     final shrunk = await service.checkAndRekeyIfMembershipShrunk(
@@ -698,5 +818,618 @@ void main() {
     );
     expect(distributed, 0);
     expect(encrypted, 0);
+  });
+
+  // ── Putaran 2: Kontrak Beku C1–C5 (10 Tes Interleaving) ───────────────
+
+  SenderKeyDistributionMessage decodeSkdmPayload(String rawContent) {
+    final decoded = jsonDecode(rawContent) as Map<String, dynamic>;
+    return SenderKeyDistributionMessage.tryParse(decoded['payload'])!;
+  }
+
+  test('ledger_concurrent_cutover_detailed_twice_generates_single_key',
+      () async {
+    final store = _FailableLedgerStore();
+    final e2ee = GroupE2eeService(store: store);
+    final repo = _EventDirectChatRepo(events: store.events);
+    final s1 = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+    final s2 = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+
+    const groupId = 'grp-c1-cutover-twice';
+    await store.saveOurSenderKey(await _makeLegacyCutoverKey(groupId, 7));
+
+    final f1 = s1.distributeSenderKeyToGroupMembersDetailed(
+      groupId: groupId,
+      currentUserId: 'alice',
+      memberUserIds: const ['alice', 'bob'],
+    );
+    final f2 = s2.distributeSenderKeyToGroupMembersDetailed(
+      groupId: groupId,
+      currentUserId: 'alice',
+      memberUserIds: const ['alice', 'bob'],
+    );
+    final results = await Future.wait([f1, f2]);
+    expect(results[0].allSucceeded, isTrue);
+    expect(results[1].allSucceeded, isTrue);
+    expect(store.casSaveWins, 1);
+
+    final finalRec = (await store.getOurSenderKeyStrict(groupId))!;
+    expect(finalRec.keyId, isNot(7));
+    expect(finalRec.ledgerCutoverRequired, isFalse);
+    expect(repo.sentMessages.length, 1);
+    final skdm = decodeSkdmPayload(repo.sentMessages.single.content);
+    expect(skdm.keyId, finalRec.keyId);
+    expect(skdm.signingPublicKeyBytes, finalRec.signingPublicKeyBytes);
+    expect((await store.getHolderLedger(groupId, finalRec.keyId)).sent, {'bob'});
+    expect((await store.getHolderLedger(groupId, 7)).holders, isEmpty);
+  });
+
+  test('ledger_concurrent_cutover_shrink_vs_detailed_single_rotation',
+      () async {
+    final store = _FailableLedgerStore();
+    final e2ee = GroupE2eeService(store: store);
+    final repo = _EventDirectChatRepo(events: store.events);
+    final sShrink = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+    final sDetailed = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+
+    const groupId = 'grp-c1-shrink-vs-detailed';
+    await store.saveOurSenderKey(await _makeLegacyCutoverKey(groupId, 7));
+
+    final shrinkReadEntered = Completer<void>();
+    final shrinkRelease = Completer<void>();
+    var heldOnce = false;
+    store.onStrictRead = (gid, snap) async {
+      if (!heldOnce && gid == groupId && (snap?.ledgerCutoverRequired ?? false)) {
+        heldOnce = true;
+        shrinkReadEntered.complete();
+        await shrinkRelease.future;
+      }
+    };
+
+    final shrinkFuture = sShrink.checkAndRekeyIfMembershipShrunk(
+      groupId: groupId,
+      currentUserId: 'alice',
+      currentMemberIds: const ['alice', 'bob'],
+    );
+    await shrinkReadEntered.future;
+
+    // detailed mencoba jalan saat shrink memegang lock -> antre hingga shrink dilepas.
+    final detailedFuture = sDetailed.distributeSenderKeyToGroupMembersDetailed(
+      groupId: groupId,
+      currentUserId: 'alice',
+      memberUserIds: const ['alice', 'bob'],
+    );
+    shrinkRelease.complete();
+
+    final shrinkOk = await shrinkFuture;
+    final detailedRep = await detailedFuture;
+    expect(shrinkOk, isTrue);
+    expect(detailedRep.allSucceeded, isTrue);
+    expect(store.casSaveWins, 1);
+
+    final finalRec = (await store.getOurSenderKeyStrict(groupId))!;
+    expect(repo.sentMessages.length, 1);
+    final skdm = decodeSkdmPayload(repo.sentMessages.single.content);
+    expect(skdm.keyId, finalRec.keyId);
+    expect(skdm.signingPublicKeyBytes, finalRec.signingPublicKeyBytes);
+  });
+
+  test('ledger_detailed_inflight_vs_shrink_no_skdm_to_removed_after_shrink',
+      () async {
+    final store = _FailableLedgerStore();
+    final e2ee = GroupE2eeService(store: store);
+    final repo = _EventDirectChatRepo(events: store.events);
+    final service = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+
+    const groupId = 'grp-c2-inflight-shrink';
+    final rec1 = await e2ee.generateSenderKey(groupId, keyId: 1);
+    await store.recordDistributionIntent(
+      groupId,
+      rec1.keyId,
+      ['bob', 'carol'],
+      expectedSigningPublicKeyBytes: rec1.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec1.keyId,
+      ['bob', 'carol'],
+      expectedSigningPublicKeyBytes: rec1.signingPublicKeyBytes,
+    );
+
+    final sendEntered = Completer<void>();
+    final sendRelease = Completer<void>();
+    repo.onBeforeSend = (roomId, _) async {
+      if (roomId == 'direct_carol' && !sendEntered.isCompleted) {
+        sendEntered.complete();
+        await sendRelease.future;
+      }
+    };
+
+    // Detailed forceResend dimulai ke [bob, carol], ditahan di kirim ke carol.
+    final detailedFuture = service.distributeSenderKeyToGroupMembersDetailed(
+      groupId: groupId,
+      currentUserId: 'alice',
+      memberUserIds: const ['alice', 'carol', 'bob'],
+      forceResend: true,
+    );
+    await sendEntered.future;
+
+    // Shrink (carol dikeluarkan) antre di belakang detailed karena serialisasi grup.
+    final shrinkFuture = service.checkAndRekeyIfMembershipShrunk(
+      groupId: groupId,
+      currentUserId: 'alice',
+      currentMemberIds: const ['alice', 'bob'],
+    );
+    sendRelease.complete();
+
+    final dRep = await detailedFuture;
+    final shrunk = await shrinkFuture;
+    expect(dRep.allSucceeded, isTrue);
+    expect(shrunk, isTrue);
+
+    final rec2 = (await store.getOurSenderKeyStrict(groupId))!;
+    expect(rec2.keyId, isNot(rec1.keyId));
+    // Ledger lama kosong dan tidak hidup kembali.
+    expect((await store.getHolderLedger(groupId, rec1.keyId)).holders, isEmpty);
+    // SKDM terakhir ke carol hanya keyId 1 (SEBELUM shrink); tidak ada keyId 2 ke carol.
+    final carolSkdms = repo.sentMessages
+        .where((m) => m.roomId == 'direct_carol')
+        .map((m) => decodeSkdmPayload(m.content))
+        .toList();
+    expect(carolSkdms.every((s) => s.keyId == rec1.keyId), isTrue);
+    final bobFinalSkdm = repo.sentMessages
+        .where((m) => m.roomId == 'direct_bob')
+        .map((m) => decodeSkdmPayload(m.content))
+        .last;
+    expect(bobFinalSkdm.keyId, rec2.keyId);
+    expect(bobFinalSkdm.signingPublicKeyBytes, rec2.signingPublicKeyBytes);
+  });
+
+  test('ledger_rotation_vs_detailed_stale_ledger_read_no_old_key_resend',
+      () async {
+    final store = _FailableLedgerStore();
+    final e2ee = GroupE2eeService(store: store);
+    final repo = _EventDirectChatRepo(events: store.events);
+    final service = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+
+    const groupId = 'grp-c2-stale-ledger';
+    final rec1 = await e2ee.generateSenderKey(groupId, keyId: 1);
+
+    // Simulasikan rotasi langsung di store tepat sesudah detailed membaca ledger keyId 1.
+    final readEntered = Completer<void>();
+    final readRelease = Completer<void>();
+    var held = false;
+    store.onAfterLedgerRead = (gid, keyId, _) async {
+      if (!held && gid == groupId && keyId == rec1.keyId) {
+        held = true;
+        readEntered.complete();
+        await readRelease.future;
+      }
+    };
+
+    final detailedFuture = service.distributeSenderKeyToGroupMembersDetailed(
+      groupId: groupId,
+      currentUserId: 'alice',
+      memberUserIds: const ['alice', 'bob', 'carol'],
+    );
+    await readEntered.future;
+
+    // Pihak eksternal menyelesaikan rotasi CAS ke keyId baru.
+    final rotRes = await e2ee.rotateOurSenderKeyCas(groupId, expected: rec1);
+    expect(rotRes.won, isTrue);
+    readRelease.complete();
+
+    final report = await detailedFuture;
+    expect(report.ledgerPersistFailed, isTrue);
+    expect(report.hasAnyFailure, isTrue);
+    expect(report.failedMemberIds, containsAll(['bob', 'carol']));
+    // Tidak ada SKDM kunci lama yang terkirim dan ledger keyId 1 tetap kosong.
+    expect(repo.sentMessages, isEmpty);
+    expect((await store.getHolderLedger(groupId, rec1.keyId)).holders, isEmpty);
+  });
+
+  test('ledger_encrypt_vs_rotation_no_envelope_before_distribution', () async {
+    final store = _FailableLedgerStore();
+    final e2ee = GroupE2eeService(store: store);
+    final repo = _EventDirectChatRepo(events: store.events);
+    final service = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+
+    const groupId = 'grp-c4-enc-vs-rot';
+    await e2ee.generateSenderKey(groupId, keyId: 1);
+
+    final rotSendEntered = Completer<void>();
+    final rotSendRelease = Completer<void>();
+    repo.onBeforeSend = (roomId, _) async {
+      if (roomId == 'direct_bob' && !rotSendEntered.isCompleted) {
+        rotSendEntered.complete();
+        await rotSendRelease.future;
+      }
+    };
+
+    final rotFuture = service.rotateAndDistributeSenderKey(
+      groupId: groupId,
+      currentUserId: 'alice',
+      memberUserIds: const ['alice', 'bob'],
+    );
+    await rotSendEntered.future;
+
+    // Kirim grup komposit ensure+encrypt dimulai saat rotasi ditahan sebelum SKDM terkirim.
+    GroupMessageEnvelope? envelope;
+    final sendOrderFuture = service.runSenderKeyGroupSerialized(
+      groupId,
+      () async {
+        await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
+          roomId: groupId,
+          currentUserId: 'alice',
+          store: store,
+          fetchActiveMemberIds: () async => const ['alice', 'bob'],
+          distributeToMembers: (peers) =>
+              ChatRepository.distributeOrThrowForGroupSend(
+            distributionService: service,
+            roomId: groupId,
+            currentUserId: 'alice',
+            memberIds: peers,
+          ),
+        );
+        store.events.add('encrypt_enter');
+        envelope = await e2ee.encryptGroupMessage(
+          groupId: groupId,
+          senderId: 'alice',
+          plaintext: 'halo-sesudah-rotasi',
+        );
+      },
+    );
+
+    // Envelope belum boleh terbentuk sebelum SKDM rotasi selesai terkirim.
+    expect(envelope, isNull);
+    rotSendRelease.complete();
+
+    final rotatedRec = await rotFuture;
+    await sendOrderFuture;
+
+    expect(envelope, isNotNull);
+    expect(envelope!.keyId, rotatedRec.keyId);
+    expect(envelope!.counter, 0);
+    final sendIdx = store.events.indexOf('send:direct_bob');
+    final encIdx = store.events.indexOf('encrypt_enter');
+    expect(sendIdx, greaterThanOrEqualTo(0));
+    expect(encIdx, greaterThan(sendIdx));
+  });
+
+  test('ledger_cas_rotation_loser_never_distributes_candidate', () async {
+    final store = _FailableLedgerStore();
+    final e2eeA = GroupE2eeService(store: store);
+    final e2eeB = GroupE2eeService(store: store);
+
+    const groupId = 'grp-c1-cas-loser';
+    final initial = await e2eeA.generateSenderKey(groupId, keyId: 1);
+
+    final gateEntered = Completer<void>();
+    final gateRelease = Completer<void>();
+    var firstCasHeld = false;
+    store.onBeforeCasSave = (expected, next, _) async {
+      if (!firstCasHeld && next.groupId == groupId) {
+        firstCasHeld = true;
+        gateEntered.complete();
+        await gateRelease.future;
+      }
+    };
+
+    // Dua rotasi CAS konkuren dari snapshot yang sama via dua instance service berbeda.
+    final rotAFuture = e2eeA.rotateOurSenderKeyCas(groupId, expected: initial);
+    await gateEntered.future;
+    final rotBFuture = e2eeB.rotateOurSenderKeyCas(groupId, expected: initial);
+    gateRelease.complete();
+
+    final resA = await rotAFuture;
+    final resB = await rotBFuture;
+    final winner = resA.won ? resA : resB;
+    final loser = resA.won ? resB : resA;
+
+    expect(resA.won != resB.won, isTrue);
+    expect(loser.won, isFalse);
+    // Pemenang dan yang kalah mengembalikan identitas materi pemenang yang sama.
+    expect(loser.record.keyId, winner.record.keyId);
+    expect(
+      loser.record.signingPublicKeyBytes,
+      winner.record.signingPublicKeyBytes,
+    );
+    final stored = (await store.getOurSenderKeyStrict(groupId))!;
+    expect(stored.signingPublicKeyBytes, winner.record.signingPublicKeyBytes);
+  });
+
+  test('ledger_intent_confirm_stale_epoch_rejected_no_ledger_resurrection',
+      () async {
+    // 1. InMemorySenderKeyStore
+    final memStore = InMemorySenderKeyStore();
+    final memE2ee = GroupE2eeService(store: memStore);
+    const gidMem = 'grp-c2-mem';
+    final oldMem = await memE2ee.generateSenderKey(gidMem, keyId: 1);
+    await memStore.recordDistributionIntent(
+      gidMem,
+      oldMem.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: oldMem.signingPublicKeyBytes,
+    );
+    final rotMem = await memE2ee.rotateOurSenderKeyCas(gidMem, expected: oldMem);
+    expect(rotMem.won, isTrue);
+
+    await expectLater(
+      memStore.recordDistributionIntent(
+        gidMem,
+        oldMem.keyId,
+        ['carol'],
+        expectedSigningPublicKeyBytes: oldMem.signingPublicKeyBytes,
+      ),
+      throwsA(isA<SenderKeyStaleEpochException>()),
+    );
+    await expectLater(
+      memStore.confirmDistributionSent(
+        gidMem,
+        oldMem.keyId,
+        ['bob'],
+        expectedSigningPublicKeyBytes: oldMem.signingPublicKeyBytes,
+      ),
+      throwsA(isA<SenderKeyStaleEpochException>()),
+    );
+    expect((await memStore.getHolderLedger(gidMem, oldMem.keyId)).holders, isEmpty);
+
+    // 2. SqlCipherSenderKeyStore pada SQLite FFI nyata
+    final db = await databaseFactoryFfi.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        version: 1,
+        onCreate: (d, _) async {
+          await LocalMessageDatabase.migrateToLedgerV13(d);
+          await d.execute('''
+            CREATE TABLE IF NOT EXISTS group_sender_keys (
+              group_id TEXT PRIMARY KEY,
+              key_id INTEGER NOT NULL,
+              chain_key TEXT NOT NULL,
+              signing_seed TEXT NOT NULL,
+              signing_pub_key TEXT NOT NULL,
+              counter INTEGER NOT NULL,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              ledger_cutover_required INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+        },
+      ),
+    );
+    LocalMessageDatabase.instance.setDatabaseForTest(db);
+    addTearDown(() async {
+      LocalMessageDatabase.instance.setDatabaseForTest(null);
+      await db.close();
+    });
+
+    final sqlStore = SqlCipherSenderKeyStore.instance;
+    final sqlE2ee = GroupE2eeService(store: sqlStore);
+    const gidSql = 'grp-c2-sql';
+    final oldSql = await sqlE2ee.generateSenderKey(gidSql, keyId: 1);
+    await sqlStore.recordDistributionIntent(
+      gidSql,
+      oldSql.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: oldSql.signingPublicKeyBytes,
+    );
+    final rotSql = await sqlE2ee.rotateOurSenderKeyCas(gidSql, expected: oldSql);
+    expect(rotSql.won, isTrue);
+
+    await expectLater(
+      sqlStore.recordDistributionIntent(
+        gidSql,
+        oldSql.keyId,
+        ['carol'],
+        expectedSigningPublicKeyBytes: oldSql.signingPublicKeyBytes,
+      ),
+      throwsA(isA<SenderKeyStaleEpochException>()),
+    );
+    await expectLater(
+      sqlStore.confirmDistributionSent(
+        gidSql,
+        oldSql.keyId,
+        ['bob'],
+        expectedSigningPublicKeyBytes: oldSql.signingPublicKeyBytes,
+      ),
+      throwsA(isA<SenderKeyStaleEpochException>()),
+    );
+    expect((await sqlStore.getHolderLedger(gidSql, oldSql.keyId)).holders, isEmpty);
+  });
+
+  test(
+      'ledger_group_serialization_nested_no_deadlock_and_escaped_callback_queues',
+      () async {
+    final store = _FailableLedgerStore();
+    final e2ee = GroupE2eeService(store: store);
+    final repo = _EventDirectChatRepo(events: store.events);
+    final service = GroupKeyDistributionService(
+      senderKeyStore: store,
+      groupE2eeService: e2ee,
+      chatRepository: repo,
+      membershipVerifier: (_, _, _) async => true,
+    )..identityKeyPublisherOverrideForTest = (_, _) async => true;
+
+    // 1. Nested awaited shrink -> detailed tidak deadlock.
+    await e2ee.generateSenderKey('grp-a', keyId: 1);
+    await service.checkAndRekeyIfMembershipShrunk(
+      groupId: 'grp-a',
+      currentUserId: 'alice',
+      currentMemberIds: const ['alice', 'bob'],
+    ).timeout(const Duration(seconds: 2));
+
+    // 2. Grup lain ('grp-b') tidak terblokir gate grup pertama ('grp-a').
+    final aEntered = Completer<void>();
+    final aRelease = Completer<void>();
+    final bDone = Completer<void>();
+    final events = <String>[];
+
+    final lockA = service.runSenderKeyGroupSerialized('grp-a', () async {
+      events.add('a_start');
+      aEntered.complete();
+      await aRelease.future;
+      events.add('a_end');
+    });
+    await aEntered.future;
+    await service.runSenderKeyGroupSerialized('grp-b', () async {
+      events.add('b_ran_while_a_held');
+      bDone.complete();
+    });
+    await bDone.future;
+    aRelease.complete();
+    await lockA;
+    expect(events, ['a_start', 'b_ran_while_a_held', 'a_end']);
+
+    // 3. Callback Timer yang lolos dari Zone lock antre di belakang pemegang baru.
+    final seq = <String>[];
+    final secondEntered = Completer<void>();
+    final secondRelease = Completer<void>();
+    final escapedDone = Completer<void>();
+    Timer? escapedTimer;
+
+    await service.runSenderKeyGroupSerialized('grp-z', () async {
+      seq.add('first');
+      escapedTimer = Timer(const Duration(milliseconds: 20), () {
+        unawaited(
+          service
+              .runSenderKeyGroupSerialized('grp-z', () async {
+                seq.add('escaped');
+              })
+              .then((_) => escapedDone.complete()),
+        );
+      });
+    });
+
+    final secondFuture = service.runSenderKeyGroupSerialized('grp-z', () async {
+      seq.add('second_start');
+      secondEntered.complete();
+      await secondRelease.future;
+      seq.add('second_end');
+    });
+    await secondEntered.future;
+    secondRelease.complete();
+    await Future.wait([secondFuture, escapedDone.future]);
+    escapedTimer?.cancel();
+    expect(seq, ['first', 'second_start', 'second_end', 'escaped']);
+  });
+
+  test('ledger_concurrent_first_generate_single_material', () async {
+    final store = _FailableLedgerStore();
+    final e2eeA = GroupE2eeService(store: store);
+    final e2eeB = GroupE2eeService(store: store);
+
+    const groupId = 'grp-c5-first';
+    // Error baca strict wajib melempar, bukan dianggap absen & generate menimpa.
+    store.failStrictRead = true;
+    await expectLater(
+      e2eeA.getOrGenerateOurSenderKey(groupId),
+      throwsA(isA<StateError>()),
+    );
+    expect(store.casSaveAttempts, 0);
+
+    // Dua getOrGenerate konkuren saat absen -> tepat 1 materi menang.
+    store.failStrictRead = false;
+    final gateEntered = Completer<void>();
+    final gateRelease = Completer<void>();
+    var held = false;
+    store.onBeforeCasSave = (expected, next, _) async {
+      if (!held && expected == null && next.groupId == groupId) {
+        held = true;
+        gateEntered.complete();
+        await gateRelease.future;
+      }
+    };
+
+    final fA = e2eeA.getOrGenerateOurSenderKey(groupId);
+    await gateEntered.future;
+    final fB = e2eeB.getOrGenerateOurSenderKey(groupId);
+    gateRelease.complete();
+
+    final rA = await fA;
+    final rB = await fB;
+    expect(store.casSaveWins, 1);
+    expect(rA.keyId, rB.keyId);
+    expect(rA.signingPublicKeyBytes, rB.signingPublicKeyBytes);
+  });
+
+  test('ledger_encrypt_ratchet_cas_no_counter_reuse_cross_instance', () async {
+    final store = _FailableLedgerStore();
+    final e2eeA = GroupE2eeService(store: store);
+    final e2eeB = GroupE2eeService(store: store);
+
+    const groupId = 'grp-c4-ratchet-cas';
+    await e2eeA.generateSenderKey(groupId, keyId: 1);
+
+    final gateEntered = Completer<void>();
+    final gateRelease = Completer<void>();
+    var held = false;
+    store.onBeforeCasSave = (expected, next, exact) async {
+      if (!held && exact && next.groupId == groupId) {
+        held = true;
+        gateEntered.complete();
+        await gateRelease.future;
+      }
+    };
+
+    final fA = e2eeA.encryptGroupMessage(
+      groupId: groupId,
+      senderId: 'alice',
+      plaintext: 'pesan-a',
+    );
+    await gateEntered.future;
+    final fB = e2eeB.encryptGroupMessage(
+      groupId: groupId,
+      senderId: 'alice',
+      plaintext: 'pesan-b',
+    );
+    gateRelease.complete();
+
+    final results = await Future.wait([
+      fA.then<Object>((e) => e, onError: (Object e) => e),
+      fB.then<Object>((e) => e, onError: (Object e) => e),
+    ]);
+    final envelopes = results.whereType<GroupMessageEnvelope>().toList();
+    final staleErrors =
+        results.whereType<SenderKeyStaleEpochException>().toList();
+
+    expect(envelopes.length, 1);
+    expect(staleErrors.length, 1);
+    expect(envelopes.single.counter, 0);
+    expect((await store.getOurSenderKeyStrict(groupId))!.counter, 1);
   });
 }

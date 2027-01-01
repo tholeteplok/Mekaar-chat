@@ -637,9 +637,19 @@ void main() {
       );
 
       // Simulasikan state sebelum aplikasi ditutup: Bob punya sender key dan penanda persisten {Alice, Bob, Charlie}
-      await customBobE2ee.generateSenderKey(testGroupId, keyId: 1);
-      await customBobStore.recordDistributionIntent(testGroupId, 1, [aliceId, charlieId]);
-      await customBobStore.confirmDistributionSent(testGroupId, 1, [aliceId, charlieId]);
+      final bobInitRec = await customBobE2ee.generateSenderKey(testGroupId, keyId: 1);
+      await customBobStore.recordDistributionIntent(
+        testGroupId,
+        bobInitRec.keyId,
+        [aliceId, charlieId],
+        expectedSigningPublicKeyBytes: bobInitRec.signingPublicKeyBytes,
+      );
+      await customBobStore.confirmDistributionSent(
+        testGroupId,
+        bobInitRec.keyId,
+        [aliceId, charlieId],
+        expectedSigningPublicKeyBytes: bobInitRec.signingPublicKeyBytes,
+      );
 
       // Buat state dummy untuk Charlie di storage Bob
       await customBobStore.saveSenderState(

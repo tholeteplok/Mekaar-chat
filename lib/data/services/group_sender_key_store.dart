@@ -7,6 +7,12 @@ import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../models/group_sender_key_models.dart';
 import 'local_message_database.dart';
 
+/// Dilempar bila transaksi CAS atau penjaga epoch ledger mendeteksi record aktif
+/// sudah berubah dari snapshot `(keyId, signingPublicKeyBytes)` yang diharapkan (C1/C2).
+class SenderKeyStaleEpochException extends StateError {
+  SenderKeyStaleEpochException(super.message);
+}
+
 /// Snapshot satu sumber kebenaran ledger pemegang sender key `(groupId, keyId)`.
 /// [holders] = seluruh baris `intent ∪ sent`; [sent] = subset yang sudah dikonfirmasi `sent`.
 class SenderKeyHolderLedger {
@@ -26,6 +32,19 @@ abstract class SenderKeyStore {
 
   /// Mengambil sender key aktif milik kita sendiri untuk grup tertentu.
   Future<SenderKeyRecord?> getOurSenderKey(String groupId);
+
+  /// Seperti [getOurSenderKey], tetapi error baca store dilempar (bukan `null`) (C5).
+  Future<SenderKeyRecord?> getOurSenderKeyStrict(String groupId);
+
+  /// Menyimpan [next] secara atomik (dan membuang baris ledger keyId lain) hanya
+  /// bila record aktif saat transaksi masih cocok dengan [expected] (`keyId +
+  /// signingPublicKeyBytes`; bila [exactSnapshot] = `true`, juga `chainKey + counter`).
+  /// Mengembalikan `true` bila menang CAS, `false` bila tidak cocok (C1/C2).
+  Future<bool> trySaveOurSenderKeyCas({
+    required SenderKeyRecord? expected,
+    required SenderKeyRecord next,
+    bool exactSnapshot = false,
+  });
 
   /// Menghapus sender key milik kita sendiri (misal saat keluar dari grup).
   Future<void> deleteOurSenderKey(String groupId);
@@ -80,20 +99,26 @@ abstract class SenderKeyStore {
 
   /// Mencatat baris ledger `(groupId, keyId, memberId, delivery_state='intent')`
   /// secara durabel SEBELUM SKDM dikirim (M1). Baris `sent` yang sudah ada tidak
-  /// diturunkan menjadi `intent`. Melempar pada kegagalan tulis.
+  /// diturunkan menjadi `intent`. Di dalam transaksi yang sama memverifikasi
+  /// record aktif masih `(keyId, expectedSigningPublicKeyBytes)` (C2).
+  /// Melempar [SenderKeyStaleEpochException] bila basi, atau error pada kegagalan tulis.
   Future<void> recordDistributionIntent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  );
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  });
 
   /// Mengonfirmasi baris ledger `intent` -> `sent` sesudah SKDM berhasil dikirim (M3).
-  /// Baris yang tidak ada dianggap pelanggaran intent-first (melempar error, bukan insert diam-diam).
+  /// Baris yang tidak ada adalah error (intent-first dilanggar). Di dalam transaksi
+  /// yang sama memverifikasi record aktif masih `(keyId, expectedSigningPublicKeyBytes)` (C2).
+  /// Melempar [SenderKeyStaleEpochException] bila basi, atau error pada kegagalan tulis.
   Future<void> confirmDistributionSent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  );
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  });
 
   /// Membaca ledger pemegang `(groupId, keyId)` — mengembalikan [SenderKeyHolderLedger]
   /// dengan `holders` (`intent ∪ sent`) dan `sent`. Melempar pada kegagalan baca.
@@ -196,9 +221,49 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     );
   }
 
+  static bool _matchesExpectedRecord(
+    SenderKeyRecord? current,
+    SenderKeyRecord? expected,
+    bool exactSnapshot,
+  ) {
+    if (expected == null) return current == null;
+    if (current == null) return false;
+    if (current.keyId != expected.keyId) return false;
+    if (!_bytesEqual(current.signingPublicKeyBytes, expected.signingPublicKeyBytes)) {
+      return false;
+    }
+    if (exactSnapshot) {
+      if (current.counter != expected.counter) return false;
+      if (!_bytesEqual(current.chainKey, expected.chainKey)) return false;
+    }
+    return true;
+  }
+
   @override
   Future<SenderKeyRecord?> getOurSenderKey(String groupId) async {
     return _ourKeys[groupId];
+  }
+
+  @override
+  Future<SenderKeyRecord?> getOurSenderKeyStrict(String groupId) async {
+    return _ourKeys[groupId];
+  }
+
+  @override
+  Future<bool> trySaveOurSenderKeyCas({
+    required SenderKeyRecord? expected,
+    required SenderKeyRecord next,
+    bool exactSnapshot = false,
+  }) async {
+    final current = _ourKeys[next.groupId];
+    if (!_matchesExpectedRecord(current, expected, exactSnapshot)) {
+      return false;
+    }
+    _ourKeys[next.groupId] = next;
+    _ledgerStates.removeWhere(
+      (k, _) => k.startsWith('${next.groupId}:') && k != '${next.groupId}:${next.keyId}',
+    );
+    return true;
   }
 
   @override
@@ -259,10 +324,19 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   Future<void> recordDistributionIntent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  ) async {
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  }) async {
     final ids = memberIds.toList();
     if (ids.isEmpty) return;
+    final current = _ourKeys[groupId];
+    if (current == null ||
+        current.keyId != keyId ||
+        !_bytesEqual(current.signingPublicKeyBytes, expectedSigningPublicKeyBytes)) {
+      throw SenderKeyStaleEpochException(
+        'Epoch sender key basi saat intent ($groupId, keyId=$keyId).',
+      );
+    }
     final map =
         _ledgerStates.putIfAbsent('$groupId:$keyId', () => <String, String>{});
     for (final memberId in ids) {
@@ -275,10 +349,19 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   Future<void> confirmDistributionSent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  ) async {
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  }) async {
     final ids = memberIds.toList();
     if (ids.isEmpty) return;
+    final current = _ourKeys[groupId];
+    if (current == null ||
+        current.keyId != keyId ||
+        !_bytesEqual(current.signingPublicKeyBytes, expectedSigningPublicKeyBytes)) {
+      throw SenderKeyStaleEpochException(
+        'Epoch sender key basi saat confirm ($groupId, keyId=$keyId).',
+      );
+    }
     final map = _ledgerStates['$groupId:$keyId'];
     for (final memberId in ids) {
       if (map == null || !map.containsKey(memberId)) {
@@ -667,35 +750,127 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   @override
   Future<SenderKeyRecord?> getOurSenderKey(String groupId) async {
     try {
-      final db = await _db;
-      final rows = await db.query(
-        tableOurKeys,
-        where: 'group_id = ?',
-        whereArgs: [groupId],
-        limit: 1,
-      );
-      if (rows.isEmpty) return null;
-      final row = rows.first;
-
-      final seed = base64Decode(row['signing_seed'] as String);
-      final keyPair = await _ed25519.newKeyPairFromSeed(seed);
-      final pubKeyBytes = base64Decode(row['signing_pub_key'] as String);
-
-      return SenderKeyRecord(
-        groupId: row['group_id'] as String,
-        keyId: row['key_id'] as int,
-        chainKey: base64Decode(row['chain_key'] as String),
-        signingKeyPair: keyPair,
-        signingPublicKeyBytes: pubKeyBytes,
-        counter: row['counter'] as int,
-        createdAt: DateTime.parse(row['created_at'] as String),
-        updatedAt: DateTime.parse(row['updated_at'] as String),
-        ledgerCutoverRequired:
-            ((row['ledger_cutover_required'] as int?) ?? 0) == 1,
-      );
+      return await getOurSenderKeyStrict(groupId);
     } catch (e) {
       _logger.w('Gagal membaca our sender key untuk grup $groupId: $e');
       return null;
+    }
+  }
+
+  @override
+  Future<SenderKeyRecord?> getOurSenderKeyStrict(String groupId) async {
+    final db = await _db;
+    final rows = await db.query(
+      tableOurKeys,
+      where: 'group_id = ?',
+      whereArgs: [groupId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return null;
+    final row = rows.first;
+
+    final seed = base64Decode(row['signing_seed'] as String);
+    final keyPair = await _ed25519.newKeyPairFromSeed(seed);
+    final pubKeyBytes = base64Decode(row['signing_pub_key'] as String);
+
+    return SenderKeyRecord(
+      groupId: row['group_id'] as String,
+      keyId: row['key_id'] as int,
+      chainKey: base64Decode(row['chain_key'] as String),
+      signingKeyPair: keyPair,
+      signingPublicKeyBytes: pubKeyBytes,
+      counter: row['counter'] as int,
+      createdAt: DateTime.parse(row['created_at'] as String),
+      updatedAt: DateTime.parse(row['updated_at'] as String),
+      ledgerCutoverRequired:
+          ((row['ledger_cutover_required'] as int?) ?? 0) == 1,
+    );
+  }
+
+  @override
+  Future<bool> trySaveOurSenderKeyCas({
+    required SenderKeyRecord? expected,
+    required SenderKeyRecord next,
+    bool exactSnapshot = false,
+  }) async {
+    final db = await _db;
+    final seed = await next.signingKeyPair.extractPrivateKeyBytes();
+    return db.transaction((txn) async {
+      final rows = await txn.query(
+        tableOurKeys,
+        where: 'group_id = ?',
+        whereArgs: [next.groupId],
+        limit: 1,
+      );
+      if (expected == null) {
+        if (rows.isNotEmpty) return false;
+      } else {
+        if (rows.isEmpty) return false;
+        final row = rows.first;
+        if ((row['key_id'] as int) != expected.keyId) return false;
+        final currentPub = base64Decode(row['signing_pub_key'] as String);
+        if (!_sqlBytesEqual(currentPub, expected.signingPublicKeyBytes)) {
+          return false;
+        }
+        if (exactSnapshot) {
+          if ((row['counter'] as int) != expected.counter) return false;
+          final currentChain = base64Decode(row['chain_key'] as String);
+          if (!_sqlBytesEqual(currentChain, expected.chainKey)) {
+            return false;
+          }
+        }
+      }
+      await txn.insert(
+        tableOurKeys,
+        {
+          'group_id': next.groupId,
+          'key_id': next.keyId,
+          'chain_key': base64Encode(next.chainKey),
+          'signing_seed': base64Encode(seed),
+          'signing_pub_key': base64Encode(next.signingPublicKeyBytes),
+          'counter': next.counter,
+          'created_at': next.createdAt.toIso8601String(),
+          'updated_at': next.updatedAt.toIso8601String(),
+          'ledger_cutover_required': next.ledgerCutoverRequired ? 1 : 0,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+      // M5/C1: Buang baris ledger keyId lama secara atomik dalam transaksi CAS.
+      await txn.delete(
+        tableSkdmDistributed,
+        where: 'group_id = ? AND key_id != ?',
+        whereArgs: [next.groupId, next.keyId],
+      );
+      return true;
+    });
+  }
+
+  Future<void> _assertActiveEpochInTxn(
+    Transaction txn,
+    String groupId,
+    int keyId,
+    List<int> expectedSigningPublicKeyBytes,
+    String op,
+  ) async {
+    final rows = await txn.query(
+      tableOurKeys,
+      columns: ['key_id', 'signing_pub_key'],
+      where: 'group_id = ?',
+      whereArgs: [groupId],
+      limit: 1,
+    );
+    if (rows.isEmpty) {
+      throw SenderKeyStaleEpochException(
+        'Epoch sender key basi saat $op ($groupId, keyId=$keyId): record absen.',
+      );
+    }
+    final row = rows.first;
+    final currentPub = base64Decode(row['signing_pub_key'] as String);
+    if ((row['key_id'] as int) != keyId ||
+        !_sqlBytesEqual(currentPub, expectedSigningPublicKeyBytes)) {
+      throw SenderKeyStaleEpochException(
+        'Epoch sender key basi saat $op ($groupId, keyId=$keyId).',
+      );
     }
   }
 
@@ -857,14 +1032,22 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   Future<void> recordDistributionIntent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  ) async {
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  }) async {
     final ids = memberIds.toList();
     if (ids.isEmpty) return;
     try {
       final db = await _db;
       final now = DateTime.now().toUtc().toIso8601String();
       await db.transaction((txn) async {
+        await _assertActiveEpochInTxn(
+          txn,
+          groupId,
+          keyId,
+          expectedSigningPublicKeyBytes,
+          'intent',
+        );
         for (final memberId in ids) {
           // M1/M3: INSERT OR IGNORE agar baris 'sent' yang sudah ada tidak diturunkan.
           await txn.insert(
@@ -890,14 +1073,22 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   Future<void> confirmDistributionSent(
     String groupId,
     int keyId,
-    Iterable<String> memberIds,
-  ) async {
+    Iterable<String> memberIds, {
+    required List<int> expectedSigningPublicKeyBytes,
+  }) async {
     final ids = memberIds.toList();
     if (ids.isEmpty) return;
     try {
       final db = await _db;
       final now = DateTime.now().toUtc().toIso8601String();
       await db.transaction((txn) async {
+        await _assertActiveEpochInTxn(
+          txn,
+          groupId,
+          keyId,
+          expectedSigningPublicKeyBytes,
+          'confirm',
+        );
         for (final memberId in ids) {
           final updated = await txn.update(
             tableSkdmDistributed,

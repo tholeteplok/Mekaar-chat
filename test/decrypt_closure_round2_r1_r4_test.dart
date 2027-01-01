@@ -78,8 +78,18 @@ void main() {
 
     const groupId = 'grp-r1a';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, rec.keyId, ['bob']);
-    await store.confirmDistributionSent(groupId, rec.keyId, ['bob']);
+    await store.recordDistributionIntent(
+      groupId,
+      rec.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
 
     // Tidak ada pending target (bob sudah terdistribusi), tapi identitas belum terbit.
     final report = await service.distributeSenderKeyToGroupMembersDetailed(
@@ -116,8 +126,18 @@ void main() {
 
     const groupId = 'grp-r1b-fast';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, rec.keyId, const ['bob']);
-    await store.confirmDistributionSent(groupId, rec.keyId, const ['bob']);
+    await store.recordDistributionIntent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
 
     var encryptCalls = 0;
     Future<void> sendGroupMessageSimulated() async {
@@ -158,8 +178,18 @@ void main() {
     const groupId = 'grp-r1b-new';
     final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
     // Ledger lama hanya memuat bob (sent).
-    await store.recordDistributionIntent(groupId, rec.keyId, const ['bob']);
-    await store.confirmDistributionSent(groupId, rec.keyId, const ['bob']);
+    await store.recordDistributionIntent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
 
     var encryptCalls = 0;
     await ChatRepository.ensureSenderKeyDistributedBeforeEncrypt(
@@ -198,9 +228,19 @@ void main() {
     )..identityKeyPublisherOverrideForTest = (_, _) async => false;
 
     const groupId = 'grp-r2a';
-    await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, 1, const ['bob']);
-    await store.confirmDistributionSent(groupId, 1, const ['bob']);
+    final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
+    await store.recordDistributionIntent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
 
     final failedReport = await ChatRepository.distributeToAddedGroupParticipants(
       distributionService: service,
@@ -240,9 +280,19 @@ void main() {
     )..identityKeyPublisherOverrideForTest = (_, _) async => false;
 
     const groupId = 'grp-r2b';
-    await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, 1, const ['bob']);
-    await store.confirmDistributionSent(groupId, 1, const ['bob']);
+    final rec = await e2ee.generateSenderKey(groupId, keyId: 1);
+    await store.recordDistributionIntent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      rec.keyId,
+      const ['bob'],
+      expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+    );
 
     // Event realtime #1 saat identitas belum terbit -> ledger TIDAK boleh maju.
     final r1 = await AppRealtimeListener.syncRealtimeNewGroupMember(

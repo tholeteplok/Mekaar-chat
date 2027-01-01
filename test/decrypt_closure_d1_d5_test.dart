@@ -201,9 +201,19 @@ void main() {
     service.identityKeyPublisherOverrideForTest = (_, _) async => false;
 
     const groupId = 'grp-d1fgi';
-    await e2ee.generateSenderKey(groupId, keyId: 1);
-    await store.recordDistributionIntent(groupId, 1, ['bob', 'carol']);
-    await store.confirmDistributionSent(groupId, 1, ['bob', 'carol']);
+    final recInit = await e2ee.generateSenderKey(groupId, keyId: 1);
+    await store.recordDistributionIntent(
+      groupId,
+      recInit.keyId,
+      ['bob', 'carol'],
+      expectedSigningPublicKeyBytes: recInit.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      recInit.keyId,
+      ['bob', 'carol'],
+      expectedSigningPublicKeyBytes: recInit.signingPublicKeyBytes,
+    );
 
     // 1. D1f: rotateAndDistributeSenderKey wajib throw dan tidak mengirim SKDM.
     await expectLater(
@@ -232,8 +242,18 @@ void main() {
 
     // 3. D1i: anggota baru ditambahkan namun unpublished -> tidak ada intent/sent untuk dave.
     final activeKey = await store.getOurSenderKey(groupId);
-    await store.recordDistributionIntent(groupId, activeKey!.keyId, ['bob']);
-    await store.confirmDistributionSent(groupId, activeKey.keyId, ['bob']);
+    await store.recordDistributionIntent(
+      groupId,
+      activeKey!.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: activeKey.signingPublicKeyBytes,
+    );
+    await store.confirmDistributionSent(
+      groupId,
+      activeKey.keyId,
+      ['bob'],
+      expectedSigningPublicKeyBytes: activeKey.signingPublicKeyBytes,
+    );
     final addedRes = await service.checkAndRekeyIfMembershipShrunk(
       groupId: groupId,
       currentUserId: 'alice',

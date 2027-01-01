@@ -310,9 +310,19 @@ void main() {
     });
 
     test('T3: clearAll dan clearSession menghapus seluruh jejak store & distributor', () async {
-      await aliceE2ee.generateSenderKey(groupId, keyId: 1);
-      await aliceStore.recordDistributionIntent(groupId, 1, [bobId]);
-      await aliceStore.confirmDistributionSent(groupId, 1, [bobId]);
+      final rec = await aliceE2ee.generateSenderKey(groupId, keyId: 1);
+      await aliceStore.recordDistributionIntent(
+        groupId,
+        rec.keyId,
+        [bobId],
+        expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+      );
+      await aliceStore.confirmDistributionSent(
+        groupId,
+        rec.keyId,
+        [bobId],
+        expectedSigningPublicKeyBytes: rec.signingPublicKeyBytes,
+      );
 
       await aliceStore.clearAll();
       aliceE2ee.clearSession();

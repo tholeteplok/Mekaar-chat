@@ -123,6 +123,12 @@ class SystemControlProcessResult {
   final SkdmFailureReason reason;
 }
 
+/// Token kepemilikan lock distribusi per grup di Zone (C3).
+/// Dimatikan di `finally` agar callback lolos (`Timer`/`unawaited`) tidak reentrant.
+class _DistLockOwnershipToken {
+  bool active = true;
+}
+
 /// Service untuk orkestrasi distribusi Sender Key Distribution Message (SKDM),
 /// penanganan rekeying otomatis saat perubahan keanggotaan grup, serta mekanisme
 /// self-healing request key antar-anggota grup.
@@ -174,6 +180,50 @@ class GroupKeyDistributionService {
   final Set<String> _terminalControlIdsCache = {};
   final StreamController<GroupKeyConflictEvent> _conflictController =
       StreamController<GroupKeyConflictEvent>.broadcast();
+
+  static final Map<String, Future<void>> _groupDistLocks = {};
+  static final Object _groupDistLockZoneKey = Object();
+
+  /// Menjalankan [action] di dalam serialisasi distribusi `dist:<groupId>` (C3).
+  /// Lock bersifat static/bersama lintas instance service agar store singleton
+  /// tetap terserialisasi. Panggilan bersarang yang di-`await` di dalam Zone
+  /// aktif bersifat reentrant; callback lolos sesudah lock dilepas wajib antre.
+  Future<T> runSenderKeyGroupSerialized<T>(
+    String groupId,
+    Future<T> Function() action,
+  ) async {
+    final lockKey = 'dist:$groupId';
+    final zoneTokens = Zone.current[_groupDistLockZoneKey]
+        as Map<String, _DistLockOwnershipToken>?;
+    final currentToken = zoneTokens?[lockKey];
+    if (currentToken != null && currentToken.active) {
+      return await action();
+    }
+
+    final prev = _groupDistLocks[lockKey] ?? Future<void>.value();
+    final completer = Completer<void>();
+    _groupDistLocks[lockKey] = completer.future;
+    final token = _DistLockOwnershipToken();
+    final nextTokens = <String, _DistLockOwnershipToken>{
+      ...?zoneTokens,
+      lockKey: token,
+    };
+    try {
+      await prev;
+      return await runZoned(
+        action,
+        zoneValues: {_groupDistLockZoneKey: nextTokens},
+      );
+    } finally {
+      token.active = false;
+      if (!completer.isCompleted) {
+        completer.complete();
+      }
+      if (identical(_groupDistLocks[lockKey], completer.future)) {
+        _groupDistLocks.remove(lockKey);
+      }
+    }
+  }
 
   /// Stream event saat SKDM konflik dikarantina atau otomatis diterapkan.
   Stream<GroupKeyConflictEvent> get onGroupKeyConflictChanged =>
@@ -850,6 +900,21 @@ class GroupKeyDistributionService {
     required String groupId,
     required String currentUserId,
     required List<String> currentMemberIds,
+  }) {
+    return runSenderKeyGroupSerialized(
+      groupId,
+      () => _checkAndRekeyIfMembershipShrunkUnlocked(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        currentMemberIds: currentMemberIds,
+      ),
+    );
+  }
+
+  Future<bool> _checkAndRekeyIfMembershipShrunkUnlocked({
+    required String groupId,
+    required String currentUserId,
+    required List<String> currentMemberIds,
   }) async {
     // M2/M4: Daftar kosong (fetch kosong/transient) jangan clear/rotasi/distribusi.
     if (currentMemberIds.isEmpty) {
@@ -861,17 +926,27 @@ class GroupKeyDistributionService {
     }
 
     final sortedCurrent = currentMemberIds.toSet().toList()..sort();
-    final existingKey = await _senderKeyStore.getOurSenderKey(groupId);
+    final SenderKeyRecord? existingKey;
+    try {
+      existingKey = await _senderKeyStore.getOurSenderKeyStrict(groupId);
+    } catch (e) {
+      _logger.w(
+        'Gagal membaca sender key aktif (strict) untuk deteksi shrink grup $groupId: ${e.runtimeType}',
+      );
+      return false;
+    }
 
-    // M4: Kunci lama wajib cutover -> rotasi & distribusi ke seluruh anggota aktif saat ini.
+    // M4/C1: Kunci lama wajib cutover -> rotasi CAS & distribusi record pemenang.
     if (existingKey != null && existingKey.ledgerCutoverRequired) {
       try {
-        final nextKeyId = GroupE2eeService.nextRotationKeyId(existingKey.keyId);
-        await _groupE2eeService.generateSenderKey(groupId, keyId: nextKeyId);
+        final casRes = await _groupE2eeService.rotateOurSenderKeyCas(
+          groupId,
+          expected: existingKey,
+        );
         final activePeers =
             sortedCurrent.where((id) => id != currentUserId).toList();
-        if (activePeers.isEmpty) return true;
-        final report = await distributeSenderKeyToGroupMembersDetailed(
+        if (activePeers.isEmpty) return !casRes.record.ledgerCutoverRequired;
+        final report = await _distributeSenderKeyToGroupMembersDetailedUnlocked(
           groupId: groupId,
           currentUserId: currentUserId,
           memberUserIds: activePeers,
@@ -917,15 +992,14 @@ class GroupKeyDistributionService {
           await _senderKeyStore.deleteSenderStatesForSender(groupId, removedId);
         }
 
-        // Jalankan rekeying sender key kita (saveOurSenderKey atomik membuang baris ledger keyId lama).
-        final nextKeyId = GroupE2eeService.nextRotationKeyId(existingKey?.keyId);
-        await _groupE2eeService.generateSenderKey(
+        // C1: Rekeying via CAS (kalah CAS -> distribusikan record pemenang tanpa rotasi ulang).
+        final casRes = await _groupE2eeService.rotateOurSenderKeyCas(
           groupId,
-          keyId: nextKeyId,
+          expected: existingKey,
         );
 
         if (remainingMembers.isNotEmpty) {
-          final report = await distributeSenderKeyToGroupMembersDetailed(
+          final report = await _distributeSenderKeyToGroupMembersDetailedUnlocked(
             groupId: groupId,
             currentUserId: currentUserId,
             memberUserIds: remainingMembers,
@@ -943,7 +1017,8 @@ class GroupKeyDistributionService {
         }
 
         _logger.i(
-          'Rekeying pengamat pasif berhasil untuk grup $groupId (keyId: $nextKeyId)',
+          'Rekeying pengamat pasif berhasil untuk grup $groupId '
+          '(keyId: ${casRes.record.keyId}, casWon: ${casRes.won})',
         );
         return true;
       } catch (e) {
@@ -956,7 +1031,7 @@ class GroupKeyDistributionService {
           .toList();
       if (addedMembers.isNotEmpty) {
         try {
-          final report = await distributeSenderKeyToGroupMembersDetailed(
+          final report = await _distributeSenderKeyToGroupMembersDetailedUnlocked(
             groupId: groupId,
             currentUserId: currentUserId,
             memberUserIds: addedMembers,
@@ -986,14 +1061,28 @@ class GroupKeyDistributionService {
     required String groupId,
     required String currentUserId,
     required List<String> memberUserIds,
-  }) async {
-    final existingKey = await _senderKeyStore.getOurSenderKey(groupId);
-    final nextKeyId = GroupE2eeService.nextRotationKeyId(existingKey?.keyId);
-    final newRecord = await _groupE2eeService.generateSenderKey(
+  }) {
+    return runSenderKeyGroupSerialized(
       groupId,
-      keyId: nextKeyId,
+      () => _rotateAndDistributeSenderKeyUnlocked(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        memberUserIds: memberUserIds,
+      ),
     );
-    final report = await distributeSenderKeyToGroupMembersDetailed(
+  }
+
+  Future<SenderKeyRecord> _rotateAndDistributeSenderKeyUnlocked({
+    required String groupId,
+    required String currentUserId,
+    required List<String> memberUserIds,
+  }) async {
+    final existingKey = await _senderKeyStore.getOurSenderKeyStrict(groupId);
+    final casRes = await _groupE2eeService.rotateOurSenderKeyCas(
+      groupId,
+      expected: existingKey,
+    );
+    final report = await _distributeSenderKeyToGroupMembersDetailedUnlocked(
       groupId: groupId,
       currentUserId: currentUserId,
       memberUserIds: memberUserIds,
@@ -1011,14 +1100,18 @@ class GroupKeyDistributionService {
     if (report.hasAnyFailure) {
       _logger.w(
         'Rotasi berkala sender key grup $groupId belum selesai sepenuhnya '
-        '(succeeded=${report.succeeded}, failed=${report.failed}).',
+        '(succeeded=${report.succeeded}, failed=${report.failed}, '
+        'ledgerPersistFailed=${report.ledgerPersistFailed}).',
       );
       throw StateError(
         'Rotasi sender key belum terdistribusi ke seluruh anggota aktif.',
       );
     }
-    _logger.i('Rotasi berkala sender key berhasil untuk grup $groupId (keyId: $nextKeyId)');
-    return newRecord;
+    _logger.i(
+      'Rotasi berkala sender key berhasil untuk grup $groupId '
+      '(keyId: ${casRes.record.keyId}, casWon: ${casRes.won})',
+    );
+    return casRes.record;
   }
 
   /// Mendistribusikan sender key aktif kita ke seluruh anggota grup via kanal 1:1 E2EE.
@@ -1030,11 +1123,14 @@ class GroupKeyDistributionService {
     required List<String> memberUserIds,
     bool forceResend = false,
   }) {
-    return distributeSenderKeyToGroupMembersDetailed(
-      groupId: groupId,
-      currentUserId: currentUserId,
-      memberUserIds: memberUserIds,
-      forceResend: forceResend,
+    return runSenderKeyGroupSerialized(
+      groupId,
+      () => _distributeSenderKeyToGroupMembersDetailedUnlocked(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        memberUserIds: memberUserIds,
+        forceResend: forceResend,
+      ),
     );
   }
 
@@ -1046,30 +1142,57 @@ class GroupKeyDistributionService {
     required List<String> memberUserIds,
     bool forceResend = false,
     bool forceServerCheck = false,
+  }) {
+    return runSenderKeyGroupSerialized(
+      groupId,
+      () => _distributeSenderKeyToGroupMembersDetailedUnlocked(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        memberUserIds: memberUserIds,
+        forceResend: forceResend,
+        forceServerCheck: forceServerCheck,
+      ),
+    );
+  }
+
+  Future<SkdmDistributionReport> _distributeSenderKeyToGroupMembersDetailedUnlocked({
+    required String groupId,
+    required String currentUserId,
+    required List<String> memberUserIds,
+    bool forceResend = false,
+    bool forceServerCheck = false,
   }) async {
     final uniqueTargets =
         memberUserIds.where((id) => id != currentUserId).toSet().toList();
 
-    // 1. Ambil/generate kunci; cutover bila kunci lama dari sebelum migrasi v13 (M4).
-    var ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(groupId);
-    if (ourRecord.ledgerCutoverRequired) {
-      try {
-        final nextKeyId = GroupE2eeService.nextRotationKeyId(ourRecord.keyId);
-        ourRecord = await _groupE2eeService.generateSenderKey(
+    // 1. Ambil/generate kunci (strict/CAS); cutover lewat CAS maks 3 percobaan (C1/C5).
+    SenderKeyRecord ourRecord;
+    try {
+      ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(groupId);
+      var attempts = 0;
+      while (ourRecord.ledgerCutoverRequired && attempts < 3) {
+        attempts++;
+        final casRes = await _groupE2eeService.rotateOurSenderKeyCas(
           groupId,
-          keyId: nextKeyId,
+          expected: ourRecord,
         );
-      } catch (e) {
-        _logger.e('Gagal melakukan cutover sender key grup $groupId: $e');
-        return SkdmDistributionReport(
-          attempted: uniqueTargets.length,
-          succeeded: 0,
-          failed: uniqueTargets.length,
-          failedMemberIds: List.unmodifiable(uniqueTargets),
-          identityPublished: true,
-          ledgerPersistFailed: true,
+        ourRecord = casRes.record;
+      }
+      if (ourRecord.ledgerCutoverRequired) {
+        throw StateError(
+          'Cutover sender key grup $groupId belum tuntas sesudah 3 percobaan CAS.',
         );
       }
+    } catch (e) {
+      _logger.e('Gagal menyiapkan/cutover sender key grup $groupId: $e');
+      return SkdmDistributionReport(
+        attempted: uniqueTargets.length,
+        succeeded: 0,
+        failed: uniqueTargets.length,
+        failedMemberIds: List.unmodifiable(uniqueTargets),
+        identityPublished: true,
+        ledgerPersistFailed: true,
+      );
     }
 
     // 2. R1a: Selalu periksa identitas Ed25519 terbit SEBELUM jalan pintas target kosong.
@@ -1134,7 +1257,8 @@ class GroupKeyDistributionService {
     final failedMemberIds = <String>[];
     final deniedMemberIds = <String>[];
     var ledgerPersistFailed = false;
-    for (final memberId in pendingTargets) {
+    for (var i = 0; i < pendingTargets.length; i++) {
+      final memberId = pendingTargets[i];
       // 5a. D2a/R3: Verifikasi keanggotaan aktif segar (tri-state) sebelum intent/kirim.
       final isAuthorized = await _verifyBothActiveGroupMembersDetailed(
         groupId,
@@ -1161,13 +1285,21 @@ class GroupKeyDistributionService {
         continue;
       }
 
-      // 5b. M1: Tulis intent durabel SEBELUM SKDM keluar.
+      // 5b. M1/C2: Tulis intent durabel berpenjaga epoch SEBELUM SKDM keluar.
       try {
         await _senderKeyStore.recordDistributionIntent(
           groupId,
           ourRecord.keyId,
           [memberId],
+          expectedSigningPublicKeyBytes: ourRecord.signingPublicKeyBytes,
         );
+      } on SenderKeyStaleEpochException catch (e) {
+        ledgerPersistFailed = true;
+        failedMemberIds.addAll(pendingTargets.sublist(i));
+        _logger.w(
+          'Distribusi SKDM grup $groupId berhenti karena snapshot epoch basi saat intent: $e',
+        );
+        break;
       } catch (e) {
         ledgerPersistFailed = true;
         failedMemberIds.add(memberId);
@@ -1201,18 +1333,26 @@ class GroupKeyDistributionService {
         continue;
       }
 
-      // 5c. M3: Konfirmasi intent -> sent. Gagal konfirmasi = penerima tetap intent, laporan gagal.
+      // 5c. M3/C2: Konfirmasi intent -> sent berpenjaga epoch.
       try {
         await _senderKeyStore.confirmDistributionSent(
           groupId,
           ourRecord.keyId,
           [memberId],
+          expectedSigningPublicKeyBytes: ourRecord.signingPublicKeyBytes,
         );
         newlyDistributed.add(memberId);
         _logger.d(
           'SKDM terkirim ke anggota $memberId untuk grup $groupId '
           '(keyId: ${ourRecord.keyId}, ctr: ${ourRecord.counter})',
         );
+      } on SenderKeyStaleEpochException catch (e) {
+        ledgerPersistFailed = true;
+        failedMemberIds.addAll(pendingTargets.sublist(i));
+        _logger.w(
+          'Distribusi SKDM grup $groupId berhenti karena snapshot epoch basi saat confirm: $e',
+        );
+        break;
       } catch (e) {
         ledgerPersistFailed = true;
         failedMemberIds.add(memberId);
@@ -1461,13 +1601,16 @@ class GroupKeyDistributionService {
           );
         }
 
-        // M6: Auto-reply merutekan ke satu-satunya jalur kirim SKDM (detailed, intent-first).
-        final report = await distributeSenderKeyToGroupMembersDetailed(
-          groupId: req.groupId,
-          currentUserId: currentUserId,
-          memberUserIds: [senderId],
-          forceResend: true,
-          forceServerCheck: true,
+        // M6/C3: Auto-reply mengunci cabang distribusi SK-request via lock dist:<groupId>.
+        final report = await runSenderKeyGroupSerialized(
+          req.groupId,
+          () => _distributeSenderKeyToGroupMembersDetailedUnlocked(
+            groupId: req.groupId,
+            currentUserId: currentUserId,
+            memberUserIds: [senderId],
+            forceResend: true,
+            forceServerCheck: true,
+          ),
         );
         if (report.allSucceeded) {
           _skReplyCooldown[replyCooldownKey] = now;
@@ -1792,30 +1935,57 @@ class GroupKeyDistributionService {
     required String currentUserId,
     required List<String> remainingMemberIds,
     String? excludedMemberId,
+  }) {
+    return runSenderKeyGroupSerialized(
+      groupId,
+      () => _rekeyGroupOnMembershipChangeUnlocked(
+        groupId: groupId,
+        currentUserId: currentUserId,
+        remainingMemberIds: remainingMemberIds,
+        excludedMemberId: excludedMemberId,
+      ),
+    );
+  }
+
+  Future<SkdmDistributionReport> _rekeyGroupOnMembershipChangeUnlocked({
+    required String groupId,
+    required String currentUserId,
+    required List<String> remainingMemberIds,
+    String? excludedMemberId,
   }) async {
     _logger.i('Memulai Rekeying grup $groupId akibat perubahan keanggotaan...');
+    final targets = remainingMemberIds
+        .where((id) => id != currentUserId && id != excludedMemberId)
+        .toList();
 
-    // 1. Ambil keyId terakhir
-    final existingKey = await _senderKeyStore.getOurSenderKey(groupId);
-    final nextKeyId = (existingKey?.keyId ?? 0) + 1;
+    // 1. Baca strict & rotasi lewat CAS (nextRotationKeyId, bukan manual +1) (C1/C5).
+    final SenderKeyCasResult casRes;
+    try {
+      final existingKey = await _senderKeyStore.getOurSenderKeyStrict(groupId);
+      casRes = await _groupE2eeService.rotateOurSenderKeyCas(
+        groupId,
+        expected: existingKey,
+      );
+    } catch (e) {
+      _logger.e('Gagal merotasi sender key saat rekey grup $groupId: $e');
+      return SkdmDistributionReport(
+        attempted: targets.length,
+        succeeded: 0,
+        failed: targets.length,
+        failedMemberIds: List.unmodifiable(targets),
+        identityPublished: true,
+        ledgerPersistFailed: true,
+      );
+    }
 
-    // 2. Generate sender key baru dengan keyId bertambah
-    await _groupE2eeService.generateSenderKey(
-      groupId,
-      keyId: nextKeyId,
-    );
-
-    // 3. Jika ada anggota yang dikeluarkan, hapus seluruh state pengirim miliknya
+    // 2. Jika ada anggota yang dikeluarkan, hapus seluruh state pengirim miliknya
     if (excludedMemberId != null && excludedMemberId.isNotEmpty) {
       await _senderKeyStore.deleteSenderStatesForSender(groupId, excludedMemberId);
       _logger.d('State sender key untuk anggota tereksklusi $excludedMemberId dihapus');
     }
 
-    // 4. Distribusikan kunci baru lewat jalur kanonis (cek identityPublished + anggota aktif per target)
-    final targets = remainingMemberIds
-        .where((id) => id != currentUserId && id != excludedMemberId)
-        .toList();
-    final report = await distributeSenderKeyToGroupMembersDetailed(
+    // 3. Distribusikan kunci pemenang lewat jalur kanonis unlocked
+    final report = await _distributeSenderKeyToGroupMembersDetailedUnlocked(
       groupId: groupId,
       currentUserId: currentUserId,
       memberUserIds: targets,
@@ -1825,10 +1995,14 @@ class GroupKeyDistributionService {
       _logger.w(
         'Rekeying grup $groupId belum tuntas '
         '(identityPublished=${report.identityPublished}, '
-        'succeeded=${report.succeeded}, failed=${report.failed})',
+        'succeeded=${report.succeeded}, failed=${report.failed}, '
+        'ledgerPersistFailed=${report.ledgerPersistFailed})',
       );
     } else {
-      _logger.i('Rekeying grup $groupId selesai (KeyId baru: $nextKeyId)');
+      _logger.i(
+        'Rekeying grup $groupId selesai '
+        '(KeyId baru: ${casRes.record.keyId}, casWon: ${casRes.won})',
+      );
     }
     return report;
   }

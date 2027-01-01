@@ -6700,39 +6700,43 @@ class ChatRepository {
       final encVersion = await getRoomEncryptionVersion(roomId);
       if (encVersion >= 1) {
         try {
-          // KG-02: Pastikan penyusutan keanggotaan grup terdeteksi sebelum enkripsi pesan
-          await _checkGroupShrinkIfDue(roomId, userId);
+          // C4: Ikat shrink-check, rotasi berkala, ensure-distribusi, dan enkripsi
+          // dalam satu serialisasi grup agar rotasi/shrink konkuren tidak menyela.
+          final groupEnvelope = await GroupKeyDistributionService.instance
+              .runSenderKeyGroupSerialized(roomId, () async {
+            // KG-02: Pastikan penyusutan keanggotaan grup terdeteksi sebelum enkripsi pesan
+            await _checkGroupShrinkIfDue(roomId, userId);
 
-          // Pemicu rotasi berkala (Temuan 3, Brief §4.4, D3: 5.000 pesan atau 30 hari)
-          final ourRecord =
-              await GroupE2eeService.instance.getOrGenerateOurSenderKey(roomId);
-          if (GroupE2eeService.needsKeyRotation(ourRecord)) {
-            final membersResp = await _supabaseService.client
-                .from('room_participants')
-                .select('profile_id')
-                .eq('room_id', roomId)
-                .isFilter('deleted_at', null);
-            final memberIds = (membersResp as List)
-                .map((r) => r['profile_id'] as String)
-                .toList();
-            await GroupKeyDistributionService.instance
-                .rotateAndDistributeSenderKey(
+            // Pemicu rotasi berkala (Temuan 3, Brief §4.4, D3: 5.000 pesan atau 30 hari)
+            final ourRecord = await GroupE2eeService.instance
+                .getOrGenerateOurSenderKey(roomId);
+            if (GroupE2eeService.needsKeyRotation(ourRecord)) {
+              final membersResp = await _supabaseService.client
+                  .from('room_participants')
+                  .select('profile_id')
+                  .eq('room_id', roomId)
+                  .isFilter('deleted_at', null);
+              final memberIds = (membersResp as List)
+                  .map((r) => r['profile_id'] as String)
+                  .toList();
+              await GroupKeyDistributionService.instance
+                  .rotateAndDistributeSenderKey(
+                groupId: roomId,
+                currentUserId: userId,
+                memberUserIds: memberIds,
+              );
+            }
+
+            // Wajib distribusikan sender key SEBELUM enkripsi pesan grup pertama
+            // untuk keyId aktif agar SKDM membawa counter sebelum pesan dienkripsi.
+            await _ensureSenderKeyDistributedToGroupMembers(roomId, userId);
+
+            return GroupE2eeService.instance.encryptGroupMessage(
               groupId: roomId,
-              currentUserId: userId,
-              memberUserIds: memberIds,
+              senderId: userId,
+              plaintext: content,
             );
-          }
-
-          // Wajib distribusikan sender key SEBELUM enkripsi pesan grup pertama
-          // untuk keyId aktif agar SKDM membawa counter sebelum pesan dienkripsi.
-          await _ensureSenderKeyDistributedToGroupMembers(roomId, userId);
-
-          final groupEnvelope =
-              await GroupE2eeService.instance.encryptGroupMessage(
-            groupId: roomId,
-            senderId: userId,
-            plaintext: content,
-          );
+          });
           finalContent = groupEnvelope.toJsonString();
           isEncrypted = true;
         } catch (e) {
@@ -7154,13 +7158,16 @@ class ChatRepository {
         if (userId == null) {
           throw Exception('Sesi pengguna tidak aktif untuk enkripsi ulang grup.');
         }
-        // M4: Jalankan ensure-distribusi sebelum enkripsi ulang edit agar kunci cutover dirotasi dulu.
-        await _ensureSenderKeyDistributedToGroupMembers(msgRoomId, userId);
-        final groupEnvelope = await GroupE2eeService.instance.encryptGroupMessage(
-          groupId: msgRoomId,
-          senderId: userId,
-          plaintext: newContent,
-        );
+        // M4/C4: Ikat ensure-distribusi dan enkripsi ulang edit dalam serialisasi grup.
+        final groupEnvelope = await GroupKeyDistributionService.instance
+            .runSenderKeyGroupSerialized(msgRoomId, () async {
+          await _ensureSenderKeyDistributedToGroupMembers(msgRoomId, userId);
+          return GroupE2eeService.instance.encryptGroupMessage(
+            groupId: msgRoomId,
+            senderId: userId,
+            plaintext: newContent,
+          );
+        });
         return groupEnvelope.toJsonString();
       }
       return newContent;
