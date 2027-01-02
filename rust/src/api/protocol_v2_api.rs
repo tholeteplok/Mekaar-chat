@@ -26,6 +26,7 @@ use crate::protocol_v2::store::CryptoStore;
 
 struct V2EngineHandle {
     user_id: String,
+    db_path: String,
     store: Arc<CryptoStore>,
     engine: VodozemacPqEngine,
     group: GroupSenderKeyEngine,
@@ -36,9 +37,36 @@ static NEXT_HANDLE_ID: AtomicU64 = AtomicU64::new(1);
 lazy_static! {
     static ref ENGINE_REGISTRY: Mutex<HashMap<u64, Arc<Mutex<V2EngineHandle>>>> =
         Mutex::new(HashMap::new());
+    static ref ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
 }
 
 use zeroize::Zeroizing;
+
+fn lock_engine_lifecycle() -> std::sync::MutexGuard<'static, ()> {
+    ENGINE_LIFECYCLE_LOCK.lock().unwrap_or_else(|e| {
+        ENGINE_LIFECYCLE_LOCK.clear_poison();
+        e.into_inner()
+    })
+}
+
+fn normalize_db_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let path = Path::new(trimmed);
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return canon.to_string_lossy().into_owned();
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            return canon_parent.join(name).to_string_lossy().into_owned();
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+fn is_redb_lock_error(err: &str) -> bool {
+    let lower = err.to_lowercase();
+    lower.contains("already open") || lower.contains("cannot acquire lock")
+}
 
 fn lock_engine_registry(
 ) -> std::sync::MutexGuard<'static, HashMap<u64, Arc<Mutex<V2EngineHandle>>>> {
@@ -66,9 +94,17 @@ fn get_handle(handle_id: u64) -> Result<Arc<Mutex<V2EngineHandle>>, String> {
 }
 
 pub(crate) fn close_all_engines() -> usize {
-    let mut registry = lock_engine_registry();
-    let count = registry.len();
-    registry.clear();
+    let _lifecycle = lock_engine_lifecycle();
+    let drained: Vec<Arc<Mutex<V2EngineHandle>>> = {
+        let mut registry = lock_engine_registry();
+        registry.drain().map(|(_, h)| h).collect()
+    };
+    let count = drained.len();
+    for handle in drained {
+        let _guard = lock_handle(&handle);
+        drop(_guard);
+        drop(handle);
+    }
     count
 }
 
@@ -167,7 +203,43 @@ pub fn v2_init_engine(
         return Err("user_id tidak boleh kosong".to_string());
     }
     let master_key = Zeroizing::new(memory_guard::with_key(master_key_slot_id, |k| Ok(*k))?);
-    let store = Arc::new(CryptoStore::open(Path::new(&db_path), *master_key)?);
+    let _lifecycle = lock_engine_lifecycle();
+    let normalized_path = normalize_db_path(&db_path);
+
+    // Evict handle yatim (mis. Activity/isolate Android dibuat ulang saat proses
+    // OS masih hidup) yang memegang lock eksklusif redb pada db_path yang sama.
+    let evicted: Vec<Arc<Mutex<V2EngineHandle>>> = {
+        let mut registry = lock_engine_registry();
+        let ids: Vec<u64> = registry
+            .iter()
+            .filter_map(|(id, handle)| {
+                let guard = lock_handle(handle);
+                if guard.db_path == normalized_path {
+                    Some(*id)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        ids.into_iter().filter_map(|id| registry.remove(&id)).collect()
+    };
+    for handle in evicted {
+        let _guard = lock_handle(&handle);
+        drop(_guard);
+        drop(handle);
+    }
+
+    let mut attempt = 0u32;
+    let store = loop {
+        attempt += 1;
+        match CryptoStore::open(Path::new(&db_path), *master_key) {
+            Ok(s) => break Arc::new(s),
+            Err(err) if attempt < 10 && is_redb_lock_error(&err) => {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            Err(err) => return Err(err),
+        }
+    };
     let engine = VodozemacPqEngine::open_or_create(user_id.clone(), store.clone())?;
     let group = GroupSenderKeyEngine::new(user_id.clone(), store.clone());
 
@@ -177,6 +249,7 @@ pub fn v2_init_engine(
         handle_id,
         Arc::new(Mutex::new(V2EngineHandle {
             user_id,
+            db_path: normalized_path,
             store,
             engine,
             group,
@@ -186,8 +259,19 @@ pub fn v2_init_engine(
 }
 
 pub fn v2_close_engine(handle_id: u64) -> bool {
-    let mut registry = lock_engine_registry();
-    registry.remove(&handle_id).is_some()
+    let _lifecycle = lock_engine_lifecycle();
+    let removed = {
+        let mut registry = lock_engine_registry();
+        registry.remove(&handle_id)
+    };
+    if let Some(handle) = removed {
+        let _guard = lock_handle(&handle);
+        drop(_guard);
+        drop(handle);
+        true
+    } else {
+        false
+    }
 }
 
 pub fn v2_local_identity(handle_id: u64) -> Result<V2IdentityDto, String> {
@@ -1234,5 +1318,42 @@ mod tests {
         memory_guard::zeroize_key(b_slot);
         let _ = std::fs::remove_file(&a_db);
         let _ = std::fs::remove_file(&b_db);
+    }
+
+    #[test]
+    fn v2_init_engine_evicts_orphaned_handle_on_same_db_path() {
+        let pid = std::process::id();
+        let db = std::env::temp_dir().join(format!("mekaar_evict_orphan_{pid}.redb"));
+        let _ = std::fs::remove_file(&db);
+
+        let slot1 = memory_guard::store_secure_key(vec![0x31u8; 32]).unwrap();
+        let h1 = v2_init_engine(
+            "orphan-user".to_string(),
+            db.to_string_lossy().to_string(),
+            slot1,
+        )
+        .unwrap();
+        assert!(v2_local_identity(h1).is_ok());
+
+        // Simulasikan recreate Activity/isolate Dart: v2_init_engine dipanggil ulang
+        // pada db_path yang sama tanpa sempat memanggil v2_close_engine(h1).
+        let slot2 = memory_guard::store_secure_key(vec![0x31u8; 32]).unwrap();
+        let h2 = v2_init_engine(
+            "orphan-user".to_string(),
+            db.to_string_lossy().to_string(),
+            slot2,
+        )
+        .expect("v2_init_engine wajib meng-evict handle lama di db_path sama");
+        assert_ne!(h1, h2);
+        assert!(
+            v2_local_identity(h1).is_err(),
+            "handle lama harus sudah dicabut dari ENGINE_REGISTRY"
+        );
+        assert!(v2_local_identity(h2).is_ok());
+
+        assert!(v2_close_engine(h2));
+        memory_guard::zeroize_key(slot1);
+        memory_guard::zeroize_key(slot2);
+        let _ = std::fs::remove_file(&db);
     }
 }

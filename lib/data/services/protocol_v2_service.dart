@@ -1050,6 +1050,12 @@ class ProtocolV2Service {
         upper.contains('AEAD') ||
         upper.contains('DESERIALISASI') ||
         upper.contains('V2_ACCOUNTS')) {
+      if (upper.contains('REDB') &&
+          (upper.contains('ALREADY OPEN') ||
+              upper.contains('CANNOT ACQUIRE LOCK') ||
+              upper.contains('LOCK'))) {
+        return 'Penyimpanan lokal terkunci (redb)';
+      }
       return 'Penyimpanan lokal (redb)';
     }
     if (upper.contains('POSTGREST') ||

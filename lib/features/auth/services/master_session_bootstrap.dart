@@ -4,14 +4,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/repositories/chat_repository.dart';
 import '../../../data/repositories/private_contact_repository.dart';
+import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/push_notification_service.dart';
+import '../../../data/services/supabase_service.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import '../../chat/providers/chat_draft_provider.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
+import 'new_device_clean_slate_service.dart';
 
 /// Helper terpusat untuk memulihkan sesi Master (database pesan, cache kontak Vault,
 /// slot vault terbuka, serta pembersihan pesan kedaluwarsa/terjadwal) saat pengguna
@@ -121,6 +124,18 @@ class MasterSessionBootstrap {
     ];
 
     await Future.wait(tasks);
+
+    if (!isDecoy && !isDuress) {
+      unawaited(() async {
+        final uid = SupabaseService().currentUserId;
+        if (uid == null || uid.isEmpty) return;
+        if (await NewDeviceCleanSlateService.instance
+            .shouldSkipBackgroundIdentityInit(uid)) {
+          return;
+        }
+        await E2eeService.instance.ensureIdentity();
+      }().catchError((_) {}));
+    }
   }
 
   /// Menjalankan bootstrap Protokol v2 lalu segera menguras antrean `v2_staging`

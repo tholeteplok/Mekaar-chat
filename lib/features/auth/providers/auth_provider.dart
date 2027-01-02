@@ -7,6 +7,8 @@ import '../../../core/services/pin_verifier_service.dart';
 import '../../../core/utils/validators.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
+import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/local_vault_database.dart';
 import '../../../data/services/opaque_notification_queue_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
@@ -19,6 +21,7 @@ import '../../../data/repositories/chat_repository.dart';
 import '../../../data/services/supabase_service.dart';
 import '../../chat/providers/call_state_provider.dart';
 import '../../sos/utils/sos_teardown_coordinator.dart';
+import '../services/new_device_clean_slate_service.dart';
 
 // Dependency Providers
 final supabaseServiceProvider = Provider<SupabaseService>(
@@ -313,6 +316,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         password,
       );
       if (user != null) {
+        await _armCleanSlateIfLocalIdentityAbsent(user.id);
         state = state.copyWith(user: user);
         await loadProfile();
         final isNewDevice = await _recordDeviceLogin();
@@ -375,6 +379,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         state = state.copyWith(isLoading: false);
         return false;
       }
+      await _armCleanSlateIfLocalIdentityAbsent(user.id);
       state = state.copyWith(user: user);
       await loadProfile();
       final isNewDevice = await _recordDeviceLogin();
@@ -384,6 +389,27 @@ class AuthNotifier extends StateNotifier<AuthState> {
       state = state.copyWith(isLoading: false, error: _translateError(e));
       return false;
     }
+  }
+
+  /// Menahan inisialisasi identitas E2EE latar belakang segera setelah login
+  /// bila kunci X25519 atau Ed25519 lokal terbukti tidak ada (instal ulang),
+  /// sebelum layar PIN / onboarding sempat terbuka.
+  Future<void> _armCleanSlateIfLocalIdentityAbsent(String userId) async {
+    if (userId.isEmpty) return;
+    try {
+      final xState =
+          await E2eeService.instance.checkLocalIdentityState(userId: userId);
+      final edState = await GroupE2eeService.instance
+          .checkLocalEd25519IdentityState(userId: userId);
+      if (xState == LocalIdentityStorageState.error ||
+          edState == LocalIdentityStorageState.error) {
+        return;
+      }
+      if (xState == LocalIdentityStorageState.provenAbsent ||
+          edState == LocalIdentityStorageState.provenAbsent) {
+        NewDeviceCleanSlateService.instance.markOnboardingArmed(userId);
+      }
+    } catch (_) {}
   }
 
   Future<bool> setUsername(String newUsername) async {

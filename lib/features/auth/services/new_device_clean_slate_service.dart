@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../data/repositories/chat_repository.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/local_message_database.dart';
@@ -47,6 +48,8 @@ class NewDeviceCleanSlatePorts {
       clearLocalRoomCacheSummaryUpTo;
   final Future<void> Function(String roomId, DateTime cutoffUtc)
       deleteLocalRoomCallsUpTo;
+  final Future<void> Function(String roomId, DateTime? cutoffUtc)?
+      saveLocalRoomHistoryClearedMeta;
   final Future<void> Function() ensureIdentity;
   final Future<SharedPreferences> Function()? prefsProvider;
   final Future<LocalIdentityStorageState> Function()? checkLocalIdentityState;
@@ -60,6 +63,7 @@ class NewDeviceCleanSlatePorts {
     required this.deleteLocalRoomMessagesUpTo,
     required this.clearLocalRoomCacheSummaryUpTo,
     required this.deleteLocalRoomCallsUpTo,
+    this.saveLocalRoomHistoryClearedMeta,
     required this.ensureIdentity,
     this.prefsProvider,
     this.checkLocalIdentityState,
@@ -224,6 +228,8 @@ class NewDeviceCleanSlateService {
           LocalMessageDatabase.instance.clearRoomCacheSummaryUpTo,
       deleteLocalRoomCallsUpTo:
           LocalMessageDatabase.instance.deleteRoomCallsUpTo,
+      saveLocalRoomHistoryClearedMeta:
+          LocalMessageDatabase.instance.saveRoomHistoryClearedMeta,
       ensureIdentity: () =>
           E2eeService.instance.ensureIdentity(
             allowDuringPendingCleanSlate: true,
@@ -236,7 +242,11 @@ class NewDeviceCleanSlateService {
           ),
     );
 
-    return execute(userId: userId, ports: ports);
+    final result = await execute(userId: userId, ports: ports);
+    if (result.completed) {
+      ChatRepository.clearAllSessionCaches();
+    }
+    return result;
   }
 
   /// Eksekusi inti 6 langkah dengan urutan ketat dan fail-closed.
@@ -355,6 +365,9 @@ class NewDeviceCleanSlateService {
           await ports.deleteLocalRoomMessagesUpTo(scope.roomId, cutoff);
           await ports.clearLocalRoomCacheSummaryUpTo(scope.roomId, cutoff);
           await ports.deleteLocalRoomCallsUpTo(scope.roomId, cutoff);
+          if (ports.saveLocalRoomHistoryClearedMeta != null) {
+            await ports.saveLocalRoomHistoryClearedMeta!(scope.roomId, cutoff);
+          }
           clearedCount++;
         } catch (e) {
           _logger.w('Gagal menandai clean slate room ${scope.roomId}: $e');

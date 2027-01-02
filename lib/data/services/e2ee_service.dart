@@ -673,6 +673,13 @@ class E2eeService {
     }
 
     if (_identity == null) {
+      if (skipCleanSlateCheckForTest != true &&
+          await NewDeviceCleanSlateService.instance
+              .shouldSkipBackgroundIdentityInit(userId)) {
+        return const OwnIdentityFingerprintStatus(
+          status: OwnIdentitySyncStatus.uninitialized,
+        );
+      }
       try {
         await ensureIdentity();
       } on E2eeStorageReadException catch (e) {

@@ -15,6 +15,7 @@ import '../../../data/services/notification_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../screens/chat_requests_screen.dart';
 import '../../auth/providers/auth_provider.dart' hide AuthState;
+import '../../auth/providers/auto_lock_provider.dart';
 import '../../auth/providers/password_change_alert_listener.dart';
 import '../../auth/services/new_device_clean_slate_service.dart';
 import '../../guardian/providers/guardian_provider.dart';
@@ -174,11 +175,18 @@ class AppRealtimeListener {
         otherUserId: senderId,
       );
     };
-    if (!LocalMessageDatabase.instance.isDecoy) {
+    final autoLock = _ref.read(autoLockControllerProvider);
+    if (!LocalMessageDatabase.instance.isDecoy &&
+        autoLock.isSessionUnlocked &&
+        !autoLock.isLockScreenActive) {
       unawaited(() async {
         final skip = await NewDeviceCleanSlateService.instance
             .shouldSkipBackgroundIdentityInit(userId);
         if (skip) return;
+        if (!_ref.read(autoLockControllerProvider).isSessionUnlocked ||
+            _ref.read(autoLockControllerProvider).isLockScreenActive) {
+          return;
+        }
         await E2eeService.instance.ensureIdentity();
       }().catchError((_) {}));
     }

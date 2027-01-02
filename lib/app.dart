@@ -404,24 +404,38 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
                   v2.bootstrapStateNotifier.value.hasFailed) {
                 final uid = ref.read(authProvider).user?.id;
                 if (uid != null && uid.isNotEmpty) {
-                  unawaited(
-                    v2.tryBootstrapForCurrentUser(uid).then((_) {
-                      if (!mounted || LocalMessageDatabase.instance.isDecoy) {
-                        return;
-                      }
-                      if (ref
-                          .read(autoLockControllerProvider)
-                          .isLockScreenActive) {
-                        return;
-                      }
-                      unawaited(
-                        ref.read(chatRepositoryProvider).recoverStagedV2Messages(
-                              isGuestMode: isGuest,
-                              hiddenRoomIds: hiddenRooms,
-                            ),
-                      );
-                    }),
-                  );
+                  unawaited(() async {
+                    final pendingTeardown =
+                        AppLifecycleGraceCoordinator.instance.activeTeardownFuture;
+                    if (pendingTeardown != null) {
+                      try {
+                        await pendingTeardown;
+                      } catch (_) {}
+                    }
+                    if (!mounted || LocalMessageDatabase.instance.isDecoy) {
+                      return;
+                    }
+                    if (ref
+                        .read(autoLockControllerProvider)
+                        .isLockScreenActive) {
+                      return;
+                    }
+                    await v2.tryBootstrapForCurrentUser(uid);
+                    if (!mounted || LocalMessageDatabase.instance.isDecoy) {
+                      return;
+                    }
+                    if (ref
+                        .read(autoLockControllerProvider)
+                        .isLockScreenActive) {
+                      return;
+                    }
+                    unawaited(
+                      ref.read(chatRepositoryProvider).recoverStagedV2Messages(
+                            isGuestMode: isGuest,
+                            hiddenRoomIds: hiddenRooms,
+                          ),
+                    );
+                  }());
                 }
               } else {
                 final uid = ref.read(authProvider).user?.id;

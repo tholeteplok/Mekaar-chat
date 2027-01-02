@@ -3,8 +3,13 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'package:mekaar_chat/data/services/e2ee_service.dart';
+import 'package:mekaar_chat/data/services/group_e2ee_service.dart';
+import 'package:mekaar_chat/features/auth/providers/auth_provider.dart';
+import 'package:mekaar_chat/features/auth/screens/new_device_onboarding_screen.dart';
 import 'package:mekaar_chat/features/auth/services/new_device_clean_slate_service.dart';
 import 'package:mekaar_chat/features/auth/services/session_reset_service.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' show User;
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -239,10 +244,88 @@ void main() {
       final listener = File('lib/features/chat/providers/app_realtime_listener.dart')
           .readAsStringSync();
       expect(listener, contains('shouldSkipBackgroundIdentityInit'));
+      expect(listener, contains('isSessionUnlocked'));
 
       final splash = File('lib/features/auth/screens/splash_screen.dart')
           .readAsStringSync();
       expect(splash, contains('shouldShowNewDeviceOnboarding'));
     });
+
+    test('saveLocalRoomHistoryClearedMeta dipanggil untuk room privat & grup dengan cutoff server', () async {
+      final savedMeta = <String, DateTime?>{};
+      final t0 = DateTime.utc(2027, 1, 2, 1, 0, 0);
+      final serverCutoff = DateTime.utc(2027, 1, 2, 1, 0, 5);
+
+      final result = await NewDeviceCleanSlateService.instance.execute(
+        userId: 'user-1',
+        ports: NewDeviceCleanSlatePorts(
+          fetchAllRoomScopes: () async => const [
+            ResetRoomScope(roomId: 'dm-1', isGroup: false, otherUserId: 'peer-1'),
+            ResetRoomScope(roomId: 'grp-1', isGroup: true, otherUserId: null),
+          ],
+          fetchServerTimeStrict: () async => t0,
+          markServerRoomReset: (roomId, _) async =>
+              RoomResetMarkerResult.cleared(serverCutoff),
+          deleteLocalRoomMessagesUpTo: (_, _) async {},
+          clearLocalRoomCacheSummaryUpTo: (_, _) async {},
+          deleteLocalRoomCallsUpTo: (_, _) async {},
+          saveLocalRoomHistoryClearedMeta: (roomId, cutoff) async {
+            savedMeta[roomId] = cutoff;
+          },
+          ensureIdentity: () async {},
+        ),
+      );
+
+      expect(result.completed, isTrue);
+      expect(savedMeta['dm-1'], serverCutoff);
+      expect(savedMeta['grp-1'], serverCutoff);
+    });
+
+    test('shouldShowNewDeviceOnboarding mengembalikan showOnboarding bila ed25519 grup provenAbsent walau x25519 present', () async {
+      final fakeUser = User(
+        id: 'user-ed-missing',
+        appMetadata: const {},
+        userMetadata: const {},
+        aud: 'authenticated',
+        createdAt: '2026-01-01T00:00:00Z',
+      );
+      final authState = AuthState(
+        user: fakeUser,
+        newDeviceLogin: true,
+      );
+
+      final decision = await shouldShowNewDeviceOnboarding(
+        authState: authState,
+        e2ee: _StubE2eeIdentityState(LocalIdentityStorageState.present),
+        groupE2ee:
+            _StubGroupEd25519IdentityState(LocalIdentityStorageState.provenAbsent),
+        cleanSlateService: NewDeviceCleanSlateService.instance,
+      );
+
+      expect(decision, NewDeviceOnboardingDecision.showOnboarding);
+      NewDeviceCleanSlateService.instance.clearOnboardingArmed('user-ed-missing');
+    });
   });
+}
+
+class _StubE2eeIdentityState extends Fake implements E2eeService {
+  _StubE2eeIdentityState(this._state);
+  final LocalIdentityStorageState _state;
+
+  @override
+  Future<LocalIdentityStorageState> checkLocalIdentityState({
+    String? userId,
+  }) async =>
+      _state;
+}
+
+class _StubGroupEd25519IdentityState extends GroupE2eeService {
+  _StubGroupEd25519IdentityState(this._state);
+  final LocalIdentityStorageState _state;
+
+  @override
+  Future<LocalIdentityStorageState> checkLocalEd25519IdentityState({
+    String? userId,
+  }) async =>
+      _state;
 }

@@ -13,6 +13,7 @@ import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
 import 'package:mekaar_chat/data/repositories/chat_repository.dart';
 import 'package:mekaar_chat/data/services/aegis_memory_guard_service.dart';
+import 'package:mekaar_chat/data/services/app_lifecycle_grace_coordinator.dart';
 import 'package:mekaar_chat/data/services/e2ee_key_trust_service.dart';
 import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/data/services/group_e2ee_service.dart';
@@ -353,7 +354,13 @@ void main() {
       );
       expect(
         ProtocolV2Service.classifyBootstrapFailureCode(
-          'Gagal membuka DB kripto redb: lock held',
+          'Gagal membuka DB kripto redb: Database already open. Cannot acquire lock.',
+        ),
+        'Penyimpanan lokal terkunci (redb)',
+      );
+      expect(
+        ProtocolV2Service.classifyBootstrapFailureCode(
+          'Verifikasi AEAD entry redb gagal',
         ),
         'Penyimpanan lokal (redb)',
       );
@@ -627,6 +634,42 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(container.read(chatDraftsProvider)['room-1']?.content, 'Tes');
       expect(container.read(activeRoomIdProvider), isNull);
+    },
+  );
+
+  test(
+    'AppLifecycleGraceCoordinator.runSerializedTeardown membatalkan zeroizeAllKeys dan lockVault saat onAppResumed terjadi di tengah closeV2Session',
+    () async {
+      final coord = AppLifecycleGraceCoordinator.instance;
+      coord.resetForTesting();
+      final closeGate = Completer<void>();
+      var closeCalled = false;
+      var zeroizeCalled = false;
+      var lockCalled = false;
+
+      final teardown = coord.runSerializedTeardown(
+        closeV2Session: () async {
+          closeCalled = true;
+          await closeGate.future;
+        },
+        zeroizeAllKeys: () async {
+          zeroizeCalled = true;
+        },
+        lockVault: () async {
+          lockCalled = true;
+        },
+      );
+
+      // Pastikan closeV2Session sudah mulai berjalan lalu pengguna langsung resume.
+      await Future<void>.microtask(() {});
+      expect(closeCalled, isTrue);
+      coord.onAppResumed();
+      closeGate.complete();
+      await teardown;
+
+      expect(zeroizeCalled, isFalse);
+      expect(lockCalled, isFalse);
+      coord.resetForTesting();
     },
   );
 }

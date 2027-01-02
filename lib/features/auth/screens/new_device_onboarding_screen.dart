@@ -15,11 +15,12 @@ import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
-import '../../../data/services/protocol_v2_service.dart';
 import '../../../main.dart';
 import '../../chat/providers/chat_provider.dart';
+import '../../chat/providers/private_vault_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
+import '../services/master_session_bootstrap.dart';
 import '../services/new_device_clean_slate_service.dart';
 
 /// Hasil evaluasi tri-state pra-onboarding perangkat baru agar error baca
@@ -85,7 +86,8 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
       (authState.profile?.hasUsername ?? false) || authState.newDeviceLogin;
   if (!isExistingAccount) return NewDeviceOnboardingDecision.notNeeded;
 
-  if (xState == LocalIdentityStorageState.provenAbsent) {
+  if (xState == LocalIdentityStorageState.provenAbsent ||
+      edState == LocalIdentityStorageState.provenAbsent) {
     slate.markOnboardingArmed(uid);
     return NewDeviceOnboardingDecision.showOnboarding;
   }
@@ -144,11 +146,27 @@ class _NewDeviceOnboardingScreenState
 
     final authState = ref.read(authProvider);
     final uid = authState.user?.id;
+    await MasterSessionBootstrap.prepareSession(
+      ref,
+      isDecoy: false,
+      isDuress: false,
+      reloadLocalRooms: true,
+      triggerPurge: false,
+    );
+    if (!mounted) return;
     final autoLock = ref.read(autoLockControllerProvider);
     autoLock.markAppUnlocked(ref: ref);
 
     if (!authState.isGuestActive && uid != null && uid.isNotEmpty) {
-      unawaited(ProtocolV2Service.instance.tryBootstrapForCurrentUser(uid));
+      unawaited(
+        MasterSessionBootstrap.bootstrapV2AndRecoverStaged(
+          userId: uid,
+          isGuestMode: false,
+          hiddenRoomIds: ref.read(hiddenRoomIdsProvider),
+          chatRepository: ref.read(chatRepositoryProvider),
+          isStillUnlocked: () => !autoLock.isLockScreenActive,
+        ),
+      );
     }
     try {
       unawaited(

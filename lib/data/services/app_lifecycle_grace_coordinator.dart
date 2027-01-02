@@ -37,7 +37,6 @@ class AppLifecycleGraceCoordinator {
   @visibleForTesting
   bool get hasScheduledGraceTimer => _graceExpiryTimer?.isActive ?? false;
 
-  @visibleForTesting
   Future<void>? get activeTeardownFuture => _pendingTeardown;
 
   bool get isInGracePeriod {
@@ -166,7 +165,9 @@ class AppLifecycleGraceCoordinator {
         if (_teardownCancelled && !forceImmediate) return;
         // Urutan wajib D-C4: tutup handle Rust -> zeroize semua slot RAM -> kunci brankas.
         await closeV2Session();
+        if (_teardownCancelled && !forceImmediate) return;
         await zeroizeAllKeys();
+        if (_teardownCancelled && !forceImmediate) return;
         await lockVault();
       } finally {
         if (identical(_pendingTeardown, job)) {
