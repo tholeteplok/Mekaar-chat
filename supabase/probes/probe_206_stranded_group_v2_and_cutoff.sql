@@ -10,60 +10,8 @@
 --   - Seluruh baris kolom `status` bernilai `PASS`.
 -- ============================================================================
 
--- A. Pemeriksaan Skema & Invarian Data Live (read-only)
-WITH checks AS (
-  SELECT
-    '01_stranded_group_v2_without_v2_msgs' AS check_name,
-    CASE WHEN COUNT(*) = 0 THEN 'PASS' ELSE 'FAIL' END AS status,
-    COUNT(*)::text AS detail
-  FROM public.chat_rooms cr
-  WHERE cr.room_type = 'group'
-    AND COALESCE(cr.encryption_version, 0) >= 2
-    AND NOT EXISTS (
-      SELECT 1 FROM public.messages m
-      WHERE m.room_id = cr.id
-        AND COALESCE(m.encryption_version, 0) >= 2
-    )
-
-  UNION ALL
-
-  SELECT
-    '02_group_v2_with_v2_msgs_preserved' AS check_name,
-    CASE WHEN COUNT(*) = 0 THEN 'PASS' ELSE 'FAIL' END AS status,
-    COUNT(*)::text AS detail
-  FROM public.chat_rooms cr
-  WHERE cr.room_type = 'group'
-    AND COALESCE(cr.encryption_version, 0) < 2
-    AND EXISTS (
-      SELECT 1 FROM public.messages m
-      WHERE m.room_id = cr.id
-        AND COALESCE(m.encryption_version, 0) >= 2
-    )
-
-  UNION ALL
-
-  SELECT
-    '03_rpc_cutoff_exists' AS check_name,
-    CASE WHEN COUNT(*) = 1 THEN 'PASS' ELSE 'FAIL' END AS status,
-    COUNT(*)::text AS detail
-  FROM pg_proc p
-  JOIN pg_namespace n ON n.oid = p.pronamespace
-  WHERE n.nspname = 'public'
-    AND p.proname = 'mark_room_history_cleared_at_cutoff'
-)
-SELECT check_name, status, detail FROM checks ORDER BY check_name;
-
--- B. Laporan Informatif: grup v2 yang memang memiliki pesan encryption_version>=2
-SELECT cr.id AS room_id, cr.encryption_version,
-       COUNT(m.id) FILTER (WHERE COALESCE(m.encryption_version, 0) >= 2) AS v2_message_count
-FROM public.chat_rooms cr
-LEFT JOIN public.messages m ON m.room_id = cr.id
-WHERE cr.room_type = 'group'
-  AND COALESCE(cr.encryption_version, 0) >= 2
-GROUP BY cr.id, cr.encryption_version
-ORDER BY cr.id;
-
--- C. Uji Perilaku Transaksional (seluruh mutasi di-ROLLBACK)
+-- A. Pemeriksaan Skema, Invarian Data Live & Uji Perilaku Transaksional
+-- (Seluruh 13 cek masuk ke satu tabel hasil; seluruh mutasi di-ROLLBACK)
 BEGIN;
 
 CREATE TEMP TABLE _probe_206_results (
@@ -72,11 +20,51 @@ CREATE TEMP TABLE _probe_206_results (
   detail TEXT
 ) ON COMMIT DROP;
 
+INSERT INTO _probe_206_results (check_name, status, detail)
+SELECT
+  '01_stranded_group_v2_without_v2_msgs',
+  CASE WHEN COUNT(*) = 0 THEN 'PASS' ELSE 'FAIL' END,
+  COUNT(*)::text
+FROM public.chat_rooms cr
+WHERE cr.room_type = 'group'
+  AND COALESCE(cr.encryption_version, 0) >= 2
+  AND NOT EXISTS (
+    SELECT 1 FROM public.messages m
+    WHERE m.room_id = cr.id
+      AND COALESCE(m.encryption_version, 0) >= 2
+  )
+
+UNION ALL
+
+SELECT
+  '02_group_v2_with_v2_msgs_preserved',
+  CASE WHEN COUNT(*) = 0 THEN 'PASS' ELSE 'FAIL' END,
+  COUNT(*)::text
+FROM public.chat_rooms cr
+WHERE cr.room_type = 'group'
+  AND COALESCE(cr.encryption_version, 0) < 2
+  AND EXISTS (
+    SELECT 1 FROM public.messages m
+    WHERE m.room_id = cr.id
+      AND COALESCE(m.encryption_version, 0) >= 2
+  )
+
+UNION ALL
+
+SELECT
+  '03_rpc_cutoff_exists',
+  CASE WHEN COUNT(*) = 1 THEN 'PASS' ELSE 'FAIL' END,
+  COUNT(*)::text
+FROM pg_proc p
+JOIN pg_namespace n ON n.oid = p.pronamespace
+WHERE n.nspname = 'public'
+  AND p.proname = 'mark_room_history_cleared_at_cutoff';
+
 DO $$
 DECLARE
-  v_u1 UUID := gen_random_uuid();
-  v_u2 UUID := gen_random_uuid();
-  v_u3 UUID := gen_random_uuid();
+  v_u1 UUID;
+  v_u2 UUID;
+  v_u3 UUID;
   v_grp_no_v2 UUID := gen_random_uuid();
   v_grp_with_v2 UUID := gen_random_uuid();
   v_dm UUID := gen_random_uuid();
@@ -95,12 +83,25 @@ DECLARE
   rec RECORD;
   v_has_v2 BOOLEAN;
 BEGIN
-  -- 1. Siapkan user uji dari public.profiles terlebih dahulu (hindari pelanggaran FK)
-  IF (SELECT COUNT(*) FROM public.profiles) >= 2 THEN
-    SELECT id INTO v_u1 FROM public.profiles ORDER BY id LIMIT 1;
-    SELECT id INTO v_u2 FROM public.profiles ORDER BY id OFFSET 1 LIMIT 1;
-    SELECT id INTO v_u3 FROM public.profiles WHERE id NOT IN (v_u1, v_u2) LIMIT 1;
-  END IF;
+  -- 1. Pilih profil uji tanpa legal hold aktif (hindari FK & false-hold)
+  SELECT id INTO v_u1
+  FROM public.profiles
+  WHERE COALESCE(legal_hold_active, FALSE) = FALSE
+  ORDER BY id
+  LIMIT 1;
+
+  SELECT id INTO v_u2
+  FROM public.profiles
+  WHERE id <> v_u1
+    AND COALESCE(legal_hold_active, FALSE) = FALSE
+  ORDER BY id
+  LIMIT 1;
+
+  SELECT id INTO v_u3
+  FROM public.profiles
+  WHERE id NOT IN (v_u1, v_u2)
+  ORDER BY id
+  LIMIT 1;
 
   INSERT INTO public.chat_rooms (id, room_type, encryption_version)
   VALUES
@@ -172,6 +173,7 @@ BEGIN
 
   -- Uji RPC cutoff: anon / tanpa auth.uid() ditolak
   PERFORM set_config('request.jwt.claim.sub', '', true);
+  PERFORM set_config('request.jwt.claim.role', 'anon', true);
   v_blocked := FALSE;
   BEGIN
     PERFORM public.mark_room_history_cleared_at_cutoff(v_grp_no_v2, v_cutoff);
@@ -184,8 +186,11 @@ BEGIN
     CASE WHEN v_blocked THEN 'rejected' ELSE 'allowed' END
   );
 
-  -- Siapkan room normal (1:1) dengan pesan pre-cutoff dan post-cutoff
+  -- Siapkan room normal (1:1) dengan pesan pre-cutoff dan post-cutoff (konteks service_role)
   IF v_u1 IS NOT NULL AND v_u2 IS NOT NULL THEN
+    PERFORM set_config('request.jwt.claim.sub', '', true);
+    PERFORM set_config('request.jwt.claim.role', 'service_role', true);
+
     INSERT INTO public.chat_rooms (id, room_type, encryption_version)
     VALUES (v_dm, 'normal', 1);
     INSERT INTO public.room_participants (room_id, profile_id, history_cleared_at)
@@ -198,6 +203,7 @@ BEGIN
     -- Non-peserta ditolak
     IF v_u3 IS NOT NULL THEN
       PERFORM set_config('request.jwt.claim.sub', v_u3::text, true);
+      PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
       v_blocked := FALSE;
       BEGIN
         PERFORM public.mark_room_history_cleared_at_cutoff(v_dm, v_cutoff);
@@ -212,8 +218,12 @@ BEGIN
     END IF;
 
     -- Legal hold aktif -> status = held
+    PERFORM set_config('request.jwt.claim.sub', '', true);
+    PERFORM set_config('request.jwt.claim.role', 'service_role', true);
     UPDATE public.profiles SET legal_hold_active = TRUE WHERE id = v_u2;
+
     PERFORM set_config('request.jwt.claim.sub', v_u1::text, true);
+    PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
     v_res := public.mark_room_history_cleared_at_cutoff(v_dm, v_cutoff);
     INSERT INTO _probe_206_results VALUES (
       '09_rpc_respects_legal_hold',
@@ -222,7 +232,12 @@ BEGIN
     );
 
     -- Lepas legal hold -> cutoff normal hanya hide pesan <= cutoff
+    PERFORM set_config('request.jwt.claim.sub', '', true);
+    PERFORM set_config('request.jwt.claim.role', 'service_role', true);
     UPDATE public.profiles SET legal_hold_active = FALSE WHERE id = v_u2;
+
+    PERFORM set_config('request.jwt.claim.sub', v_u1::text, true);
+    PERFORM set_config('request.jwt.claim.role', 'authenticated', true);
     v_res := public.mark_room_history_cleared_at_cutoff(v_dm, v_cutoff);
     v_cleared_1 := (v_res->>'cleared_at')::timestamptz;
     SELECT EXISTS (SELECT 1 FROM public.hidden_messages WHERE profile_id = v_u1 AND message_id = v_msg_pre) INTO v_hidden_pre;
@@ -270,3 +285,13 @@ $$;
 SELECT check_name, status, detail FROM _probe_206_results ORDER BY check_name;
 
 ROLLBACK;
+
+-- B. Laporan Informatif (opsional, jalankan terpisah agar tidak menimpa hasil di atas):
+-- SELECT cr.id AS room_id, cr.encryption_version,
+--        COUNT(m.id) FILTER (WHERE COALESCE(m.encryption_version, 0) >= 2) AS v2_message_count
+-- FROM public.chat_rooms cr
+-- LEFT JOIN public.messages m ON m.room_id = cr.id
+-- WHERE cr.room_type = 'group'
+--   AND COALESCE(cr.encryption_version, 0) >= 2
+-- GROUP BY cr.id, cr.encryption_version
+-- ORDER BY cr.id;
