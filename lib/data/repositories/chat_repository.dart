@@ -21,11 +21,13 @@ import '../models/location_payload.dart';
 import '../models/message_model.dart';
 import '../models/group_sender_key_models.dart';
 import '../models/room_participant_preferences.dart';
+import '../services/decrypt_failure_classifier.dart';
 import '../services/e2ee_service.dart';
 import '../services/group_e2ee_service.dart';
 import '../services/group_key_distribution_service.dart';
 import '../services/group_sender_key_store.dart';
 import '../services/local_message_database.dart';
+import '../services/pending_key_outcome_classifier.dart';
 import '../services/aegis_shredder_service.dart';
 import '../services/media_compressor.dart';
 import '../services/media_upload_service.dart';
@@ -57,6 +59,7 @@ class IncomingReactionNotificationEvent {
   final String emoji;
   final String source; // 'v1' | 'v2'
   final DateTime occurredAtUtc;
+  final DateTime? targetCreatedAtUtc;
 
   const IncomingReactionNotificationEvent({
     required this.roomId,
@@ -66,6 +69,7 @@ class IncomingReactionNotificationEvent {
     required this.emoji,
     required this.source,
     required this.occurredAtUtc,
+    this.targetCreatedAtUtc,
   });
 }
 
@@ -3114,6 +3118,7 @@ class ChatRepository {
               emoji: emoji,
               source: 'v2',
               occurredAtUtc: DateTime.now().toUtc(),
+              targetCreatedAtUtc: res.updated?.createdAt.toUtc(),
             ),
           );
         } catch (_) {}
@@ -3946,6 +3951,15 @@ class ChatRepository {
     // distribusi memverifikasi keanggotaan segar (tri-state) di titik kirim.
     final env = GroupMessageEnvelope.tryParse(rawEnvelopeJson);
     if (env == null || env.keyId <= 0) return;
+    // C22: pending durabel selalu ada sebelum request — keanggotaan null/
+    // cooldown/gagal kirim tidak meninggalkan pesan tanpa jalur pemulihan.
+    unawaited(
+      GroupKeyDistributionService.instance.registerPendingKeyRequest(
+        groupId: roomId,
+        senderId: senderId,
+        keyId: env.keyId,
+      ),
+    );
     unawaited(
       GroupKeyDistributionService.instance.requestSenderKeyOnSignatureFailure(
         groupId: roomId,
@@ -3995,6 +4009,8 @@ class ChatRepository {
   }) async {
     final pool = _activeRoomMessagePools[roomId];
     final ctrl = _activeRoomControllers[roomId];
+    // C21: batas keras fetch/lookup per retry; terpotong = fetchFailed jujur.
+    const maxRemoteMessages = 1000;
 
     final Map<String, Message> targetById = {};
     final Map<String, String> rawById = {};
@@ -4028,7 +4044,7 @@ class ChatRepository {
       } else {
         remoteMsgs = <Message>[];
         const pageSize = 100;
-        const maxPages = 100;
+        const maxPages = maxRemoteMessages ~/ pageSize;
         var page = 0;
         while (true) {
           final rows = await _supabaseService.client
@@ -4039,7 +4055,10 @@ class ChatRepository {
               .eq('is_encrypted', true)
               .eq('is_deleted', false)
               .eq('is_silent_deleted', false)
+              // C21: tie-breaker id sesudah created_at — paginasi range
+              // stabil walau banyak pesan berbagi timestamp yang sama.
               .order('created_at', ascending: true)
+              .order('id', ascending: true)
               .range(page * pageSize, page * pageSize + pageSize - 1);
           final batch = (rows as List)
               .whereType<Map<String, dynamic>>()
@@ -4054,7 +4073,54 @@ class ChatRepository {
           }
         }
       }
-      for (final msg in remoteMsgs) {
+      // C21: urutan deterministik (created_at, id) + batas keras; kelebihan
+      // dilaporkan fetchFailed, bukan dibuang diam-diam.
+      final sortedRemote = List<Message>.of(remoteMsgs)
+        ..sort((a, b) {
+          final ts = a.createdAt.compareTo(b.createdAt);
+          return ts != 0 ? ts : a.id.compareTo(b.id);
+        });
+      if (sortedRemote.length > maxRemoteMessages) {
+        fetchFailed = true;
+        sortedRemote.removeRange(maxRemoteMessages, sortedRemote.length);
+      }
+      // C21: lookup lokal batch per 100 id, bukan sekuensial per pesan.
+      final localById = <String, Message>{};
+      var localLookupFailed = false;
+      final candidateIds = <String>[
+        for (final msg in sortedRemote)
+          if (!targetById.containsKey(msg.id) &&
+              !(_decryptedContentCache[msg.id]?.isNotEmpty == true &&
+                  !GroupE2eeService.isUndecryptable(
+                    _decryptedContentCache[msg.id],
+                  )))
+            msg.id,
+      ];
+      for (var i = 0; i < candidateIds.length; i += 100) {
+        final chunk = candidateIds.sublist(
+          i,
+          i + 100 > candidateIds.length ? candidateIds.length : i + 100,
+        );
+        try {
+          if (loadLocalMessageOverrideForTest != null) {
+            final loaded = await Future.wait(
+              chunk.map(loadLocalMessageOverrideForTest!),
+            );
+            for (var j = 0; j < chunk.length; j++) {
+              final m = loaded[j];
+              if (m != null) localById[chunk[j]] = m;
+            }
+          } else {
+            localById.addAll(
+              await LocalMessageDatabase.instance.getMessagesByIds(chunk),
+            );
+          }
+        } catch (_) {
+          // Error baca lokal transient: tetap jadikan target retry.
+          localLookupFailed = true;
+        }
+      }
+      for (final msg in sortedRemote) {
         if (msg.content.isNotEmpty &&
             GroupMessageEnvelope.tryParse(msg.content) != null) {
           rawById[msg.id] = msg.content;
@@ -4066,19 +4132,13 @@ class ChatRepository {
             !GroupE2eeService.isUndecryptable(cached)) {
           continue;
         }
-        try {
-          final localMsg = loadLocalMessageOverrideForTest != null
-              ? await loadLocalMessageOverrideForTest!(msg.id)
-              : await LocalMessageDatabase.instance.getMessage(msg.id);
-          if (localMsg != null &&
-              localMsg.content.isNotEmpty &&
-              !GroupE2eeService.isUndecryptable(localMsg.content) &&
-              !E2eeService.isUndecryptable(localMsg.content)) {
-            continue;
-          }
-        } catch (_) {
-          // Error baca lokal transient: tetap jadikan target retry, jangan
-          // klaim sudah terbaca dan jangan tandai undecryptable.
+        final localMsg = localById[msg.id];
+        if (!localLookupFailed &&
+            localMsg != null &&
+            localMsg.content.isNotEmpty &&
+            !GroupE2eeService.isUndecryptable(localMsg.content) &&
+            !E2eeService.isUndecryptable(localMsg.content)) {
+          continue;
         }
         targetById[msg.id] = msg;
       }
@@ -4087,7 +4147,10 @@ class ChatRepository {
     }
 
     final targetEntries = targetById.entries.toList()
-      ..sort((a, b) => a.value.createdAt.compareTo(b.value.createdAt));
+      ..sort((a, b) {
+        final ts = a.value.createdAt.compareTo(b.value.createdAt);
+        return ts != 0 ? ts : a.key.compareTo(b.key);
+      });
 
     if (targetEntries.isEmpty) {
       return (
@@ -4110,20 +4173,27 @@ class ChatRepository {
           fetchFailed = true;
         }
       } else {
-        try {
-          final rawRows = await _supabaseService.client
-              .from('messages')
-              .select('id, content')
-              .inFilter('id', missingRawIds);
-          for (final row in rawRows) {
-            final id = row['id'] as String?;
-            final content = row['content'] as String?;
-            if (id != null && content != null) {
-              rawById[id] = content;
+        // C21: lookup envelope batch terbatas per 100 id.
+        for (var i = 0; i < missingRawIds.length; i += 100) {
+          final chunk = missingRawIds.sublist(
+            i,
+            i + 100 > missingRawIds.length ? missingRawIds.length : i + 100,
+          );
+          try {
+            final rawRows = await _supabaseService.client
+                .from('messages')
+                .select('id, content')
+                .inFilter('id', chunk);
+            for (final row in rawRows) {
+              final id = row['id'] as String?;
+              final content = row['content'] as String?;
+              if (id != null && content != null) {
+                rawById[id] = content;
+              }
             }
+          } catch (_) {
+            fetchFailed = true;
           }
-        } catch (_) {
-          fetchFailed = true;
         }
       }
     }
@@ -4150,7 +4220,8 @@ class ChatRepository {
     filtered.sort((a, b) {
       final tsCmp = a.msg.createdAt.compareTo(b.msg.createdAt);
       if (tsCmp != 0) return tsCmp;
-      return a.env.counter.compareTo(b.env.counter);
+      final counterCmp = a.env.counter.compareTo(b.env.counter);
+      return counterCmp != 0 ? counterCmp : a.msg.id.compareTo(b.msg.id);
     });
 
     int recoveredCount = 0;
@@ -4219,7 +4290,10 @@ class ChatRepository {
 
     if (hasUpdated && pool != null && ctrl != null && !ctrl.isClosed) {
       final sorted = pool.values.toList()
-        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        ..sort((a, b) {
+          final ts = a.createdAt.compareTo(b.createdAt);
+          return ts != 0 ? ts : a.id.compareTo(b.id);
+        });
       ctrl.add(sorted);
     }
 
@@ -4236,6 +4310,13 @@ class ChatRepository {
   /// (C17/R6). Durabel: bekerja tanpa pool terbuka (DB lokal), persist
   /// di-await ke SQLite, dan melempar pada kegagalan fetch agar pemanggil
   /// memperlakukannya transient (kontrol dicoba ulang), bukan processed.
+  ///
+  /// Classifier bersama (C17): tanpa kandidat lokal yang cocok, envelope
+  /// mentah absen, atau envelope tak ter-parse BUKAN bukti penandaan
+  /// selesai — fungsi melempar [PendingTerminalMarkingUnprovenException]
+  /// agar pending dipertahankan dan kontrol tidak processed (mencegah
+  /// loop registrasi ulang saat pesan tuple tiba belakangan). Kandidat
+  /// yang sudah terminal dengan keyId cocok adalah bukti selesai.
   Future<void> markGroupMessagesKeyUnavailable({
     required String roomId,
     required String senderId,
@@ -4244,11 +4325,15 @@ class ChatRepository {
     final pool = _activeRoomMessagePools[roomId];
     final ctrl = _activeRoomControllers[roomId];
 
+    bool isCandidate(Message msg) =>
+        msg.senderId == senderId &&
+        (GroupE2eeService.isPendingKey(msg.content) ||
+            GroupE2eeService.isUnrecoverableCounter(msg.content));
+
     final candidatesById = <String, Message>{};
     if (pool != null) {
       for (final e in pool.entries) {
-        if (e.value.senderId == senderId &&
-            GroupE2eeService.isPendingKey(e.value.content)) {
+        if (isCandidate(e.value)) {
           candidatesById[e.key] = e.value;
         }
       }
@@ -4259,12 +4344,15 @@ class ChatRepository {
         ? await loadRoomMessagesOverrideForTest!(roomId)
         : await LocalMessageDatabase.instance.getMessagesForRoom(roomId);
     for (final msg in localMsgs) {
-      if (msg.senderId == senderId &&
-          GroupE2eeService.isPendingKey(msg.content)) {
+      if (isCandidate(msg)) {
         candidatesById.putIfAbsent(msg.id, () => msg);
       }
     }
-    if (candidatesById.isEmpty) return;
+    if (candidatesById.isEmpty) {
+      throw const PendingTerminalMarkingUnprovenException(
+        PendingKeyEvidence.noLocalCandidate,
+      );
+    }
 
     final ids = candidatesById.keys.toList();
     final Map<String, String> rawById;
@@ -4286,11 +4374,24 @@ class ChatRepository {
     }
 
     final terminalMsgs = <Message>[];
+    var provenTerminalCount = 0;
+    PendingKeyEvidence? unprovenEvidence;
     for (final entry in candidatesById.entries) {
       final raw = rawById[entry.key];
-      if (raw == null) continue;
+      if (raw == null || raw.isEmpty) {
+        unprovenEvidence ??= PendingKeyEvidence.rawEnvelopeMissing;
+        continue;
+      }
       final env = GroupMessageEnvelope.tryParse(raw);
-      if (env != null && env.keyId == keyId) {
+      if (env == null) {
+        unprovenEvidence ??= PendingKeyEvidence.rawEnvelopeUnparseable;
+        continue;
+      }
+      if (env.keyId != keyId) continue;
+      if (GroupE2eeService.isUnrecoverableCounter(entry.value.content)) {
+        // Sudah terminal durabel untuk tuple ini: bukti selesai.
+        provenTerminalCount++;
+      } else {
         terminalMsgs.add(
           entry.value.copyWith(
             content: GroupE2eeService.unrecoverableCounterSentinel,
@@ -4298,27 +4399,44 @@ class ChatRepository {
         );
       }
     }
-    if (terminalMsgs.isEmpty) return;
 
-    // Persist durabel DULU (awaited), baru pool/stream.
-    if (saveLocalMessageOverrideForTest != null) {
-      for (final msg in terminalMsgs) {
-        await saveLocalMessageOverrideForTest!(msg);
+    if (terminalMsgs.isNotEmpty) {
+      // Persist durabel DULU (awaited), baru pool/stream.
+      if (saveLocalMessageOverrideForTest != null) {
+        for (final msg in terminalMsgs) {
+          await saveLocalMessageOverrideForTest!(msg);
+        }
+      } else {
+        await LocalMessageDatabase.instance.saveMessagesBatch(terminalMsgs);
       }
-    } else {
-      await LocalMessageDatabase.instance.saveMessagesBatch(terminalMsgs);
-    }
-    if (pool != null) {
-      for (final msg in terminalMsgs) {
-        if (pool.containsKey(msg.id)) {
-          pool[msg.id] = msg;
+      if (pool != null) {
+        for (final msg in terminalMsgs) {
+          if (pool.containsKey(msg.id)) {
+            pool[msg.id] = msg;
+          }
+        }
+        if (ctrl != null && !ctrl.isClosed) {
+          final sorted = pool.values.toList()
+            ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+          ctrl.add(sorted);
         }
       }
-      if (ctrl != null && !ctrl.isClosed) {
-        final sorted = pool.values.toList()
-          ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
-        ctrl.add(sorted);
-      }
+      provenTerminalCount += terminalMsgs.length;
+    }
+
+    if (unprovenEvidence != null &&
+        !PendingKeyOutcomeClassifier.decide(unprovenEvidence)
+            .mayDeletePending) {
+      // Sebagian kandidat belum terbukti tuple-nya: jangan klaim sukses.
+      throw PendingTerminalMarkingUnprovenException(unprovenEvidence);
+    }
+    if (provenTerminalCount == 0) {
+      // Semua kandidat terbukti keyId lain: tidak ada kandidat lokal untuk
+      // tuple ini, penandaan belum terbukti (pesan tuple bisa tiba
+      // belakangan dan akan registrasi ulang bila pending dihapus).
+      throw const PendingTerminalMarkingUnprovenException(
+        PendingKeyEvidence.noLocalCandidate,
+      );
     }
   }
 
@@ -4408,7 +4526,10 @@ class ChatRepository {
 
     if (hasUpdated && ctrl != null && !ctrl.isClosed) {
       final sorted = pool.values.toList()
-        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+        ..sort((a, b) {
+          final ts = a.createdAt.compareTo(b.createdAt);
+          return ts != 0 ? ts : a.id.compareTo(b.id);
+        });
       ctrl.add(sorted);
     }
   }
@@ -6671,8 +6792,10 @@ class ChatRepository {
                             senderId: m.senderId,
                             rawEnvelopeJson: m.content,
                           );
+                          // C22: signature failure = pending + request,
+                          // bukan undecryptable permanen.
                           return m.copyWith(
-                            content: GroupE2eeService.undecryptableSentinel,
+                            content: GroupE2eeService.pendingKeySentinel,
                           );
                         } on GroupE2eeReplayOrMissingKeyException {
                               return m.copyWith(
@@ -6692,8 +6815,10 @@ class ChatRepository {
                             senderId: m.senderId,
                             rawEnvelopeJson: m.content,
                           );
+                          // C22: signature failure = pending + request,
+                          // bukan undecryptable permanen.
                           return m.copyWith(
-                            content: GroupE2eeService.undecryptableSentinel,
+                            content: GroupE2eeService.pendingKeySentinel,
                           );
                         } on GroupE2eeReplayOrMissingKeyException {
                           return m.copyWith(
@@ -6710,9 +6835,13 @@ class ChatRepository {
                           return m.copyWith(
                             content: GroupE2eeService.pendingKeySentinel,
                           );
-                        } catch (_) {
+                        } catch (e) {
+                          // C22 classifier bersama: error tak dikenal
+                          // tidak pernah undecryptable.
                           return m.copyWith(
-                            content: GroupE2eeService.undecryptableSentinel,
+                            content: DecryptFailureClassifier.sentinelFor(
+                              DecryptFailureClassifier.classify(e),
+                            ),
                           );
                         }
                       } else {
@@ -7535,7 +7664,7 @@ class ChatRepository {
                 rawEnvelopeJson: raw.content,
               );
               resolvedMsg = raw.copyWith(
-                content: GroupE2eeService.undecryptableSentinel,
+                content: GroupE2eeService.pendingKeySentinel,
                 isPermanentDecryptFailure: false,
               );
             } on SenderKeyStorageException {
@@ -7556,9 +7685,13 @@ class ChatRepository {
                 content: GroupE2eeService.pendingKeySentinel,
                 isPermanentDecryptFailure: false,
               );
-            } catch (_) {
+            } catch (e) {
+              // C22 classifier bersama: error generik = pending transient,
+              // bukan undecryptable (grup maupun 1:1).
               resolvedMsg = raw.copyWith(
-                content: E2eeService.undecryptableSentinel,
+                content: DecryptFailureClassifier.sentinelFor(
+                  DecryptFailureClassifier.classify(e),
+                ),
                 isPermanentDecryptFailure: false,
               );
             }
@@ -9020,6 +9153,70 @@ class ChatRepository {
           ),
         )
         .toList(growable: false);
+  }
+
+  /// Probe sentinel server-saja pra-cutoff (C27): true bila ada pesan
+  /// terenkripsi `<= cutoffUtc` di room pengguna yang belum disembunyi-
+  /// kan dan room-nya belum ditandai `history_cleared_at >= cutoff`.
+  /// false hanya bila terbukti tidak ada; null bila pemeriksaan belum
+  /// tuntas (error, tanpa sesi, kandidat melebihi batas periksa) —
+  /// pemanggil dilarang menandai evaluasi retroaktif selesai permanen.
+  Future<bool?> probeServerPreCutoffEncryptedHistory(
+    DateTime cutoffUtc,
+  ) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null || userId.isEmpty) return null;
+    try {
+      final participantRows = await _supabaseService.client
+          .from('room_participants')
+          .select('room_id, history_cleared_at')
+          .eq('profile_id', userId)
+          .timeout(const Duration(seconds: 4));
+      final openRoomIds = <String>[];
+      for (final row in participantRows as List) {
+        final rid = (row['room_id'] ?? '').toString();
+        if (rid.isEmpty) continue;
+        final cleared = parseHistoryClearedAt(row['history_cleared_at']);
+        if (row['history_cleared_at'] != null && cleared == null) {
+          return null;
+        }
+        if (cleared != null && !cleared.isBefore(cutoffUtc.toUtc())) {
+          continue;
+        }
+        openRoomIds.add(rid);
+      }
+      if (openRoomIds.isEmpty) return false;
+      const candidateLimit = 500;
+      final candidates = await _supabaseService.client
+          .from('messages')
+          .select('id')
+          .inFilter('room_id', openRoomIds)
+          .eq('is_encrypted', true)
+          .eq('is_deleted', false)
+          .lte('created_at', cutoffUtc.toUtc().toIso8601String())
+          .limit(candidateLimit)
+          .timeout(const Duration(seconds: 4));
+      final candidateIds = (candidates as List)
+          .map((r) => (r['id'] ?? '').toString())
+          .where((id) => id.isNotEmpty)
+          .toList(growable: false);
+      if (candidateIds.isEmpty) return false;
+      final hiddenRows = await _supabaseService.client
+          .from('hidden_messages')
+          .select('message_id')
+          .eq('profile_id', userId)
+          .inFilter('message_id', candidateIds)
+          .timeout(const Duration(seconds: 4));
+      final hiddenIds = (hiddenRows as List)
+          .map((r) => (r['message_id'] ?? '').toString())
+          .toSet();
+      if (candidateIds.any((id) => !hiddenIds.contains(id))) return true;
+      // Semua kandidat terperiksa tersembunyi, tetapi kandidat tepat
+      // sebanyak batas bisa berarti masih ada yang belum terperiksa.
+      return candidateIds.length >= candidateLimit ? null : false;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Soft delete Chat Room for current user (hides from list)

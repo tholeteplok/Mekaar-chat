@@ -3434,22 +3434,30 @@ class LocalMessageDatabase {
         final decoded = jsonDecode(raw);
         if (decoded is! Map) return DirtyHistoryDetection.unknown;
         final preview = (decoded['lastMessage'] as String? ?? '').trim();
-        if (preview.isNotEmpty &&
+        final tsRaw = decoded['timestamp'] as String?;
+        final ts = tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null;
+        final unreadablePreview =
+            preview.isNotEmpty &&
             (E2eeSentinelPresenter.isSentinel(preview) ||
                 preview.contains('Pesan tidak dapat dibaca') ||
                 preview.contains('Pesan tidak dapat dipulihkan') ||
-                preview.contains('Memulihkan kunci pesan'))) {
-          return DirtyHistoryDetection.dirty;
-        }
-        if (cutoffUtc != null) {
-          final tsRaw = decoded['timestamp'] as String?;
-          final ts = tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null;
-          if (ts != null &&
-              !ts.isAfter(cutoffUtc.toUtc()) &&
-              preview.isNotEmpty &&
-              preview != 'Mulai percakapan...') {
+                preview.contains('Memulihkan kunci pesan'));
+        if (unreadablePreview) {
+          // Ringkasan pasca-cutoff adalah sentinel jujur pesan baru,
+          // bukan kotor (C27). Tanpa timestamp tak terbukti: unknown.
+          if (cutoffUtc == null) return DirtyHistoryDetection.dirty;
+          if (ts == null) return DirtyHistoryDetection.unknown;
+          if (!ts.isAfter(cutoffUtc.toUtc())) {
             return DirtyHistoryDetection.dirty;
           }
+          continue;
+        }
+        if (cutoffUtc != null &&
+            ts != null &&
+            !ts.isAfter(cutoffUtc.toUtc()) &&
+            preview.isNotEmpty &&
+            preview != 'Mulai percakapan...') {
+          return DirtyHistoryDetection.dirty;
         }
       }
       return DirtyHistoryDetection.clean;
@@ -3466,43 +3474,69 @@ class LocalMessageDatabase {
         DirtyHistoryDetection.clean;
   }
 
-  /// Daftar pesan lokal tak terbaca saja (sentinel/ciphertext) untuk
-  /// pembersihan manual C29: pesan terbaca tidak pernah masuk daftar ini.
+  /// Daftar pesan lokal tak terbaca pra-cutoff saja untuk pembersihan
+  /// manual C29: sentinel pasca-cutoff tidak pernah masuk daftar, dan
+  /// [limit] diterapkan SESUDAH filter tak-terbaca+cutoff (paginasi
+  /// batch sampai terkumpul [limit] atau baris habis), bukan memotong
+  /// 5000 baris pertama apa pun isinya.
   Future<List<({String id, String roomId, DateTime? createdAt})>>
-  listUnreadableLocalMessages({int limit = 5000}) async {
+  listUnreadableLocalMessages({
+    required DateTime cutoffUtc,
+    int limit = 5000,
+  }) async {
     final db = await database;
-    final rows = await db.query(
-      _tableName,
-      columns: [
-        'id',
-        'room_id',
-        'content',
-        'msg_type',
-        'media_url',
-        'created_at',
-      ],
-      where:
-          'is_deleted = 0 AND is_silent_deleted = 0 AND is_control_event = 0',
-      orderBy: _instantOrderBy('created_at', descending: false),
-      limit: limit,
+    final (cutoffWhere, cutoffArgs) = _instantWhere(
+      'created_at',
+      '<=',
+      cutoffUtc,
     );
     final refs = <({String id, String roomId, DateTime? createdAt})>[];
-    for (final row in rows) {
-      final c = classifyLocalRowForCleanSlate(
-        content: row['content'] as String?,
-        msgType: row['msg_type'] as String?,
-        mediaUrl: row['media_url'] as String?,
+    const batchSize = 1000;
+    var offset = 0;
+    while (refs.length < limit) {
+      final rows = await db.query(
+        _tableName,
+        columns: [
+          'id',
+          'room_id',
+          'content',
+          'msg_type',
+          'media_url',
+          'created_at',
+        ],
+        where:
+            'is_deleted = 0 AND is_silent_deleted = 0 AND '
+            'is_control_event = 0 AND $cutoffWhere',
+        whereArgs: cutoffArgs,
+        orderBy: _instantOrderBy('created_at', descending: false),
+        limit: batchSize,
+        offset: offset,
       );
-      if (!c.unreadable) continue;
-      final id = row['id'] as String? ?? '';
-      final roomId = row['room_id'] as String? ?? '';
-      if (id.isEmpty || roomId.isEmpty) continue;
-      final tsRaw = row['created_at'] as String?;
-      refs.add((
-        id: id,
-        roomId: roomId,
-        createdAt: tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null,
-      ));
+      if (rows.isEmpty) break;
+      offset += rows.length;
+      for (final row in rows) {
+        final c = classifyLocalRowForCleanSlate(
+          content: row['content'] as String?,
+          msgType: row['msg_type'] as String?,
+          mediaUrl: row['media_url'] as String?,
+        );
+        if (!c.unreadable) continue;
+        final id = row['id'] as String? ?? '';
+        final roomId = row['room_id'] as String? ?? '';
+        if (id.isEmpty || roomId.isEmpty) continue;
+        final tsRaw = row['created_at'] as String?;
+        final createdAt = tsRaw != null
+            ? DateTime.tryParse(tsRaw)?.toUtc()
+            : null;
+        // Pertahanan kedua di Dart: timestamp korup/pasca-cutoff yang
+        // lolos ekspresi SQL tidak pernah masuk daftar manual.
+        if (createdAt == null || createdAt.isAfter(cutoffUtc.toUtc())) {
+          continue;
+        }
+        refs.add((id: id, roomId: roomId, createdAt: createdAt));
+        if (refs.length >= limit) break;
+      }
+      if (rows.length < batchSize) break;
     }
     return refs;
   }
@@ -3532,7 +3566,10 @@ class LocalMessageDatabase {
 
   /// Membersihkan pratinjau ringkasan room hanya bila pratinjau itu sendiri
   /// tak terbaca; unread/timestamp riwayat terbaca tidak disentuh (C29).
-  Future<void> clearUnreadableRoomSummaryPreview(String roomId) async {
+  Future<void> clearUnreadableRoomSummaryPreview(
+    String roomId, {
+    DateTime? cutoffUtc,
+  }) async {
     try {
       final db = await database;
       final rows = await db.query(
@@ -3555,6 +3592,13 @@ class LocalMessageDatabase {
               preview.contains('Pesan tidak dapat dipulihkan') ||
               preview.contains('Memulihkan kunci pesan'));
       if (!unreadablePreview) return;
+      if (cutoffUtc != null) {
+        // Pratinjau sentinel pasca-cutoff adalah pesan baru jujur:
+        // jangan dibersihkan manual cleanup (C29).
+        final tsRaw = decoded['timestamp'] as String?;
+        final ts = tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null;
+        if (ts == null || ts.isAfter(cutoffUtc.toUtc())) return;
+      }
       decoded['lastMessage'] = '';
       decoded['last_message'] = '';
       await db.update(

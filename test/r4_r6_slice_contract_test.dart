@@ -11,6 +11,7 @@ import 'package:mekaar_chat/data/services/e2ee_key_trust_service.dart';
 import 'package:mekaar_chat/data/services/group_e2ee_service.dart';
 import 'package:mekaar_chat/data/services/group_key_distribution_service.dart';
 import 'package:mekaar_chat/data/services/group_sender_key_store.dart';
+import 'package:mekaar_chat/data/services/pending_key_outcome_classifier.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
 import 'package:mekaar_chat/features/auth/services/new_device_clean_slate_service.dart';
@@ -540,7 +541,9 @@ void main() {
           hasLength(1),
           reason: 'pending tetap hidup tanpa plaintext',
         );
-        expect(due.single.attemptCount, 1);
+        // C15 desain ulang: tanpa probe dekripsi, attempt tidak naik
+        // menuju terminal (state terpasang bukan bukti).
+        expect(due.single.attemptCount, 0);
         expect(due.single.lastStatus, 'stateInstalledAwaitingPlaintext');
 
         await dist.resolvePendingKeyRequest(
@@ -654,12 +657,16 @@ void main() {
         GroupE2eeService.unrecoverableCounterSentinel,
       );
 
-      // KeyId lain tidak ditandai terminal.
+      // KeyId lain tidak ditandai terminal dan tidak kembali sukses:
+      // tanpa kandidat lokal cocok, penandaan belum terbukti (C17).
       saved.clear();
-      await repo.markGroupMessagesKeyUnavailable(
-        roomId: 'grp-17b',
-        senderId: 'bob',
-        keyId: 99,
+      await expectLater(
+        repo.markGroupMessagesKeyUnavailable(
+          roomId: 'grp-17b',
+          senderId: 'bob',
+          keyId: 99,
+        ),
+        throwsA(isA<PendingTerminalMarkingUnprovenException>()),
       );
       expect(saved, isEmpty);
 

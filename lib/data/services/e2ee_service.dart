@@ -527,13 +527,17 @@ class E2eeService {
     );
   }
 
-  /// Gerbang eksplisit (reset/resolusi sadar pengguna): hanya armed/pending
-  /// yang menahan, agar pilihan sadar tidak membatalkan clean slate tertunda.
-  Future<bool> _cleanSlateArmedOrPending(String userId) async {
+  /// Gerbang eksplisit reset/resolusi sadar pengguna (C28): armed,
+  /// pending, DAN belum-dievaluasi (tanpa keputusan + identitas lokal
+  /// absen/error) menahan. Reset/publikasi tidak boleh mendahului
+  /// evaluasi clean slate lalu menggeser cutoff identitas. Pengguna
+  /// lama beridentitas utuh tanpa keputusan tetap boleh reset sadar.
+  Future<bool> _cleanSlateBlocksExplicitIdentityAction(
+    String userId,
+  ) async {
     if (skipCleanSlateCheckForTest == true) return false;
-    final slate = NewDeviceCleanSlateService.instance;
-    return slate.isOnboardingArmed(userId) ||
-        await slate.hasPendingCleanSlate(userId);
+    return NewDeviceCleanSlateService.instance
+        .shouldSkipBackgroundIdentityInit(userId);
   }
 
   /// Memastikan identitas E2EE lokal tersedia untuk perangkat ini (device-only).
@@ -1019,7 +1023,7 @@ class E2eeService {
   }) async {
     final userId = userIdForTest ?? _supabase.currentUserId;
     if (userId == null || userId.isEmpty) return;
-    if (await _cleanSlateArmedOrPending(userId)) {
+    if (await _cleanSlateBlocksExplicitIdentityAction(userId)) {
       throw E2eeUnavailableException(
         'Reset identitas ditahan sampai penyiapan perangkat baru selesai.',
       );
@@ -1489,17 +1493,19 @@ class E2eeService {
     if (userId == null || userId.isEmpty) {
       throw E2eeUnavailableException('Sesi pengguna tidak aktif.');
     }
+    // Gerbang SEBELUM ensureIdentity: resolusi konflik tidak boleh
+    // membuat/menerbitkan identitas pra-evaluasi clean slate (C28).
+    if (await _cleanSlateBlocksExplicitIdentityAction(userId)) {
+      throw E2eeUnavailableException(
+        'Publikasi kunci ditahan sampai penyiapan perangkat baru selesai.',
+      );
+    }
     if (_identity == null) {
       await ensureIdentity();
     }
     final pubB64 = _identityPublicB64;
     if (pubB64 == null || pubB64.isEmpty) {
       throw E2eeUnavailableException('Kunci identitas lokal belum tersedia.');
-    }
-    if (await _cleanSlateArmedOrPending(userId)) {
-      throw E2eeUnavailableException(
-        'Publikasi kunci ditahan sampai penyiapan perangkat baru selesai.',
-      );
     }
     final existingRow = await _fetchOwnProfileRow(userId);
     if (existingRow != null && existingRow['e2ee_public_key'] == pubB64) {
@@ -1745,6 +1751,7 @@ class E2eeService {
     required String displayedX25519Fingerprint,
     String? displayedEd25519Fingerprint,
     E2eeKeyTrustService? trustService,
+    bool deferMarkVerified = false,
   }) async {
     final ownStatus = await inspectOwnIdentityFingerprints(refreshServer: true);
     if (ownStatus.isConflict) {
@@ -1800,14 +1807,19 @@ class E2eeService {
         ownStatus: ownStatus,
       );
     }
-    await (trustService ?? E2eeKeyTrustService.instance).markVerified(
-      ownerUserId: ownerUserId,
-      peerUserId: peerUserId,
-      currentFingerprint: freshXFp,
-      currentEd25519Fingerprint: freshEdFp.isNotEmpty ? freshEdFp : null,
-      namespace: KeyTrustNamespace.v1,
-    );
-    invalidateRoomKeysForPeer(peerUserId);
+    // C19: pemanggil yang juga memulihkan grup bersama menunda markVerified
+    // 1:1 sampai recover grup selesai — trust tidak boleh terverifikasi
+    // mendahului grup cloaked/gagal yang belum diakui sesi ini.
+    if (!deferMarkVerified) {
+      await (trustService ?? E2eeKeyTrustService.instance).markVerified(
+        ownerUserId: ownerUserId,
+        peerUserId: peerUserId,
+        currentFingerprint: freshXFp,
+        currentEd25519Fingerprint: freshEdFp.isNotEmpty ? freshEdFp : null,
+        namespace: KeyTrustNamespace.v1,
+      );
+      invalidateRoomKeysForPeer(peerUserId);
+    }
     return (
       verified: true,
       changedMidFlight: false,
@@ -2760,14 +2772,6 @@ class E2eeService {
 
     // Kompatibilitas mundur: berkas lama tanpa padding
     return decryptedBytes;
-  }
-
-  /// Reset identitas E2EE secara sadar tanpa menghapus paksa baris `messages`
-  /// dari klien (server RLS menjaga integritas pesan; sesi lain diberi tahu
-  /// via penanda `E2EE_IDENTITY_RESET:`).
-  /// Dipanggil saat user melakukan Reset PIN / Lupa PIN terverifikasi.
-  Future<void> forceResetAndPurgeOldMessages() async {
-    await forceResetIdentity();
   }
 
   /// Generate sidik jari (Safety Number) dari kunci publik E2EE.

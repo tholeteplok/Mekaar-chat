@@ -458,12 +458,33 @@ class CallRepository {
     }
 
     Future<void> initStream() async {
-      // 1. 0ms Offline-First Anti-Flicker: Render dari SQLite menggunakan filter cache yang sudah diketahui
-      await emitLocalCache(
-        historyCleared: _cachedHistoryClearedAt[roomId],
-        hiddenIds: _cachedHiddenCallIds[roomId],
-        disappearingHours: _cachedDisappearingHours[roomId],
-      );
+      // C29: metadata cutoff wajib diketahui SEBELUM emisi riwayat
+      // pertama. Cache RAM -> meta lokal persisten; tak diketahui =
+      // emisi kosong fail-closed, bukan riwayat pra-cutoff bocor.
+      var metaKnown = _cachedHistoryClearedAt.containsKey(roomId);
+      DateTime? knownClearedAt = _cachedHistoryClearedAt[roomId];
+      if (!metaKnown && !LocalMessageDatabase.instance.isDecoy) {
+        try {
+          final meta = await LocalMessageDatabase.instance
+              .getRoomHistoryClearedMeta(roomId);
+          if (meta.isKnown) {
+            metaKnown = true;
+            knownClearedAt = meta.historyClearedAt;
+            if (knownClearedAt != null) {
+              _cachedHistoryClearedAt[roomId] = knownClearedAt;
+            }
+          }
+        } catch (_) {}
+      }
+      if (metaKnown || LocalMessageDatabase.instance.isDecoy) {
+        await emitLocalCache(
+          historyCleared: knownClearedAt,
+          hiddenIds: _cachedHiddenCallIds[roomId],
+          disappearingHours: _cachedDisappearingHours[roomId],
+        );
+      } else if (!controller.isClosed) {
+        controller.add(const <CallModel>[]);
+      }
 
       // Zero-Leak Decoy: Jangan jalankan query jaringan atau streaming Supabase
       if (LocalMessageDatabase.instance.isDecoy) {
@@ -474,7 +495,8 @@ class CallRepository {
       if (userId == null || controller.isClosed) return;
 
       // 2. Ambil stempel waktu pembersihan obrolan (history_cleared_at) & disappearing_hours dari room
-      DateTime? historyClearedAt = _cachedHistoryClearedAt[roomId];
+      DateTime? historyClearedAt = knownClearedAt;
+      var historyMetaKnown = metaKnown;
       int disappearingHours = _cachedDisappearingHours[roomId] ?? 0;
       try {
         final results = await Future.wait([
@@ -494,12 +516,35 @@ class CallRepository {
         ]);
 
         final p = results[0];
-        if (p != null && p['history_cleared_at'] != null) {
-          historyClearedAt =
-              DateTime.tryParse(p['history_cleared_at'] as String)?.toUtc();
-          if (historyClearedAt != null) {
-            _cachedHistoryClearedAt[roomId] = historyClearedAt;
-            unawaited(LocalMessageDatabase.instance.deleteCallsBefore(roomId, historyClearedAt));
+        if (p != null) {
+          // Baris peserta ada: null = diketahui tanpa batas, nilai
+          // korup = tetap tak diketahui (fail-closed).
+          final rawCleared = p['history_cleared_at'];
+          if (rawCleared == null) {
+            historyClearedAt = null;
+            historyMetaKnown = true;
+            unawaited(
+              LocalMessageDatabase.instance.saveRoomHistoryClearedMeta(
+                roomId,
+                null,
+              ),
+            );
+          } else {
+            final parsed = rawCleared is String
+                ? DateTime.tryParse(rawCleared)?.toUtc()
+                : null;
+            if (parsed != null) {
+              historyClearedAt = parsed;
+              historyMetaKnown = true;
+              _cachedHistoryClearedAt[roomId] = parsed;
+              unawaited(
+                LocalMessageDatabase.instance.saveRoomHistoryClearedMeta(
+                  roomId,
+                  parsed,
+                ),
+              );
+              unawaited(LocalMessageDatabase.instance.deleteCallsBefore(roomId, parsed));
+            }
           }
         }
 
@@ -531,17 +576,21 @@ class CallRepository {
         _cachedHiddenCallIds[roomId] = hiddenCallIds;
       } catch (_) {}
 
-      // Perbarui tampilan cache lokal jika filter jaringan berhasil didapatkan
-      await emitLocalCache(
-        historyCleared: historyClearedAt,
-        hiddenIds: hiddenCallIds,
-        disappearingHours: disappearingHours,
-      );
+      // Perbarui tampilan cache lokal hanya bila metadata cutoff
+      // diketahui; gagal fetch + tak diketahui = tetap kosong (C29).
+      if (historyMetaKnown) {
+        await emitLocalCache(
+          historyCleared: historyClearedAt,
+          hiddenIds: hiddenCallIds,
+          disappearingHours: disappearingHours,
+        );
+      }
 
       if (controller.isClosed) return;
 
       // Helper pemrosesan batch panggilan (digunakan oleh REST dan Realtime)
       void processCallBatch(List<CallModel> serverCalls) {
+        if (!historyMetaKnown) return;
         final nowUtc = DateTime.now().toUtc();
         final serverCallIds = serverCalls.map((c) => c.id).toSet();
 

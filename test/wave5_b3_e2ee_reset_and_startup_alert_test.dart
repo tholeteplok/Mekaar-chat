@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mekaar_chat/data/models/user_model.dart';
 import 'package:mekaar_chat/data/services/e2ee_service.dart';
 import 'package:mekaar_chat/features/auth/providers/password_change_alert_listener.dart';
+import 'package:mekaar_chat/features/auth/services/new_device_clean_slate_service.dart';
 import 'package:mekaar_chat/features/auth/screens/new_password_screen.dart';
 
 void main() {
@@ -13,10 +14,16 @@ void main() {
 
   const uid = 'uid-b3-test';
 
-  setUp(() {
+  setUp(() async {
     SharedPreferences.setMockInitialValues({});
     FlutterSecureStorage.setMockInitialValues({});
     PasswordChangeAlertListener.clearLocalSecurityEventsForTest();
+    // C28: reset sadar hanya sesudah evaluasi clean-slate terekam;
+    // pengguna uji ini sudah dievaluasi (bukan belum-dievaluasi).
+    await NewDeviceCleanSlateService.instance.writeDecision(
+      userId: uid,
+      decision: CleanSlateDecision.notNeeded,
+    );
   });
 
   group('B-3: Verifikasi 0-Baris Reset E2EE & Peringatan Startup Offline-Safe', () {

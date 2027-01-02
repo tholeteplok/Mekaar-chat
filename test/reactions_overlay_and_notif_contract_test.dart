@@ -286,6 +286,10 @@ void main() {
       }) =>
           isGuest && hiddenRoomIds.contains(roomId))
       ..isRoomMutedOverrideForTest = ((_) async => false)
+      ..resolveHistoryClearedMetaOverrideForTest = ((_) async => (
+        isKnown: true,
+        historyClearedAt: null,
+      ))
       ..resolveProfileNameOverrideForTest = ((uid) async =>
           uid == 'u-budi' ? 'Budi' : (uid == 'u-ani' ? 'Ani' : 'Teman'));
     addTearDown(container.dispose);
@@ -1170,6 +1174,85 @@ void main() {
       );
       await Future<void>.delayed(Duration.zero);
       expect(emitted.length, 1);
+    });
+
+    test('notif_reaksi_gerbang_cutoff_pra_cutoff_dan_unknown_diam', () async {
+      final emitted = <Map<String, dynamic>>[];
+      NotificationService.debugNotificationSink = (e) async => emitted.add(e);
+      final cutoff = DateTime.utc(2027, 1, 2, 9, 0);
+
+      // 1. Metadata cutoff unknown -> diam
+      final hUnknown = buildNotifHarness();
+      hUnknown.listener.resolveHistoryClearedMetaOverrideForTest =
+          (_) async => (isKnown: false, historyClearedAt: null);
+      hUnknown.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: {
+            'id': 'mc-u',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': cutoff.add(const Duration(minutes: 5)).toIso8601String(),
+            'reactions': {},
+          },
+          newRecord: {
+            'id': 'mc-u',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': cutoff.add(const Duration(minutes: 5)).toIso8601String(),
+            'reactions': {'👍': ['u-budi']},
+          },
+        ),
+      );
+      await hUnknown.listener.lastPendingReactionForTest;
+      expect(emitted, isEmpty);
+
+      // 2. Pesan pra-cutoff -> diam
+      final hPre = buildNotifHarness();
+      hPre.listener.resolveHistoryClearedMetaOverrideForTest =
+          (_) async => (isKnown: true, historyClearedAt: cutoff);
+      hPre.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: {
+            'id': 'mc-pre',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': cutoff.subtract(const Duration(minutes: 1)).toIso8601String(),
+            'reactions': {},
+          },
+          newRecord: {
+            'id': 'mc-pre',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': cutoff.subtract(const Duration(minutes: 1)).toIso8601String(),
+            'reactions': {'🔥': ['u-budi']},
+          },
+        ),
+      );
+      await hPre.listener.lastPendingReactionForTest;
+      expect(emitted, isEmpty);
+
+      // 3. Pesan pasca-cutoff -> 1 banner
+      hPre.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: {
+            'id': 'mc-post',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': cutoff.add(const Duration(minutes: 1)).toIso8601String(),
+            'reactions': {},
+          },
+          newRecord: {
+            'id': 'mc-post',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': cutoff.add(const Duration(minutes: 1)).toIso8601String(),
+            'reactions': {'❤️': ['u-budi']},
+          },
+        ),
+      );
+      await hPre.listener.lastPendingReactionForTest;
+      expect(emitted.length, 1);
+      expect(emitted.first['body'], contains('❤️'));
     });
   });
 }

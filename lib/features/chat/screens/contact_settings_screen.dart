@@ -32,12 +32,11 @@ import '../../chat/widgets/chat_room_privacy_sheet.dart';
 import '../../chat/widgets/safety_number_sheet.dart';
 import '../../chat/widgets/send_chat_invite_dialog.dart';
 import '../../chat/services/group_key_recovery_coordinator.dart';
+import '../../chat/services/quarantine_visibility.dart';
 import '../../settings/providers/block_provider.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
-import '../../../data/services/group_sender_key_store.dart';
-import '../../../data/services/local_message_database.dart';
 import '../../../data/repositories/report_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/repositories/chat_request_repository.dart';
@@ -101,23 +100,20 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
   }
 
   Future<void> _checkQuarantinedGroupKey() async {
-    if (widget.otherUserId.isEmpty ||
-        LocalMessageDatabase.instance.isDecoy ||
-        ref.read(authProvider).isGuestActive) {
-      return;
-    }
-    try {
-      final candidates = await SqlCipherSenderKeyStore.instance
-          .getQuarantinedCandidates(senderId: widget.otherUserId);
-      if (!mounted) return;
-      setState(() {
-        _hasQuarantinedGroupKey = candidates.isNotEmpty;
-        _quarantineCheckFailed = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _quarantineCheckFailed = true);
-    }
+    if (widget.otherUserId.isEmpty) return;
+    // C20 satu sumber kebenaran: guest TIDAK blanket-return — kandidat
+    // grup terlihat tetap tampil, hanya grup cloaked yang disaring.
+    final visibility = await QuarantineVisibility.load(
+      senderId: widget.otherUserId,
+      cloakedGroupIds: ref.read(authProvider).isGuestActive
+          ? ref.read(cloakedRoomIdsProvider)
+          : const {},
+    );
+    if (!mounted || visibility.suppressed) return;
+    setState(() {
+      _hasQuarantinedGroupKey = visibility.hasAny;
+      _quarantineCheckFailed = visibility.checkFailed;
+    });
   }
 
   @override
@@ -208,6 +204,21 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
   }
 
   Future<void> _loadPreferences() async {
+    // C20: error muat detail kontak tidak boleh loading selamanya.
+    try {
+      await _loadPreferencesInner();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _isLoading = false);
+        MekaarSnackbar.error(
+          context,
+          'Gagal memuat detail kontak. Coba lagi nanti.',
+        );
+      }
+    }
+  }
+
+  Future<void> _loadPreferencesInner() async {
     final repo = ref.read(chatRepositoryProvider);
 
     // 1. Cek apakah ada roomId bilateral di cache jika widget.roomId kosong
@@ -1270,6 +1281,9 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                 _ed25519Fingerprint.isNotEmpty
                                                 ? _ed25519Fingerprint
                                                 : null,
+                                            // C19: markVerified 1:1 sesudah
+                                            // recover grup bersama.
+                                            deferMarkVerified: true,
                                           );
                                       if (!mounted) return;
                                       if (v1Res.emptyFingerprint) {
@@ -1331,6 +1345,30 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                 chatRepositoryProvider,
                                               ),
                                             );
+                                    if (recovery.isSuccess) {
+                                      try {
+                                        await E2eeKeyTrustService.instance
+                                            .markVerified(
+                                          ownerUserId: ownerId,
+                                          peerUserId: widget.otherUserId,
+                                          currentFingerprint:
+                                              _e2eeFingerprint,
+                                          currentEd25519Fingerprint:
+                                              _ed25519Fingerprint.isNotEmpty
+                                                  ? _ed25519Fingerprint
+                                                  : null,
+                                          namespace: KeyTrustNamespace.v1,
+                                        );
+                                      } catch (_) {
+                                        if (mounted) {
+                                          MekaarSnackbar.warning(
+                                            context,
+                                            'Grup pulih, tetapi status verifikasi gagal disimpan. Coba lagi.',
+                                          );
+                                        }
+                                        return;
+                                      }
+                                    }
                                     if (mounted) {
                                       await ref
                                           .read(chatRepositoryProvider)

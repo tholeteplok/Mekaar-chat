@@ -122,6 +122,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
   /// _checkInitialAuth() selesai secara pasti.
   Future<void> get initializationComplete => _initCompleter.future;
 
+  /// Seam pengujian untuk layanan Protokol v2 yang di-teardown pada
+  /// transisi sesi; produksi selalu memakai instance bersama.
+  @visibleForTesting
+  ProtocolV2Service? protocolV2ServiceOverrideForTest;
+
+  ProtocolV2Service get _protocolV2 =>
+      protocolV2ServiceOverrideForTest ?? ProtocolV2Service.instance;
+
   AuthNotifier(this._authRepository) : super(AuthState(isLoading: true)) {
     if (SupabaseService.isInitialized) {
       _listenAuthChanges();
@@ -169,7 +177,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
             ),
           );
           unawaited(
-            ProtocolV2Service.instance.teardownAtomically(
+            _protocolV2.teardownAtomically(
               reason: ProtocolV2TeardownReason.logout,
             ),
           );
@@ -403,6 +411,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         final prof = state.profile;
       final proof = await NewDeviceCleanSlateService.instance
           .proveAccountFreshness(
+            userId: user.id,
             email: user.email,
             accountCreatedAtUtc: DateTime.tryParse(user.createdAt)?.toUtc(),
             hasUsername: prof?.hasUsername ?? false,
@@ -673,7 +682,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     // R1: teardown atomik (tutup engine + zeroize satu antrean) sebelum
     // signOut; penanda logout terpasang sinkron walau job masih antre.
     try {
-      await ProtocolV2Service.instance
+      await _protocolV2
           .teardownAtomically(reason: ProtocolV2TeardownReason.logout)
           .timeout(const Duration(seconds: 5));
     } catch (_) {}
@@ -763,7 +772,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     // R1: teardown atomik (tutup engine + zeroize satu antrean) sebelum
     // signOut; penanda logout terpasang sinkron walau job masih antre.
     try {
-      await ProtocolV2Service.instance
+      await _protocolV2
           .teardownAtomically(reason: ProtocolV2TeardownReason.logout)
           .timeout(const Duration(seconds: 5));
     } catch (_) {}
@@ -1040,6 +1049,21 @@ class AuthNotifier extends StateNotifier<AuthState> {
     }
   }
 
+  /// Menyelaraskan state sesi dengan mode unlock persisten hasil baca
+  /// ulang splash bypass PIN-mati (C25), agar guest persisten tidak
+  /// pernah tampil sebagai master di permukaan mana pun.
+  void applyPersistentUnlockMode({required bool isGuest}) {
+    final mode = isGuest ? AuthUnlockMode.decoy : AuthUnlockMode.master;
+    if (state.unlockMode != mode) {
+      state = state.copyWith(unlockMode: mode);
+    }
+    unawaited(
+      PushNotificationService.syncSessionUnlockMode(
+        isGuest ? 'decoy' : 'master',
+      ),
+    );
+  }
+
   /// Memverifikasi PIN yang terikat eksklusif ke mode sesi aktif saat ini
   /// tanpa mengubah global `unlockMode` (mencegah eskalasi/downgrade sesi diam-diam).
   Future<bool> verifyActiveSessionPin(String pin, {String? userId}) async {
@@ -1098,6 +1122,24 @@ class AuthNotifier extends StateNotifier<AuthState> {
         if (state.unlockMode != AuthUnlockMode.decoy) {
           await ActiveCallHangupCoordinator.instance
               .hangupActiveCallBeforeSignOut();
+        }
+        // Teardown guest terpusat di transisi sesi ini (desain ulang
+        // C6), bukan per layar: setiap pintu yang menerima PIN guest
+        // (pin screen, sheet verifikasi, pintu berikutnya) menutup
+        // engine v2 master SEBELUM state decoy terlihat, dan kegagalan
+        // teardown menolak transisi alih-alih ditelan diam. Timeout
+        // penutupan native dibatasi di dalam teardown itu sendiri
+        // (karantina handle), jadi await ini tidak menggantung bebas.
+        try {
+          await _protocolV2.teardownAtomically(
+            reason: ProtocolV2TeardownReason.guestSwitch,
+          );
+        } catch (_) {
+          state = state.copyWith(
+            isLoading: false,
+            error: 'Sesi tamu belum dapat dibuka. Coba lagi.',
+          );
+          return false;
         }
         await _authRepository.clearPinLockout();
         await _authRepository.saveUnlockMode('decoy');

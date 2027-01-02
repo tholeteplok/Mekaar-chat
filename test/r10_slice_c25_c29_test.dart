@@ -38,7 +38,7 @@ void main() {
     test('writeDecision gagal tidak diklaim durabel', () async {
       final store = _FailingStore();
       SharedPreferencesStorePlatform.instance = store;
-      store.failKeys.add('decision');
+      store.failKeys.add('clean_slate_state_v2');
       final ok = await slate.writeDecision(
         userId: 'u-fail',
         decision: CleanSlateDecision.notNeeded,
@@ -61,7 +61,7 @@ void main() {
           ),
           isTrue,
         );
-        store.failKeys.add('decision');
+        store.failKeys.add('clean_slate_state_v2');
         final res = await slate.execute(
           userId: uid,
           ports: NewDeviceCleanSlatePorts(
@@ -95,6 +95,8 @@ void main() {
           startedAtUtc: started,
         );
         final proof = await slate.proveAccountFreshness(
+          userId: 'u-proof',
+          nowUtc: DateTime.utc(2027, 1, 2, 11),
           email: 'baru@contoh.id',
           accountCreatedAtUtc: started.add(const Duration(seconds: 3)),
           hasUsername: true,
@@ -115,6 +117,8 @@ void main() {
         );
         expect(
           await slate.proveAccountFreshness(
+            userId: 'u-proof',
+            nowUtc: DateTime.utc(2027, 1, 2, 11),
             email: 'lama@contoh.id',
             accountCreatedAtUtc: DateTime.utc(2026, 1, 1),
             hasUsername: true,
@@ -126,6 +130,8 @@ void main() {
         SharedPreferences.setMockInitialValues({});
         expect(
           await slate.proveAccountFreshness(
+            userId: 'u-proof',
+            nowUtc: DateTime.utc(2027, 1, 2, 11),
             email: 'x@contoh.id',
             accountCreatedAtUtc: DateTime.utc(2027, 1, 2),
             hasUsername: false,
@@ -144,6 +150,8 @@ void main() {
         await slate.writeOAuthIntent(startedAtUtc: started);
         expect(
           await slate.proveAccountFreshness(
+            userId: 'u-proof',
+            nowUtc: DateTime.utc(2027, 1, 2, 11),
             email: 'g@contoh.id',
             accountCreatedAtUtc: started.add(const Duration(minutes: 1)),
             hasUsername: false,
@@ -154,6 +162,8 @@ void main() {
         );
         expect(
           await slate.proveAccountFreshness(
+            userId: 'u-proof',
+            nowUtc: DateTime.utc(2027, 1, 2, 11),
             email: 'g@contoh.id',
             accountCreatedAtUtc: DateTime.utc(2026, 6, 1),
             hasUsername: false,
@@ -164,6 +174,8 @@ void main() {
         );
         expect(
           await slate.proveAccountFreshness(
+            userId: 'u-proof',
+            nowUtc: DateTime.utc(2027, 1, 2, 11),
             email: 'g@contoh.id',
             accountCreatedAtUtc: null,
             hasUsername: false,
@@ -203,6 +215,8 @@ void main() {
         localFingerprintsMatchServer: true,
         readableNonSentinelCountAtOrBeforeCutoff: 0,
         hasDirtyPreCutoffHistory: false,
+
+        hasServerPreCutoffEncryptedHistory: false,
         dirtyDetectionUnknown: true,
         fetchAllRoomScopes: () async => const [],
         markServerRoomAtCutoff: (_, c) async =>
@@ -335,9 +349,18 @@ void main() {
         final hidden = <String>[];
         final deleted = <String>[];
         final res = await slate.executeManualUnreadableCleanup(
-          unreadableRefs: const [
-            (id: 'm-sentinel-1', roomId: 'r1', createdAt: null),
-            (id: 'm-sentinel-2', roomId: 'r-held', createdAt: null),
+          cutoffUtc: DateTime.utc(2027, 1, 2),
+          unreadableRefs: [
+            (
+              id: 'm-sentinel-1',
+              roomId: 'r1',
+              createdAt: DateTime.utc(2027, 1, 1),
+            ),
+            (
+              id: 'm-sentinel-2',
+              roomId: 'r-held',
+              createdAt: DateTime.utc(2027, 1, 1),
+            ),
           ],
           isRoomHeld: (roomId) async => roomId == 'r-held',
           hideMessageStrict: (id, roomId) async => hidden.add(id),
@@ -514,11 +537,9 @@ void main() {
         DirtyHistoryDetection.dirty,
       );
       final refs = await LocalMessageDatabase.instance
-          .listUnreadableLocalMessages();
-      expect(
-        refs.map((r) => r.id),
-        containsAll(['m-new-sentinel', 'm-old-sentinel']),
-      );
+          .listUnreadableLocalMessages(cutoffUtc: cutoff);
+      // C29: sentinel pasca-cutoff selamat, hanya pra-cutoff terdaftar.
+      expect(refs.map((r) => r.id), equals(['m-old-sentinel']));
     });
 
     test(

@@ -195,6 +195,9 @@ class E2eeKeyTrustService {
           ? 'e2ee_key_trust_v2_${ownerUserId}_$peerUserId'
           : 'e2ee_key_trust_${ownerUserId}_$peerUserId';
 
+  /// C22/R8: error tulis trust TIDAK ditelan — pemanggil (evaluasi TOFU,
+  /// acknowledge, pin Ed25519) wajib melihat kegagalan sebagai transient
+  /// (banner tetap tampil / SKDM ditunda), bukan sukses semu.
   Future<void> _writeRecord(
     String ownerUserId,
     String peerUserId,
@@ -207,7 +210,9 @@ class E2eeKeyTrustService {
         key: key,
         value: jsonEncode(record.toJson()),
       );
-    } catch (_) {}
+    } catch (e) {
+      throw StateError('TRUST_STORAGE_ERROR: $e');
+    }
   }
 
   /// D-H6: Menghapus seluruh catatan kepercayaan v1 & v2 (termasuk pin panggilan

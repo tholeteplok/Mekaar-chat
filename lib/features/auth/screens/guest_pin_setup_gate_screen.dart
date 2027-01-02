@@ -15,6 +15,7 @@ import '../../../data/services/deep_link_service.dart';
 import '../../../main.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
+import '../services/master_session_bootstrap.dart';
 import 'new_device_onboarding_screen.dart';
 
 /// Layar penetapan PIN kedua satu kali di sesi utama bagi pengguna lama
@@ -180,6 +181,19 @@ class _GuestPinSetupGateScreenState
           if (!durable || !mounted) return;
         }
       }
+      // C25 / R10: Gerbang PIN kedua sesi master wajib prepareSession
+      // sebelum home (vault master, cache room, draft, purge) — jalur
+      // ini sebelumnya masuk home tanpa persiapan sesi sama sekali.
+      // Bila ternyata sesi guest, prepare decoy menutup vault master.
+      await MasterSessionBootstrap.prepareSession(
+        ref,
+        isDecoy: authState.isGuestActive,
+        isDuress: false,
+        reloadLocalRooms: true,
+        triggerPurge: true,
+      );
+      if (!mounted) return;
+      ref.read(autoLockControllerProvider).markAppUnlocked(ref: ref);
       if (authState.needsUsername) {
         Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
       } else if (DeepLinkService.consumePendingPasswordRecovery()) {

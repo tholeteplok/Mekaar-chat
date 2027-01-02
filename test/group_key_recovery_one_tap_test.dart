@@ -576,7 +576,7 @@ void main() {
         chatRepository: repo,
         senderKeyStore: InMemorySenderKeyStore(),
         membershipVerifier: (_, _, _) async => true,
-      );
+      )..guestCloakGuard = ((_, _) => false);
       final t0 = DateTime.utc(2026, 12, 28, 12, 0, 0);
 
       final calls = await Future.wait([

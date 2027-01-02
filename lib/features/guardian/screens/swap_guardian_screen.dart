@@ -58,7 +58,12 @@ class _SwapGuardianScreenState extends ConsumerState<SwapGuardianScreen> {
   Future<void> _verifyAndSwap() async {
     setState(() => _isLoading = true);
 
-    final isValid = await ref.read(authProvider.notifier).validatePIN(_pin);
+    // Konfirmasi tukar posisi hanya menerima PIN master sesi aktif:
+    // PIN guest tidak boleh mengubah sesi master menjadi guest dari
+    // layar ini (lapis kedua di atas teardown terpusat validatePIN).
+    final isValid = await ref
+        .read(authProvider.notifier)
+        .validatePIN(_pin, allowDecoy: false);
     if (!isValid) {
       HapticService.trigger(MekaarHapticIntent.destructive);
       setState(() {

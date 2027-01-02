@@ -90,6 +90,8 @@ void main() {
         localFingerprintsMatchServer: true,
         readableNonSentinelCountAtOrBeforeCutoff: 0,
         hasDirtyPreCutoffHistory: true,
+
+        hasServerPreCutoffEncryptedHistory: true,
         fetchAllRoomScopes: () async => const [
           ResetRoomScope(roomId: 'r-old', isGroup: false),
         ],
@@ -135,6 +137,8 @@ void main() {
           localFingerprintsMatchServer: false,
           readableNonSentinelCountAtOrBeforeCutoff: 3,
           hasDirtyPreCutoffHistory: true,
+
+          hasServerPreCutoffEncryptedHistory: true,
           fetchAllRoomScopes: () async => const [
             ResetRoomScope(roomId: 'r-safe', isGroup: false),
           ],
@@ -173,6 +177,8 @@ void main() {
         localFingerprintsMatchServer: true,
         readableNonSentinelCountAtOrBeforeCutoff: 10,
         hasDirtyPreCutoffHistory: false,
+
+        hasServerPreCutoffEncryptedHistory: false,
         fetchAllRoomScopes: () async => const [],
         markServerRoomAtCutoff: (_, c) async => RoomResetMarkerResult.cleared(c),
         deleteLocalRoomMessagesUpTo: (_, _) async {},
@@ -201,6 +207,8 @@ void main() {
         localFingerprintsMatchServer: true,
         readableNonSentinelCountAtOrBeforeCutoff: 0,
         hasDirtyPreCutoffHistory: true,
+
+        hasServerPreCutoffEncryptedHistory: true,
         fetchAllRoomScopes: () async => const [],
         markServerRoomAtCutoff: (_, c) async => RoomResetMarkerResult.cleared(c),
         deleteLocalRoomMessagesUpTo: (_, _) async {},
@@ -221,6 +229,8 @@ void main() {
         localFingerprintsMatchServer: true,
         readableNonSentinelCountAtOrBeforeCutoff: 0,
         hasDirtyPreCutoffHistory: true,
+
+        hasServerPreCutoffEncryptedHistory: true,
         fetchAllRoomScopes: () async => const [
           ResetRoomScope(roomId: 'r-held', isGroup: false),
           ResetRoomScope(roomId: 'r-clean', isGroup: true),

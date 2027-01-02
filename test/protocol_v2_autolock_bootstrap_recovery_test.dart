@@ -476,7 +476,13 @@ void main() {
         final pinSrc = File(
           'lib/features/auth/screens/pin_screen.dart',
         ).readAsStringSync();
-        expect(pinSrc, contains('ProtocolV2TeardownReason.guestSwitch'));
+        // Teardown guest terpusat di transisi sesi validatePIN
+        // (desain ulang C6), bukan lagi per layar pin.
+        final authSrc = File(
+          'lib/features/auth/providers/auth_provider.dart',
+        ).readAsStringSync();
+        expect(authSrc, contains('ProtocolV2TeardownReason.guestSwitch'));
+        expect(pinSrc, isNot(contains('ProtocolV2TeardownReason.guestSwitch')));
         expect(
           pinSrc,
           contains('MasterSessionBootstrap.bootstrapV2AndRecoverStaged('),

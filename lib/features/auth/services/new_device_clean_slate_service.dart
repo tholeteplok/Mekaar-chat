@@ -56,6 +56,10 @@ class CleanSlateResult {
   final bool completed;
   final int clearedRoomCount;
   final int heldRoomCount;
+
+  /// Pesan tak terbaca pasca-cutoff / tanpa timestamp yang sengaja
+  /// dipertahankan manual cleanup (janji dialog: pesan baru aman).
+  final int preservedCount;
   final String? failedAtRoomId;
   final String? errorMessage;
 
@@ -63,6 +67,7 @@ class CleanSlateResult {
     required this.completed,
     this.clearedRoomCount = 0,
     this.heldRoomCount = 0,
+    this.preservedCount = 0,
     this.failedAtRoomId,
     this.errorMessage,
   });
@@ -130,12 +135,32 @@ class NewDeviceCleanSlateService {
       'clean_slate_registration_intent_v1';
   static const String oauthIntentKey = 'clean_slate_oauth_intent_v1';
 
+  /// C26 desain ulang: keputusan + pending adalah SATU record per user
+  /// yang ditulis dalam satu `setString` terverifikasi reload. Tidak ada
+  /// lagi jendela kill antar-tulis keputusan/pending (mis. keputusan
+  /// fresh durabel tetapi pending lama masih hidup lalu mendahului
+  /// keputusan pada resume). Kunci v1 lama hanya dibaca sebagai migrasi;
+  /// record v2 selalu menang atasnya.
+  static const String stateRecordPrefix = 'clean_slate_state_v2_';
+
+  /// Intent hanya membuktikan aliran registrasi/OAuth yang dimulai di
+  /// perangkat ini: kedaluwarsa 24 jam, dan akun harus tercipta dalam
+  /// jendela aliran itu (bukan kapan pun sesudah intent basi).
+  static const Duration intentValidity = Duration(hours: 24);
+  static const Duration intentCreationWindow = Duration(minutes: 30);
+  static const Duration intentClockSkew = Duration(minutes: 5);
+
   static String pendingKeyFor(String userId) => '$pendingMarkerPrefix$userId';
   static String decisionKeyFor(String userId) => '$decisionMarkerPrefix$userId';
+  static String stateKeyFor(String userId) => '$stateRecordPrefix$userId';
   static String retroactiveDoneKeyFor(String userId) =>
       '$retroactiveDonePrefix$userId';
 
   final Set<String> _armedUserIds = <String>{};
+
+  /// Serialisasi tulis record state per user dalam proses: tulis
+  /// pending basi tidak dapat menghidupkan pending sesudah keputusan.
+  final Map<String, Future<bool>> _stateWriteChains = {};
 
   /// Notifier hasil evaluasi retroaktif satu kali untuk ditampilkan di ChatListScreen
   /// (notice legal-hold singkat tanpa menyebut room, atau pilihan manual berkonsekuensi tertulis).
@@ -146,55 +171,155 @@ class NewDeviceCleanSlateService {
     retroactiveNoticeNotifier.value = null;
   }
 
+  /// Satu record durabel keputusan+pending (C26). Keputusan yang sudah
+  /// ada SELALU mengalahkan pending warisan v1: pending tidak pernah
+  /// mendahului keputusan fresh/completed/notNeeded.
+  Future<({CleanSlateDecision? decision, DateTime? pendingCutoffUtc})>
+  _readState(
+    String userId,
+    Future<SharedPreferences> Function()? prefsProvider,
+  ) async {
+    final prefs = await _getPrefs(prefsProvider);
+    final raw = prefs.getString(stateKeyFor(userId));
+    if (raw != null && raw.isNotEmpty) {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        CleanSlateDecision? decision;
+        for (final d in CleanSlateDecision.values) {
+          if (d.name == decoded['decision']) decision = d;
+        }
+        final pendingRaw = decoded['pending_cutoff'];
+        final pending = pendingRaw is String
+            ? DateTime.tryParse(pendingRaw)?.toUtc()
+            : null;
+        return (
+          decision: decision,
+          pendingCutoffUtc: decision != null ? null : pending,
+        );
+      }
+      return (decision: null, pendingCutoffUtc: null);
+    }
+    // Migrasi baca v1 (dua kunci lama): keputusan menang atas pending.
+    CleanSlateDecision? legacyDecision;
+    final legacyRaw = prefs.getString(decisionKeyFor(userId));
+    for (final d in CleanSlateDecision.values) {
+      if (d.name == legacyRaw) legacyDecision = d;
+    }
+    DateTime? legacyPending;
+    if (legacyDecision == null) {
+      final pendingRaw = prefs.getString(pendingKeyFor(userId));
+      if (pendingRaw != null && pendingRaw.isNotEmpty) {
+        final decoded = jsonDecode(pendingRaw);
+        if (decoded is Map && decoded['reset_started_at'] is String) {
+          legacyPending = DateTime.tryParse(
+            decoded['reset_started_at'] as String,
+          )?.toUtc();
+        }
+      }
+    }
+    return (decision: legacyDecision, pendingCutoffUtc: legacyPending);
+  }
+
+  /// Menulis record state dalam SATU transaksi kunci tunggal +
+  /// verifikasi reload baca-balik persis. Gagal = nilai lama dipulihkan
+  /// agar cache tidak mengklaim state yang tidak durabel.
+  Future<bool> _writeState({
+    required String userId,
+    required CleanSlateDecision? decision,
+    required DateTime? pendingCutoffUtc,
+    Future<SharedPreferences> Function()? prefsProvider,
+  }) {
+    if (userId.isEmpty) return Future<bool>.value(false);
+    final previous = _stateWriteChains[userId] ?? Future<bool>.value(true);
+    final next = previous.then(
+      (_) => _writeStateLocked(
+        userId: userId,
+        decision: decision,
+        pendingCutoffUtc: pendingCutoffUtc,
+        prefsProvider: prefsProvider,
+      ),
+    );
+    _stateWriteChains[userId] = next;
+    return next;
+  }
+
+  Future<bool> _writeStateLocked({
+    required String userId,
+    required CleanSlateDecision? decision,
+    required DateTime? pendingCutoffUtc,
+    Future<SharedPreferences> Function()? prefsProvider,
+  }) async {
+    try {
+      // Baca ulang di dalam seksi terserialisasi: pending tidak boleh
+      // menimpa keputusan, dan clearPending tidak boleh menghapus
+      // keputusan yang baru saja ditulis jalur lain.
+      final current = await _readState(userId, prefsProvider);
+      if (decision == null && pendingCutoffUtc == null) {
+        decision = current.decision;
+      }
+      final prefs = await _getPrefs(prefsProvider);
+      final previousRaw = prefs.getString(stateKeyFor(userId));
+      final payload = jsonEncode({
+        'decision': decision?.name,
+        'pending_cutoff': decision != null
+            ? null
+            : pendingCutoffUtc?.toUtc().toIso8601String(),
+      });
+      final ok = await prefs.setString(stateKeyFor(userId), payload);
+      await prefs.reload();
+      if (!ok || prefs.getString(stateKeyFor(userId)) != payload) {
+        try {
+          if (previousRaw == null) {
+            await prefs.remove(stateKeyFor(userId));
+          } else {
+            await prefs.setString(stateKeyFor(userId), previousRaw);
+          }
+          await prefs.reload();
+        } catch (_) {}
+        return false;
+      }
+      // Best-effort buang kunci v1; kegagalannya tidak berbahaya karena
+      // record v2 selalu menang saat dibaca.
+      try {
+        await prefs.remove(decisionKeyFor(userId));
+        await prefs.remove(pendingKeyFor(userId));
+      } catch (_) {}
+      return true;
+    } catch (e) {
+      _logger.w('Gagal menulis state clean slate untuk $userId: $e');
+      return false;
+    }
+  }
+
   Future<CleanSlateDecision?> readDecision(
     String userId, {
     Future<SharedPreferences> Function()? prefsProvider,
   }) async {
     if (userId.isEmpty) return null;
     try {
-      final prefs = await _getPrefs(prefsProvider);
-      final raw = prefs.getString(decisionKeyFor(userId));
-      if (raw == null || raw.isEmpty) return null;
-      for (final d in CleanSlateDecision.values) {
-        if (d.name == raw) return d;
-      }
-      return null;
+      return (await _readState(userId, prefsProvider)).decision;
     } catch (e) {
       _logger.w('Gagal membaca keputusan clean slate untuk $userId: $e');
       return null;
     }
   }
 
+  /// Keputusan + penghapusan pending dalam satu tulis atomik (C26):
+  /// kill kapan pun tidak menyisakan pending yang menghidupkan ulang
+  /// clean slate untuk akun yang sudah diputuskan.
   Future<bool> writeDecision({
     required String userId,
     required CleanSlateDecision decision,
     Future<SharedPreferences> Function()? prefsProvider,
   }) async {
-    if (userId.isEmpty) return false;
-    try {
-      final prefs = await _getPrefs(prefsProvider);
-      final ok = await prefs.setString(decisionKeyFor(userId), decision.name);
-      // C26 / R10: hasil diperiksa durabel — reload + baca-balik persis
-      // sebelum pemanggil boleh masuk home.
-      await prefs.reload();
-      final readBack = prefs.getString(decisionKeyFor(userId));
-      if (!ok || readBack != decision.name) {
-        // Buang nilai phantom dari cache agar baca berikutnya tidak
-        // mengklaim keputusan yang tidak durabel.
-        try {
-          await prefs.remove(decisionKeyFor(userId));
-          await prefs.reload();
-        } catch (_) {}
-        return false;
-      }
-      if (decision != CleanSlateDecision.completed) {
-        _armedUserIds.remove(userId);
-      }
-      return true;
-    } catch (e) {
-      _logger.w('Gagal menulis keputusan clean slate untuk $userId: $e');
-      return false;
-    }
+    final ok = await _writeState(
+      userId: userId,
+      decision: decision,
+      pendingCutoffUtc: null,
+      prefsProvider: prefsProvider,
+    );
+    if (ok) _armedUserIds.remove(userId);
+    return ok;
   }
 
   Future<bool> isRetroactiveDone(
@@ -227,55 +352,61 @@ class NewDeviceCleanSlateService {
   }
 
   // ── Intent registrasi/OAuth: menutup jendela kill sesudah signUp ──
-  // Intent ditulis durabel SEBELUM signUp/redirect; akun yang tercipta
-  // sesudah intent terbukti fresh, akun yang sudah ada sebelumnya
-  // terbukti lama, sisanya ambigu -> pilihan manual (adendum 5 / C26).
+  // Intent ditulis durabel SEBELUM signUp/redirect, kedaluwarsa 24 jam,
+  // terikat ke user pertama yang membuktikannya, dan hanya membuktikan
+  // fresh bila akun tercipta dalam jendela aliran itu. Intent basi /
+  // milik user lain / skew jam tidak pernah jadi fresh palsu (C26):
+  // sisanya ambigu -> pilihan manual, bukan bersih diam-diam.
 
   static String _emailHash(String email) =>
       crypto.sha256.convert(utf8.encode(email.trim().toLowerCase())).toString();
+
+  Future<bool> _writeIntent(
+    String key, {
+    String? emailHash,
+    DateTime? startedAtUtc,
+    Future<SharedPreferences> Function()? prefsProvider,
+  }) async {
+    try {
+      final prefs = await _getPrefs(prefsProvider);
+      final started = (startedAtUtc ?? DateTime.now().toUtc()).toUtc();
+      final payload = jsonEncode({
+        'email_hash': ?emailHash,
+        'started_at': started.toIso8601String(),
+        'expires_at': started.add(intentValidity).toIso8601String(),
+        'bound_user_id': null,
+      });
+      final ok = await prefs.setString(key, payload);
+      if (!ok) return false;
+      await prefs.reload();
+      return prefs.getString(key) == payload;
+    } catch (_) {
+      return false;
+    }
+  }
 
   Future<bool> writeRegistrationIntent(
     String email, {
     DateTime? startedAtUtc,
     Future<SharedPreferences> Function()? prefsProvider,
-  }) async {
-    if (email.trim().isEmpty) return false;
-    try {
-      final prefs = await _getPrefs(prefsProvider);
-      final payload = jsonEncode({
-        'email_hash': _emailHash(email),
-        'started_at': (startedAtUtc ?? DateTime.now().toUtc())
-            .toUtc()
-            .toIso8601String(),
-      });
-      final ok = await prefs.setString(registrationIntentKey, payload);
-      if (!ok) return false;
-      await prefs.reload();
-      return prefs.getString(registrationIntentKey) == payload;
-    } catch (_) {
-      return false;
-    }
+  }) {
+    if (email.trim().isEmpty) return Future<bool>.value(false);
+    return _writeIntent(
+      registrationIntentKey,
+      emailHash: _emailHash(email),
+      startedAtUtc: startedAtUtc,
+      prefsProvider: prefsProvider,
+    );
   }
 
   Future<bool> writeOAuthIntent({
     DateTime? startedAtUtc,
     Future<SharedPreferences> Function()? prefsProvider,
-  }) async {
-    try {
-      final prefs = await _getPrefs(prefsProvider);
-      final payload = jsonEncode({
-        'started_at': (startedAtUtc ?? DateTime.now().toUtc())
-            .toUtc()
-            .toIso8601String(),
-      });
-      final ok = await prefs.setString(oauthIntentKey, payload);
-      if (!ok) return false;
-      await prefs.reload();
-      return prefs.getString(oauthIntentKey) == payload;
-    } catch (_) {
-      return false;
-    }
-  }
+  }) => _writeIntent(
+    oauthIntentKey,
+    startedAtUtc: startedAtUtc,
+    prefsProvider: prefsProvider,
+  );
 
   Future<void> clearRegistrationIntent({
     Future<SharedPreferences> Function()? prefsProvider,
@@ -295,7 +426,15 @@ class NewDeviceCleanSlateService {
     } catch (_) {}
   }
 
-  Future<({String? emailHash, DateTime? startedAtUtc})?> _readIntent(
+  Future<
+    ({
+      String? emailHash,
+      DateTime? startedAtUtc,
+      DateTime? expiresAtUtc,
+      String? boundUserId,
+    })?
+  >
+  _readIntent(
     String key,
     Future<SharedPreferences> Function()? prefsProvider,
   ) async {
@@ -305,58 +444,122 @@ class NewDeviceCleanSlateService {
       if (raw == null || raw.isEmpty) return null;
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return null;
-      final startedRaw = decoded['started_at'] as String?;
+      DateTime? parse(Object? v) =>
+          v is String ? DateTime.tryParse(v)?.toUtc() : null;
+      final started = parse(decoded['started_at']);
       return (
         emailHash: decoded['email_hash'] as String?,
-        startedAtUtc: startedRaw != null
-            ? DateTime.tryParse(startedRaw)?.toUtc()
-            : null,
+        startedAtUtc: started,
+        // Intent warisan tanpa expires_at tetap kedaluwarsa dari started.
+        expiresAtUtc:
+            parse(decoded['expires_at']) ??
+            started?.add(intentValidity),
+        boundUserId: decoded['bound_user_id'] as String?,
       );
     } catch (_) {
       return null;
     }
   }
 
+  /// Mengikat intent ke user yang membuktikannya agar intent yang sama
+  /// tidak dapat dipakai user lain (fresh palsu lintas akun).
+  Future<bool> _bindIntent(
+    String key,
+    String userId,
+    Future<SharedPreferences> Function()? prefsProvider,
+  ) async {
+    try {
+      final prefs = await _getPrefs(prefsProvider);
+      final raw = prefs.getString(key);
+      if (raw == null || raw.isEmpty) return false;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return false;
+      if (decoded['bound_user_id'] == userId) return true;
+      if (decoded['bound_user_id'] != null) return false;
+      decoded['bound_user_id'] = userId;
+      final payload = jsonEncode(decoded);
+      final ok = await prefs.setString(key, payload);
+      if (!ok) return false;
+      await prefs.reload();
+      return prefs.getString(key) == payload;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Membuktikan fresh/lama/ambigu untuk identitas absen tanpa keputusan.
-  /// Username saja bukan bukti lama (registrasi fresh memasangnya);
-  /// kunci server / login perangkat baru adalah bukti lama.
+  /// Kunci server / login perangkat baru adalah bukti lama. Intent hanya
+  /// bukti fresh bila: belum kedaluwarsa, tidak terikat user lain, dan
+  /// akun tercipta dalam [started-skew, started+jendela aliran]. Akun
+  /// tercipta jauh sebelum intent = lama; dekat sebelum intent (skew jam
+  /// perangkat vs server tak terbukti) atau jauh sesudah jendela = ambigu.
   Future<CleanSlateAccountProof> proveAccountFreshness({
+    required String userId,
     required String? email,
     required DateTime? accountCreatedAtUtc,
     required bool hasUsername,
     required bool hasServerKeys,
     required bool newDeviceLogin,
+    DateTime? nowUtc,
     Future<SharedPreferences> Function()? prefsProvider,
   }) async {
     if (hasServerKeys || newDeviceLogin) {
       return CleanSlateAccountProof.provenExisting;
     }
-    const skew = Duration(minutes: 5);
-    final regIntent = await _readIntent(registrationIntentKey, prefsProvider);
-    if (regIntent != null &&
-        email != null &&
-        email.trim().isNotEmpty &&
-        regIntent.emailHash == _emailHash(email)) {
-      final started = regIntent.startedAtUtc;
-      final created = accountCreatedAtUtc?.toUtc();
-      if (started == null || created == null) {
+    final now = (nowUtc ?? DateTime.now().toUtc()).toUtc();
+    final created = accountCreatedAtUtc?.toUtc();
+
+    Future<CleanSlateAccountProof?> evaluateIntent(
+      String key, {
+      required bool emailMatches,
+    }) async {
+      final intent = await _readIntent(key, prefsProvider);
+      if (intent == null || !emailMatches) return null;
+      final started = intent.startedAtUtc;
+      final expires = intent.expiresAtUtc;
+      if (started == null || expires == null || now.isAfter(expires)) {
+        // Intent kedaluwarsa dibersihkan, tidak membuktikan apa pun.
+        try {
+          final prefs = await _getPrefs(prefsProvider);
+          await prefs.remove(key);
+        } catch (_) {}
+        return null;
+      }
+      if (intent.boundUserId != null && intent.boundUserId != userId) {
+        return null;
+      }
+      if (created == null) return CleanSlateAccountProof.ambiguous;
+      if (created.isBefore(started.subtract(intentValidity))) {
+        return CleanSlateAccountProof.provenExisting;
+      }
+      if (created.isBefore(started.subtract(intentClockSkew)) ||
+          created.isAfter(started.add(intentCreationWindow))) {
         return CleanSlateAccountProof.ambiguous;
       }
-      return created.isBefore(started.subtract(skew))
-          ? CleanSlateAccountProof.provenExisting
-          : CleanSlateAccountProof.provenFresh;
-    }
-    final oauthIntent = await _readIntent(oauthIntentKey, prefsProvider);
-    if (oauthIntent != null) {
-      final started = oauthIntent.startedAtUtc;
-      final created = accountCreatedAtUtc?.toUtc();
-      if (started == null || created == null) {
+      // Terbukti aliran ini: ikat ke user sebelum mengklaim fresh.
+      if (!await _bindIntent(key, userId, prefsProvider)) {
         return CleanSlateAccountProof.ambiguous;
       }
-      return created.isBefore(started.subtract(skew))
-          ? CleanSlateAccountProof.provenExisting
-          : CleanSlateAccountProof.provenFresh;
+      return CleanSlateAccountProof.provenFresh;
     }
+
+    final regProof = await evaluateIntent(
+      registrationIntentKey,
+      emailMatches:
+          email != null &&
+          email.trim().isNotEmpty &&
+          (await _readIntent(
+                registrationIntentKey,
+                prefsProvider,
+              ))?.emailHash ==
+              _emailHash(email),
+    );
+    if (regProof != null) return regProof;
+    final oauthProof = await evaluateIntent(
+      oauthIntentKey,
+      emailMatches: true,
+    );
+    if (oauthProof != null) return oauthProof;
     if (hasUsername) return CleanSlateAccountProof.provenExisting;
     return CleanSlateAccountProof.ambiguous;
   }
@@ -370,6 +573,18 @@ class NewDeviceCleanSlateService {
     Future<SharedPreferences> Function()? prefsProvider,
   }) async {
     if (userId.isEmpty) return null;
+    // Keputusan durabel mengalahkan pending: jangan buat pending baru
+    // untuk akun yang sudah diputuskan (C26).
+    try {
+      final state = await _readState(userId, prefsProvider);
+      if (state.decision != null) return null;
+      if (state.pendingCutoffUtc != null) {
+        markOnboardingArmed(userId);
+        return state.pendingCutoffUtc;
+      }
+    } catch (_) {
+      return null;
+    }
     markOnboardingArmed(userId);
     final existing = await readPendingCleanSlate(
       userId,
@@ -412,20 +627,15 @@ class NewDeviceCleanSlateService {
     Future<SharedPreferences> Function()? prefsProvider,
   ) => (prefsProvider ?? SharedPreferences.getInstance)();
 
+  /// Pending hanya hidup bila belum ada keputusan; keputusan durabel
+  /// selalu mengalahkan pending warisan (C26).
   Future<DateTime?> readPendingCleanSlate(
     String userId, {
     Future<SharedPreferences> Function()? prefsProvider,
   }) async {
     if (userId.isEmpty) return null;
     try {
-      final prefs = await _getPrefs(prefsProvider);
-      final raw = prefs.getString(pendingKeyFor(userId));
-      if (raw == null || raw.isEmpty) return null;
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map) return null;
-      final tsRaw = decoded['reset_started_at'];
-      if (tsRaw is! String || tsRaw.isEmpty) return null;
-      return DateTime.tryParse(tsRaw)?.toUtc();
+      return (await _readState(userId, prefsProvider)).pendingCutoffUtc;
     } catch (e) {
       _logger.w('Gagal membaca pending clean slate untuk $userId: $e');
       return null;
@@ -443,33 +653,50 @@ class NewDeviceCleanSlateService {
         null;
   }
 
+  /// Pending ditulis ke record state yang sama dan menggantikan
+  /// keputusan lama secara atomik (siklus clean slate baru): record
+  /// tidak pernah memuat keputusan+pending sekaligus.
   Future<bool> writePendingCleanSlate({
     required String userId,
     required DateTime resetStartedAtUtc,
     Future<SharedPreferences> Function()? prefsProvider,
   }) async {
-    try {
-      final prefs = await _getPrefs(prefsProvider);
-      final payload = jsonEncode({
-        'reset_started_at': resetStartedAtUtc.toUtc().toIso8601String(),
-      });
-      final ok = await prefs.setString(pendingKeyFor(userId), payload);
-      if (!ok) return false;
-      await prefs.reload();
-      return prefs.getString(pendingKeyFor(userId)) == payload;
-    } catch (e) {
-      _logger.w('Gagal menulis pending clean slate untuk $userId: $e');
-      return false;
-    }
+    return _writeState(
+      userId: userId,
+      decision: null,
+      pendingCutoffUtc: resetStartedAtUtc,
+      prefsProvider: prefsProvider,
+    );
   }
 
+  /// Menghapus pending dalam record yang sama, terverifikasi reload;
+  /// hasilnya wajib dihormati pemanggil (false = pending masih hidup).
+  /// Keputusan yang sudah ada dipertahankan apa adanya.
   Future<bool> clearPendingCleanSlate({
     required String userId,
     Future<SharedPreferences> Function()? prefsProvider,
   }) async {
     try {
-      final prefs = await _getPrefs(prefsProvider);
-      return await prefs.remove(pendingKeyFor(userId));
+      final state = await _readState(userId, prefsProvider);
+      if (state.pendingCutoffUtc == null) {
+        // Sudah tidak ada pending efektif; sembuhkan warisan v1 bila
+        // keputusan ada agar tidak bangkit lagi.
+        if (state.decision != null) {
+          return await _writeState(
+            userId: userId,
+            decision: state.decision,
+            pendingCutoffUtc: null,
+            prefsProvider: prefsProvider,
+          );
+        }
+        return true;
+      }
+      return await _writeState(
+        userId: userId,
+        decision: state.decision,
+        pendingCutoffUtc: null,
+        prefsProvider: prefsProvider,
+      );
     } catch (e) {
       _logger.w('Gagal menghapus pending clean slate untuk $userId: $e');
       return false;
@@ -491,11 +718,16 @@ class NewDeviceCleanSlateService {
   }) async {
     if (userId == null || userId.isEmpty) return false;
     if (_armedUserIds.contains(userId)) return true;
-    if (await hasPendingCleanSlate(userId, prefsProvider: prefsProvider)) {
+    // Keputusan durabel menang atas pending warisan (C26): akun
+    // fresh/completed tidak ditahan pending lama. Armed eksplisit di
+    // memori tetap menahan; writeDecision membersihkannya.
+    try {
+      final state = await _readState(userId, prefsProvider);
+      if (state.decision != null) return false;
+      if (state.pendingCutoffUtc != null) return true;
+    } catch (_) {
       return true;
     }
-    final decision = await readDecision(userId, prefsProvider: prefsProvider);
-    if (decision != null) return false;
 
     final xChecker =
         checkLocalIdentityState ??
@@ -773,8 +1005,9 @@ class NewDeviceCleanSlateService {
       return secondFailure;
     }
 
-    // 6. Keputusan durabel diperiksa DULU; gagal = belum selesai, pending
-    //    dipertahankan agar resume memakai cutoff yang sama (C26).
+    // 6. Keputusan completed + penghapusan pending adalah SATU tulis
+    //    record terverifikasi (C26): tidak ada jendela kill di antaranya.
+    //    Gagal = belum selesai, pending lama utuh untuk resume cutoff sama.
     final decisionDurable = await writeDecision(
       userId: userId,
       decision: CleanSlateDecision.completed,
@@ -789,17 +1022,12 @@ class NewDeviceCleanSlateService {
             'Status penyiapan perangkat baru belum tersimpan di perangkat. Coba lagi.',
       );
     }
-    final clearedPending = await clearPendingCleanSlate(
-      userId: userId,
-      prefsProvider: ports.prefsProvider,
-    );
-    if (!clearedPending) {
-      _logger.w(
-        'Pending clean slate gagal dihapus untuk $userId; eksekusi ulang tetap idempoten.',
-      );
-    }
     clearOnboardingArmed(userId);
-    await markRetroactiveDone(userId, prefsProvider: ports.prefsProvider);
+    // Room held belum bersih: jangan tandai retroaktif selesai permanen
+    // agar sesudah penahanan lepas evaluasi berjalan lagi (C29).
+    if (heldCount == 0) {
+      await markRetroactiveDone(userId, prefsProvider: ports.prefsProvider);
+    }
 
     return CleanSlateResult(
       completed: true,
@@ -824,6 +1052,12 @@ class NewDeviceCleanSlateService {
     required bool localFingerprintsMatchServer,
     required int readableNonSentinelCountAtOrBeforeCutoff,
     required bool hasDirtyPreCutoffHistory,
+
+    /// Probe server riwayat terenkripsi pra-cutoff (C27): sentinel yang
+    /// hanya ada di server (belum terunduh lokal) tetap terdeteksi.
+    /// `true` = ada, `false` = terbukti tidak ada, `null` = belum
+    /// terdeteksi tuntas -> DILARANG menandai selesai permanen.
+    required bool? hasServerPreCutoffEncryptedHistory,
     bool dirtyDetectionUnknown = false,
     required Future<List<ResetRoomScope>> Function() fetchAllRoomScopes,
     required Future<RoomResetMarkerResult> Function(
@@ -858,7 +1092,22 @@ class NewDeviceCleanSlateService {
         reason: 'Riwayat lama belum dapat diperiksa; akan dicoba lagi.',
       );
     }
-    if (!hasDirtyPreCutoffHistory) {
+    // Sentinel server-saja: lokal bersih bukan bukti bersih. Probe
+    // belum tuntas / cutoff tak diketahui = belum terdeteksi, jangan
+    // tandai selesai permanen (C27).
+    final dirty =
+        hasDirtyPreCutoffHistory ||
+        hasServerPreCutoffEncryptedHistory == true;
+    if (!dirty &&
+        (hasServerPreCutoffEncryptedHistory == null ||
+            serverKeyUpdatedAtUtc == null)) {
+      return const RetroactiveCleanSlateResult(
+        status: RetroactiveCleanSlateStatus.failed,
+        reason:
+            'Riwayat lama di server belum dapat diperiksa; akan dicoba lagi.',
+      );
+    }
+    if (!dirty) {
       final marked = await markRetroactiveDone(
         userId,
         prefsProvider: prefsProvider,
@@ -932,18 +1181,23 @@ class NewDeviceCleanSlateService {
       }
     }
 
-    final markedDone = await markRetroactiveDone(
-      userId,
-      prefsProvider: prefsProvider,
-    );
-    if (!markedDone) {
-      return RetroactiveCleanSlateResult(
-        status: RetroactiveCleanSlateStatus.failed,
-        clearedRoomCount: clearedCount,
-        heldRoomCount: heldCount,
-        cutoffUtc: cutoffUtc,
-        reason: 'Status pembersihan belum tersimpan; akan dicoba lagi.',
+    // Room held belum bersih: jangan tandai selesai permanen agar
+    // evaluasi berjalan lagi sesudah penahanan lepas (C29). Room lain
+    // yang sudah ditandai idempoten pada pengulangan.
+    if (heldCount == 0) {
+      final markedDone = await markRetroactiveDone(
+        userId,
+        prefsProvider: prefsProvider,
       );
+      if (!markedDone) {
+        return RetroactiveCleanSlateResult(
+          status: RetroactiveCleanSlateStatus.failed,
+          clearedRoomCount: clearedCount,
+          heldRoomCount: heldCount,
+          cutoffUtc: cutoffUtc,
+          reason: 'Status pembersihan belum tersimpan; akan dicoba lagi.',
+        );
+      }
     }
     ChatRepository.clearAllSessionCaches();
 
@@ -1018,6 +1272,11 @@ class NewDeviceCleanSlateService {
           ? await LocalMessageDatabase.instance
               .countReadableNonSentinelMessagesUpTo(cutoffUtc)
           : 1;
+      // C27: sentinel server-saja (belum terunduh lokal) wajib ikut
+      // terdeteksi sebelum evaluasi boleh ditandai selesai permanen.
+      final serverProbe = cutoffUtc == null
+          ? null
+          : await chatRepo.probeServerPreCutoffEncryptedHistory(cutoffUtc);
 
       final result = await evaluateAndRunRetroactiveCleanSlate(
         userId: userId,
@@ -1027,6 +1286,7 @@ class NewDeviceCleanSlateService {
         localFingerprintsMatchServer: fingerprintsMatch,
         readableNonSentinelCountAtOrBeforeCutoff: readableCount,
         hasDirtyPreCutoffHistory: hasDirty,
+        hasServerPreCutoffEncryptedHistory: serverProbe,
         dirtyDetectionUnknown: detection == DirtyHistoryDetection.unknown,
         fetchAllRoomScopes: () async {
           final rows = await chatRepo.fetchAllUserRoomScopes();
@@ -1084,10 +1344,13 @@ class NewDeviceCleanSlateService {
     }
   }
 
-  /// Inti pembersihan manual C29: HANYA pesan tak terbaca yang
-  /// disembunyikan per-pesan; riwayat terbaca tidak pernah disentuh,
-  /// room legal-hold dilewati. Sesuai janji dialog persis.
+  /// Inti pembersihan manual C29: HANYA pesan tak terbaca pra-cutoff
+  /// yang disembunyikan per-pesan; sentinel jujur pasca-cutoff dan
+  /// pesan tanpa timestamp terbukti selamat, riwayat terbaca tidak
+  /// pernah disentuh, room legal-hold dilewati. Sesuai janji dialog:
+  /// "riwayat lama yang tidak terbaca disembunyikan, pesan baru aman".
   Future<CleanSlateResult> executeManualUnreadableCleanup({
+    required DateTime cutoffUtc,
     required List<({String id, String roomId, DateTime? createdAt})>
     unreadableRefs,
     required Future<bool> Function(String roomId) isRoomHeld,
@@ -1096,8 +1359,15 @@ class NewDeviceCleanSlateService {
     required Future<void> Function(List<String> ids) deleteLocalByIds,
     required Future<void> Function(String roomId) clearUnreadableSummaryPreview,
   }) async {
+    final cutoff = cutoffUtc.toUtc();
     final byRoom = <String, List<String>>{};
+    var preserved = 0;
     for (final ref in unreadableRefs) {
+      final created = ref.createdAt?.toUtc();
+      if (created == null || created.isAfter(cutoff)) {
+        preserved++;
+        continue;
+      }
       byRoom.putIfAbsent(ref.roomId, () => []).add(ref.id);
     }
     var clearedRooms = 0;
@@ -1119,12 +1389,16 @@ class NewDeviceCleanSlateService {
       completed: true,
       clearedRoomCount: clearedRooms,
       heldRoomCount: heldRooms,
+      preservedCount: preserved,
     );
   }
 
   /// Pembersihan manual eksplisit oleh pengguna ketika cutoff otomatis tidak
-  /// dapat dibuktikan (C29 / R10). Hanya dijalankan sesudah konfirmasi tertulis
-  /// dan hanya menyembunyikan riwayat tak terbaca, bukan sampai `serverNow`.
+  /// dapat dibuktikan (C29 / R10). Terikat cutoff yang sama dengan janji
+  /// dialog (`e2ee_key_updated_at`, dijepit ke waktu server): sentinel
+  /// pasca-cutoff selamat. Cutoff tak diketahui = gagal jujur, nol
+  /// penyembunyian, tidak ditandai selesai. Room held juga tidak
+  /// ditandai selesai permanen.
   Future<CleanSlateResult> executeManualRetroactiveCleanupForActiveMaster(
     WidgetRef ref,
   ) async {
@@ -1141,10 +1415,28 @@ class NewDeviceCleanSlateService {
     }
 
     final chatRepo = ref.read(chatRepositoryProvider);
+    final authRepo = ref.read(authRepositoryProvider);
     try {
+      var cutoffUtc = retroactiveNoticeNotifier.value?.cutoffUtc?.toUtc();
+      if (cutoffUtc == null) {
+        final profile = await authRepo.getProfile(allowCacheFallback: false);
+        cutoffUtc = profile?.e2eeKeyUpdatedAt?.toUtc();
+      }
+      if (cutoffUtc == null) {
+        return const CleanSlateResult(
+          completed: false,
+          errorMessage:
+              'Batas waktu riwayat lama belum dapat dibuktikan, jadi tidak ada pesan yang disembunyikan. Coba lagi nanti.',
+        );
+      }
+      final serverNowUtc = await authRepo.getServerTimeStrict();
+      if (cutoffUtc.isAfter(serverNowUtc)) {
+        cutoffUtc = serverNowUtc;
+      }
       final refs = await LocalMessageDatabase.instance
-          .listUnreadableLocalMessages();
+          .listUnreadableLocalMessages(cutoffUtc: cutoffUtc);
       final result = await executeManualUnreadableCleanup(
+        cutoffUtc: cutoffUtc,
         unreadableRefs: refs,
         isRoomHeld: (roomId) async {
           // Probe legal-hold lewat RPC cutoff epoch: held tidak menulis
@@ -1160,16 +1452,19 @@ class NewDeviceCleanSlateService {
             chatRepo.hideMessageForMeStrict(messageId, roomId: roomId),
         deleteLocalByIds:
             LocalMessageDatabase.instance.deleteLocalMessagesByIds,
-        clearUnreadableSummaryPreview:
-            LocalMessageDatabase.instance.clearUnreadableRoomSummaryPreview,
+        clearUnreadableSummaryPreview: (roomId) => LocalMessageDatabase
+            .instance
+            .clearUnreadableRoomSummaryPreview(roomId, cutoffUtc: cutoffUtc),
       );
-      final marked = await markRetroactiveDone(userId);
-      if (!marked) {
-        return const CleanSlateResult(
-          completed: false,
-          errorMessage:
-              'Riwayat tak terbaca sudah disembunyikan, tetapi statusnya belum tersimpan. Coba lagi.',
-        );
+      if (result.heldRoomCount == 0) {
+        final marked = await markRetroactiveDone(userId);
+        if (!marked) {
+          return const CleanSlateResult(
+            completed: false,
+            errorMessage:
+                'Riwayat tak terbaca sudah disembunyikan, tetapi statusnya belum tersimpan. Coba lagi.',
+          );
+        }
       }
       dismissRetroactiveNotice();
       ChatRepository.clearAllSessionCaches();

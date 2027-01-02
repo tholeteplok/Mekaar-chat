@@ -280,6 +280,7 @@ class GroupKeyRecoveryCoordinator {
     required String displayedEd25519Fingerprint,
     required ChatRepository chatRepository,
     int? preferredKeyId,
+    bool suppressTrustMark = false,
   }) {
     final key = '$groupId:$memberUserId';
     final existing = _inFlight[key];
@@ -294,6 +295,7 @@ class GroupKeyRecoveryCoordinator {
       displayedEd25519Fingerprint: displayedEd25519Fingerprint,
       chatRepository: chatRepository,
       preferredKeyId: preferredKeyId,
+      suppressTrustMark: suppressTrustMark,
     ).whenComplete(() {
       if (identical(_inFlight[key], future)) {
         _inFlight.remove(key);
@@ -311,6 +313,7 @@ class GroupKeyRecoveryCoordinator {
     required String displayedEd25519Fingerprint,
     required ChatRepository chatRepository,
     int? preferredKeyId,
+    bool suppressTrustMark = false,
   }) async {
     if (_isCloaked(groupId, memberUserId)) {
       return const GroupKeyRecoveryResult(
@@ -382,6 +385,9 @@ class GroupKeyRecoveryCoordinator {
     }
 
     // 3. Tandai sidik jari v1 persis itu terverifikasi (TIDAK bypass v2).
+    // C19: bila ada grup bersama cloaked, trust global TIDAK ditandai dari
+    // sesi ini — menandainya akan mengakui kandidat vault tanpa sesi master.
+    if (!suppressTrustMark) {
     try {
       await _keyTrustService.markVerified(
         ownerUserId: ownerUserId,
@@ -397,6 +403,7 @@ class GroupKeyRecoveryCoordinator {
         refreshedX25519Fingerprint: freshXFp,
         refreshedEd25519Fingerprint: freshEdFp,
       );
+    }
     }
 
     // 4. Terapkan kandidat karantina yang sidik jari Ed25519-nya sama persis.
@@ -634,6 +641,9 @@ class GroupKeyRecoveryCoordinator {
 
       final visibleGroupIds =
           groupIds.where((gid) => !_isCloaked(gid, peerUserId)).toList();
+      // C19: grup cloaked sebagian TIDAK disaring keluar dari agregasi —
+      // sukses grup terlihat bukan sukses penuh selama ada grup cloaked.
+      final cloakedGroupCount = groupIds.length - visibleGroupIds.length;
 
       if (visibleGroupIds.isEmpty) {
         if (groupIds.isNotEmpty) {
@@ -681,7 +691,7 @@ class GroupKeyRecoveryCoordinator {
       bool anyAwaiting = false;
       var failedGroups = 0;
       var notActiveGroups = 0;
-      var cloakedGroups = 0;
+      var cloakedGroups = cloakedGroupCount;
       String? firstFailureMessage;
 
       for (final groupId in visibleGroupIds) {
@@ -692,6 +702,7 @@ class GroupKeyRecoveryCoordinator {
           displayedX25519Fingerprint: displayedX25519Fingerprint,
           displayedEd25519Fingerprint: displayedEd25519Fingerprint,
           chatRepository: chatRepository,
+          suppressTrustMark: cloakedGroupCount > 0,
         );
         if (res.status == GroupKeyRecoveryStatus.fingerprintChangedMidFlight) {
           return GroupKeyRecoveryResult(
@@ -731,10 +742,10 @@ class GroupKeyRecoveryCoordinator {
       // C19/R7: agregasi jujur — semua/sebagian grup gagal bukan sukses.
       final incomplete = failedGroups + notActiveGroups + cloakedGroups;
       if (incomplete > 0) {
-        final onlyNotActive = notActiveGroups == visibleGroupIds.length &&
+        final onlyNotActive = notActiveGroups == groupIds.length &&
             !anyApplied &&
             !anyAwaiting;
-        final onlyCloaked = cloakedGroups == visibleGroupIds.length &&
+        final onlyCloaked = cloakedGroups == groupIds.length &&
             !anyApplied &&
             !anyAwaiting;
         return GroupKeyRecoveryResult(
@@ -747,7 +758,7 @@ class GroupKeyRecoveryCoordinator {
               ? null
               : (anyApplied || anyAwaiting
                   ? 'Sebagian grup belum pulih ($incomplete dari '
-                      '${visibleGroupIds.length} grup). Coba lagi untuk '
+                      '${groupIds.length} grup). Coba lagi untuk '
                       'menyelesaikan sisanya.'
                   : firstFailureMessage ??
                       'Pemulihan kunci grup belum berhasil. Coba lagi.'),

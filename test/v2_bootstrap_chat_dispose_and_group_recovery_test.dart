@@ -425,7 +425,7 @@ void main() {
         chatRepository: blockedRepo,
         senderKeyStore: store,
         keyTrustService: trust,
-      );
+      )..guestCloakGuard = ((_, _) => false);
       final blockedCoord = GroupKeyRecoveryCoordinator(
         keyTrustService: trust,
         groupE2eeService: groupE2ee,
@@ -468,7 +468,7 @@ void main() {
         chatRepository: okRepo,
         senderKeyStore: store,
         keyTrustService: trust,
-      );
+      )..guestCloakGuard = ((_, _) => false);
       // Isi cooldown terlebih dulu via panggilan otomatis biasa.
       final firstSent = await okDist.requestSenderKeyFromMember(
         groupId: 'grp-1',

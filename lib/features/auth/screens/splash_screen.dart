@@ -19,8 +19,26 @@ import '../providers/password_change_alert_listener.dart';
 import '../services/master_session_bootstrap.dart';
 import 'new_device_onboarding_screen.dart';
 
+/// Hasil resolusi bypass PIN-mati splash (C25).
+enum PinBypassSession { master, guest, blockedUnknown }
+
 class SplashScreen extends ConsumerStatefulWidget {
   const SplashScreen({super.key});
+
+  /// Guest persisten (state auth ATAU mode unlock tersimpan) selalu
+  /// menang: bypass tidak boleh mengevaluasi/menulis keputusan
+  /// clean-slate (teracuni `notNeeded`) dan tidak boleh membuka vault
+  /// master. Mode persisten tak terbaca = fail-closed ke layar PIN.
+  static PinBypassSession resolvePinBypassSession({
+    required bool authGuestActive,
+    required String? persistentUnlockMode,
+  }) {
+    if (authGuestActive || persistentUnlockMode == 'decoy') {
+      return PinBypassSession.guest;
+    }
+    if (persistentUnlockMode == 'master') return PinBypassSession.master;
+    return PinBypassSession.blockedUnknown;
+  }
 
   /// PM-03 / T-P2-9: Blokir akses jika profil efektif menyatakan 2FA aktif
   /// namun secret tidak tersedia (misal fallback cache saat timeout) dan sesi
@@ -227,8 +245,57 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           );
           return;
         }
-        // C26 / R10: Baca ulang authProvider sesudah setProfileSilently(freshProfile).
+        // C25 / R10: Bypass PIN-mati wajib memeriksa guest persisten
+        // SEBELUM evaluasi/keputusan clean-slate dan prepareSession.
         final updatedAuthState = ref.read(authProvider);
+        final persistentMode = await authRepo.getUnlockModeOrNull();
+        if (!mounted) return;
+        final bypassSession = SplashScreen.resolvePinBypassSession(
+          authGuestActive: updatedAuthState.isGuestActive,
+          persistentUnlockMode: persistentMode,
+        );
+        if (bypassSession == PinBypassSession.blockedUnknown) {
+          Navigator.pushReplacementNamed(
+            context,
+            AppRoutes.pin,
+            arguments: false,
+          );
+          return;
+        }
+        if (bypassSession == PinBypassSession.guest) {
+          authNotifier.applyPersistentUnlockMode(isGuest: true);
+          // Guest: tanpa evaluasi/penulisan keputusan, vault master
+          // tetap tertutup, engine v2 ditutup prepareSession decoy.
+          await MasterSessionBootstrap.prepareSession(
+            ref,
+            isDecoy: true,
+            isDuress: false,
+            reloadLocalRooms: true,
+            triggerPurge: true,
+          );
+          if (!mounted) return;
+          final guestAutoLock = ref.read(autoLockControllerProvider);
+          guestAutoLock.markAppUnlocked(ref: ref);
+          final guestUid = updatedAuthState.user?.id;
+          if (guestUid != null && guestUid.isNotEmpty) {
+            unawaited(
+              MasterSessionBootstrap.bootstrapV2AndRecoverStaged(
+                userId: guestUid,
+                isGuestMode: true,
+                hiddenRoomIds: ref.read(hiddenRoomIdsProvider),
+                chatRepository: ref.read(chatRepositoryProvider),
+                isStillUnlocked: () => !guestAutoLock.isLockScreenActive,
+              ),
+            );
+          }
+          if (updatedAuthState.needsUsername) {
+            Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+          } else {
+            Navigator.pushReplacementNamed(context, AppRoutes.home);
+          }
+          return;
+        }
+        authNotifier.applyPersistentUnlockMode(isGuest: false);
         var onboardingDecision = await shouldShowNewDeviceOnboarding(
           authState: updatedAuthState,
           fetchServerTimeStrict: authRepo.getServerTimeStrict,

@@ -4,7 +4,9 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mekaar_chat/core/utils/e2ee_sentinel_presenter.dart';
 import 'package:mekaar_chat/core/utils/group_resend_marker_resolver.dart';
 import 'package:mekaar_chat/core/widgets/chat_bubble.dart';
@@ -85,6 +87,8 @@ class _FakeChatRepoForAccount extends Fake implements ChatRepository {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('T1 — Pemulihan pending key grup & diagnostik SKDM aman', () {
     const groupId = 'grp-tim-mekaar';
     const userA = 'acct-a';
@@ -107,6 +111,8 @@ void main() {
     late GroupKeyDistributionService distC;
 
     setUp(() async {
+      FlutterSecureStorage.setMockInitialValues(<String, String>{});
+      SharedPreferences.setMockInitialValues(<String, Object>{});
       final ed = Ed25519();
       final kpA = await ed.newKeyPair();
       final kpB = await ed.newKeyPair();
@@ -283,11 +289,12 @@ void main() {
         );
 
         // Skenario 3: SK Request baru setelah SKDM lama tersembunyi menghasilkan SKDM segar
+        distB.guestCloakGuard = (_, _) => false;
         await distB.requestSenderKeyFromMember(
           groupId: groupId,
           currentUserId: userB,
           targetSenderId: userA,
-          keyId: 1,
+          keyId: env0.keyId,
         );
         final reqRes = await distA.handleIncomingSystemControlMessageDetailed(
           senderId: userB,
@@ -661,9 +668,10 @@ void main() {
         final src =
             File('lib/data/repositories/chat_repository.dart').readAsStringSync();
 
-        final distIdx = src.indexOf(
-          'await _ensureSenderKeyDistributedToGroupMembers(roomId, userId);',
-        );
+        final distMatch = RegExp(
+          r'await\s+_ensureSenderKeyDistributedToGroupMembers\(\s*roomId,\s*userId,?\s*\);',
+        ).firstMatch(src);
+        final distIdx = distMatch?.start ?? -1;
         final encIdx = src.indexOf(
           'GroupE2eeService.instance.encryptGroupMessage(',
           distIdx > -1 ? distIdx : 0,

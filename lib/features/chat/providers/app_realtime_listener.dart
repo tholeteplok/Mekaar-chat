@@ -87,6 +87,7 @@ class AppRealtimeListener {
     GroupKeyDistributionService.instance.guestCloakGuard = null;
     GroupKeyDistributionService.instance.pendingRetrySessionGuard = null;
     GroupKeyDistributionService.instance.onKeyUnavailableReceived = null;
+    GroupKeyDistributionService.instance.pendingPlaintextProbe = null;
     E2eeKeyTrustService.instance.onRecipientIdentityChanged = null;
     ProtocolV2Service.instance.onRecipientIdentityChanged = null;
     _log.i('AppRealtimeListener: channel dihentikan (user logged out / no session).');
@@ -206,6 +207,19 @@ class AppRealtimeListener {
             roomId: groupId,
             senderId: senderId,
             keyId: requestedKeyId,
+          );
+    };
+    // C15: probe dekripsi runner pending — mencoba dekripsi tuple tanpa
+    // room terbuka sebelum attempt/terminal dipertimbangkan.
+    GroupKeyDistributionService.instance.pendingPlaintextProbe = ({
+      required String groupId,
+      required String senderId,
+      required int keyId,
+    }) {
+      return _ref.read(chatRepositoryProvider).retryTargetedGroupMessages(
+            roomId: groupId,
+            senderId: senderId,
+            keyId: keyId,
           );
     };
     // C14: invalidasi identitas penerima -> redistribusi segera awaited.

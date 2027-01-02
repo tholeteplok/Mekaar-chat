@@ -144,6 +144,18 @@ class ProtocolV2BootstrapException implements Exception {
       'ProtocolV2BootstrapException(${code.code})${message.isEmpty ? '' : ': $message'}';
 }
 
+/// Penutupan engine native belum terkonfirmasi (C5): bool close Rust
+/// `false` berarti handle masih terdaftar (evict dibatalkan sesudah
+/// batas tunggu clone in-flight). Handle wajib dikarantina Dart dan
+/// penutupannya dicoba lagi; ia tidak boleh dipakai sesudah teardown.
+class ProtocolV2CloseUnconfirmedException implements Exception {
+  final BigInt handleId;
+  const ProtocolV2CloseUnconfirmedException(this.handleId);
+  @override
+  String toString() =>
+      'ProtocolV2CloseUnconfirmedException(handle $handleId masih terdaftar)';
+}
+
 /// Penanda teardown sesi yang membedakan sebab engine ditutup (R1):
 /// logout/lock/guest-switch memblokir bootstrap sampai sesi master sah
 /// berikutnya, sedangkan SOS hanya menandai engine wajib dibuka ulang
@@ -621,11 +633,22 @@ class FrbProtocolV2Bridge implements ProtocolV2NativeBridge {
     required BigInt handleId,
     required BigInt? masterKeySlotId,
   }) async {
-    await rust_v2.v2CloseEngine(handleId: handleId);
+    // Bool native dihormati (C5): false = handle masih terdaftar di
+    // Rust (evict dibatalkan sesudah batas tunggu clone), bukan sudah
+    // tertutup. Kegagalan itu dilempar bertipe agar pemanggil
+    // mengarantina handle + mencoba lagi, bukan menganggap teardown
+    // selesai di atas engine yang masih hidup.
+    final closed = await rust_v2.v2CloseEngine(handleId: handleId);
     final slot = masterKeySlotId ?? _slotsByHandle.remove(handleId);
     _slotsByHandle.remove(handleId);
     if (slot != null) {
+      // Slot master key tetap di-zeroize walau handle belum keluar:
+      // engine yang masih terbuka tidak membaca slot ini lagi, dan
+      // percobaan tutup ulang tidak membutuhkannya.
       await AegisMemoryGuardService.instance.zeroizeKey(slot);
+    }
+    if (!closed) {
+      throw ProtocolV2CloseUnconfirmedException(handleId);
     }
   }
 
@@ -1052,6 +1075,30 @@ class SupabaseProtocolV2Transport implements ProtocolV2RemoteTransport {
   }
 }
 
+/// Pemilik tunggal state bootstrap `running` (desain ulang R1–R3).
+///
+/// Satu job = satu generasi + satu user + satu future penyelesaian.
+/// State `running` hanya boleh dipasang saat job ini diklaim, dan job
+/// yang sama wajib menyelesaikannya (ready/failed/idle) sebelum
+/// future-nya selesai. Job yang generasinya sudah digantikan
+/// (teardown/timeout/job baru) adalah job basi: pemanggil baru tidak
+/// boleh bergabung kepadanya, dan penyelesaiannya tidak boleh
+/// menyentuh state milik generasi yang lebih baru.
+class _BootstrapJob {
+  _BootstrapJob({required this.generation, required this.userId});
+
+  final int generation;
+  final String userId;
+  final Completer<void> _completer = Completer<void>();
+
+  Future<void> get future => _completer.future;
+  bool get isCompleted => _completer.isCompleted;
+
+  void complete() {
+    if (!_completer.isCompleted) _completer.complete();
+  }
+}
+
 /// Service tipis Dart untuk Protokol v2 (*Thick Rust, Thin Dart*).
 ///
 /// Batas kepercayaan jujur (keputusan pemilik 5A + 9A, 22 Des 2026):
@@ -1094,9 +1141,18 @@ class ProtocolV2Service {
   String? _lastDeviceId;
   int? _lastDeviceEpoch;
   Future<void>? _inFlightInit;
-  Future<void>? _inFlightBootstrap;
-  String? _inFlightBootstrapUserId;
+
+  /// Job bootstrap terakhir yang diklaim (hidup atau basi). Hanya job
+  /// yang generasinya masih sama dengan [_bootstrapGeneration] yang
+  /// boleh digabung pemanggil single-flight berikutnya.
+  _BootstrapJob? _bootstrapJob;
   Future<void>? _inFlightClose;
+
+  /// Handle yang sudah dipensiunkan Dart tetapi penutupan nativenya
+  /// belum terkonfirmasi (bool close false / timeout, C5). Handle di
+  /// sini tidak pernah boleh dipakai lagi dari Dart dan penutupannya
+  /// dicoba lagi di latar sampai terkonfirmasi atau batas percobaan.
+  final Set<BigInt> _retiredHandleIds = <BigInt>{};
   Future<void> _lifecycleTail = Future<void>.value();
   Future<bool>? _inFlightPublishSync;
   bool _needsNetworkPublishSync = false;
@@ -1109,6 +1165,89 @@ class ProtocolV2Service {
 
   /// Teardown atomik yang sedang antre/berjalan, bila ada.
   Future<void>? get inFlightTeardown => _inFlightTeardown;
+
+  /// Handle terkarantina yang penutupan nativenya belum terkonfirmasi.
+  @visibleForTesting
+  Set<BigInt> get retiredHandleIdsForTest =>
+      Set<BigInt>.unmodifiable(_retiredHandleIds);
+
+  /// Apakah state `running` saat ini dimiliki job yang masih hidup.
+  @visibleForTesting
+  bool get hasLiveBootstrapJobForTest => _liveBootstrapJob != null;
+
+  _BootstrapJob? get _liveBootstrapJob {
+    final job = _bootstrapJob;
+    if (job == null || job.isCompleted) return null;
+    return job.generation == _bootstrapGeneration ? job : null;
+  }
+
+  /// Mengklaim kepemilikan bootstrap secara sinkron: generasi baru +
+  /// job pemilik + state `running` dipasang sebagai satu langkah,
+  /// sebelum await apa pun. Mengembalikan job baru dan job sebelumnya
+  /// (hidup/basi) yang wajib ditunggu job baru sebelum membuka engine,
+  /// agar dua bootstrap tidak pernah balapan membuka handle.
+  ({_BootstrapJob job, _BootstrapJob? previous}) _claimBootstrapJob(
+    String userId,
+  ) {
+    final previous = _bootstrapJob;
+    final job = _BootstrapJob(
+      generation: ++_bootstrapGeneration,
+      userId: userId,
+    );
+    _bootstrapJob = job;
+    bootstrapStateNotifier.value = const ProtocolV2BootstrapState.running();
+    return (job: job, previous: previous);
+  }
+
+  /// Menyelesaikan job pemilik: state `running` yang masih milik
+  /// generasi job ini wajib berakhir ready/failed sebelum future job
+  /// selesai, sehingga pembaca state sesudah await (snackbar Coba
+  /// Lagi) tidak pernah membaca sebab dari `running` macet (C1/C8).
+  void _finishBootstrapJob(_BootstrapJob job) {
+    if (identical(_bootstrapJob, job)) {
+      _bootstrapJob = null;
+    }
+    if (job.generation == _bootstrapGeneration &&
+        bootstrapStateNotifier.value.isRunning) {
+      if (_handleId != null && _activeUserId == job.userId) {
+        _needsNetworkPublishSync = true;
+        bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+      } else if (_handleId != null) {
+        bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+      } else {
+        bootstrapStateNotifier.value = const ProtocolV2BootstrapState.failed(
+          'Inisialisasi lokal',
+          code: ProtocolV2BootstrapFailureCode.unknown,
+        );
+      }
+    }
+    job.complete();
+  }
+
+  /// Mengakhiri state milik generasi [gen] pada jalur keluar awal
+  /// (sesi tidak lagi layak / clean-slate / generasi bergeser).
+  /// Penolakan sesi tidak pernah menyetel `failed` bila engine masih
+  /// terbuka (C4): engine terbuka berarti enkripsi siap, bukan gagal.
+  void _settleBootstrapExit(
+    int gen,
+    String userId, {
+    ProtocolV2BootstrapFailureCode? rejectionCode,
+  }) {
+    if (gen != _bootstrapGeneration) return;
+    if (_handleId != null) {
+      if (_activeUserId == userId) _needsNetworkPublishSync = true;
+      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+      return;
+    }
+    if (rejectionCode != null) {
+      bootstrapStateNotifier.value = ProtocolV2BootstrapState.failed(
+        rejectionCode.label,
+        code: rejectionCode,
+      );
+    } else if (bootstrapStateNotifier.value.isRunning) {
+      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
+    }
+  }
 
   @visibleForTesting
   Future<void> Function(File file)? deleteFileOverride;
@@ -1234,13 +1373,20 @@ class ProtocolV2Service {
   }
 
   /// Koreksi status sesudah timeout: engine yang ternyata terbuka untuk
-  /// user aktif mengalahkan state failed lama (R3).
+  /// user aktif mengalahkan state failed lama (R3). `running` tanpa
+  /// job pemilik hidup juga dikoreksi di sini (C1): state itu tidak
+  /// akan pernah selesai sendiri, jadi jangan tampilkan selamanya.
   void reconcileBootstrapStateWithEngine() {
-    if (_handleId != null &&
-        _activeUserId != null &&
-        bootstrapStateNotifier.value.hasFailed) {
+    final state = bootstrapStateNotifier.value;
+    if (_handleId != null && _activeUserId != null && state.hasFailed) {
       _needsNetworkPublishSync = true;
       bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+      return;
+    }
+    if (state.isRunning && _liveBootstrapJob == null) {
+      bootstrapStateNotifier.value = _handleId != null
+          ? const ProtocolV2BootstrapState.ready()
+          : const ProtocolV2BootstrapState.idle();
     }
   }
 
@@ -1512,7 +1658,7 @@ class ProtocolV2Service {
         } catch (_) {}
       }
     }
-    final booting = _inFlightBootstrap;
+    final booting = _liveBootstrapJob?.future;
     if (booting != null) {
       final rem = deadline.difference(DateTime.now());
       if (rem > Duration.zero) {
@@ -1526,8 +1672,8 @@ class ProtocolV2Service {
 
   BigInt get _requireHandle {
     final h = _handleId;
-    if (h == null) {
-      throw StateError('ProtocolV2Service belum diinisialisasi.');
+    if (h == null || _retiredHandleIds.contains(h)) {
+      throw StateError('Handle engine v2 ${h ?? '-'} tidak ditemukan');
     }
     return h;
   }
@@ -1657,6 +1803,64 @@ class ProtocolV2Service {
         msg.contains('sudah di-zeroize');
   }
 
+  /// Menutup satu handle native dengan konfirmasi + batas waktu Dart
+  /// (C5). Batas waktu ini juga membatasi penantian `lock_handle`
+  /// Rust yang dari Dart tidak dapat dibatalkan: teardown tidak
+  /// menggantung selamanya, handle dikarantina di [_retiredHandleIds]
+  /// (tidak dapat dipakai lagi dari Dart) dan penutupannya dicoba
+  /// lagi di latar. Mengembalikan true hanya bila native
+  /// mengonfirmasi handle keluar dari registry.
+  Future<bool> _closeHandleConfirmed(BigInt h) async {
+    _retiredHandleIds.add(h);
+    final slotId = _bridge is FrbProtocolV2Bridge
+        ? _bridge.slotIdForHandle(h)
+        : null;
+    var confirmed = false;
+    try {
+      await _bridge
+          .closeEngine(handleId: h, masterKeySlotId: slotId)
+          .timeout(_localPhaseTimeout);
+      confirmed = true;
+    } catch (e) {
+      _logger.w('Penutupan handle ProtocolV2Service belum terkonfirmasi: $e');
+    }
+    if (confirmed) {
+      _retiredHandleIds.remove(h);
+      return true;
+    }
+    _logger.w(
+      'Handle ProtocolV2Service $h dikarantina: penutupan native '
+      'belum terkonfirmasi, dicoba lagi di latar.',
+    );
+    unawaited(_retryRetiredHandleClose(h));
+    return false;
+  }
+
+  /// Percobaan ulang penutupan handle terkarantina. Setiap percobaan
+  /// berbatas waktu Dart yang sama; handle tetap terkarantina selama
+  /// belum terkonfirmasi, termasuk sesudah batas percobaan habis.
+  Future<void> _retryRetiredHandleClose(BigInt h) async {
+    for (var attempt = 0; attempt < 5; attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+      if (!_retiredHandleIds.contains(h)) return;
+      var confirmed = false;
+      try {
+        await _bridge
+            .closeEngine(handleId: h, masterKeySlotId: null)
+            .timeout(_localPhaseTimeout);
+        confirmed = true;
+      } catch (_) {}
+      if (confirmed) {
+        _retiredHandleIds.remove(h);
+        return;
+      }
+    }
+    _logger.w(
+      'Handle ProtocolV2Service $h tetap terkarantina sesudah '
+      'percobaan ulang penutupan.',
+    );
+  }
+
   Future<void> _closeEngineOnly({bool resetBootstrapState = false}) async {
     _globalFreezeGeneration++;
     final h = _handleId;
@@ -1674,14 +1878,7 @@ class ProtocolV2Service {
       bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
     }
     if (h != null) {
-      try {
-        final slotId = _bridge is FrbProtocolV2Bridge
-            ? _bridge.slotIdForHandle(h)
-            : null;
-        await _bridge.closeEngine(handleId: h, masterKeySlotId: slotId);
-      } catch (e) {
-        _logger.w('Gagal menutup handle ProtocolV2Service: $e');
-      }
+      await _closeHandleConfirmed(h);
     }
   }
 
@@ -1748,19 +1945,10 @@ class ProtocolV2Service {
         }
         if (expectedGeneration != null &&
             expectedGeneration != _bootstrapGeneration) {
-          final slotId = _bridge is FrbProtocolV2Bridge
-              ? _bridge.slotIdForHandle(newHandle)
-              : null;
-          try {
-            await _bridge.closeEngine(
-              handleId: newHandle,
-              masterKeySlotId: slotId,
-            );
-          } catch (e) {
-            _logger.w('Gagal menutup handle basi hasil race bootstrap: $e');
-          }
+          await _closeHandleConfirmed(newHandle);
           return;
         }
+        _retiredHandleIds.remove(newHandle);
         _handleId = newHandle;
         _activeUserId = userId;
         _teardownMarker = null;
@@ -2757,8 +2945,13 @@ class ProtocolV2Service {
     required int latencyMs,
   }) {
     if (gen != _bootstrapGeneration) return;
-    if (_handleId != null && _activeUserId == userId) {
-      _needsNetworkPublishSync = true;
+    // Penolakan sesi tidak menyetel failed bila engine terbuka (C4),
+    // termasuk engine user aktif yang sama-sama siap dipakai.
+    if (_handleId != null &&
+        (_activeUserId == userId ||
+            classifyBootstrapFailure(error) ==
+                ProtocolV2BootstrapFailureCode.sessionNotEligible)) {
+      if (_activeUserId == userId) _needsNetworkPublishSync = true;
       _setBootstrapState(gen, const ProtocolV2BootstrapState.ready());
       unawaited(
         OptInDiagnosticsService.instance.recordBootstrapOutcome(
@@ -2802,27 +2995,29 @@ class ProtocolV2Service {
         onPendingStagedOverride,
   }) {
     if (!isEnabled) return Future<void>.value();
-    if (!_isSessionEligible(userId)) return Future<void>.value();
     reconcileBootstrapStateWithEngine();
+    if (!_isSessionEligible(userId)) return Future<void>.value();
     if (!force &&
         _handleId != null &&
         _activeUserId == userId &&
         bootstrapStateNotifier.value.isReady) {
       return Future<void>.value();
     }
-    final inFlight = _inFlightBootstrap;
-    if (inFlight != null && _inFlightBootstrapUserId == userId) {
-      return inFlight;
+    // Single-flight hanya bergabung ke job yang generasinya masih
+    // hidup (C2). Job basi (dibatalkan timeout/teardown) tidak pernah
+    // digabung: pemanggil mengklaim job baru yang antre di belakangnya.
+    final live = _liveBootstrapJob;
+    if (live != null && live.userId == userId) {
+      return live.future;
     }
-    // Prolog sinkron: generasi + `running` + registrasi single-flight
+    // Prolog sinkron: klaim kepemilikan (generasi + job + `running`)
     // dipasang sebelum await pertama, termasuk saat teardown/bootstrap
     // user lain masih berjalan, agar ketukan Coba Lagi jujur seketika.
-    final gen = ++_bootstrapGeneration;
-    _setBootstrapState(gen, const ProtocolV2BootstrapState.running());
+    final claimed = _claimBootstrapJob(userId);
+    final job = claimed.job;
+    final gen = job.generation;
+    final previous = claimed.previous;
     final sw = Stopwatch()..start();
-    final completer = Completer<void>();
-    _inFlightBootstrap = completer.future;
-    _inFlightBootstrapUserId = userId;
     var activePhase = 'local';
     () async {
       try {
@@ -2832,12 +3027,18 @@ class ProtocolV2Service {
             await pendingClose.timeout(_localPhaseTimeout);
           } catch (_) {}
         }
-        if (inFlight != null) {
+        if (previous != null && !previous.isCompleted) {
           try {
-            await inFlight.timeout(_localPhaseTimeout + _networkPhaseTimeout);
+            await previous.future
+                .timeout(_localPhaseTimeout + _networkPhaseTimeout);
           } catch (_) {}
         }
         if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          _settleBootstrapExit(
+            gen,
+            userId,
+            rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+          );
           return;
         }
         if (await _shouldSkipForCleanSlate(userId)) {
@@ -2845,6 +3046,11 @@ class ProtocolV2Service {
           return;
         }
         if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          _settleBootstrapExit(
+            gen,
+            userId,
+            rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+          );
           return;
         }
         final hintArgs = (_lastBootstrapArgs?.userId == userId)
@@ -2869,12 +3075,22 @@ class ProtocolV2Service {
           generation: gen,
         );
         if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          _settleBootstrapExit(
+            gen,
+            userId,
+            rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+          );
           return;
         }
         final deviceId = await DeviceIdentityService.getDeviceId(
           forUserId: userId,
         ).timeout(_localPhaseTimeout);
         if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          _settleBootstrapExit(
+            gen,
+            userId,
+            rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+          );
           return;
         }
         _lastDeviceId = deviceId;
@@ -2901,6 +3117,11 @@ class ProtocolV2Service {
           );
         }
         if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          _settleBootstrapExit(
+            gen,
+            userId,
+            rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+          );
           return;
         }
         await bootstrapSession(
@@ -2932,21 +3153,23 @@ class ProtocolV2Service {
           latencyMs: sw.elapsedMilliseconds,
         );
       } finally {
-        if (identical(_inFlightBootstrap, completer.future)) {
-          _inFlightBootstrap = null;
-          _inFlightBootstrapUserId = null;
-        }
-        if (!completer.isCompleted) completer.complete();
+        _finishBootstrapJob(job);
       }
     }();
-    return completer.future;
+    return job.future;
   }
 
   /// Mengulangi bootstrap Protokol v2 setara `tryBootstrapForCurrentUser(force: true)`:
   /// memvalidasi sesi aktif (bukan locked/guest/decoy/clean-slate/logged-out),
   /// membuka lokal lebih dulu, lalu menyegarkan epoch/publish best-effort (R1).
-  /// `running` diset sinkron dari ketukan; penolakan sesi bersebab
-  /// SESSION_NOT_ELIGIBLE, tidak pernah menyuruh memeriksa koneksi.
+  ///
+  /// Kepemilikan generasi (desain ulang C3/C8): retry TIDAK menaikkan
+  /// generasi sendiri. Bila job bootstrap user yang sama masih hidup,
+  /// retry bergabung ke job itu tanpa membatalkannya; bila tidak ada
+  /// job hidup (termasuk sesudah timeout), retry mengklaim job baru
+  /// lewat [tryBootstrapForCurrentUser] secara sinkron dari ketukan,
+  /// sehingga Coba Lagi selalu benar-benar mencoba lagi dan state
+  /// berakhir ready/failed bersebab, tidak macet `running`.
   Future<bool> retryBootstrap({String? userIdOverride}) async {
     if (!isEnabled) return false;
     String? resolveActiveUid() {
@@ -2968,36 +3191,47 @@ class ProtocolV2Service {
 
     final uid = resolveActiveUid();
     if (uid == null || uid.isEmpty || !_isSessionEligible(uid)) {
-      final gen = ++_bootstrapGeneration;
-      _setBootstrapState(
-        gen,
-        const ProtocolV2BootstrapState.failed(
+      // Penolakan sesi: jangan batalkan job hidup, jangan setel failed
+      // bila engine terbuka (C4). Tanpa engine, sebabnya jujur
+      // SESSION_NOT_ELIGIBLE, tidak pernah menyuruh memeriksa koneksi.
+      final live = _liveBootstrapJob;
+      if (live != null) {
+        // Tunggu pemilik `running` menyelesaikan state-nya agar
+        // pembaca sesudah await tidak membaca sebab dari running.
+        await live.future;
+      }
+      reconcileBootstrapStateWithEngine();
+      if (_handleId != null) {
+        return _activeUserId == uid;
+      }
+      if (_liveBootstrapJob == null) {
+        bootstrapStateNotifier.value = const ProtocolV2BootstrapState.failed(
           'Sesi belum siap',
           code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
-        ),
-      );
+        );
+      }
       return false;
     }
-    // Sinkron sebelum await clean-slate di bawah.
-    final runningGen = ++_bootstrapGeneration;
-    _setBootstrapState(
-      runningGen,
-      const ProtocolV2BootstrapState.running(),
-    );
-    if (await _shouldSkipForCleanSlate(uid)) {
-      _setBootstrapState(
-        runningGen,
-        const ProtocolV2BootstrapState.failed(
-          'Sesi belum siap',
-          code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
-        ),
-      );
-      return false;
-    }
-    if (runningGen != _bootstrapGeneration) return false;
+    // Klaim/bergabung sinkron sebelum await pertama: `running` dari
+    // ketukan selalu dimiliki job yang benar-benar berjalan.
     await tryBootstrapForCurrentUser(uid, force: true);
     reconcileBootstrapStateWithEngine();
-    return _handleId != null && _activeUserId == uid;
+    if (_handleId != null && _activeUserId == uid) return true;
+    // Job berakhir tanpa engine dan tanpa sebab (clean-slate menolak
+    // di dalam job -> idle): retry wajib berakhir bersebab agar
+    // snackbar membaca sebab yang benar, bukan `running`/unknown.
+    final state = bootstrapStateNotifier.value;
+    if (!state.hasFailed &&
+        _liveBootstrapJob == null &&
+        _handleId == null &&
+        _teardownMarker == null &&
+        _isSessionEligible(uid)) {
+      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.failed(
+        'Sesi belum siap',
+        code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+      );
+    }
+    return false;
   }
 
   /// Mengidentifikasi apakah error berasal dari belum adanya sesi v2 di store Rust (W-3).
@@ -3556,7 +3790,24 @@ class ProtocolV2Service {
         pendingStagedDrained: 0,
       );
     }
-    final gen = generation ?? ++_bootstrapGeneration;
+    if (generation == null) {
+      // Pemanggil langsung juga wajib memiliki job: `running` tidak
+      // pernah dipasang tanpa pemilik yang menyelesaikannya (C1).
+      final claimed = _claimBootstrapJob(userId);
+      try {
+        return await bootstrapSession(
+          userId: userId,
+          dbPath: dbPath,
+          deviceId: deviceId,
+          deviceEpoch: deviceEpoch,
+          onPendingStaged: onPendingStaged,
+          generation: claimed.job.generation,
+        );
+      } finally {
+        _finishBootstrapJob(claimed.job);
+      }
+    }
+    final gen = generation;
     _setBootstrapState(gen, const ProtocolV2BootstrapState.running());
     final sw = Stopwatch()..start();
     var activePhase = 'local';
@@ -3570,12 +3821,10 @@ class ProtocolV2Service {
         );
       }
       if (!_isSessionEligible(userId)) {
-        _setBootstrapState(
+        _settleBootstrapExit(
           gen,
-          ProtocolV2BootstrapState.failed(
-            ProtocolV2BootstrapFailureCode.sessionNotEligible.label,
-            code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
-          ),
+          userId,
+          rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
         );
         return (
           enabled: true,
@@ -3596,6 +3845,11 @@ class ProtocolV2Service {
         generation: gen,
       );
       if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+        _settleBootstrapExit(
+          gen,
+          userId,
+          rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        );
         return (
           enabled: true,
           refilledPrekeys: false,
@@ -3634,8 +3888,12 @@ class ProtocolV2Service {
             }
             selfHealedMissingHandle = true;
             await _closeEngineOnly();
-            if (gen != _bootstrapGeneration ||
-                !_isSessionEligible(userId)) {
+            if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+              _settleBootstrapExit(
+                gen,
+                userId,
+                rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+              );
               return (
                 enabled: true,
                 refilledPrekeys: false,
@@ -3661,6 +3919,11 @@ class ProtocolV2Service {
         }
       }
       if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+        _settleBootstrapExit(
+          gen,
+          userId,
+          rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        );
         return (
           enabled: true,
           refilledPrekeys: refilled,
@@ -3671,10 +3934,26 @@ class ProtocolV2Service {
       if (onPendingStaged != null) {
         final pending = await listPendingStaged().timeout(_localPhaseTimeout);
         for (final entry in pending) {
-          if (gen != _bootstrapGeneration) break;
-          await onPendingStaged(entry);
+          if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+            break;
+          }
+          // Drain staged berbatas waktu per entri (C4): handler yang
+          // menggantung tidak menyandera bootstrap/state `running`.
+          await onPendingStaged(entry).timeout(_localPhaseTimeout);
           drained++;
         }
+      }
+      if (gen == _bootstrapGeneration && !_isSessionEligible(userId)) {
+        _settleBootstrapExit(
+          gen,
+          userId,
+          rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        );
+        return (
+          enabled: true,
+          refilledPrekeys: refilled,
+          pendingStagedDrained: drained,
+        );
       }
       _setBootstrapState(gen, const ProtocolV2BootstrapState.ready());
       return (

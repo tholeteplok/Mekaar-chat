@@ -15,6 +15,7 @@ import 'e2ee_service.dart';
 import 'group_e2ee_service.dart';
 import 'group_sender_key_store.dart';
 import 'local_message_database.dart';
+import 'pending_key_outcome_classifier.dart';
 import 'protocol_v2_service.dart';
 import 'supabase_service.dart';
 
@@ -79,6 +80,7 @@ enum SkdmFailureReason {
   staleEpoch,
   ledgerPersistFailed,
   keyIdUnavailable,
+  terminalMarkingUnproven,
   unexpectedError,
 }
 
@@ -252,6 +254,16 @@ class GroupKeyDistributionService {
 
   /// Hook kelayakan sesi untuk runner pending durabel (R6 / Adendum 4).
   bool Function(String userId)? pendingRetrySessionGuard;
+
+  /// Probe dekripsi tuple pending untuk runner (C15): mencoba mendekripsi
+  /// pesan tuple ini tanpa menuntut room terbuka. Absen = bukti plaintext
+  /// tidak dapat diperoleh, sehingga runner tidak menaikkan attempt dan
+  /// tidak mengeskalasi terminal (fail-closed, classifier bersama).
+  Future<PendingPlaintextProbeResult> Function({
+    required String groupId,
+    required String senderId,
+    required int keyId,
+  })? pendingPlaintextProbe;
 
   /// Hook pengujian daftar grup bersama untuk redistribusi C14.
   @visibleForTesting
@@ -1787,6 +1799,11 @@ class GroupKeyDistributionService {
     DateTime? now,
   }) async {
     if (groupId.isEmpty || senderId.isEmpty || keyId <= 0) return;
+    // Pending grup cloaked tidak didaftarkan dari sesi guest/decoy.
+    if (LocalMessageDatabase.instance.isDecoy ||
+        (guestCloakGuard != null && guestCloakGuard!(groupId, senderId))) {
+      return;
+    }
     final ref = (now ?? DateTime.now()).toUtc();
     try {
       await _senderKeyStore.upsertPendingKeyRequest(
@@ -1897,11 +1914,101 @@ class GroupKeyDistributionService {
             seconds: (30 * (1 << attempt.clamp(0, 6))).clamp(30, 1800),
           );
 
-      if (entry.attemptCount >= maxPendingRetryAttempts) {
-        // Terminal jujur: tandai pesan durabel DULU (awaited), baru hapus
-        // registry. Gagal menandai = pending tetap hidup untuk dicoba lagi.
+      // C15 (classifier bersama): state terpasang BUKAN bukti plaintext.
+      // Runner wajib mencoba dekripsi (probe) lebih dulu; tanpa bukti
+      // plaintext/terminal, attempt TIDAK naik menuju terminal dan pesan
+      // yang sebenarnya sudah bisa didekripsi tidak pernah terminal
+      // durabel hanya karena room tidak dibuka. Pemeriksaan ini mendahului
+      // eskalasi terminal agar state yang tiba terlambat tetap diprobe.
+      SenderKeyState? existingState;
+      try {
+        existingState = await _senderKeyStore.getSenderState(
+          entry.groupId,
+          entry.senderId,
+          entry.keyId,
+        );
+      } catch (_) {
+        // Error tak dikenal = transient: tanpa hapus, tanpa hitung attempt.
+        await reschedule(
+          attemptCount: entry.attemptCount,
+          delay: const Duration(seconds: 60),
+          status: 'storageTransient',
+        );
+        continue;
+      }
+      if (existingState != null) {
+        final probe = pendingPlaintextProbe;
+        if (probe == null) {
+          // Hook probe absen: bukti plaintext tak dapat diperoleh.
+          await reschedule(
+            attemptCount: entry.attemptCount,
+            delay: const Duration(minutes: 5),
+            status: 'stateInstalledAwaitingPlaintext',
+          );
+          continue;
+        }
+        PendingKeyEvidence evidence;
         try {
-          await onKeyUnavailableReceived?.call(
+          final probeResult = await probe(
+            groupId: entry.groupId,
+            senderId: entry.senderId,
+            keyId: entry.keyId,
+          );
+          evidence =
+              PendingKeyOutcomeClassifier.evidenceForDecryptProbe(probeResult);
+        } catch (e) {
+          _logger.w(
+            'Probe dekripsi pending gagal transient (${entry.groupId}, '
+            '${entry.senderId}, ${entry.keyId}): ${e.runtimeType}',
+          );
+          evidence = PendingKeyEvidence.unknownError;
+        }
+        final decision = PendingKeyOutcomeClassifier.decide(evidence);
+        if (decision.mayDeletePending) {
+          try {
+            await _senderKeyStore.deletePendingKeyRequest(
+              entry.groupId,
+              entry.senderId,
+              entry.keyId,
+            );
+          } catch (e) {
+            _logger.w(
+              'Gagal menghapus pending sesudah bukti ${evidence.name} '
+              '(${entry.groupId}, ${entry.senderId}, '
+              '${entry.keyId}): ${e.runtimeType}',
+            );
+            await reschedule(
+              attemptCount: entry.attemptCount,
+              delay: const Duration(minutes: 5),
+              status: 'stateInstalledAwaitingPlaintext',
+            );
+          }
+          continue;
+        }
+        // Belum terbukti: jadwalkan ulang TANPA menaikkan attempt.
+        await reschedule(
+          attemptCount: entry.attemptCount,
+          delay: const Duration(minutes: 5),
+          status: 'stateInstalledAwaitingPlaintext',
+        );
+        continue;
+      }
+
+      if (entry.attemptCount >= maxPendingRetryAttempts) {
+        // Terminal jujur hanya sesudah penandaan durabel terbukti: hook
+        // absen bukan bukti, registry tidak dihapus (C15/C17).
+        final terminalHook = onKeyUnavailableReceived;
+        if (terminalHook == null) {
+          // Classifier: terminalHookAbsent tidak boleh menghapus pending.
+          await reschedule(
+            attemptCount: entry.attemptCount,
+            delay: backoffFor(entry.attemptCount),
+            status: 'terminalHookAbsent',
+          );
+          continue;
+        }
+        try {
+          await terminalHook(
             groupId: entry.groupId,
             senderId: entry.senderId,
             requestedKeyId: entry.keyId,
@@ -1919,36 +2026,11 @@ class GroupKeyDistributionService {
           await reschedule(
             attemptCount: entry.attemptCount,
             delay: backoffFor(entry.attemptCount),
-            status: 'terminalMarkFailed',
+            status: e is PendingTerminalMarkingUnprovenException
+                ? 'terminalMarkingUnproven'
+                : 'terminalMarkFailed',
           );
         }
-        continue;
-      }
-      // State terpasang BUKAN bukti plaintext (C15): jangan hapus registry,
-      // jangan kirim request lagi; jadwalkan ulang sampai plaintext terbukti
-      // di jalur dekripsi atau eskalasi terminal di atas.
-      try {
-        final existing = await _senderKeyStore.getSenderState(
-          entry.groupId,
-          entry.senderId,
-          entry.keyId,
-        );
-        if (existing != null) {
-          final nextAttempt = entry.attemptCount + 1;
-          await reschedule(
-            attemptCount: nextAttempt,
-            delay: backoffFor(nextAttempt),
-            status: 'stateInstalledAwaitingPlaintext',
-          );
-          continue;
-        }
-      } catch (_) {
-        // Storage transient: jadwalkan ulang tanpa menghapus/menghitung attempt.
-        await reschedule(
-          attemptCount: entry.attemptCount,
-          delay: const Duration(seconds: 60),
-          status: 'storageTransient',
-        );
         continue;
       }
       attempted++;
@@ -1958,10 +2040,14 @@ class GroupKeyDistributionService {
         targetSenderId: entry.senderId,
         keyId: entry.keyId,
       );
-      // Eskalasi terukur: kirim berhasil maupun gagal jaringan menghitung
-      // attempt; cooldown/blokir sesi tidak membakar eskalasi.
-      final countsAttempt = result.isSent ||
-          result.outcome == SenderKeyRequestOutcome.failed;
+      // Eskalasi terukur (classifier bersama): attempt hanya naik sesudah
+      // request benar-benar dicoba kirim; cooldown/blokir sesi/guard absen
+      // tidak membakar eskalasi menuju terminal.
+      final countsAttempt = (result.isSent ||
+              result.outcome == SenderKeyRequestOutcome.failed) &&
+          PendingKeyOutcomeClassifier.decide(
+            PendingKeyEvidence.requestAttemptProven,
+          ).mayCountAttemptTowardTerminal;
       final nextAttempt =
           countsAttempt ? entry.attemptCount + 1 : entry.attemptCount;
       final nextDelay = result.outcome == SenderKeyRequestOutcome.cooldownSuppressed
@@ -1988,11 +2074,15 @@ class GroupKeyDistributionService {
     bool bypassCooldown = false,
     bool throwOnError = false,
   }) async {
+    // C15 (classifier bersama): guard absen = kelayakan kirim tak terbukti,
+    // request langsung fail-closed (bukan fail-open).
+    final cloakGuard = guestCloakGuard;
     if (LocalMessageDatabase.instance.isDecoy ||
-        (guestCloakGuard != null && guestCloakGuard!(groupId, targetSenderId))) {
-      return const SenderKeyRequestResult(
+        cloakGuard == null ||
+        cloakGuard(groupId, targetSenderId)) {
+      return SenderKeyRequestResult(
         outcome: SenderKeyRequestOutcome.blockedSessionOrCloak,
-        reason: 'session_or_cloak',
+        reason: cloakGuard == null ? 'guard_absent' : 'session_or_cloak',
       );
     }
     final cooldownKey = '$groupId:$targetSenderId:$keyId';
@@ -2081,9 +2171,21 @@ class GroupKeyDistributionService {
         keyId <= 0) {
       return Future<bool>.value(false);
     }
+    final cloakGuard = guestCloakGuard;
     if (LocalMessageDatabase.instance.isDecoy ||
-        (guestCloakGuard != null && guestCloakGuard!(groupId, targetSenderId))) {
+        (cloakGuard != null && cloakGuard(groupId, targetSenderId))) {
       return Future<bool>.value(false);
+    }
+    if (cloakGuard == null) {
+      // Guard absen: request tidak dikirim (fail-closed C15), tetapi
+      // pending durabel tetap didaftarkan (C22) agar runner ber-guard
+      // mencoba lagi sesudah wiring sesi terpasang.
+      return registerPendingKeyRequest(
+        groupId: groupId,
+        senderId: targetSenderId,
+        keyId: keyId,
+        now: (now ?? DateTime.now()).toUtc(),
+      ).then((_) => false);
     }
 
     final tupleKey = '$groupId:$targetSenderId:$keyId';
@@ -2094,7 +2196,13 @@ class GroupKeyDistributionService {
     final lastSent = _sigFailureRequestCooldown[tupleKey];
     if (lastSent != null &&
         refNow.difference(lastSent) < signatureFailureCooldown) {
-      return Future<bool>.value(false);
+      // Cooldown request bukan alasan tanpa pending: pastikan registry ada.
+      return registerPendingKeyRequest(
+        groupId: groupId,
+        senderId: targetSenderId,
+        keyId: keyId,
+        now: refNow,
+      ).then((_) => false);
     }
 
     late final Future<bool> future;
@@ -2105,7 +2213,19 @@ class GroupKeyDistributionService {
           targetSenderId,
           currentUserId,
         );
-        if (isMember != true) {
+        if (isMember == null) {
+          // C22/R8: keanggotaan tidak diketahui (transient) bukan vonis
+          // bukan-anggota — daftarkan pending durabel agar runner mencoba
+          // lagi; pesan tetap pending, bukan undecryptable tanpa request.
+          await registerPendingKeyRequest(
+            groupId: groupId,
+            senderId: targetSenderId,
+            keyId: keyId,
+            now: refNow,
+          );
+          return false;
+        }
+        if (!isMember) {
           return false;
         }
         _sigFailureRequestCooldown[tupleKey] = refNow;
@@ -2139,6 +2259,12 @@ class GroupKeyDistributionService {
           _sigFailureRequestCooldown.remove(tupleKey);
           _logger.e(
             'Gagal mengirim sender_key_request (sig_failure) ke $targetSenderId: ${e.runtimeType}',
+          );
+          await registerPendingKeyRequest(
+            groupId: groupId,
+            senderId: targetSenderId,
+            keyId: keyId,
+            now: refNow,
           );
           return false;
         }
@@ -2446,11 +2572,21 @@ class GroupKeyDistributionService {
             SkdmFailureReason.membershipDenied,
           );
         }
-        // C17: terminal durabel dulu (awaited); gagal menandai = transient
-        // agar kontrol dicoba ulang, bukan processed senyap. Registry
-        // pending dihapus sesudahnya sebagai terminal jujur terbukti.
+        // C17 (classifier bersama): terminal durabel dulu (awaited); hook
+        // absen/gagal menandai = transient agar kontrol dicoba ulang dan
+        // registry pending dipertahankan, bukan processed/hapus tanpa
+        // penandaan. Registry hanya dihapus sesudah penandaan terbukti.
+        final terminalHook = onKeyUnavailableReceived;
+        if (terminalHook == null) {
+          // Classifier: terminalHookAbsent tidak boleh menghapus pending
+          // atau mengembalikan processed.
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.terminalMarkingUnproven,
+          );
+        }
         try {
-          await onKeyUnavailableReceived?.call(
+          await terminalHook(
             groupId: notice.groupId,
             senderId: notice.senderId,
             requestedKeyId: notice.requestedKeyId,
@@ -2463,7 +2599,9 @@ class GroupKeyDistributionService {
           );
           return _recordResult(
             SystemControlProcessOutcome.transientFailure,
-            SkdmFailureReason.unexpectedError,
+            e is PendingTerminalMarkingUnprovenException
+                ? SkdmFailureReason.terminalMarkingUnproven
+                : SkdmFailureReason.unexpectedError,
           );
         }
         try {

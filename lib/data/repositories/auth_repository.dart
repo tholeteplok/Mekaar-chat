@@ -2724,6 +2724,23 @@ class AuthRepository {
     }
   }
 
+  /// Varian tri-state untuk bypass PIN splash (C25): 'decoy'/'master'
+  /// hanya bila terbaca; null bila storage gagal / nilai tak dikenal.
+  /// Pemanggil wajib fail-closed (layar PIN), bukan menganggap master
+  /// lalu membuka vault master di sesi guest persisten.
+  Future<String?> getUnlockModeOrNull() async {
+    try {
+      final mode = await _readScopedSecureKey('last_unlock_mode');
+      if (mode == 'decoy') return 'decoy';
+      if (mode == 'master' || mode == null || mode.isEmpty) {
+        return 'master';
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Dapatkan waktu server terverifikasi (UTC) untuk menghindari manipulasi jam lokal
   Future<DateTime> getServerTime() async {
     try {

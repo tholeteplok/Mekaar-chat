@@ -43,12 +43,11 @@ import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
-import '../../../data/models/group_sender_key_models.dart';
-import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../widgets/group_key_recovery_sheet.dart';
 import '../widgets/safety_number_sheet.dart';
 import '../providers/chat_provider.dart';
+import '../services/quarantine_visibility.dart';
 import '../providers/chat_draft_provider.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
@@ -364,9 +363,82 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chatId != widget.chatId) {
+      // C24: ganti chatId menyimpan draf + pending room lama, dan teks
+      // lama tidak boleh tertulis sebagai draf room baru. Mutasi provider
+      // ditunda ke microtask (didUpdateWidget berjalan saat build).
+      final oldRoomId = oldWidget.chatId;
+      final oldEpoch = _draftSessionEpoch;
+      final oldText = _textController.text;
+      final oldReplyId = _replyMessage?.id;
+      final oldBurn = _burnOnExit;
+      final newRoomId = widget.chatId;
+      final ownerToken = _roomOwnerToken;
+      for (final timer in _pendingHideTimers.values) {
+        timer.cancel();
+      }
+      _pendingHideTimers.clear();
+      unawaited(
+        Future<void>.microtask(() {
+          if (oldBurn) {
+            ref.read(chatDraftsProvider.notifier).deleteDraft(oldRoomId);
+          } else {
+            ref
+                .read(chatDraftsProvider.notifier)
+                .setDraftIfCurrentSession(
+                  roomId: oldRoomId,
+                  epoch: oldEpoch,
+                  content: oldText,
+                  replyToId: oldReplyId,
+                  isBurnOnExit: false,
+                  flushNow: true,
+                );
+          }
+          final pendingOld = Set<String>.from(
+            ref.read(pendingHiddenMessagesProvider(oldRoomId)),
+          );
+          if (pendingOld.isNotEmpty) {
+            for (final id in pendingOld) {
+              unawaited(
+                ref.read(chatActionsProvider).hideMessageForMe(
+                      id,
+                      roomId: oldRoomId,
+                    ),
+              );
+            }
+            final currentPending = ref.read(
+              pendingHiddenMessagesProvider(oldRoomId),
+            );
+            ref.read(pendingHiddenMessagesProvider(oldRoomId).notifier).state =
+                currentPending.difference(pendingOld);
+          }
+          if (mounted && widget.chatId == newRoomId) {
+            ref.read(activeRoomOwnerTokenProvider.notifier).state =
+                ownerToken;
+            ref.read(activeRoomIdProvider.notifier).state = newRoomId;
+          }
+        }),
+      );
       _draftSessionEpoch = ref
           .read(chatDraftsProvider.notifier)
           .enterRoomDraftSession(widget.chatId);
+      _isGroup = widget.isGroup;
+      _peerKeyTrust = null;
+      _changedGroupMemberKeys = const [];
+      _replyMessage = null;
+      _editingMessage = null;
+      _clearSelection();
+      // Tukar isi composer ke draf room baru tanpa memicu listener yang
+      // akan menulis teks lama ke room baru.
+      _textController.removeListener(_onTextChanged);
+      final newDraft = ref.read(chatDraftsProvider)[widget.chatId];
+      _textController.text = newDraft?.content ?? '';
+      _textController.selection = TextSelection.collapsed(
+        offset: _textController.text.length,
+      );
+      _textController.addListener(_onTextChanged);
+      if (newDraft?.replyToId != null) {
+        _restoreRepliedMessage(newDraft!.replyToId!);
+      }
       _inFlightResendRequestIds.clear();
       _resolvedChatName = null;
       _resolvedAvatarInitial = null;
@@ -374,6 +446,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _resolvedOtherUserId = null;
       _avatarUrlResolved = false;
       _resolveMissingRoomMetadata();
+      if (_effectiveIsGroup) {
+        unawaited(_loadGroupParticipants());
+      } else {
+        unawaited(_checkPeerKeyTrust());
+      }
     }
   }
 
@@ -851,7 +928,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     try {
       final repo = ref.read(chatRepositoryProvider);
       final details = await repo.getGroupDetails(widget.chatId);
-      if (details != null && mounted) {
+      if (details == null) {
+        // C20: getGroupDetails gagal/kosong tidak menyembunyikan karantina —
+        // cek karantina mandiri dari daftar peserta.
+        if (mounted) {
+          unawaited(
+            _checkGroupMembersKeyTrust(
+              participantNames: const {},
+              currentUserId:
+                  ref.read(authProvider).user?.id ??
+                  Supabase.instance.client.auth.currentUser?.id,
+            ),
+          );
+        }
+        return;
+      }
+      if (mounted) {
         final room = details['room'] as Map<String, dynamic>?;
         final isAnnouncement = room?['is_announcement_only'] as bool? ?? false;
         final participants = (details['participants'] as List?) ?? [];
@@ -934,7 +1026,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ),
         );
       }
-    } catch (_) {}
+    } catch (_) {
+      // C20: throw getGroupDetails tetap menampilkan karantina-saja.
+      if (mounted) {
+        unawaited(
+          _checkGroupMembersKeyTrust(
+            participantNames: const {},
+            currentUserId: ref.read(authProvider).user?.id,
+          ),
+        );
+      }
+    }
   }
 
   double _lastBottomInset = 0.0;
@@ -1357,7 +1459,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (mounted) {
         setState(() => _peerKeyTrust = eval);
       }
-    } catch (_) {}
+    } catch (_) {
+      // C22: error trust/pubkey 1:1 tidak ditelan tanpa banner — tampilkan
+      // status belum terperiksa (dismiss terblokir sidik jari kosong +
+      // cek karantina), bukan menganggap aman.
+      if (mounted) {
+        setState(
+          () => _peerKeyTrust = const PeerKeyEvaluation(
+            status: PeerKeyTrustStatus.unverified,
+            currentFingerprint: '',
+            shouldShowBanner: true,
+          ),
+        );
+      }
+    }
   }
 
   Future<void> _dismissKeyChangedBanner() async {
@@ -1421,13 +1536,58 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
 
     if (eval == null) return;
-    await E2eeKeyTrustService.instance.acknowledgeKeyChange(
-      ownerUserId: ownerId,
-      peerUserId: peerId,
-      currentFingerprint: eval.currentFingerprint,
-      currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
-      namespace: KeyTrustNamespace.v1,
+    // C20: dismiss 1:1 v1 wajib cek karantina pengirim ini (satu sumber
+    // kebenaran; guest hanya menyaring grup cloaked) + record strict —
+    // acknowledge tidak boleh mengakui kandidat yang belum terverifikasi.
+    final visibility = await QuarantineVisibility.load(
+      senderId: peerId,
+      cloakedGroupIds: ref.read(authProvider).isGuestActive
+          ? ref.read(cloakedRoomIdsProvider)
+          : const {},
     );
+    PeerKeyTrustRecord? storedV1;
+    try {
+      storedV1 = await E2eeKeyTrustService.instance.readRecordStrict(
+        ownerUserId: ownerId,
+        peerUserId: peerId,
+        namespace: KeyTrustNamespace.v1,
+      );
+    } catch (_) {
+      if (mounted) {
+        MekaarSnackbar.error(
+          context,
+          'Gagal memeriksa status verifikasi kunci. Coba lagi.',
+        );
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (shouldBlockKeyBannerDismiss(
+      eval: eval,
+      storedRecord: storedV1,
+      hasActiveQuarantine: visibility.blocksDismiss,
+    )) {
+      unawaited(_handleShowSafetyNumber());
+      return;
+    }
+    try {
+      await E2eeKeyTrustService.instance.acknowledgeKeyChange(
+        ownerUserId: ownerId,
+        peerUserId: peerId,
+        currentFingerprint: eval.currentFingerprint,
+        currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
+        namespace: KeyTrustNamespace.v1,
+      );
+    } catch (_) {
+      // C22: error tulis trust tidak ditelan; banner tetap tampil.
+      if (mounted) {
+        MekaarSnackbar.error(
+          context,
+          'Gagal menyimpan status pemeriksaan kunci. Coba lagi.',
+        );
+      }
+      return;
+    }
     await ref
         .read(chatRepositoryProvider)
         .invalidateDirectRoomKeyAndRetry(
@@ -1466,26 +1626,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final ownerId = currentUserId ?? ref.read(authProvider).user?.id ?? '';
     if (ownerId.isEmpty) return;
 
-    // Satu query karantina untuk seluruh grup; error = tidak diketahui
-    // (fail-closed: indikator tampil, dismiss terblokir), bukan kosong.
-    final quarantineBySender = <String, List<QuarantinedSkdmCandidate>>{};
-    var quarantineCheckFailed = false;
-    if (!LocalMessageDatabase.instance.isDecoy) {
-      try {
-        final all = await SqlCipherSenderKeyStore.instance
-            .getQuarantinedCandidates(groupId: widget.chatId);
-        for (final c in all) {
-          quarantineBySender.putIfAbsent(c.senderId, () => []).add(c);
-        }
-      } catch (_) {
-        quarantineCheckFailed = true;
-      }
-    }
+    // C20 satu sumber kebenaran: error = checkFailed fail-closed, guest
+    // hanya menyaring grup cloaked ini, pengirim bukan peserta ikut.
+    final visibility = await QuarantineVisibility.load(
+      groupId: widget.chatId,
+      cloakedGroupIds: ref.read(authProvider).isGuestActive
+          ? ref.read(cloakedRoomIdsProvider)
+          : const {},
+    );
+    final quarantineBySender = visibility.bySender;
+    final quarantineCheckFailed = visibility.checkFailed;
 
-    final memberIds = <String>{
-      ...participantNames.keys.where((id) => id != ownerId),
-      ...quarantineBySender.keys.where((id) => id != ownerId),
-    }.toList();
+    final memberIds = visibility
+        .memberIdsToEvaluate(
+          participantIds: participantNames.keys,
+          ownerId: ownerId,
+        )
+        .toList();
     if (memberIds.isEmpty && !quarantineCheckFailed) {
       if (mounted) setState(() => _changedGroupMemberKeys = const []);
       return;
@@ -1638,17 +1795,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _dismissGroupKeyChangedBanner() async {
     final ownerId = ref.read(authProvider).user?.id ?? '';
     if (ownerId.isEmpty) return;
-    // C20/R7: cek ulang karantina SELURUH grup saat dismiss — daftar banner
-    // basi tidak boleh mengakui kandidat yang tiba sesudah evaluasi.
-    if (!LocalMessageDatabase.instance.isDecoy) {
-      try {
-        final all = await SqlCipherSenderKeyStore.instance
-            .getQuarantinedCandidates(groupId: widget.chatId);
-        if (all.isNotEmpty) return;
-      } catch (_) {
-        return;
-      }
-    }
+    // C20/R7: cek ulang karantina SELURUH grup saat dismiss (satu sumber
+    // kebenaran) — daftar banner basi tidak boleh mengakui kandidat baru.
+    final visibility = await QuarantineVisibility.load(
+      groupId: widget.chatId,
+      cloakedGroupIds: ref.read(authProvider).isGuestActive
+          ? ref.read(cloakedRoomIdsProvider)
+          : const {},
+    );
+    if (visibility.blocksDismiss) return;
     final items = List.of(_changedGroupMemberKeys);
     for (final item in items) {
       PeerKeyTrustRecord? stored;
@@ -1659,12 +1814,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           peerUserId: item.userId,
           namespace: KeyTrustNamespace.v1,
         );
-        final q = await SqlCipherSenderKeyStore.instance
-            .getQuarantinedCandidates(
-          groupId: widget.chatId,
-          senderId: item.userId,
-        );
-        hasQuarantine = hasQuarantine || q.isNotEmpty;
+        hasQuarantine =
+            hasQuarantine || visibility.senderIds.contains(item.userId);
       } catch (_) {
         // C20 / R7: Fail-closed bila pembacaan trust/karantina gagal.
         return;
@@ -1677,13 +1828,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         return;
       }
     }
-    for (final item in items) {
-      await E2eeKeyTrustService.instance.acknowledgeKeyChange(
-        ownerUserId: ownerId,
-        peerUserId: item.userId,
-        currentFingerprint: item.evaluation.currentFingerprint,
-        currentEd25519Fingerprint: item.evaluation.currentEd25519Fingerprint,
-      );
+    try {
+      for (final item in items) {
+        await E2eeKeyTrustService.instance.acknowledgeKeyChange(
+          ownerUserId: ownerId,
+          peerUserId: item.userId,
+          currentFingerprint: item.evaluation.currentFingerprint,
+          currentEd25519Fingerprint: item.evaluation.currentEd25519Fingerprint,
+        );
+      }
+    } catch (_) {
+      // C22: error tulis trust tidak ditelan; banner tetap tampil.
+      if (mounted) {
+        MekaarSnackbar.error(
+          context,
+          'Gagal menyimpan status pemeriksaan kunci. Coba lagi.',
+        );
+      }
+      return;
     }
     if (mounted) {
       setState(() => _changedGroupMemberKeys = const []);
@@ -1923,11 +2085,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               .isLockScreenActive;
         } catch (_) {}
       }
-      final shouldMarkRead = shouldMarkRoomReadOnDispose(
-        didMarkReadOnPop: didMarkReadOnPop,
-        isLockScreenActive: isLockActive,
-        lifecycleState: lifecycleState,
-      );
+      // C24: niat mark-read tidak dibuang saat terkunci — flush tertunda
+      // menjalankannya sesudah unlock sesi yang sama (lifecycle saat
+      // terkunci boleh bukan resumed).
+      final shouldMarkRead = !didMarkReadOnPop &&
+          (isLockActive ||
+              shouldMarkRoomReadOnDispose(
+                didMarkReadOnPop: didMarkReadOnPop,
+                isLockScreenActive: false,
+                lifecycleState: lifecycleState,
+              ));
       Set<String> pendingToCommit = const {};
       if (container != null) {
         try {
@@ -2027,59 +2194,85 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               }
             } catch (_) {}
 
-            if (!isSameUnlockedSession()) {
-              // C24/R9: dispose saat terkunci tidak membuang pending-hidden.
-              // Commit ditunda sampai unlock sesi yang SAMA; bila sesi
-              // berganti, id tangkapan dibersihkan tanpa commit.
-              if (pendingToCommit.isNotEmpty && isSameSession() && isLockedNow()) {
-                final notifier = container
-                    .read(autoLockControllerProvider)
-                    .sessionUnlockedNotifier;
-                late final void Function() onUnlocked;
-                onUnlocked = () {
-                  if (!notifier.value) return;
-                  notifier.removeListener(onUnlocked);
-                  if (isSameUnlockedSession()) {
-                    commitCapturedPending();
-                  } else {
-                    dropCapturedPending();
-                  }
-                };
-                notifier.addListener(onUnlocked);
-              } else if (pendingToCommit.isNotEmpty) {
-                dropCapturedPending();
-              }
-              return;
-            }
-
-            try {
-              if (burnOnExit) {
-                container.read(chatActionsProvider).stopLiveLocationShare();
-                unawaited(
+            // C24: satu flush untuk draf + mark-read + pending. Saat
+            // terkunci ketiganya DITUNDA (bukan dibuang) sampai unlock
+            // sesi yang sama; sesi berganti = dibuang aman tanpa menulis
+            // ke sesi baru, dan semua listener dilepas (tidak bocor).
+            void flushAll() {
+              try {
+                if (burnOnExit) {
+                  container.read(chatActionsProvider).stopLiveLocationShare();
+                  unawaited(
+                    container
+                        .read(chatDraftsProvider.notifier)
+                        .deleteDraftUpTo(roomId, disposeCutoffUtc),
+                  );
+                } else {
                   container
                       .read(chatDraftsProvider.notifier)
-                      .deleteDraftUpTo(roomId, disposeCutoffUtc),
-                );
-              } else {
-                container
-                    .read(chatDraftsProvider.notifier)
-                    .setDraftIfCurrentSession(
-                      roomId: roomId,
-                      epoch: draftEpoch,
-                      content: draftText,
-                      replyToId: draftReplyId,
-                      isBurnOnExit: false,
-                      flushNow: true,
-                    );
-              }
-            } catch (_) {}
-            if (shouldMarkRead) {
-              try {
-                container.read(chatActionsProvider).markRoomRead(roomId);
-                container.read(chatRoomsProvider.notifier).refreshRooms();
+                      .setDraftIfCurrentSession(
+                        roomId: roomId,
+                        epoch: draftEpoch,
+                        content: draftText,
+                        replyToId: draftReplyId,
+                        isBurnOnExit: false,
+                        flushNow: true,
+                      );
+                }
               } catch (_) {}
+              if (shouldMarkRead) {
+                try {
+                  container.read(chatActionsProvider).markRoomRead(roomId);
+                  container.read(chatRoomsProvider.notifier).refreshRooms();
+                } catch (_) {}
+              }
+              commitCapturedPending();
             }
-            commitCapturedPending();
+
+            if (isSameUnlockedSession()) {
+              flushAll();
+              return;
+            }
+            if (!(isSameSession() && isLockedNow())) {
+              // Sesi sudah berganti/logout: jangan tulis apa pun ke sesi
+              // baru; pending tangkapan dibersihkan tanpa commit.
+              dropCapturedPending();
+              return;
+            }
+            final notifier = container
+                .read(autoLockControllerProvider)
+                .sessionUnlockedNotifier;
+            var settled = false;
+            late final void Function() onUnlocked;
+            ProviderSubscription<dynamic>? authSub;
+            void settle({required bool flush}) {
+              if (settled) return;
+              settled = true;
+              notifier.removeListener(onUnlocked);
+              authSub?.close();
+              authSub = null;
+              if (flush && isSameUnlockedSession()) {
+                flushAll();
+              } else {
+                dropCapturedPending();
+              }
+            }
+
+            onUnlocked = () {
+              if (!notifier.value) return;
+              settle(flush: true);
+            };
+            notifier.addListener(onUnlocked);
+            // Listener unlock tidak bocor: perubahan sesi (logout/ganti
+            // PIN/user) menyelesaikan penundaan dan melepas listener.
+            try {
+              authSub = container.listen<dynamic>(authProvider, (_, __) {
+                if (!isSameSession()) settle(flush: false);
+              });
+            } catch (_) {
+              // Container sudah dibuang: lepas listener, buang aman.
+              settle(flush: false);
+            }
           }),
         );
       }

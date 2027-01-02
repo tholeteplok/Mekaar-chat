@@ -11,11 +11,14 @@ import '../../auth/providers/auth_provider.dart';
 import '../../auth/providers/auto_lock_provider.dart';
 import '../../settings/providers/notification_preferences_provider.dart';
 import '../../../data/repositories/call_repository.dart';
+import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
 import '../../../data/services/push_notification_service.dart';
 import '../../../data/services/turn_credentials_service.dart';
 import 'chat_provider.dart';
+import 'message_notification_listener.dart'
+    show cutoffAllowsNotificationEmission;
 import 'call_state_provider.dart';
 import '../utils/call_display_identity_resolver.dart';
 import '../utils/call_ownership_coordinator.dart';
@@ -39,6 +42,32 @@ class CallInvitationListener {
 
   CallInvitationListener(this._ref) {
     PushNotificationService.foregroundBusyHandler = _handleForegroundBusy;
+  }
+
+  /// Gerbang cutoff overlay/notifikasi panggilan (C29): panggilan
+  /// pra-cutoff atau metadata tak diketahui tidak pernah ditampilkan
+  /// sebagai overlay masuk / missed. Decoy memakai DB terpisah.
+  Future<bool> _callAllowedByCutoff(
+    String? roomId,
+    Object? createdAtRaw,
+  ) async {
+    if (roomId == null || roomId.isEmpty) return false;
+    if (LocalMessageDatabase.instance.isDecoy) return true;
+    final createdAt = createdAtRaw is String
+        ? DateTime.tryParse(createdAtRaw)?.toUtc()
+        : null;
+    try {
+      final meta = await _ref
+          .read(chatRepositoryProvider)
+          .resolveHistoryClearedMeta(roomId);
+      return cutoffAllowsNotificationEmission(
+        metaKnown: meta.isKnown,
+        historyClearedAt: meta.historyClearedAt,
+        createdAtUtc: createdAt,
+      );
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<bool> _handleForegroundBusy(String incomingCallId, String? roomId) =>
@@ -347,6 +376,11 @@ class CallInvitationListener {
         '[CALL_INVITE] Diabaikan: payload tidak valid atau status bukan calling/ringing '
         '(callId=$callId, roomId=$roomId, callerId=$callerId, status=$status)',
       );
+      return;
+    }
+
+    if (!await _callAllowedByCutoff(roomId, newRow['created_at'])) {
+      _log.i('[CALL_INVITE] Panggilan pra-cutoff/metadata tak diketahui dibungkam.');
       return;
     }
 
@@ -674,6 +708,9 @@ class CallInvitationListener {
         final roomId = missed['room_id'] as String?;
         final callType = missed['call_type'] as String? ?? 'voice';
         if (callId == null || callerId == null) continue;
+        if (!await _callAllowedByCutoff(roomId, missed['created_at'])) {
+          continue;
+        }
 
         final dedupKey = 'missed_$callId';
         if (!await NotificationDedupService.isDuplicateAsync(dedupKey)) {

@@ -4,7 +4,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../data/repositories/chat_repository.dart';
 import '../../../data/repositories/private_contact_repository.dart';
+import '../../../data/services/database_key_service.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/local_vault_database.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
@@ -23,6 +25,43 @@ import 'new_device_clean_slate_service.dart';
 class MasterSessionBootstrap {
   const MasterSessionBootstrap._();
 
+  /// Membuka vault ruang sesi dari PIN (C25). Kegagalan TIDAK senyap:
+  /// mengembalikan false agar pemanggil menampilkan pesan dan tidak
+  /// mengklaim slot vault terbuka. Sukses = kunci aktif terpasang dan
+  /// database vault ruang itu terbuka.
+  static Future<bool> openVaultForSession({
+    required String pin,
+    required VaultSpace space,
+    @visibleForTesting
+    Future<String> Function(String pin, VaultSpace space)? deriveOverride,
+    @visibleForTesting
+    Future<void> Function(String key, VaultSpace space, String pin)?
+        openOverride,
+  }) async {
+    try {
+      final vaultKey = deriveOverride != null
+          ? await deriveOverride(pin, space)
+          : await DatabaseKeyService.instance.deriveVaultKey(
+              pin,
+              space: space,
+            );
+      DatabaseKeyService.instance.setActiveVaultKey(vaultKey, space: space);
+      if (openOverride != null) {
+        await openOverride(vaultKey, space, pin);
+      } else {
+        await LocalVaultDatabase.instance.openVault(
+          key: vaultKey,
+          space: space,
+          pin: pin,
+        );
+      }
+      return true;
+    } catch (e) {
+      debugPrint('[MasterSessionBootstrap] Vault $space gagal dibuka: $e');
+      return false;
+    }
+  }
+
   /// Menyiapkan state lokal sesi Master secara penuh dan membuka seluruh slot Vault ({1, 2, 3}).
   static Future<void> prepareSession(
     WidgetRef ref, {
@@ -30,6 +69,10 @@ class MasterSessionBootstrap {
     required bool isDuress,
     bool reloadLocalRooms = true,
     bool triggerPurge = false,
+
+    /// False bila pembukaan vault dari PIN gagal: slot vault tetap
+    /// terkunci walau sesi master, tidak diklaim terbuka (C25).
+    bool vaultOpened = true,
   }) async {
     if (isDecoy || isDuress) {
       // Sesi guest/decoy tidak pernah memegang engine v2 terbuka (R1 P0).
@@ -70,7 +113,7 @@ class MasterSessionBootstrap {
 
     // Terapkan status keterbukaan slot Vault secara instan (0ms) sesuai jalur sesi
     try {
-      if (!isDecoy) {
+      if (!isDecoy && vaultOpened) {
         ref.read(unlockedVaultSlotsProvider.notifier).state = {1, 2, 3};
         ref.read(privateVaultUnlockedProvider.notifier).state = true;
       } else {

@@ -37,12 +37,12 @@ import '../../../data/models/message_model.dart';
 import '../../../data/services/app_lifecycle_grace_coordinator.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
-import '../../../data/services/group_sender_key_store.dart';
-import '../../../data/services/local_message_database.dart';
 import '../../../data/services/file_export_service.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../auth/providers/auth_provider.dart';
 import '../providers/chat_provider.dart';
+import '../providers/private_vault_provider.dart';
+import '../services/quarantine_visibility.dart';
 import '../widgets/add_group_members_sheet.dart';
 import '../widgets/chat_room_privacy_sheet.dart';
 import '../widgets/group_key_recovery_sheet.dart';
@@ -76,6 +76,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
   // C20/R7: karantina-saja dan kegagalan cek kunci tetap terlihat di detail.
   Set<String> _memberQuarantineIds = {};
   Set<String> _memberKeyCheckFailedIds = {};
+  bool _quarantineCheckFailed = false;
 
   @override
   void initState() {
@@ -114,6 +115,8 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     } catch (_) {
       if (mounted) {
         MekaarSnackbar.error(context, 'Gagal menyinkronkan detail grup.');
+        // C20: detail gagal dimuat tidak menyembunyikan karantina.
+        unawaited(_checkAllMembersKeyTrust());
       }
     } finally {
       if (mounted) {
@@ -131,17 +134,15 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
       return;
     }
 
-    final quarantineIds = <String>{};
-    var quarantineCheckFailed = false;
-    if (!LocalMessageDatabase.instance.isDecoy) {
-      try {
-        final all = await SqlCipherSenderKeyStore.instance
-            .getQuarantinedCandidates(groupId: widget.roomId);
-        quarantineIds.addAll(all.map((c) => c.senderId));
-      } catch (_) {
-        quarantineCheckFailed = true;
-      }
-    }
+    // C20 satu sumber kebenaran (guest hanya menyaring grup cloaked ini).
+    final visibility = await QuarantineVisibility.load(
+      groupId: widget.roomId,
+      cloakedGroupIds: ref.read(authProvider).isGuestActive
+          ? ref.read(cloakedRoomIdsProvider)
+          : const {},
+    );
+    final quarantineIds = visibility.senderIds;
+    final quarantineCheckFailed = visibility.checkFailed;
 
     final trustMap = <String, PeerKeyEvaluation>{};
     final failedIds = <String>{};
@@ -154,9 +155,14 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
       );
     }
     final encVer = _groupData?['encryption_version'] as int? ?? 0;
-    for (final p in _participants) {
-      final memberId = p['profile_id'] as String?;
-      if (memberId == null || memberId.isEmpty || memberId == ownerId) continue;
+    // C20: pengirim karantina bukan peserta tetap dievaluasi & terlihat.
+    final memberIds = visibility.memberIdsToEvaluate(
+      participantIds: _participants
+          .map((p) => p['profile_id'] as String?)
+          .whereType<String>(),
+      ownerId: ownerId,
+    );
+    for (final memberId in memberIds) {
       if (!mounted) return;
       // Grup non-E2EE tanpa karantina: jangan pin TOFU trust dari detail.
       if (encVer < 1 && !quarantineIds.contains(memberId)) continue;
@@ -193,6 +199,7 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
         _memberKeyTrust = trustMap;
         _memberQuarantineIds = quarantineIds;
         _memberKeyCheckFailedIds = failedIds;
+        _quarantineCheckFailed = quarantineCheckFailed;
       });
     }
   }
@@ -1146,7 +1153,43 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
   // Tab 1: Anggota Grup (Sliver Virtualized)
   // ──────────────────────────────────────────────────────────────────────────
   List<Widget> _buildMembersTabSlivers(List<dynamic> filteredParticipants) {
+    // C20: karantina pengirim bukan peserta / cek gagal tetap terlihat
+    // walau daftar peserta kosong atau pengirim tak ada di daftar.
+    final participantIds = _participants
+        .map((p) => p['profile_id'] as String?)
+        .whereType<String>()
+        .toSet();
+    final orphanQuarantineIds = _memberQuarantineIds
+        .where((id) => !participantIds.contains(id))
+        .toList();
     return [
+      if (_quarantineCheckFailed || orphanQuarantineIds.isNotEmpty)
+        SliverPadding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          sliver: SliverToBoxAdapter(
+            child: Row(
+              children: [
+                const Icon(
+                  SolarIconsOutline.shieldWarning,
+                  size: 16,
+                  color: MekaarColors.warnAmber,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    _quarantineCheckFailed
+                        ? 'Status kunci pesan grup belum dapat diperiksa. Coba lagi nanti.'
+                        : 'Ada kunci pesan menunggu verifikasi dari pengirim di luar daftar anggota.',
+                    style: MekaarTypography.caption.copyWith(
+                      color: MekaarColors.warnAmber,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       SliverPadding(
         padding: const EdgeInsets.symmetric(horizontal: 20),
         sliver: SliverToBoxAdapter(

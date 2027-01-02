@@ -109,15 +109,18 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
     slate.markOnboardingArmed(uid);
     return NewDeviceOnboardingDecision.storageErrorBlocked;
   }
-  if (await slate.hasPendingCleanSlate(uid)) {
-    slate.markOnboardingArmed(uid);
-    return NewDeviceOnboardingDecision.showOnboarding;
-  }
+  // C26: keputusan durabel diperiksa SEBELUM pending — pending warisan
+  // tidak pernah mendahului keputusan fresh/completed/notNeeded.
   final durableDecision = await slate.readDecision(uid);
   if (durableDecision != null) {
+    slate.clearOnboardingArmed(uid);
     await slate.clearRegistrationIntent();
     await slate.clearOAuthIntent();
     return NewDeviceOnboardingDecision.notNeeded;
+  }
+  if (await slate.hasPendingCleanSlate(uid)) {
+    slate.markOnboardingArmed(uid);
+    return NewDeviceOnboardingDecision.showOnboarding;
   }
   final identityPresent = xState == LocalIdentityStorageState.present &&
       edState == LocalIdentityStorageState.present;
@@ -125,6 +128,7 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
   slate.markOnboardingArmed(uid);
   final profile = authState.profile;
   final proof = await slate.proveAccountFreshness(
+    userId: uid,
     email: authState.user?.email,
     accountCreatedAtUtc:
         DateTime.tryParse(authState.user?.createdAt ?? '')?.toUtc(),
@@ -214,7 +218,9 @@ class _NewDeviceOnboardingScreenState
       });
       return;
     }
-    await slate.clearPendingCleanSlate(userId: uid);
+    // writeDecision di atas menghapus pending dalam tulis atomik yang
+    // sama (C26) — tidak ada clearPending terpisah yang hasilnya bisa
+    // diabaikan / jendela kill antar-tulis.
     await slate.clearRegistrationIntent();
     await slate.clearOAuthIntent();
     slate.clearOnboardingArmed(uid);

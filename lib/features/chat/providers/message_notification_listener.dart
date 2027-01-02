@@ -13,6 +13,7 @@ import '../../../data/models/group_sender_key_models.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/repositories/chat_repository.dart'
     show IncomingReactionNotificationEvent;
+import '../../../data/services/decrypt_failure_classifier.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
@@ -45,6 +46,20 @@ bool shouldSuppressMessagePresentationDuringCall({
 }) =>
     hasActiveCallSession ||
     (activeCallId != null && activeCallId.trim().isNotEmpty);
+
+/// Gerbang cutoff titik emisi notifikasi (C29): metadata tak diketahui
+/// atau timestamp tak terbukti sesudah cutoff = jangan emisi/mutasi
+/// apa pun. Cutoff kosong yang diketahui = tanpa batas.
+bool cutoffAllowsNotificationEmission({
+  required bool metaKnown,
+  required DateTime? historyClearedAt,
+  required DateTime? createdAtUtc,
+}) {
+  if (!metaKnown) return false;
+  if (historyClearedAt == null) return true;
+  if (createdAtUtc == null) return false;
+  return createdAtUtc.toUtc().isAfter(historyClearedAt.toUtc());
+}
 
 /// Listener terpusat untuk notifikasi pesan masuk (Opsi A dari Implementation Plan).
 ///
@@ -83,6 +98,10 @@ class MessageNotificationListener {
   @visibleForTesting
   bool Function({required String roomId, required String otherUserId})?
   isRoomCloakedOverrideForTest;
+
+  @visibleForTesting
+  Future<({bool isKnown, DateTime? historyClearedAt})> Function(String roomId)?
+  resolveHistoryClearedMetaOverrideForTest;
 
   @visibleForTesting
   static OpaqueNotificationQueueService? debugOpaqueQueueOverride;
@@ -124,6 +143,13 @@ class MessageNotificationListener {
   /// INSERT di tabel messages.
   void handleInsert(PostgresChangePayload payload) {
     if (_disposed) return;
+    final pending = _handleInsertGated(payload);
+    lastPendingInsertForTest = pending;
+    unawaited(pending);
+  }
+
+  Future<void> _handleInsertGated(PostgresChangePayload payload) async {
+    if (_disposed) return;
 
     final newRow = payload.newRecord;
     final roomId = newRow['room_id'] as String?;
@@ -154,15 +180,42 @@ class MessageNotificationListener {
           otherUserId: cloakCheckUserId,
         );
     if (isCloakedInGuest) {
-      lastPendingInsertForTest = Future<void>.value();
       return;
+    }
+
+    // C29 / R10: Gerbang cutoff di TITIK EMISI, sebelum mutasi inbox
+    // 0ms dan sebelum notifikasi generik terkunci. Pesan pra-cutoff /
+    // metadata tak diketahui tidak pernah bocor ke inbox, pratinjau,
+    // unread, atau generik terkunci. Paket kontrol dikecualikan dari
+    // gerbang ini (tidak memutasi inbox; gerbang proses tetap berlaku).
+    final isPotentialControlEarly =
+        isControlEvent || (msgType == 'system' && isEncrypted);
+    if (!isPotentialControlEarly && !LocalMessageDatabase.instance.isDecoy) {
+      final createdAtRaw =
+          DateTime.tryParse(newRow['created_at'] as String? ?? '')?.toUtc();
+      try {
+        final meta = resolveHistoryClearedMetaOverrideForTest != null
+            ? await resolveHistoryClearedMetaOverrideForTest!(roomId)
+            : await _ref
+                  .read(chatRepositoryProvider)
+                  .resolveHistoryClearedMeta(roomId);
+        if (_disposed ||
+            !cutoffAllowsNotificationEmission(
+              metaKnown: meta.isKnown,
+              historyClearedAt: meta.historyClearedAt,
+              createdAtUtc: createdAtRaw,
+            )) {
+          return;
+        }
+      } catch (_) {
+        return;
+      }
     }
 
     final isLockScreenActive = _ref
         .read(autoLockControllerProvider)
         .isLockScreenActive;
     if (isLockScreenActive) {
-      lastPendingInsertForTest = Future<void>.value();
       final isPotentialControlWhileLocked =
           isControlEvent || (msgType == 'system' && isEncrypted);
       if (senderId != currentUserId && !isPotentialControlWhileLocked) {
@@ -371,7 +424,22 @@ class MessageNotificationListener {
                 ),
               );
             }
-            decryptedContent = GroupE2eeService.undecryptableSentinel;
+            // C22: signature failure = pending + pending durabel, bukan
+            // undecryptable; keanggotaan null ditangani request di atas.
+            if (!LocalMessageDatabase.instance.isDecoy &&
+                senderId != currentUserId &&
+                !isGuestCloaked &&
+                env != null &&
+                env.keyId > 0) {
+              unawaited(
+                GroupKeyDistributionService.instance.registerPendingKeyRequest(
+                  groupId: roomId,
+                  senderId: senderId,
+                  keyId: env.keyId,
+                ),
+              );
+            }
+            decryptedContent = GroupE2eeService.pendingKeySentinel;
           } on GroupE2eeMissingSenderStateException catch (e) {
             final isGuestCloaked =
                 GroupKeyDistributionService.instance.guestCloakGuard?.call(
@@ -469,8 +537,12 @@ class MessageNotificationListener {
         if (messageObj != null) {
           messageObj = messageObj.copyWith(content: decryptedContent);
         }
-      } catch (_) {
-        decryptedContent = E2eeService.undecryptableText;
+      } catch (e) {
+        // C22 classifier bersama: error generik notifikasi tidak pernah
+        // undecryptable — pending transient agar dicoba lagi.
+        decryptedContent = DecryptFailureClassifier.sentinelFor(
+          DecryptFailureClassifier.classify(e),
+        );
       }
     }
 
@@ -553,7 +625,8 @@ class MessageNotificationListener {
       // Jangan tulis sentinel ke SQLite; masukkan placeholder sentinel ke pool aktif
       // dan picu sync room agar pesan 1:1/grup yang gagal tetap terlihat & dicoba ulang.
       final sentinelMsg = messageObj.copyWith(
-        content: isGroupEnvelope
+        content: isGroupEnvelope ||
+                decryptedContent == GroupE2eeService.pendingKeySentinel
             ? decryptedContent
             : E2eeService.undecryptableSentinel,
         isPermanentDecryptFailure: isGroupEnvelope
@@ -664,6 +737,9 @@ class MessageNotificationListener {
       currentUserId: currentUserId,
     );
     if (added.isEmpty) return;
+    final targetCreatedAtUtc = DateTime.tryParse(
+      payload.newRecord['created_at'] as String? ?? '',
+    )?.toUtc();
     final now = nowProvider();
     for (final item in added) {
       _enqueueIncomingReaction(
@@ -675,6 +751,7 @@ class MessageNotificationListener {
           emoji: item.emoji,
           source: 'v1',
           occurredAtUtc: now,
+          targetCreatedAtUtc: targetCreatedAtUtc,
         ),
       );
     }
@@ -883,6 +960,27 @@ class MessageNotificationListener {
         ? await isRoomMutedOverrideForTest!(event.roomId)
         : await _isRoomMuted(event.roomId);
     if (isMuted || !isSessionStillValid()) return;
+
+    // C29 / R10: Gerbang cutoff titik emisi untuk notifikasi reaksi in-app
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      try {
+        final meta = resolveHistoryClearedMetaOverrideForTest != null
+            ? await resolveHistoryClearedMetaOverrideForTest!(event.roomId)
+            : await _ref
+                  .read(chatRepositoryProvider)
+                  .resolveHistoryClearedMeta(event.roomId);
+        if (!isSessionStillValid() ||
+            !cutoffAllowsNotificationEmission(
+              metaKnown: meta.isKnown,
+              historyClearedAt: meta.historyClearedAt,
+              createdAtUtc: event.targetCreatedAtUtc,
+            )) {
+          return;
+        }
+      } catch (_) {
+        return;
+      }
+    }
 
     final cachedRooms = _ref.read(chatRoomsProvider).valueOrNull ?? [];
     final room = cachedRooms.cast<Map<String, dynamic>?>().firstWhere(

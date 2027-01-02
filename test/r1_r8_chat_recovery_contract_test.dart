@@ -359,6 +359,7 @@ class _ThrowingCoordinator extends GroupKeyRecoveryCoordinator {
     required String displayedEd25519Fingerprint,
     required ChatRepository chatRepository,
     int? preferredKeyId,
+    bool suppressTrustMark = false,
   }) async {
     throw StateError('boom');
   }
@@ -817,7 +818,7 @@ void main() {
         final dist = GroupKeyDistributionService(
           senderKeyStore: store,
           chatRepository: repo,
-        );
+        )..guestCloakGuard = ((_, _) => false);
 
         final failRes = await dist.requestSenderKeyFromMember(
           groupId: 'grp-cd',

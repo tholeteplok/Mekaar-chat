@@ -19,10 +19,7 @@ import '../../../core/widgets/sos_button.dart';
 import '../../guardian/providers/guardian_provider.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../../sos/utils/sos_quick_trigger.dart';
-import '../../../data/services/database_key_service.dart';
 import '../../../data/services/deep_link_service.dart';
-import '../../../data/services/local_vault_database.dart';
-import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/privacy_consent_service.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
@@ -359,21 +356,30 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             } else {
               if (!mounted) return;
               // C25 / R10: Paritas vault Master pada jalur setup-PIN.
-              try {
-                final vaultSpace = authState.vaultSpace;
-                final vaultKey = await DatabaseKeyService.instance
-                    .deriveVaultKey(_masterPin, space: vaultSpace);
-                DatabaseKeyService.instance.setActiveVaultKey(
-                  vaultKey,
-                  space: vaultSpace,
-                );
-                await LocalVaultDatabase.instance.openVault(
-                  key: vaultKey,
-                  space: vaultSpace,
-                  pin: _masterPin,
-                );
-              } catch (_) {}
+              // Kegagalan membuka vault TIDAK senyap dan tidak lanjut
+              // ke home mengklaim vault terbuka: PIN sudah tersimpan,
+              // pengguna masuk ulang dengan PIN Utama untuk mencoba lagi.
+              final vaultOpened = await MasterSessionBootstrap
+                  .openVaultForSession(
+                    pin: _masterPin,
+                    space: authState.vaultSpace,
+                  );
               if (!mounted) return;
+              if (!vaultOpened) {
+                HapticService.trigger(MekaarHapticIntent.destructive);
+                setState(() {
+                  _isValidating = false;
+                  _isSetupMode = false;
+                  _setupStage = _SetupStage.masterCreate;
+                  _pin = '';
+                  _masterPin = '';
+                  _guestPin = '';
+                  _hasError = true;
+                  _statusMessage =
+                      'PIN tersimpan, tetapi brankas belum dapat dibuka di perangkat ini. Masuk dengan PIN Utama untuk mencoba lagi.';
+                });
+                return;
+              }
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
               var onboardingDecision = await shouldShowNewDeviceOnboarding(
@@ -489,39 +495,28 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           if (wasDecoy != isDecoy) {
             await ActiveCallHangupCoordinator.instance
                 .hangupActiveCallBeforeSignOut();
-            if (isDecoy) {
-              // Switch master -> guest wajib menutup engine v2 (R1 P0).
-              try {
-                await ProtocolV2Service.instance
-                    .teardownAtomically(
-                      reason: ProtocolV2TeardownReason.guestSwitch,
-                    )
-                    .timeout(const Duration(seconds: 5));
-              } catch (_) {}
-            }
+            // Teardown engine v2 saat switch master -> guest sudah
+            // di-await terpusat di AuthNotifier.validatePIN sebelum
+            // state decoy terlihat; layar ini tidak lagi menelan
+            // timeout teardown-nya sendiri (desain ulang C6).
           }
 
           // C25 / R10: Evaluasi clean-slate SEBELUM MasterSessionBootstrap.prepareSession
           // agar tidak menerbitkan identitas latar pra-keputusan.
-          // Inisialisasi kunci brankas 2-jalur (Argon2id v2 sesuai ruang Master/Guest)
-          try {
-            final vaultSpace = authState.vaultSpace;
-            final vaultKey = await DatabaseKeyService.instance.deriveVaultKey(
-              _pin,
-              space: vaultSpace,
-            );
-            DatabaseKeyService.instance.setActiveVaultKey(
-              vaultKey,
-              space: vaultSpace,
-            );
-            await LocalVaultDatabase.instance.openVault(
-              key: vaultKey,
-              space: vaultSpace,
-              pin: _pin,
-            );
-          } catch (_) {}
-
+          // Inisialisasi kunci brankas 2-jalur (Argon2id v2 sesuai ruang
+          // Master/Guest). Kegagalan tidak senyap: sesi lanjut dengan
+          // slot vault tetap terkunci + pesan jujur (C25).
+          final vaultOpened = await MasterSessionBootstrap.openVaultForSession(
+            pin: _pin,
+            space: authState.vaultSpace,
+          );
           if (!mounted) return;
+          if (!vaultOpened) {
+            MekaarSnackbar.error(
+              context,
+              'Brankas belum dapat dibuka di perangkat ini. Kontak tersembunyi tetap terkunci.',
+            );
+          }
 
           // Anti-Timing Attack Floor: Samarkan perbedaan waktu eksekusi
           // antara Master dan Guest PIN (kontrol keamanan, tidak bergantung reduceMotion)
@@ -578,6 +573,7 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               isDuress: false,
               reloadLocalRooms: true,
               triggerPurge: true,
+              vaultOpened: vaultOpened,
             );
             if (!mounted) return;
           }
