@@ -240,14 +240,24 @@ class _NewDeviceOnboardingScreenState
   Future<void> _prepareAndGoHome({required int heldRoomCount}) async {
     final authState = ref.read(authProvider);
     final uid = authState.user?.id;
-    await MasterSessionBootstrap.prepareSession(
+    final sessionTeardownConfirmed =
+        await MasterSessionBootstrap.prepareSession(
       ref,
-      isDecoy: false,
+      // Ikut sesi aktif: pintu ini tidak boleh menyiapkan sesi
+      // master (slot vault terbuka) untuk sesi guest (C6).
+      isDecoy: authState.isGuestActive,
       isDuress: false,
       reloadLocalRooms: true,
       triggerPurge: false,
     );
     if (!mounted) return;
+    if (!sessionTeardownConfirmed) {
+      setState(() {
+        _isPreparing = false;
+        _errorMessage = 'Sesi belum dapat dibuka. Coba lagi.';
+      });
+      return;
+    }
     final autoLock = ref.read(autoLockControllerProvider);
     autoLock.markAppUnlocked(ref: ref);
     if (!authState.isGuestActive && uid != null && uid.isNotEmpty) {

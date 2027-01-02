@@ -233,7 +233,8 @@ class ChatRepository {
   /// Single-flight dekripsi pesan grup per `messageId` agar beberapa jalur
   /// (listener notifikasi, `processBatch`, preview inbox, pagination, retry)
   /// tidak pernah memajukan ratchet Sender Key 2x untuk pesan yang sama.
-  final Map<String, Future<String>> _inFlightGroupDecrypts = {};
+  final Map<String, Future<({String plain, bool persisted})>>
+      _inFlightGroupDecrypts = {};
 
   /// Hook pengujian untuk isolasi unit test `decryptGroupMessageOnce`.
   @visibleForTesting
@@ -244,6 +245,19 @@ class ChatRepository {
 
   @visibleForTesting
   Future<void> Function(Message message)? saveLocalMessageOverrideForTest;
+
+  /// Hook pengujian transport per-halaman stub retry terarah (C21 slice B):
+  /// menggantikan query Supabase per halaman, tetapi paginasi keyset
+  /// produksinya ([fetchTargetedGroupStubsKeyset]) tetap yang berjalan.
+  @visibleForTesting
+  Future<List<Message>> Function({
+    required String roomId,
+    required String senderId,
+    DateTime? afterCreatedAtUtc,
+    String? afterId,
+    required int limit,
+  })?
+  targetedStubPageFetcherForTest;
 
   /// Hook pengujian memuat pesan lokal satu room (terminal C17 tanpa pool).
   @visibleForTesting
@@ -298,6 +312,25 @@ class ChatRepository {
     required String roomId,
     required Message msg,
     String? rawEnvelopeJson,
+  }) async {
+    final result = await _decryptGroupMessageOnceDetailed(
+      roomId: roomId,
+      msg: msg,
+      rawEnvelopeJson: rawEnvelopeJson,
+    );
+    return result.plain;
+  }
+
+  /// Seperti [decryptGroupMessageOnce], plus apakah plaintext hasil
+  /// pemulihan sudah persist durabel di jalur ini (atau sudah ada di
+  /// cache/lokal). Pemanggil retry memakai ini agar tidak menyimpan
+  /// pesan yang sama dua kali, tetapi tetap menyimpan batch bila
+  /// persist di sini gagal (C21 slice B).
+  Future<({String plain, bool persisted})>
+  _decryptGroupMessageOnceDetailed({
+    required String roomId,
+    required Message msg,
+    String? rawEnvelopeJson,
   }) {
     final envelope = rawEnvelopeJson ?? msg.content;
     final cached = _decryptedContentCache[msg.id];
@@ -309,13 +342,13 @@ class ChatRepository {
     )) {
       _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
       _decryptedCiphertextCache[msg.id] = envelope;
-      return Future<String>.value(cached!);
+      return Future.value((plain: cached!, persisted: true));
     }
 
     final existing = _inFlightGroupDecrypts[msg.id];
     if (existing != null) return existing;
 
-    late final Future<String> future;
+    late final Future<({String plain, bool persisted})> future;
     future = () async {
       try {
         try {
@@ -331,7 +364,7 @@ class ChatRepository {
             _decryptedContentCache[msg.id] = localMsg.content;
             _decryptedUpdatedAtCache[msg.id] = msg.updatedAt.toUtc();
             _decryptedCiphertextCache[msg.id] = envelope;
-            return localMsg.content;
+            return (plain: localMsg.content, persisted: true);
           }
         } catch (_) {}
 
@@ -370,12 +403,17 @@ class ChatRepository {
           _decryptedCiphertextCache[msg.id] = envelope;
 
           final savedMsg = msg.copyWith(content: plain);
-          if (saveLocalMessageOverrideForTest != null) {
-            await saveLocalMessageOverrideForTest!(savedMsg);
-          } else {
-            try {
+          try {
+            if (saveLocalMessageOverrideForTest != null) {
+              await saveLocalMessageOverrideForTest!(savedMsg);
+            } else {
               await LocalMessageDatabase.instance.saveMessage(savedMsg);
-            } catch (_) {}
+            }
+            return (plain: plain, persisted: true);
+          } catch (_) {
+            // Plaintext terbukti tetapi belum durabel: pemanggil retry
+            // wajib mencoba persist batch-nya, bukan menganggap selesai.
+            return (plain: plain, persisted: false);
           }
         } else {
           OptInDiagnosticsService.instance.chatCollector.recordDecrypt(
@@ -387,7 +425,7 @@ class ChatRepository {
           );
         }
 
-        return plain;
+        return (plain: plain, persisted: false);
       } finally {
         if (identical(_inFlightGroupDecrypts[msg.id], future)) {
           _inFlightGroupDecrypts.remove(msg.id);
@@ -3175,8 +3213,9 @@ class ChatRepository {
     // notifikasinya. Metadata tak diketahui = tahan sebagai pending
     // durable (targetMissing) agar reaksi sah tidak hilang; target
     // terbukti pra-cutoff = tolak tanpa mutasi DB/pool/cache apa pun.
-    if (event.type == V2AppendOnlyEventType.reaction &&
-        !LocalMessageDatabase.instance.isDecoy) {
+    // Gerbang berlaku semua sesi termasuk guest/decoy (C29): sesi
+    // kedua tidak mengecualikan cutoff riwayat.
+    if (event.type == V2AppendOnlyEventType.reaction) {
       final meta = await resolveHistoryClearedMeta(roomId);
       if (!meta.isKnown) {
         return (
@@ -4027,6 +4066,77 @@ class ChatRepository {
     }
   }
 
+  /// Filter PostgREST `or` untuk kursor keyset `(created_at, id)`:
+  /// baris sesudah kursor adalah `created_at > ts` atau timestamp sama
+  /// dengan `id > cursorId` (tie-breaker). Id di luar charset aman
+  /// di-quote agar koma/kurung tidak memecah sintaks filter.
+  static String targetedStubCursorOrFilter(
+    DateTime afterCreatedAtUtc,
+    String afterId,
+  ) {
+    final ts = afterCreatedAtUtc.toUtc().toIso8601String();
+    final safeId = RegExp(r'^[A-Za-z0-9._-]+$').hasMatch(afterId)
+        ? afterId
+        : '"${afterId.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
+    return 'created_at.gt.$ts,and(created_at.eq.$ts,id.gt.$safeId)';
+  }
+
+  /// Paginasi keyset stub retry terarah (C21 slice B): kursor
+  /// `(created_at, id)` baris terakhir halaman sebelumnya, BUKAN offset
+  /// range — hapus/sisip baris yang sudah terbaca di tengah pemindaian
+  /// tidak menggeser jendela dan tidak melompati pending berikutnya.
+  /// Berhenti pada halaman pendek/kosong (kelipatan persis pageSize
+  /// membuktikan habis lewat satu halaman kosong). Halaman penuh yang
+  /// kursornya tidak maju adalah error jujur [StateError] berbatas,
+  /// bukan loop selamanya atau sukses sebagian.
+  static Future<List<Message>> fetchTargetedGroupStubsKeyset({
+    required int pageSize,
+    required Future<List<Message>> Function({
+      DateTime? afterCreatedAtUtc,
+      String? afterId,
+      required int limit,
+    })
+    fetchPage,
+  }) async {
+    if (pageSize <= 0) {
+      throw ArgumentError.value(pageSize, 'pageSize', 'harus positif');
+    }
+    final all = <Message>[];
+    final seenIds = <String>{};
+    DateTime? cursorAt;
+    String? cursorId;
+    while (true) {
+      final page = List<Message>.of(
+        await fetchPage(
+          afterCreatedAtUtc: cursorAt,
+          afterId: cursorId,
+          limit: pageSize,
+        ),
+      )..sort((a, b) {
+          final ts = a.createdAt.compareTo(b.createdAt);
+          return ts != 0 ? ts : a.id.compareTo(b.id);
+        });
+      if (page.isEmpty) break;
+      final last = page.last;
+      if (cursorAt != null && cursorId != null) {
+        final tsCmp = last.createdAt.compareTo(cursorAt);
+        if (tsCmp < 0 || (tsCmp == 0 && last.id.compareTo(cursorId) <= 0)) {
+          throw StateError(
+            'Paginasi keyset stub tidak maju sesudah '
+            '(${cursorAt.toIso8601String()}, $cursorId)',
+          );
+        }
+      }
+      for (final msg in page) {
+        if (seenIds.add(msg.id)) all.add(msg);
+      }
+      if (page.length < pageSize) break;
+      cursorAt = last.createdAt.toUtc();
+      cursorId = last.id;
+    }
+    return all;
+  }
+
   /// Retry pemulihan terarah untuk pesan `undecryptable` & `pending` milik
   /// [senderId] di grup [roomId] (opsional disaring [keyId]).
   /// Mendukung pool aktif maupun di luar pool aktif (C21 / R7).
@@ -4074,55 +4184,71 @@ class ChatRepository {
 
     // C21/R7: SELALU gabungkan kandidat luar pool — pool hadir/kosong bukan
     // bukti tidak ada pending di luar pool, dan pool absen bukan sukses 0/0/0.
-    // C21 penutup: paginasi range TANPA cap total — pending di luar 1000
-    // pesan terenkripsi pertama pengirim tetap terjangkau. Halaman server
-    // hanya memuat stub (id/room/sender/created_at/updated_at) agar
-    // pemindaian riwayat panjang tidak menarik seluruh envelope; baris
-    // penuh hanya diambil batch untuk kandidat yang benar-benar target.
-    // Kegagalan fetch halaman mana pun = fetchFailed jujur (inconclusive),
+    // C21 slice B: paginasi KEYSET (created_at, id) TANPA cap total —
+    // pending di luar 1000 pesan terenkripsi pertama pengirim tetap
+    // terjangkau, dan hapus/sisip baris terbaca di tengah pemindaian
+    // tidak melompati pending berikutnya (offset range melompatinya).
+    // Halaman server hanya memuat stub (id/room/sender/created_at/
+    // updated_at) agar pemindaian riwayat panjang tidak menarik seluruh
+    // envelope; baris penuh hanya diambil batch untuk kandidat target.
+    // Kegagalan fetch halaman mana pun = fetchFailed jujur (transient),
     // bukan sukses sebagian yang menyembunyikan sisa.
     try {
       final List<Message> remoteMsgs;
       var remoteAreStubs = false;
-      if (offPoolMessageFetcherForTest == null &&
+      if (targetedStubPageFetcherForTest == null &&
+          offPoolMessageFetcherForTest == null &&
           rawEnvelopeFetcherForTest != null) {
         // Harness uji pool-only: jangan sentuh jaringan.
         remoteMsgs = const [];
-      } else if (offPoolMessageFetcherForTest != null) {
+      } else if (targetedStubPageFetcherForTest == null &&
+          offPoolMessageFetcherForTest != null) {
         remoteMsgs = await offPoolMessageFetcherForTest(
           roomId: roomId,
           senderId: senderId,
         );
       } else {
         remoteAreStubs = true;
-        remoteMsgs = <Message>[];
-        const pageSize = 100;
-        var page = 0;
-        while (true) {
-          final rows = await _supabaseService.client
-              .from('messages')
-              .select('id, room_id, sender_id, created_at, updated_at')
-              .eq('room_id', roomId)
-              .eq('sender_id', senderId)
-              .eq('is_encrypted', true)
-              .eq('is_deleted', false)
-              .eq('is_silent_deleted', false)
-              // C21: tie-breaker id sesudah created_at — paginasi range
-              // stabil walau banyak pesan berbagi timestamp yang sama.
-              .order('created_at', ascending: true)
-              .order('id', ascending: true)
-              .range(page * pageSize, page * pageSize + pageSize - 1);
-          final batch = (rows as List)
-              .whereType<Map<String, dynamic>>()
-              .map(Message.fromJson)
-              .toList();
-          remoteMsgs.addAll(batch);
-          page++;
-          if (batch.length < pageSize) break;
-        }
+        final pageFetcher = targetedStubPageFetcherForTest;
+        remoteMsgs = await fetchTargetedGroupStubsKeyset(
+          pageSize: 100,
+          fetchPage: ({afterCreatedAtUtc, afterId, required limit}) async {
+            if (pageFetcher != null) {
+              return pageFetcher(
+                roomId: roomId,
+                senderId: senderId,
+                afterCreatedAtUtc: afterCreatedAtUtc,
+                afterId: afterId,
+                limit: limit,
+              );
+            }
+            var query = _supabaseService.client
+                .from('messages')
+                .select('id, room_id, sender_id, created_at, updated_at')
+                .eq('room_id', roomId)
+                .eq('sender_id', senderId)
+                .eq('is_encrypted', true)
+                .eq('is_deleted', false)
+                .eq('is_silent_deleted', false);
+            if (afterCreatedAtUtc != null && afterId != null) {
+              query = query.or(
+                targetedStubCursorOrFilter(afterCreatedAtUtc, afterId),
+              );
+            }
+            final rows = await query
+                // Tie-breaker id sesudah created_at: urutan total yang
+                // sama dengan kursor keyset di atas.
+                .order('created_at', ascending: true)
+                .order('id', ascending: true)
+                .limit(limit);
+            return (rows as List)
+                .whereType<Map<String, dynamic>>()
+                .map(Message.fromJson)
+                .toList();
+          },
+        );
       }
-      // C21: urutan deterministik (created_at, id) + dedup id (halaman
-      // range dapat bergeser oleh hapus/sisip bersamaan).
+      // C21: urutan deterministik (created_at, id) + dedup id.
       final sortedRemote = List<Message>.of(remoteMsgs)
         ..sort((a, b) {
           final ts = a.createdAt.compareTo(b.createdAt);
@@ -4291,17 +4417,19 @@ class ChatRepository {
 
     for (final item in filtered) {
       try {
-        final plain = await decryptGroupMessageOnce(
+        final decrypted = await _decryptGroupMessageOnceDetailed(
           roomId: roomId,
           msg: item.msg,
           rawEnvelopeJson: item.rawEnvelope,
         );
+        final plain = decrypted.plain;
         if (plain.isNotEmpty && !GroupE2eeService.isUndecryptable(plain)) {
           final updatedMsg = item.msg.copyWith(content: plain);
           if (pool != null) {
             pool[item.msg.id] = updatedMsg;
           }
-          updatedMsgs.add(updatedMsg);
+          // Sudah persist di jalur dekripsi: jangan simpan dua kali.
+          if (!decrypted.persisted) updatedMsgs.add(updatedMsg);
           recoveredCount++;
           recoveredKeyIds.add(item.env.keyId);
           hasUpdated = true;
@@ -4535,17 +4663,18 @@ class ChatRepository {
       final rawEnvelope = rawById[msg.id];
       if (rawEnvelope == null) continue;
       try {
-        final plain = await decryptGroupMessageOnce(
+        final decrypted = await _decryptGroupMessageOnceDetailed(
           roomId: roomId,
           msg: msg,
           rawEnvelopeJson: rawEnvelope,
         );
+        final plain = decrypted.plain;
         if (plain.isEmpty || GroupE2eeService.isUndecryptable(plain)) {
           continue;
         }
         final updatedMsg = msg.copyWith(content: plain);
         pool[msg.id] = updatedMsg;
-        updatedMsgs.add(updatedMsg);
+        if (!decrypted.persisted) updatedMsgs.add(updatedMsg);
         hasUpdated = true;
         // C15: plaintext terbukti -> pending tuple ini boleh dihapus.
         final env = GroupMessageEnvelope.tryParse(rawEnvelope);
@@ -9161,25 +9290,48 @@ class ChatRepository {
   }
 
   /// Mengambil SELURUH baris lewat paginasi `range` sampai halaman
-  /// terakhir terbukti kurang dari [pageSize] (C27): satu query tanpa
-  /// paginasi terpotong batas baris PostgREST dan tidak pernah boleh
-  /// dibaca sebagai "seluruhnya / bersih". Error halaman mana pun
-  /// diteruskan ke pemanggil (fail-closed), bukan hasil sebagian.
+  /// KOSONG membuktikan habis (C27). Halaman pendek TIDAK membuktikan
+  /// habis: batas baris server (PostgREST max-rows) bisa lebih kecil
+  /// dari [pageSize] yang diminta, dan membaca halaman pendek sebagai
+  /// "seluruhnya / bersih" menandai selesai permanen atas baris yang
+  /// terlewat. Offset maju sebesar baris yang benar-benar kembali.
+  /// Halaman melebihi [pageSize] atau kunci dobel antar-halaman
+  /// (range diabaikan server / urutan tak stabil) melempar — hasil
+  /// sebagian tidak pernah dikembalikan sebagai lengkap. Error halaman
+  /// mana pun diteruskan ke pemanggil (fail-closed).
   @visibleForTesting
   static Future<List<T>> fetchPaginatedRows<T>({
     required int pageSize,
     required Future<List<T>> Function(int from, int to) fetchPage,
+    String Function(T row)? keyOf,
   }) async {
     if (pageSize <= 0) {
       throw ArgumentError.value(pageSize, 'pageSize', 'harus positif');
     }
     final all = <T>[];
+    final seenKeys = <String>{};
     var from = 0;
     while (true) {
       final page = await fetchPage(from, from + pageSize - 1);
+      if (page.isEmpty) return all;
+      if (page.length > pageSize) {
+        throw StateError(
+          'Halaman paginasi melebihi ukuran yang diminta '
+          '(${page.length} > $pageSize); kelengkapan tidak terbukti.',
+        );
+      }
+      if (keyOf != null) {
+        for (final row in page) {
+          if (!seenKeys.add(keyOf(row))) {
+            throw StateError(
+              'Baris dobel antar-halaman paginasi; urutan tidak stabil '
+              'dan kelengkapan tidak terbukti.',
+            );
+          }
+        }
+      }
       all.addAll(page);
-      if (page.length < pageSize) return all;
-      from += pageSize;
+      from += page.length;
     }
   }
 
@@ -9192,10 +9344,16 @@ class ChatRepository {
   Future<List<({String roomId, bool isGroup, String? otherUserId})>>
       fetchAllUserRoomScopes() async {
     final userId = _supabaseService.currentUserId;
-    if (userId == null) return const [];
+    // Tanpa sesi BUKAN daftar kosong (C27): kosong palsu mengalir jadi
+    // clean slate/retroaktif selesai permanen atas room yang tidak
+    // pernah diperiksa. Pemanggil wajib gagal jujur dan mencoba lagi.
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Pengguna belum masuk; daftar ruang tidak terbukti.');
+    }
 
     final myRows = await fetchPaginatedRows<dynamic>(
       pageSize: _participantPageSize,
+      keyOf: (row) => (row['room_id'] ?? '').toString(),
       fetchPage: (from, to) async {
         final rows = await _supabaseService.client
             .from('room_participants')
@@ -9211,11 +9369,17 @@ class ChatRepository {
     final isGroupByRoom = <String, bool>{};
     for (final row in myRows) {
       final rid = (row['room_id'] ?? '').toString();
-      if (rid.isEmpty) continue;
+      // Baris malformed tidak boleh diam-diam menghilangkan room dari
+      // sapuan lalu ditandai selesai permanen (C27).
+      if (rid.isEmpty) {
+        throw StateError('Baris peserta tanpa room_id; daftar ruang '
+            'tidak terbukti lengkap.');
+      }
       final roomObj = row['chat_rooms'];
-      final isGroup = roomObj is Map
-          ? (roomObj['room_type'] == 'group')
-          : false;
+      if (roomObj is! Map || roomObj['room_type'] == null) {
+        throw StateError('Tipe ruang tidak terbukti untuk room $rid.');
+      }
+      final isGroup = roomObj['room_type'] == 'group';
       if (!isGroupByRoom.containsKey(rid)) {
         roomIds.add(rid);
       }
@@ -9234,6 +9398,8 @@ class ChatRepository {
       participants.addAll(
         await fetchPaginatedRows<dynamic>(
           pageSize: _participantPageSize,
+          keyOf: (row) =>
+              '${row['room_id'] ?? ''}|${row['profile_id'] ?? ''}',
           fetchPage: (from, to) async {
             final rows = await _supabaseService.client
                 .from('room_participants')
@@ -9252,7 +9418,10 @@ class ChatRepository {
     for (final p in participants) {
       final rid = (p['room_id'] ?? '').toString();
       final pid = (p['profile_id'] ?? '').toString();
-      if (rid.isEmpty || pid.isEmpty) continue;
+      if (rid.isEmpty || pid.isEmpty) {
+        throw StateError('Baris peserta malformed; daftar ruang tidak '
+            'terbukti lengkap.');
+      }
       if (pid != userId && !otherUserByRoom.containsKey(rid)) {
         otherUserByRoom[rid] = pid;
       }
@@ -9271,85 +9440,134 @@ class ChatRepository {
         .toList(growable: false);
   }
 
-  /// Probe sentinel server-saja pra-cutoff (C27): true bila ada pesan
-  /// terenkripsi `<= cutoffUtc` di room pengguna yang belum disembunyi-
-  /// kan dan room-nya belum ditandai `history_cleared_at >= cutoff`.
-  /// false hanya bila terbukti tidak ada; null bila pemeriksaan belum
-  /// tuntas (error, tanpa sesi, kandidat melebihi batas periksa) —
-  /// pemanggil dilarang menandai evaluasi retroaktif selesai permanen.
+  /// Daftar sentinel server pra-cutoff (C27/C29): pesan terenkripsi
+  /// `<= cutoffUtc` di room pengguna yang belum disembunyikan dan
+  /// room-nya belum ditandai `history_cleared_at >= cutoff`. Seluruh
+  /// tahap terpaginasi sampai halaman kosong membuktikan habis —
+  /// batas kandidat/halaman pendek tidak pernah dibaca sebagai bersih.
+  /// Melempar bila pemeriksaan belum tuntas (tanpa sesi, baris
+  /// malformed, error server): pemanggil dilarang menandai evaluasi
+  /// retroaktif/manual selesai permanen atas hasil yang belum terbukti.
+  Future<List<({String id, String roomId, DateTime? createdAt})>>
+      listServerPreCutoffEncryptedMessageRefs(DateTime cutoffUtc) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null || userId.isEmpty) {
+      throw StateError('Pengguna belum masuk; sentinel server tidak '
+          'terbukti.');
+    }
+    final participantRows = await fetchPaginatedRows<dynamic>(
+      pageSize: _participantPageSize,
+      keyOf: (row) => (row['room_id'] ?? '').toString(),
+      fetchPage: (from, to) async {
+        final rows = await _supabaseService.client
+            .from('room_participants')
+            .select('room_id, history_cleared_at')
+            .eq('profile_id', userId)
+            .order('room_id')
+            .range(from, to)
+            .timeout(const Duration(seconds: 4));
+        return rows as List;
+      },
+    );
+    final openRoomIds = <String>[];
+    for (final row in participantRows) {
+      final rid = (row['room_id'] ?? '').toString();
+      if (rid.isEmpty) {
+        throw StateError('Baris peserta tanpa room_id; sentinel server '
+            'tidak terbukti.');
+      }
+      final cleared = parseHistoryClearedAt(row['history_cleared_at']);
+      if (row['history_cleared_at'] != null && cleared == null) {
+        throw StateError('history_cleared_at tidak terparse untuk $rid.');
+      }
+      if (cleared != null && !cleared.isBefore(cutoffUtc.toUtc())) {
+        continue;
+      }
+      openRoomIds.add(rid);
+    }
+    if (openRoomIds.isEmpty) return const [];
+
+    final candidates = <({String id, String roomId, DateTime? createdAt})>[];
+    for (var i = 0; i < openRoomIds.length; i += 200) {
+      final chunk = openRoomIds.sublist(
+        i,
+        i + 200 > openRoomIds.length ? openRoomIds.length : i + 200,
+      );
+      final rows = await fetchPaginatedRows<dynamic>(
+        pageSize: _participantPageSize,
+        keyOf: (row) => (row['id'] ?? '').toString(),
+        fetchPage: (from, to) async {
+          final page = await _supabaseService.client
+              .from('messages')
+              .select('id, room_id, created_at')
+              .inFilter('room_id', chunk)
+              .eq('is_encrypted', true)
+              .eq('is_deleted', false)
+              .lte('created_at', cutoffUtc.toUtc().toIso8601String())
+              .order('id')
+              .range(from, to)
+              .timeout(const Duration(seconds: 4));
+          return page as List;
+        },
+      );
+      for (final row in rows) {
+        final id = (row['id'] ?? '').toString();
+        final rid = (row['room_id'] ?? '').toString();
+        final created = DateTime.tryParse(
+          (row['created_at'] ?? '').toString(),
+        )?.toUtc();
+        if (id.isEmpty || rid.isEmpty || created == null) {
+          throw StateError('Baris pesan pra-cutoff malformed; sentinel '
+              'server tidak terbukti.');
+        }
+        candidates.add((id: id, roomId: rid, createdAt: created));
+      }
+    }
+    if (candidates.isEmpty) return const [];
+
+    final hiddenIds = <String>{};
+    for (var i = 0; i < candidates.length; i += 200) {
+      final chunkIds = candidates
+          .sublist(
+            i,
+            i + 200 > candidates.length ? candidates.length : i + 200,
+          )
+          .map((c) => c.id)
+          .toList(growable: false);
+      final hiddenRows = await fetchPaginatedRows<dynamic>(
+        pageSize: _participantPageSize,
+        keyOf: (row) => (row['message_id'] ?? '').toString(),
+        fetchPage: (from, to) async {
+          final page = await _supabaseService.client
+              .from('hidden_messages')
+              .select('message_id')
+              .eq('profile_id', userId)
+              .inFilter('message_id', chunkIds)
+              .order('message_id')
+              .range(from, to)
+              .timeout(const Duration(seconds: 4));
+          return page as List;
+        },
+      );
+      for (final row in hiddenRows) {
+        final mid = (row['message_id'] ?? '').toString();
+        if (mid.isNotEmpty) hiddenIds.add(mid);
+      }
+    }
+    return candidates
+        .where((c) => !hiddenIds.contains(c.id))
+        .toList(growable: false);
+  }
+
+  /// Probe sentinel server-saja pra-cutoff (C27): true bila ada,
+  /// false hanya bila terbukti tidak ada, null bila pemeriksaan belum
+  /// tuntas — pemanggil dilarang menandai selesai permanen pada null.
   Future<bool?> probeServerPreCutoffEncryptedHistory(
     DateTime cutoffUtc,
   ) async {
-    final userId = _supabaseService.currentUserId;
-    if (userId == null || userId.isEmpty) return null;
     try {
-      // C27: terpaginasi penuh berurutan room_id (PK room_id+profile_id
-      // membuat urutan stabil). Satu query terpotong batas PostgREST
-      // tidak pernah membuktikan bersih untuk ditandai permanen.
-      final participantRows = await fetchPaginatedRows<dynamic>(
-        pageSize: _participantPageSize,
-        fetchPage: (from, to) async {
-          final rows = await _supabaseService.client
-              .from('room_participants')
-              .select('room_id, history_cleared_at')
-              .eq('profile_id', userId)
-              .order('room_id')
-              .range(from, to)
-              .timeout(const Duration(seconds: 4));
-          return rows as List;
-        },
-      );
-      final openRoomIds = <String>[];
-      for (final row in participantRows) {
-        final rid = (row['room_id'] ?? '').toString();
-        if (rid.isEmpty) continue;
-        final cleared = parseHistoryClearedAt(row['history_cleared_at']);
-        if (row['history_cleared_at'] != null && cleared == null) {
-          return null;
-        }
-        if (cleared != null && !cleared.isBefore(cutoffUtc.toUtc())) {
-          continue;
-        }
-        openRoomIds.add(rid);
-      }
-      if (openRoomIds.isEmpty) return false;
-      const candidateLimit = 500;
-      // Per potongan room agar daftar room besar hasil paginasi tetap
-      // terperiksa seluruhnya; potongan yang mencapai batas kandidat
-      // dan seluruhnya tersembunyi = belum tuntas (null), bukan bersih.
-      var inconclusive = false;
-      for (var i = 0; i < openRoomIds.length; i += 200) {
-        final chunk = openRoomIds.sublist(
-          i,
-          i + 200 > openRoomIds.length ? openRoomIds.length : i + 200,
-        );
-        final candidates = await _supabaseService.client
-            .from('messages')
-            .select('id')
-            .inFilter('room_id', chunk)
-            .eq('is_encrypted', true)
-            .eq('is_deleted', false)
-            .lte('created_at', cutoffUtc.toUtc().toIso8601String())
-            .limit(candidateLimit)
-            .timeout(const Duration(seconds: 4));
-        final candidateIds = (candidates as List)
-            .map((r) => (r['id'] ?? '').toString())
-            .where((id) => id.isNotEmpty)
-            .toList(growable: false);
-        if (candidateIds.isEmpty) continue;
-        final hiddenRows = await _supabaseService.client
-            .from('hidden_messages')
-            .select('message_id')
-            .eq('profile_id', userId)
-            .inFilter('message_id', candidateIds)
-            .timeout(const Duration(seconds: 4));
-        final hiddenIds = (hiddenRows as List)
-            .map((r) => (r['message_id'] ?? '').toString())
-            .toSet();
-        if (candidateIds.any((id) => !hiddenIds.contains(id))) return true;
-        if (candidateIds.length >= candidateLimit) inconclusive = true;
-      }
-      return inconclusive ? null : false;
+      final refs = await listServerPreCutoffEncryptedMessageRefs(cutoffUtc);
+      return refs.isNotEmpty;
     } catch (_) {
       return null;
     }

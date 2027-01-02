@@ -185,7 +185,8 @@ class _GuestPinSetupGateScreenState
       // sebelum home (vault master, cache room, draft, purge) — jalur
       // ini sebelumnya masuk home tanpa persiapan sesi sama sekali.
       // Bila ternyata sesi guest, prepare decoy menutup vault master.
-      await MasterSessionBootstrap.prepareSession(
+      final sessionTeardownConfirmed =
+          await MasterSessionBootstrap.prepareSession(
         ref,
         isDecoy: authState.isGuestActive,
         isDuress: false,
@@ -193,6 +194,16 @@ class _GuestPinSetupGateScreenState
         triggerPurge: true,
       );
       if (!mounted) return;
+      if (!sessionTeardownConfirmed) {
+        // C6: teardown guest belum terkonfirmasi memblokir masuk;
+        // kembali ke PIN untuk mengulang, bukan navigasi home.
+        Navigator.pushReplacementNamed(
+          context,
+          AppRoutes.pin,
+          arguments: false,
+        );
+        return;
+      }
       ref.read(autoLockControllerProvider).markAppUnlocked(ref: ref);
       if (authState.needsUsername) {
         Navigator.pushReplacementNamed(context, AppRoutes.setUsername);

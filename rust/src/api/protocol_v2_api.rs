@@ -408,6 +408,15 @@ pub fn v2_init_engine(
     Ok(handle_id)
 }
 
+/// Menutup satu handle. `true` = handle sudah tidak terdaftar
+/// (baru saja dikeluarkan di sini, sudah ditutup sebelumnya, atau
+/// dikeluarkan `close_all_engines`/evict init) sehingga Dart boleh
+/// menganggap penutupan terkonfirmasi dan berhenti retry.
+/// `false` HANYA bila handle masih terdaftar sesudah batas tunggu
+/// clone in-flight: evict dibatalkan, handle sehat tetap hidup,
+/// dan Dart wajib mengarantina + mencoba lagi (C5). Mencampur
+/// kedua arti itu membuat handle yang sudah tertutup dikarantina
+/// dan di-retry selamanya.
 pub fn v2_close_engine(handle_id: u64) -> bool {
     let _lifecycle = lock_engine_lifecycle();
     let existing = {
@@ -415,7 +424,8 @@ pub fn v2_close_engine(handle_id: u64) -> bool {
         registry.get(&handle_id).cloned()
     };
     let Some(handle) = existing else {
-        return false;
+        // Sudah tidak terdaftar = sudah tertutup.
+        return true;
     };
     mark_evicting(&[handle_id]);
     if !wait_for_handle_clones(&handle) {
@@ -430,10 +440,9 @@ pub fn v2_close_engine(handle_id: u64) -> bool {
     unmark_evicting(&[handle_id]);
     if let Some(handle) = removed {
         wait_and_drop_handle(handle);
-        true
-    } else {
-        false
     }
+    // Handle tidak lagi di registry pada kedua cabang ini.
+    true
 }
 
 pub fn v2_local_identity(handle_id: u64) -> Result<V2IdentityDto, String> {
@@ -976,6 +985,37 @@ pub fn v2_verify_call_sdp_v2(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_close_unknown_or_already_closed_handle_is_confirmed_closed() {
+        let _lock = memory_guard::TEST_REGISTRY_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // Handle yang sudah tidak terdaftar (tidak pernah ada, sudah
+        // ditutup, atau dikeluarkan close_all/init evict) adalah
+        // tertutup terkonfirmasi, bukan belum terkonfirmasi: Dart
+        // tidak boleh mengarantina + retry selamanya (C5). `false`
+        // hanya untuk handle yang masih terdaftar sesudah batas
+        // tunggu clone in-flight.
+        assert!(v2_close_engine(u64::MAX - 7));
+
+        let pid = std::process::id();
+        let db = std::env::temp_dir().join(format!("mekaar_close_idem_{pid}.redb"));
+        let _ = std::fs::remove_file(&db);
+        let slot = memory_guard::store_secure_key(vec![0xE1u8; 32]).unwrap();
+        let h = v2_init_engine(
+            "close-idem".to_string(),
+            db.to_string_lossy().to_string(),
+            slot,
+        )
+        .unwrap();
+        assert!(v2_close_engine(h));
+        // Tutup kedua (retry Dart sesudah close pertama sebenarnya
+        // berhasil tetapi hasilnya hilang) tetap terkonfirmasi.
+        assert!(v2_close_engine(h));
+        memory_guard::zeroize_key(slot);
+        let _ = std::fs::remove_file(&db);
+    }
 
     #[test]
     fn test_lock_mutex_bounded_times_out_instead_of_hanging() {

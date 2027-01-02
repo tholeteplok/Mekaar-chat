@@ -180,6 +180,45 @@ class NewDeviceCleanSlateService {
     retroactiveNoticeNotifier.value = null;
   }
 
+  /// Baca kunci String tanpa melempar saat tipe tersimpan korup:
+  /// `typeCorrupt` membedakan "absen" dari "ada tetapi bukan String".
+  static ({String? value, bool typeCorrupt}) _prefsStringValue(
+    SharedPreferences prefs,
+    String key,
+  ) {
+    final raw = prefs.get(key);
+    if (raw == null) return (value: null, typeCorrupt: false);
+    if (raw is String) return (value: raw, typeCorrupt: false);
+    return (value: null, typeCorrupt: true);
+  }
+
+  /// Pulihkan nilai lama apa adanya (termasuk korup tipe) sesudah tulis
+  /// state gagal verifikasi, agar kegagalan tidak mengklaim sembuh.
+  static Future<void> _restorePrefsValue(
+    SharedPreferences prefs,
+    String key,
+    Object? previous,
+  ) async {
+    if (previous == null) {
+      await prefs.remove(key);
+    } else if (previous is String) {
+      await prefs.setString(key, previous);
+    } else if (previous is bool) {
+      await prefs.setBool(key, previous);
+    } else if (previous is int) {
+      await prefs.setInt(key, previous);
+    } else if (previous is double) {
+      await prefs.setDouble(key, previous);
+    } else if (previous is List) {
+      await prefs.setStringList(
+        key,
+        previous.map((e) => e.toString()).toList(growable: false),
+      );
+    } else {
+      await prefs.remove(key);
+    }
+  }
+
   /// Satu record durabel keputusan+pending (C26). Keputusan yang sudah
   /// ada SELALU mengalahkan pending warisan v1: pending tidak pernah
   /// mendahului keputusan fresh/completed/notNeeded.
@@ -202,9 +241,14 @@ class NewDeviceCleanSlateService {
     Future<SharedPreferences> Function()? prefsProvider,
   ) async {
     final prefs = await _getPrefs(prefsProvider);
-    final raw = prefs.getString(stateKeyFor(userId));
-    if (raw != null && raw.isNotEmpty) {
-      final parsed = _parseStateRecord(raw);
+    // Korup TIPE (bool/int/double/List tersimpan di kunci String) tidak
+    // boleh melempar dari getString lalu membuntukan kedua pilihan
+    // manual (C26): dibaca sebagai korup ambigu yang dapat diselesaikan
+    // keputusan manual eksplisit, bukan error baca permanen.
+    final stateRaw = _prefsStringValue(prefs, stateKeyFor(userId));
+    final raw = stateRaw.value;
+    if (stateRaw.typeCorrupt || (raw != null && raw.isNotEmpty)) {
+      final parsed = raw == null ? null : _parseStateRecord(raw);
       if (parsed != null) {
         return (
           decision: parsed.decision,
@@ -275,7 +319,9 @@ class NewDeviceCleanSlateService {
   _readLegacyState(SharedPreferences prefs, String userId) {
     var corrupt = false;
     CleanSlateDecision? legacyDecision;
-    final legacyRaw = prefs.getString(decisionKeyFor(userId));
+    final legacyValue = _prefsStringValue(prefs, decisionKeyFor(userId));
+    if (legacyValue.typeCorrupt) corrupt = true;
+    final legacyRaw = legacyValue.value;
     if (legacyRaw != null && legacyRaw.isNotEmpty) {
       for (final d in CleanSlateDecision.values) {
         if (d.name == legacyRaw) legacyDecision = d;
@@ -284,7 +330,9 @@ class NewDeviceCleanSlateService {
     }
     DateTime? legacyPending;
     if (legacyDecision == null) {
-      final pendingRaw = prefs.getString(pendingKeyFor(userId));
+      final pendingValue = _prefsStringValue(prefs, pendingKeyFor(userId));
+      if (pendingValue.typeCorrupt) corrupt = true;
+      final pendingRaw = pendingValue.value;
       if (pendingRaw != null && pendingRaw.isNotEmpty) {
         try {
           final decoded = jsonDecode(pendingRaw);
@@ -395,7 +443,10 @@ class NewDeviceCleanSlateService {
         }
       }
       final prefs = await _getPrefs(prefsProvider);
-      final previousRaw = prefs.getString(stateKeyFor(userId));
+      // Nilai lama bisa korup tipe; keputusan manual eksplisit
+      // menimpanya dengan record String sah (resolusi C26), kegagalan
+      // verifikasi memulihkannya apa adanya.
+      final previousRaw = prefs.get(stateKeyFor(userId));
       final payload = jsonEncode({
         'decision': decision?.name,
         'pending_cutoff': decision != null
@@ -406,11 +457,7 @@ class NewDeviceCleanSlateService {
       await prefs.reload();
       if (!ok || prefs.getString(stateKeyFor(userId)) != payload) {
         try {
-          if (previousRaw == null) {
-            await prefs.remove(stateKeyFor(userId));
-          } else {
-            await prefs.setString(stateKeyFor(userId), previousRaw);
-          }
+          await _restorePrefsValue(prefs, stateKeyFor(userId), previousRaw);
           await prefs.reload();
         } catch (_) {}
         return false;
@@ -1020,8 +1067,16 @@ class NewDeviceCleanSlateService {
         userId,
         prefsProvider: ports.prefsProvider,
       );
+      // Record korup ambigu + identitas ada adalah pilihan manual
+      // "bersihkan" pengguna (C26): eksekusi eksplisit ini resolusinya,
+      // bukan kebuntuan. Tanpa korup/pending, identitas ada tetap batal.
+      final corruptAmbiguous = await hasCorruptAmbiguousState(
+        userId,
+        prefsProvider: ports.prefsProvider,
+      );
       if (storageState == LocalIdentityStorageState.present &&
-          existingPending == null) {
+          existingPending == null &&
+          !corruptAmbiguous) {
         clearOnboardingArmed(userId);
         return const CleanSlateResult(
           completed: false,
@@ -1649,6 +1704,129 @@ class NewDeviceCleanSlateService {
     }
   }
 
+  /// Pembersihan manual LENGKAP (C29): batch lokal saja tidak pernah
+  /// cukup untuk selesai permanen — sentinel pra-cutoff yang hanya ada
+  /// di server (belum terunduh lokal) wajib ikut disembunyikan dan
+  /// diverifikasi ulang kosong. Probe server gagal / sentinel tetap
+  /// muncul / room held = belum selesai (`hasMoreRemaining`), pemanggil
+  /// dilarang menandai retroaktif selesai permanen.
+  Future<CleanSlateResult> executeManualCleanupComplete({
+    required DateTime cutoffUtc,
+    required Future<List<({String id, String roomId, DateTime? createdAt})>>
+    Function(int limit)
+    fetchLocalBatch,
+    required Future<List<({String id, String roomId, DateTime? createdAt})>>
+    Function()
+    fetchServerUnreadableRefs,
+    required Future<bool> Function(String roomId) isRoomHeld,
+    required Future<void> Function(String messageId, String roomId)
+    hideMessageStrict,
+    required Future<void> Function(List<String> ids) deleteLocalByIds,
+    required Future<void> Function(String roomId) clearUnreadableSummaryPreview,
+    int batchLimit = manualCleanupBatchLimit,
+  }) async {
+    final cutoff = cutoffUtc.toUtc();
+    bool actionable(({String id, String roomId, DateTime? createdAt}) ref) {
+      final created = ref.createdAt?.toUtc();
+      return created != null && !created.isAfter(cutoff);
+    }
+
+    CleanSlateResult merge(
+      CleanSlateResult a,
+      CleanSlateResult? b, {
+      required bool completed,
+      String? errorMessage,
+    }) {
+      final cleared = {...a.clearedRoomIds, ...?b?.clearedRoomIds};
+      final held = {...a.heldRoomIds, ...?b?.heldRoomIds};
+      return CleanSlateResult(
+        completed: completed,
+        clearedRoomCount: cleared.length,
+        heldRoomCount: held.length,
+        preservedCount: a.preservedCount + (b?.preservedCount ?? 0),
+        hasMoreRemaining: !completed,
+        clearedRoomIds: cleared,
+        heldRoomIds: held,
+        errorMessage: errorMessage,
+      );
+    }
+
+    final local = await executeManualCleanupBatches(
+      cutoffUtc: cutoff,
+      fetchBatch: fetchLocalBatch,
+      isRoomHeld: isRoomHeld,
+      hideMessageStrict: hideMessageStrict,
+      deleteLocalByIds: deleteLocalByIds,
+      clearUnreadableSummaryPreview: clearUnreadableSummaryPreview,
+      batchLimit: batchLimit,
+    );
+    if (!local.completed) return local;
+
+    final List<({String id, String roomId, DateTime? createdAt})> serverRefs;
+    try {
+      serverRefs = (await fetchServerUnreadableRefs())
+          .where(actionable)
+          .toList(growable: false);
+    } catch (_) {
+      return merge(
+        local,
+        null,
+        completed: false,
+        errorMessage:
+            'Riwayat lama di server belum dapat diperiksa. Coba lagi untuk melanjutkan.',
+      );
+    }
+    if (serverRefs.isEmpty) {
+      return merge(local, null, completed: true);
+    }
+
+    final remaining = [...serverRefs];
+    final server = await executeManualCleanupBatches(
+      cutoffUtc: cutoff,
+      fetchBatch: (limit) async => remaining.take(limit).toList(),
+      isRoomHeld: isRoomHeld,
+      hideMessageStrict: (id, roomId) async {
+        await hideMessageStrict(id, roomId);
+        remaining.removeWhere((r) => r.id == id);
+      },
+      deleteLocalByIds: deleteLocalByIds,
+      clearUnreadableSummaryPreview: clearUnreadableSummaryPreview,
+      batchLimit: batchLimit,
+    );
+    if (!server.completed) {
+      return merge(
+        local,
+        server,
+        completed: false,
+        errorMessage: server.errorMessage,
+      );
+    }
+
+    // Verifikasi ulang: hide yang tidak diakui server / sentinel
+    // pra-cutoff yang baru tiba tidak boleh ditandai selesai permanen.
+    try {
+      final verify = (await fetchServerUnreadableRefs()).where(actionable);
+      if (verify.isNotEmpty) {
+        return merge(
+          local,
+          server,
+          completed: false,
+          errorMessage:
+              'Masih ada riwayat lama di server yang belum dibersihkan. Coba lagi untuk melanjutkan.',
+        );
+      }
+    } catch (_) {
+      return merge(
+        local,
+        server,
+        completed: false,
+        errorMessage:
+            'Riwayat lama di server belum dapat diverifikasi. Coba lagi untuk melanjutkan.',
+      );
+    }
+    return merge(local, server, completed: true);
+  }
+
   /// Pembersihan manual eksplisit oleh pengguna ketika cutoff otomatis tidak
   /// dapat dibuktikan (C29 / R10). Terikat cutoff yang sama dengan janji
   /// dialog (`e2ee_key_updated_at`, dijepit ke waktu server): sentinel
@@ -1690,13 +1868,17 @@ class NewDeviceCleanSlateService {
         cutoffUtc = serverNowUtc;
       }
       final effectiveCutoff = cutoffUtc;
-      final result = await executeManualCleanupBatches(
+      // C29: lokal + sentinel server + verifikasi ulang sebelum
+      // boleh ditandai selesai permanen di bawah.
+      final result = await executeManualCleanupComplete(
         cutoffUtc: effectiveCutoff,
-        fetchBatch: (limit) => LocalMessageDatabase.instance
+        fetchLocalBatch: (limit) => LocalMessageDatabase.instance
             .listUnreadableLocalMessages(
               cutoffUtc: effectiveCutoff,
               limit: limit,
             ),
+        fetchServerUnreadableRefs: () =>
+            chatRepo.listServerPreCutoffEncryptedMessageRefs(effectiveCutoff),
         isRoomHeld: (roomId) async {
           // Probe legal-hold lewat RPC cutoff epoch: held tidak menulis
           // apa pun; tidak held hanya memasang penanda epoch (tanpa pesan
@@ -1720,7 +1902,25 @@ class NewDeviceCleanSlateService {
       );
       // Cap/batch belum habis atau room held: TIDAK ditandai selesai
       // permanen dan notice dipertahankan agar dapat dilanjutkan.
+      // Probe terakhir tepat sebelum penandaan permanen (C29):
+      // sentinel server yang tiba di tengah proses menahan penandaan.
       if (result.completed && result.heldRoomCount == 0) {
+        final probe = await chatRepo.probeServerPreCutoffEncryptedHistory(
+          effectiveCutoff,
+        );
+        if (probe != false) {
+          return CleanSlateResult(
+            completed: false,
+            clearedRoomCount: result.clearedRoomCount,
+            heldRoomCount: result.heldRoomCount,
+            preservedCount: result.preservedCount,
+            hasMoreRemaining: true,
+            clearedRoomIds: result.clearedRoomIds,
+            heldRoomIds: result.heldRoomIds,
+            errorMessage:
+                'Masih ada riwayat lama di server yang belum dibersihkan. Coba lagi untuk melanjutkan.',
+          );
+        }
         final marked = await markRetroactiveDone(userId);
         if (!marked) {
           return const CleanSlateResult(

@@ -896,23 +896,23 @@ class MessageNotificationListener {
     required bool isGuestActive,
     required AuthUnlockMode unlockMode,
   }) async {
-    if (!LocalMessageDatabase.instance.isDecoy) {
-      try {
-        final meta = resolveHistoryClearedMetaOverrideForTest != null
-            ? await resolveHistoryClearedMetaOverrideForTest!(event.roomId)
-            : await _ref
-                  .read(chatRepositoryProvider)
-                  .resolveHistoryClearedMeta(event.roomId);
-        if (!cutoffAllowsNotificationEmission(
-          metaKnown: meta.isKnown,
-          historyClearedAt: meta.historyClearedAt,
-          createdAtUtc: event.targetCreatedAtUtc,
-        )) {
-          return;
-        }
-      } catch (_) {
+    // Gerbang cutoff reaksi berlaku semua sesi termasuk guest/decoy
+    // (C29): sesi kedua tidak mengecualikan cutoff riwayat.
+    try {
+      final meta = resolveHistoryClearedMetaOverrideForTest != null
+          ? await resolveHistoryClearedMetaOverrideForTest!(event.roomId)
+          : await _ref
+                .read(chatRepositoryProvider)
+                .resolveHistoryClearedMeta(event.roomId);
+      if (!cutoffAllowsNotificationEmission(
+        metaKnown: meta.isKnown,
+        historyClearedAt: meta.historyClearedAt,
+        createdAtUtc: event.targetCreatedAtUtc,
+      )) {
         return;
       }
+    } catch (_) {
+      return;
     }
     // Sesi berubah selama gerbang: jangan mutasi buffer sesi baru.
     if (_disposed) return;
@@ -1011,25 +1011,24 @@ class MessageNotificationListener {
         : await _isRoomMuted(event.roomId);
     if (isMuted || !isSessionStillValid()) return;
 
-    // C29 / R10: Gerbang cutoff titik emisi untuk notifikasi reaksi in-app
-    if (!LocalMessageDatabase.instance.isDecoy) {
-      try {
-        final meta = resolveHistoryClearedMetaOverrideForTest != null
-            ? await resolveHistoryClearedMetaOverrideForTest!(event.roomId)
-            : await _ref
-                  .read(chatRepositoryProvider)
-                  .resolveHistoryClearedMeta(event.roomId);
-        if (!isSessionStillValid() ||
-            !cutoffAllowsNotificationEmission(
-              metaKnown: meta.isKnown,
-              historyClearedAt: meta.historyClearedAt,
-              createdAtUtc: event.targetCreatedAtUtc,
-            )) {
-          return;
-        }
-      } catch (_) {
+    // C29 / R10: Gerbang cutoff titik emisi untuk notifikasi reaksi
+    // in-app, semua sesi termasuk guest/decoy.
+    try {
+      final meta = resolveHistoryClearedMetaOverrideForTest != null
+          ? await resolveHistoryClearedMetaOverrideForTest!(event.roomId)
+          : await _ref
+                .read(chatRepositoryProvider)
+                .resolveHistoryClearedMeta(event.roomId);
+      if (!isSessionStillValid() ||
+          !cutoffAllowsNotificationEmission(
+            metaKnown: meta.isKnown,
+            historyClearedAt: meta.historyClearedAt,
+            createdAtUtc: event.targetCreatedAtUtc,
+          )) {
         return;
       }
+    } catch (_) {
+      return;
     }
 
     final cachedRooms = _ref.read(chatRoomsProvider).valueOrNull ?? [];

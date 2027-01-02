@@ -1943,13 +1943,22 @@ class GroupKeyDistributionService {
         // dikodekan di last_status (PendingProbeEscalation); attempt
         // request tidak naik, tetapi probe inconclusive berulang tidak
         // lagi dijadwal ulang 5 menit selamanya.
+        // C15 slice B: episode transient (unavailable/fetchFailed) membawa
+        // hitungan inconclusive lama apa adanya — tidak menaikkan, tidak
+        // mereset — agar offline selang-seling tidak membakar maupun
+        // menghapus eskalasi dekripsi-gagal yang sudah terbukti.
+        final preservedInconclusive =
+            PendingProbeEscalation.inconclusiveCount(entry.lastStatus);
         Future<void> rescheduleProbeUnavailable() async {
           final count =
               PendingProbeEscalation.unavailableCount(entry.lastStatus) + 1;
           await reschedule(
             attemptCount: entry.attemptCount,
             delay: PendingProbeEscalation.delayForCount(count),
-            status: PendingProbeEscalation.unavailableStatus(count),
+            status: PendingProbeEscalation.unavailableStatus(
+              count,
+              inconclusiveCount: preservedInconclusive,
+            ),
           );
         }
 
@@ -1981,6 +1990,22 @@ class GroupKeyDistributionService {
           await rescheduleProbeUnavailable();
           continue;
         }
+        if (evidence == PendingKeyEvidence.decryptProbeFetchFailed) {
+          // Fetch gagal (offline) bukan bukti dekripsi gagal: attempt dan
+          // hitungan inconclusive tidak naik, tidak ada terminal berapa
+          // kali pun berulang; hanya jeda fetchFailed yang naik berplafon.
+          final count =
+              PendingProbeEscalation.fetchFailedCount(entry.lastStatus) + 1;
+          await reschedule(
+            attemptCount: entry.attemptCount,
+            delay: PendingProbeEscalation.delayForCount(count),
+            status: PendingProbeEscalation.fetchFailedStatus(
+              count,
+              inconclusiveCount: preservedInconclusive,
+            ),
+          );
+          continue;
+        }
         final decision = PendingKeyOutcomeClassifier.decide(evidence);
         if (decision.mayDeletePending) {
           try {
@@ -2001,7 +2026,10 @@ class GroupKeyDistributionService {
             await reschedule(
               attemptCount: entry.attemptCount,
               delay: PendingProbeEscalation.delayForCount(count),
-              status: PendingProbeEscalation.deleteFailedStatus(count),
+              status: PendingProbeEscalation.deleteFailedStatus(
+                count,
+                inconclusiveCount: preservedInconclusive,
+              ),
             );
           }
           continue;

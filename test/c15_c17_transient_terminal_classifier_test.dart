@@ -116,6 +116,7 @@ void main() {
       for (final evidence in [
         PendingKeyEvidence.stateInstalledOnly,
         PendingKeyEvidence.decryptProbeInconclusive,
+        PendingKeyEvidence.decryptProbeFetchFailed,
         PendingKeyEvidence.terminalHookAbsent,
         PendingKeyEvidence.guardAbsent,
         PendingKeyEvidence.guardCloaked,
@@ -149,7 +150,7 @@ void main() {
     });
 
     test(
-      'probe dekripsi: sisa gagal/fetch gagal/nol kandidat inconclusive',
+      'probe dekripsi: sisa gagal/nol kandidat inconclusive, fetch gagal transient terpisah',
       () {
         PendingKeyEvidence evidenceOf(PendingPlaintextProbeResult r) =>
             PendingKeyOutcomeClassifier.evidenceForDecryptProbe(r);
@@ -169,7 +170,7 @@ void main() {
             remainingFailedCount: 0,
             fetchFailed: true,
           )),
-          PendingKeyEvidence.decryptProbeInconclusive,
+          PendingKeyEvidence.decryptProbeFetchFailed,
         );
         expect(
           evidenceOf((

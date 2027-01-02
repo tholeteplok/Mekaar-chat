@@ -1025,6 +1025,59 @@ void main() {
       expect(emitted.last['body'], '••••••••');
     });
 
+    test('notif_reaksi_guest_pra_cutoff_ditahan_pasca_cutoff_jalan',
+        () async {
+      // C29: gerbang cutoff reaksi berlaku sesi guest/decoy juga.
+      final emitted = <Map<String, dynamic>>[];
+      NotificationService.debugNotificationSink = (e) async => emitted.add(e);
+      final cutoff = DateTime.utc(2027, 1, 2, 9);
+      final h = buildNotifHarness(isGuest: true);
+      h.listener.resolveHistoryClearedMetaOverrideForTest = (_) async =>
+          (isKnown: true, historyClearedAt: cutoff);
+      // Target pra-cutoff: nol emisi walau sesi guest.
+      h.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: {
+            'id': 'mg-pre',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': '2027-01-02T08:00:00Z',
+            'reactions': {},
+          },
+          newRecord: {
+            'id': 'mg-pre',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': '2027-01-02T08:00:00Z',
+            'reactions': {'👍': ['u-budi']},
+          },
+        ),
+      );
+      await h.listener.lastPendingReactionForTest;
+      expect(emitted, isEmpty);
+      // Target pasca-cutoff: reaksi sah tetap terbit di sesi guest.
+      h.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: {
+            'id': 'mg-post',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': '2027-01-02T10:00:00Z',
+            'reactions': {},
+          },
+          newRecord: {
+            'id': 'mg-post',
+            'room_id': 'r1',
+            'sender_id': 'u-me',
+            'created_at': '2027-01-02T10:00:00Z',
+            'reactions': {'👍': ['u-budi']},
+          },
+        ),
+      );
+      await h.listener.lastPendingReactionForTest;
+      expect(emitted.length, 1);
+    });
+
     test('notif_reaksi_beruntun_digabung_update_sama_tidak_ulang', () async {
       final emitted = <Map<String, dynamic>>[];
       NotificationService.debugNotificationSink = (e) async => emitted.add(e);

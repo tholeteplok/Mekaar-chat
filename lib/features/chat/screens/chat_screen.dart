@@ -313,6 +313,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   ProviderContainer? _container;
   final Object _roomOwnerToken = Object();
   int _draftSessionEpoch = 0;
+
+  /// Generasi room aktif State ini (C24 slice B): naik tiap chatId
+  /// berganti saat State dipakai ulang. Hasil async room lama yang tiba
+  /// terlambat wajib dibuang, bukan menimpa peserta/pin/banner/pending
+  /// room baru — `mounted` saja tidak membuktikan room masih sama.
+  int _roomGeneration = 0;
+  bool _isCurrentRoom(int generation, String roomId) =>
+      mounted && generation == _roomGeneration && widget.chatId == roomId;
   late final ChatScreenController _controller;
   final GlobalKey<ChatComposerState> _composerKey =
       GlobalKey<ChatComposerState>();
@@ -333,6 +341,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Message? _replyMessage;
   Message? _editingMessage;
   PendingFailedSend? _pendingFailedSend;
+
+  /// Buffer gagal-kirim per room (C24): pending room lama tidak tampil/
+  /// terpulihkan di room baru, tetapi tidak hilang bila kembali.
+  final Map<String, PendingFailedSend> _pendingFailedSendByRoom = {};
   bool _isLoadingOlderMessages = false;
   final Set<String> _selectedMessageIds = <String>{};
   final Set<String> _selectedCallIds = <String>{};
@@ -430,8 +442,60 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         effectiveOtherUserId: widget.otherUserId,
       );
       _isGroup = widget.isGroup;
+      // C24 slice B: generasi naik + SELURUH state terikat room lama
+      // direset SINKRON sebelum frame room baru, selagi detail room baru
+      // belum tiba: peserta/mention, announcement+role, pin (+channel
+      // realtime pin room lama), history-cleared, hidden calls, pending
+      // gagal-kirim, pencarian, banner kunci, last-read/last-seen.
+      // Tanpa ini room baru mewarisi tampilan & hak room lama.
+      _roomGeneration++;
       _peerKeyTrust = null;
+      _isUsingV2KeyTrust = false;
       _changedGroupMemberKeys = const [];
+      _participantNames = {};
+      _participantAvatars = {};
+      _mentionCandidates = const [];
+      _isGroupAnnouncementOnly = false;
+      _canSendInGroupAnnouncement = true;
+      _myGroupRole = 'member';
+      _myHistoryClearedAt = null;
+      _historyClearedKnown = false;
+      _pinnedMessageId = null;
+      _pinnedMessageCreatedAt = null;
+      _roomPinChannel?.unsubscribe();
+      _roomPinChannel = null;
+      _hiddenCallIds = Set<String>.from(
+        _hiddenCallsMemoryCache[newRoomId] ??
+            CallRepository.getCachedHiddenCallIds(newRoomId),
+      );
+      if (_pendingFailedSend != null) {
+        _pendingFailedSendByRoom[oldRoomId] = _pendingFailedSend!;
+      }
+      _pendingFailedSend = _pendingFailedSendByRoom.remove(newRoomId);
+      _searchDebounceTimer?.cancel();
+      _searchDebounceTimer = null;
+      _isSearching = false;
+      _searchQuery = '';
+      _isFilterMode = false;
+      _activeHitIndex = 0;
+      _searchController.clear();
+      _isEmojiPickerOpen = false;
+      _wasKeyboardOpenOnPause = false;
+      _hasPendingAutoRead = false;
+      _didMarkReadOnPop = false;
+      _isLoadingOlderMessages = false;
+      _measuredLiveBannerHeight = 0.0;
+      _measuredKeyBannerHeight = 0.0;
+      _otherLastRead = null;
+      _entryLastReadAt = widget.initialLastReadAt;
+      _preEntryLocalLastReadFuture = null;
+      _hasCompletedEntranceReadSnapshot = _entryLastReadAt != null;
+      _otherLastSeenNotifier.value = null;
+      _hasJumpedToUnread = false;
+      _newMessageCount.value = 0;
+      _flashTimer?.cancel();
+      _flashTimer = null;
+      _flashId.value = null;
       _replyMessage = null;
       _editingMessage = null;
       _clearSelection();
@@ -453,6 +517,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _resolvedAvatarUrl = null;
       _resolvedOtherUserId = null;
       _avatarUrlResolved = false;
+      _seedRoomLocalState(newRoomId, _roomGeneration);
       _resolveMissingRoomMetadata();
       if (_effectiveIsGroup) {
         unawaited(_loadGroupParticipants());
@@ -606,14 +671,57 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
   }
 
-  Future<void> _loadHiddenCalls() async {
+  /// Seed state lokal terikat room (history-cleared, snapshot last-read
+  /// pra-masuk, hidden calls) untuk [roomId] generasi [generation];
+  /// hasil room lama yang tiba terlambat dibuang (C24 slice B).
+  void _seedRoomLocalState(String roomId, int generation) {
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      // C29 / R10: seed cutoff lokal segera agar banner pin / pesan lama
+      // terfilter sebelum respons server tiba.
+      unawaited(
+        LocalMessageDatabase.instance
+            .getRoomHistoryClearedMeta(roomId)
+            .then((meta) {
+              if (!_isCurrentRoom(generation, roomId)) return;
+              if (meta.isKnown) {
+                setState(() {
+                  _historyClearedKnown = true;
+                  if (meta.historyClearedAt != null &&
+                      (_myHistoryClearedAt == null ||
+                          meta.historyClearedAt!.isAfter(
+                            _myHistoryClearedAt!,
+                          ))) {
+                    _myHistoryClearedAt = meta.historyClearedAt;
+                  }
+                });
+              }
+            })
+            .catchError((_) {}),
+      );
+    }
+    if (_entryLastReadAt == null && !LocalMessageDatabase.instance.isDecoy) {
+      _preEntryLocalLastReadFuture = LocalMessageDatabase.instance
+          .getRoomLocalLastReadAt(roomId)
+          .catchError((_) => null);
+      _hasCompletedEntranceReadSnapshot = false;
+    } else {
+      _preEntryLocalLastReadFuture = null;
+      _hasCompletedEntranceReadSnapshot = true;
+    }
+    unawaited(_loadHiddenCalls(roomId, generation));
+  }
+
+  Future<void> _loadHiddenCalls([String? roomId, int? generation]) async {
+    final targetRoomId = roomId ?? widget.chatId;
+    final targetGeneration = generation ?? _roomGeneration;
     try {
       final prefs = await SharedPreferences.getInstance();
       final list =
-          prefs.getStringList('hidden_call_ids_${widget.chatId}') ?? [];
-      if (mounted && list.isNotEmpty) {
+          prefs.getStringList('hidden_call_ids_$targetRoomId') ?? [];
+      if (_isCurrentRoom(targetGeneration, targetRoomId) &&
+          list.isNotEmpty) {
         final newSet = list.toSet();
-        _hiddenCallsMemoryCache[widget.chatId] = newSet;
+        _hiddenCallsMemoryCache[targetRoomId] = newSet;
         setState(() => _hiddenCallIds = newSet);
       }
     } catch (_) {}
@@ -702,6 +810,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _effectiveIsGroup ? null : (_resolvedOtherUserId ?? widget.otherUserId);
 
   Future<bool> _applyFreshDirectPeerProfile(String peerId) async {
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
     Map<String, dynamic>? profile;
     try {
       profile = await ref
@@ -710,7 +820,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     } catch (_) {
       return false;
     }
-    if (profile == null || !mounted) return false;
+    if (profile == null || !_isCurrentRoom(generation, roomId)) {
+      return false;
+    }
 
     final name = ProfileNameResolver.fromMap(profile, fallback: 'User');
     final avatar = name.isNotEmpty ? name[0].toUpperCase() : 'U';
@@ -724,13 +836,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _avatarUrlResolved = true;
     });
     _controller.startPresenceHeartbeat();
-    if (widget.chatId != 'room_welcome_mekaar') {
+    if (roomId != 'room_welcome_mekaar') {
       unawaited(
         ref
             .read(chatRepositoryProvider)
             .getLastSeen(peerId)
             .then((ls) {
-              if (mounted) _otherLastSeenNotifier.value = ls;
+              if (_isCurrentRoom(generation, roomId)) {
+                _otherLastSeenNotifier.value = ls;
+              }
             })
             .catchError((_) {}),
       );
@@ -750,6 +864,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _resolveMissingRoomMetadata() async {
+    // C24 slice B: ikat ke room/generasi saat dipanggil; hasil room lama
+    // yang tiba terlambat tidak menimpa metadata room baru.
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
+    final otherUserId = widget.otherUserId;
     if (_effectiveIsGroup) {
       unawaited(_loadGroupParticipants());
       return;
@@ -771,7 +890,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       // 1. Coba baca dari state cache chatRoomsProvider di RAM
       final cachedRooms = ref.read(chatRoomsProvider).valueOrNull ?? [];
       final cached = cachedRooms.cast<Map<String, dynamic>?>().firstWhere(
-        (r) => r?['id'] == widget.chatId,
+        (r) => r?['id'] == roomId,
         orElse: () => null,
       );
 
@@ -781,7 +900,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             cached['is_group'] == true ||
             cached['room_type'] == 'group';
         if (isCachedGroup) {
-          if (mounted) {
+          if (_isCurrentRoom(generation, roomId)) {
             setState(() {
               _isGroup = true;
               _resolvedOtherUserId = null;
@@ -794,14 +913,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 cached['encryption_version'] as int? ??
                 0;
             ref
-                .read(e2eeRoomStatusProvider(widget.chatId).notifier)
+                .read(e2eeRoomStatusProvider(roomId).notifier)
                 .configureForRoom(isGroup: true, encryptionVersion: encVer);
             unawaited(_loadGroupParticipants());
           }
           return;
         }
 
-        if (mounted) {
+        if (_isCurrentRoom(generation, roomId)) {
           setState(() {
             _resolvedChatName ??= cached['name'] as String?;
             _resolvedAvatarInitial ??= cached['avatar'] as String?;
@@ -810,13 +929,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           });
           if (_resolvedOtherUserId != null) {
             _controller.startPresenceHeartbeat();
-            if (widget.chatId != 'room_welcome_mekaar') {
+            if (roomId != 'room_welcome_mekaar') {
               unawaited(
                 ref
                     .read(chatRepositoryProvider)
                     .getLastSeen(_resolvedOtherUserId!)
                     .then((ls) {
-                      if (mounted) _otherLastSeenNotifier.value = ls;
+                      if (_isCurrentRoom(generation, roomId)) {
+                        _otherLastSeenNotifier.value = ls;
+                      }
                     })
                     .catchError((_) {}),
               );
@@ -824,13 +945,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           }
         }
 
-        if (widget.chatId == 'room_welcome_mekaar') {
+        if (roomId == 'room_welcome_mekaar') {
           return;
         }
 
         // Revalidasi profil peer segar di latar agar cache beracun / avatar
         // usang (termasuk perubahan ke NULL) ikut diperbarui pada ruang 1:1.
-        final candidatePeerId = _resolvedOtherUserId ?? widget.otherUserId;
+        final candidatePeerId = _resolvedOtherUserId ?? otherUserId;
         if (candidatePeerId != null && candidatePeerId.isNotEmpty) {
           if (currentUserId != null && candidatePeerId == currentUserId) {
             // Room mandiri: jangan menimpa foto penonton sendiri.
@@ -841,16 +962,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
 
-      if (widget.chatId == 'room_welcome_mekaar') {
+      if (roomId == 'room_welcome_mekaar') {
         return;
       }
 
       // 2. Cache miss 1:1 dengan otherUserId diketahui: langsung ambil profil segar
       if (cached == null &&
-          widget.otherUserId != null &&
-          widget.otherUserId!.isNotEmpty &&
-          (currentUserId == null || widget.otherUserId != currentUserId)) {
-        await _applyFreshDirectPeerProfile(widget.otherUserId!);
+          otherUserId != null &&
+          otherUserId.isNotEmpty &&
+          (currentUserId == null || otherUserId != currentUserId)) {
+        await _applyFreshDirectPeerProfile(otherUserId);
         return;
       }
 
@@ -862,14 +983,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final roomData = await client
           .from('chat_rooms')
           .select('room_type, name, avatar_url, encryption_version')
-          .eq('id', widget.chatId)
+          .eq('id', roomId)
           .maybeSingle();
 
       if (roomData != null && roomData['room_type'] == 'group') {
         final gName = (roomData['name'] as String?)?.isNotEmpty == true
             ? roomData['name'] as String
             : null;
-        if (mounted) {
+        if (_isCurrentRoom(generation, roomId)) {
           setState(() {
             _isGroup = true;
             _resolvedOtherUserId = null;
@@ -881,7 +1002,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           });
           final encVer = (roomData['encryption_version'] as int?) ?? 0;
           ref
-              .read(e2eeRoomStatusProvider(widget.chatId).notifier)
+              .read(e2eeRoomStatusProvider(roomId).notifier)
               .configureForRoom(isGroup: true, encryptionVersion: encVer);
           unawaited(_loadGroupParticipants());
         }
@@ -891,11 +1012,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final participant = await client
           .from('room_participants')
           .select('profile_id')
-          .eq('room_id', widget.chatId)
+          .eq('room_id', roomId)
           .neq('profile_id', currentUserId)
           .maybeSingle();
 
-      if (participant != null && mounted) {
+      if (participant != null && _isCurrentRoom(generation, roomId)) {
         final otherId = participant['profile_id'] as String;
         final profile = await client
             .from('public_profiles')
@@ -903,7 +1024,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .eq('id', otherId)
             .maybeSingle();
 
-        if (profile != null && mounted) {
+        if (profile != null && _isCurrentRoom(generation, roomId)) {
           final name = ProfileNameResolver.fromMap(profile, fallback: 'User');
           final avatar = name.isNotEmpty ? name[0].toUpperCase() : 'U';
           final avatarUrl = _normalizeAvatarUrl(profile['avatar_url']);
@@ -916,13 +1037,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             _avatarUrlResolved = true;
           });
           _controller.startPresenceHeartbeat();
-          if (widget.chatId != 'room_welcome_mekaar') {
+          if (roomId != 'room_welcome_mekaar') {
             unawaited(
               ref
                   .read(chatRepositoryProvider)
                   .getLastSeen(otherId)
                   .then((ls) {
-                    if (mounted) _otherLastSeenNotifier.value = ls;
+                    if (_isCurrentRoom(generation, roomId)) {
+                      _otherLastSeenNotifier.value = ls;
+                    }
                   })
                   .catchError((_) {}),
             );
@@ -933,13 +1056,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   Future<void> _loadGroupParticipants() async {
+    // C24 slice B: detail peserta/pin/announcement room lama yang tiba
+    // terlambat dibuang seluruhnya, bukan menimpa room baru.
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
     try {
       final repo = ref.read(chatRepositoryProvider);
-      final details = await repo.getGroupDetails(widget.chatId);
+      final details = await repo.getGroupDetails(roomId);
+      if (!_isCurrentRoom(generation, roomId)) return;
       if (details == null) {
         // C20: getGroupDetails gagal/kosong tidak menyembunyikan karantina —
         // cek karantina mandiri dari daftar peserta.
-        if (mounted) {
+        if (_isCurrentRoom(generation, roomId)) {
           unawaited(
             _checkGroupMembersKeyTrust(
               participantNames: const {},
@@ -951,7 +1079,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
         return;
       }
-      if (mounted) {
+      if (_isCurrentRoom(generation, roomId)) {
         final room = details['room'] as Map<String, dynamic>?;
         final isAnnouncement = room?['is_announcement_only'] as bool? ?? false;
         final participants = (details['participants'] as List?) ?? [];
@@ -1014,8 +1142,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _isGroupAnnouncementOnly = isAnnouncement;
           _canSendInGroupAnnouncement = canSend;
           _myGroupRole = myRole;
-          _myHistoryClearedAt = myHistoryClearedAt;
-          _historyClearedKnown = myHistoryKnown;
+          // Cutoff tak diketahui dari detail tidak menghapus seed lokal
+          // room yang sama yang sudah terbukti.
+          if (myHistoryKnown) {
+            _myHistoryClearedAt = myHistoryClearedAt;
+            _historyClearedKnown = true;
+          }
           _pinnedMessageId = pinnedId;
           _pinnedMessageCreatedAt = pinnedCreatedAt;
           if (gName != null && gName.isNotEmpty) {
@@ -1036,7 +1168,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
     } catch (_) {
       // C20: throw getGroupDetails tetap menampilkan karantina-saja.
-      if (mounted) {
+      if (_isCurrentRoom(generation, roomId)) {
         unawaited(
           _checkGroupMembersKeyTrust(
             participantNames: const {},
@@ -1077,15 +1209,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _loadOlderMessagesIfNeeded() async {
     if (_isLoadingOlderMessages || !mounted) return;
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
     final repo = ref.read(chatRepositoryProvider);
-    if (!repo.hasMoreOlderMessages(widget.chatId)) return;
+    if (!repo.hasMoreOlderMessages(roomId)) return;
 
     setState(() => _isLoadingOlderMessages = true);
     try {
-      await repo.loadOlderMessages(widget.chatId);
+      await repo.loadOlderMessages(roomId);
     } catch (_) {
     } finally {
-      if (mounted) {
+      if (_isCurrentRoom(generation, roomId)) {
         setState(() => _isLoadingOlderMessages = false);
       }
     }
@@ -1163,37 +1297,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           CallRepository.getCachedHiddenCallIds(widget.chatId),
     );
     _entryLastReadAt = widget.initialLastReadAt;
-    if (!LocalMessageDatabase.instance.isDecoy) {
-      // C29 / R10: Seed cutoff lokal segera agar banner pin / pesan lama terfilter
-      // sebelum respons server tiba.
-      unawaited(
-        LocalMessageDatabase.instance
-            .getRoomHistoryClearedMeta(widget.chatId)
-            .then((meta) {
-          if (!mounted) return;
-              if (meta.isKnown) {
-            setState(() {
-                  _historyClearedKnown = true;
-                  if (meta.historyClearedAt != null &&
-                      (_myHistoryClearedAt == null ||
-                          meta.historyClearedAt!.isAfter(
-                            _myHistoryClearedAt!,
-                          ))) {
-                _myHistoryClearedAt = meta.historyClearedAt;
-              }
-            });
-          }
-            })
-            .catchError((_) {}),
-      );
-    }
-    if (_entryLastReadAt == null && !LocalMessageDatabase.instance.isDecoy) {
-      _preEntryLocalLastReadFuture = LocalMessageDatabase.instance
-          .getRoomLocalLastReadAt(widget.chatId)
-          .catchError((_) => null);
-    } else {
-      _hasCompletedEntranceReadSnapshot = true;
-    }
+    _seedRoomLocalState(widget.chatId, _roomGeneration);
     _inChatSearchFocusNode = FocusNode();
     _composerFocusNode = FocusNode();
     _composerFocusNode.addListener(_onComposerFocusChanged);
@@ -1227,25 +1331,27 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     // untuk tidak memunculkan notif saat user sedang melihat percakapan.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        final roomId = widget.chatId;
+        final generation = _roomGeneration;
         ref.read(activeRoomOwnerTokenProvider.notifier).state = _roomOwnerToken;
-        ref.read(activeRoomIdProvider.notifier).state = widget.chatId;
-        unawaited(NotificationService.cancelMessageNotification(widget.chatId));
+        ref.read(activeRoomIdProvider.notifier).state = roomId;
+        unawaited(NotificationService.cancelMessageNotification(roomId));
         try {
           unawaited(
-            ref.read(chatRepositoryProvider).syncRoomMessagesNow(widget.chatId),
+            ref.read(chatRepositoryProvider).syncRoomMessagesNow(roomId),
           );
         } catch (_) {}
         if (_effectiveIsGroup) {
           ref
               .read(chatRepositoryProvider)
               .getRoomEncryptionVersionFresh(
-                widget.chatId,
+                roomId,
                 forceRefresh: true,
               )
               .then((ver) {
-            if (mounted) {
+            if (_isCurrentRoom(generation, roomId)) {
               ref
-                  .read(e2eeRoomStatusProvider(widget.chatId).notifier)
+                  .read(e2eeRoomStatusProvider(roomId).notifier)
                       .configureForRoom(isGroup: true, encryptionVersion: ver);
             }
           });
@@ -1253,7 +1359,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           final repo = ref.read(chatRepositoryProvider);
           repo
               .getRoomEncryptionVersionFresh(
-                widget.chatId,
+                roomId,
                 forceRefresh: true,
               )
               .then((ver) async {
@@ -1264,14 +1370,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 peerId != null &&
                 effectiveVer < 2) {
               final upgraded = await repo.upgradeDirectRoomToV2IfCapable(
-                roomId: widget.chatId,
+                roomId: roomId,
                 peerUserId: peerId,
               );
               if (upgraded) effectiveVer = 2;
             }
-            if (mounted) {
+            if (_isCurrentRoom(generation, roomId)) {
               ref
-                  .read(e2eeRoomStatusProvider(widget.chatId).notifier)
+                  .read(e2eeRoomStatusProvider(roomId).notifier)
                   .configureForRoom(
                     isGroup: false,
                     encryptionVersion: effectiveVer,
@@ -1292,7 +1398,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     });
     _controller.start();
     _resolveMissingRoomMetadata();
-    _loadHiddenCalls();
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -1326,32 +1431,39 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   Future<void> _performPostEntranceTasks() async {
     if (!mounted) return;
+    // C24 slice B: tugas masuk room lama yang belum selesai saat State
+    // dipakai ulang tidak menandai/menampilkan apa pun di room baru.
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
+    final isGroup = _effectiveIsGroup;
+    final otherUserId = widget.otherUserId;
     final repo = ref.read(chatRepositoryProvider);
     if (_entryLastReadAt == null && !LocalMessageDatabase.instance.isDecoy) {
       final preEntryLocalLastRead = _preEntryLocalLastReadFuture != null
           ? await _preEntryLocalLastReadFuture
           : null;
-      final repoLastRead = await repo.getMyLastRead(widget.chatId);
+      final repoLastRead = await repo.getMyLastRead(roomId);
       final myLastRead = ChatRepository.resolveEffectiveLastReadAt(
         serverLastReadAt: repoLastRead,
         localLastReadAt: preEntryLocalLastRead,
       );
-      if (mounted && myLastRead != null) {
+      if (_isCurrentRoom(generation, roomId) && myLastRead != null) {
         setState(() => _entryLastReadAt = myLastRead);
         final currentUserId =
             ref.read(authProvider).user?.id ??
             Supabase.instance.client.auth.currentUser?.id;
         _tryJumpToOldestUnread(
-          ref.read(chatMessagesProvider(widget.chatId)).valueOrNull,
+          ref.read(chatMessagesProvider(roomId)).valueOrNull,
           currentUserId,
         );
       }
     }
+    if (!_isCurrentRoom(generation, roomId)) return;
     _hasCompletedEntranceReadSnapshot = true;
-    final initialMsgsAsync = ref.read(chatMessagesProvider(widget.chatId));
+    final initialMsgsAsync = ref.read(chatMessagesProvider(roomId));
     final initialRoomRow = (ref.read(chatRoomsProvider).valueOrNull ?? const [])
         .cast<Map<String, dynamic>?>()
-        .firstWhere((r) => r?['id'] == widget.chatId, orElse: () => null);
+        .firstWhere((r) => r?['id'] == roomId, orElse: () => null);
     final unreadCount = (initialRoomRow?['unreadCount'] as num?)?.toInt() ?? 0;
     final shouldDefer = shouldDeferInitialMarkRoomRead(
       hasStreamData: initialMsgsAsync.hasValue,
@@ -1362,31 +1474,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _hasPendingAutoRead = true;
     } else {
       _hasPendingAutoRead = false;
-      ref.read(chatActionsProvider).markRoomRead(widget.chatId);
+      ref.read(chatActionsProvider).markRoomRead(roomId);
     }
 
     await _controller.loadRoomSettings();
+    if (!_isCurrentRoom(generation, roomId)) return;
 
     // Best-effort purge pesan kedaluwarsa saat pertama buka chat
     try {
-      await repo.purgeExpiredMessages(targetRoomId: widget.chatId);
+      await repo.purgeExpiredMessages(targetRoomId: roomId);
     } catch (_) {}
-    if (!_effectiveIsGroup) {
-      _otherLastRead = await repo.getOtherParticipantLastRead(widget.chatId);
-      if (mounted && _otherLastRead != null) {
+    if (!isGroup) {
+      _otherLastRead = await repo.getOtherParticipantLastRead(roomId);
+      if (_isCurrentRoom(generation, roomId) && _otherLastRead != null) {
         ref
-            .read(otherParticipantLastReadProvider(widget.chatId).notifier)
+            .read(otherParticipantLastReadProvider(roomId).notifier)
             .updateReadAt(_otherLastRead!);
         setState(() {});
       }
     }
-    if (_effectiveIsGroup) {
+    if (!_isCurrentRoom(generation, roomId)) return;
+    if (isGroup) {
       _loadGroupParticipants();
     }
-    if (!_effectiveIsGroup && widget.chatId != 'room_welcome_mekaar') {
-      final targetUserId = _effectiveOtherUserId ?? widget.otherUserId;
+    if (!isGroup && roomId != 'room_welcome_mekaar') {
+      final targetUserId = _effectiveOtherUserId ?? otherUserId;
       if (targetUserId != null) {
-        _otherLastSeenNotifier.value = await repo.getLastSeen(targetUserId);
+        final lastSeen = await repo.getLastSeen(targetUserId);
+        if (!_isCurrentRoom(generation, roomId)) return;
+        _otherLastSeenNotifier.value = lastSeen;
         unawaited(_checkPeerKeyTrust());
       }
       repo.updateLastSeen();
@@ -1397,6 +1513,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!mounted || _effectiveIsGroup) {
       return;
     }
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
     final peerId = _effectiveOtherUserId ?? widget.otherUserId;
     final ownerId = ref.read(authProvider).user?.id ?? '';
     if (peerId == null || peerId.isEmpty || ownerId.isEmpty) return;
@@ -1410,7 +1528,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           ProtocolV2Service.instance.isEngineReady &&
           await ref
               .read(chatRepositoryProvider)
-              .isRoomProtocolV2Active(widget.chatId)) {
+              .isRoomProtocolV2Active(roomId)) {
         freezeGen = ProtocolV2Service.instance.currentPeerFreezeGeneration(
           peerId,
         );
@@ -1428,22 +1546,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         peerPub = peerKeys.x25519PublicKey;
         peerEdPub = peerKeys.ed25519IdentityKey;
       }
+      if (!_isCurrentRoom(generation, roomId)) return;
       final namespaceChanged = _isUsingV2KeyTrust != usedV2Identity;
       _isUsingV2KeyTrust = usedV2Identity;
-      if (namespaceChanged && mounted) {
+      if (namespaceChanged && _isCurrentRoom(generation, roomId)) {
         setState(() => _peerKeyTrust = null);
       }
-      if (!mounted) return;
+      if (!_isCurrentRoom(generation, roomId)) return;
       // C22: peerPub kosong/sidik jari kosong bukan "aman tanpa banner" —
       // tampilkan status belum terperiksa (dismiss terblokir sidik jari
       // kosong), sama seperti error trust/pubkey pada catch di bawah.
       if (peerPub == null || peerPub.isEmpty) {
-        _showPeerKeyCheckFailedBanner();
+        _showPeerKeyCheckFailedBanner(generation, roomId);
         return;
       }
       final fp = E2eeService.getPublicKeyFingerprint(peerPub);
       if (fp.isEmpty) {
-        _showPeerKeyCheckFailedBanner();
+        _showPeerKeyCheckFailedBanner(generation, roomId);
         return;
       }
       final edFp = (peerEdPub != null && peerEdPub.isNotEmpty)
@@ -1463,30 +1582,35 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           expectedGeneration: freezeGen,
         );
       }
+      if (!_isCurrentRoom(generation, roomId)) return;
       if (eval.hasKeyChanged || eval.shouldShowBanner) {
         unawaited(
           ref
               .read(chatRepositoryProvider)
               .invalidateDirectRoomKeyAndRetry(
-                roomId: widget.chatId,
+                roomId: roomId,
                 peerUserId: peerId,
                 refreshV2: usedV2Identity,
               ),
         );
       }
-      if (mounted) {
+      if (_isCurrentRoom(generation, roomId)) {
         setState(() => _peerKeyTrust = eval);
       }
     } catch (_) {
       // C22: error trust/pubkey 1:1 tidak ditelan tanpa banner.
-      _showPeerKeyCheckFailedBanner();
+      _showPeerKeyCheckFailedBanner(generation, roomId);
     }
   }
 
   /// C22: banner jujur "belum terperiksa" untuk peerPub kosong / error
   /// trust — bukan menganggap aman; dismiss terblokir sidik jari kosong.
-  void _showPeerKeyCheckFailedBanner() {
-    if (!mounted) return;
+  void _showPeerKeyCheckFailedBanner([int? generation, String? roomId]) {
+    if (generation != null && roomId != null) {
+      if (!_isCurrentRoom(generation, roomId)) return;
+    } else if (!mounted) {
+      return;
+    }
     setState(
       () => _peerKeyTrust = const PeerKeyEvaluation(
         status: PeerKeyTrustStatus.unverified,
@@ -1644,17 +1768,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (!mounted || !_effectiveIsGroup) {
       return;
     }
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
     final ownerId = currentUserId ?? ref.read(authProvider).user?.id ?? '';
     if (ownerId.isEmpty) return;
 
     // C20 satu sumber kebenaran: error = checkFailed fail-closed, guest
     // hanya menyaring grup cloaked ini, pengirim bukan peserta ikut.
     final visibility = await QuarantineVisibility.load(
-      groupId: widget.chatId,
+      groupId: roomId,
       cloakedGroupIds: ref.read(authProvider).isGuestActive
           ? ref.read(cloakedRoomIdsProvider)
           : const {},
     );
+    if (!_isCurrentRoom(generation, roomId)) return;
     final quarantineBySender = visibility.bySender;
     final quarantineCheckFailed = visibility.checkFailed;
 
@@ -1665,7 +1792,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         )
         .toList();
     if (memberIds.isEmpty && !quarantineCheckFailed) {
-      if (mounted) setState(() => _changedGroupMemberKeys = const []);
+      if (_isCurrentRoom(generation, roomId)) {
+        setState(() => _changedGroupMemberKeys = const []);
+      }
       return;
     }
 
@@ -1680,7 +1809,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           })
         >[];
     for (final memberId in memberIds) {
-      if (!mounted) return;
+      if (!_isCurrentRoom(generation, roomId)) return;
       final candidates = quarantineBySender[memberId] ?? const [];
       final hasActiveQuarantine = candidates.isNotEmpty;
       final preferredKeyId = hasActiveQuarantine
@@ -1784,7 +1913,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return rank(a).compareTo(rank(b));
     });
 
-    if (mounted) {
+    if (_isCurrentRoom(generation, roomId)) {
       setState(() => _changedGroupMemberKeys = changed);
     }
   }
@@ -1899,8 +2028,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _restoreRepliedMessage(initialDraft.replyToId!);
         }
       } else {
-        LocalMessageDatabase.instance.getDraft(widget.chatId).then((dbDraft) {
-          if (!mounted || dbDraft == null) return;
+        final roomId = widget.chatId;
+        final generation = _roomGeneration;
+        LocalMessageDatabase.instance.getDraft(roomId).then((dbDraft) {
+          if (!_isCurrentRoom(generation, roomId) || dbDraft == null) {
+            return;
+          }
           if (dbDraft.content.isNotEmpty && _textController.text.isEmpty) {
             setState(() {
               _textController.text = dbDraft.content;
@@ -1921,9 +2054,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _loadRoomSettings() => _controller.loadRoomSettings();
 
   void _restoreRepliedMessage(String replyToId) async {
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
     try {
       final msg = await LocalMessageDatabase.instance.getMessage(replyToId);
-      if (mounted && msg != null) {
+      // Reply draf room lama tidak tampil di room baru.
+      if (_isCurrentRoom(generation, roomId) &&
+          msg != null &&
+          msg.roomId == roomId) {
         setState(() {
           _replyMessage = msg;
         });
@@ -1970,10 +2108,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _subscribeRoomPinnedMessage() {
     if (!_effectiveIsGroup || _roomPinChannel != null) return;
+    final roomId = widget.chatId;
+    final generation = _roomGeneration;
     try {
       final client = Supabase.instance.client;
       _roomPinChannel = client
-          .channel('room_pin_${widget.chatId}')
+          .channel('room_pin_$roomId')
           .onPostgresChanges(
             event: PostgresChangeEvent.update,
             schema: 'public',
@@ -1981,10 +2121,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             filter: PostgresChangeFilter(
               type: PostgresChangeFilterType.eq,
               column: 'id',
-              value: widget.chatId,
+              value: roomId,
             ),
             callback: (payload) {
-              if (!mounted) return;
+              if (!_isCurrentRoom(generation, roomId)) return;
               final newRec = payload.newRecord;
               final pinnedId = newRec['pinned_message_id'] as String?;
               final rawCreatedAt =
@@ -2008,10 +2148,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     try {
+      final roomId = widget.chatId;
+      final generation = _roomGeneration;
       final res = await ref
           .read(chatActionsProvider)
-          .pinGroupMessage(widget.chatId, msg.id);
-      if (!mounted) return;
+          .pinGroupMessage(roomId, msg.id);
+      if (!_isCurrentRoom(generation, roomId)) return;
       final pinnedId = (res['pinned_message_id'] as String?) ?? msg.id;
       final rawCreatedAt = res['pinned_message_created_at'] as String?;
       setState(() {

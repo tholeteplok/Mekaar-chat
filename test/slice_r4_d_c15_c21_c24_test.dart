@@ -196,12 +196,14 @@ void main() {
         at: t0,
       );
       await _saveState(store, 'grp-d15b');
+      // Slice B: fetchFailed bukan eskalasi; bukti inconclusive nyata
+      // adalah sisa gagal sesudah fetch berhasil.
       dist.pendingPlaintextProbe =
           ({required groupId, required senderId, required keyId}) async => (
             recoveredCount: 0,
             unrecoverableCounterCount: 0,
-            remainingFailedCount: 0,
-            fetchFailed: true,
+            remainingFailedCount: 1,
+            fetchFailed: false,
           );
       var terminalCalls = 0;
       dist.onKeyUnavailableReceived =

@@ -430,7 +430,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                     return;
                   }
                 }
-                await MasterSessionBootstrap.prepareSession(
+                final sessionTeardownConfirmed =
+                    await MasterSessionBootstrap.prepareSession(
                   ref,
                   isDecoy: false,
                   isDuress: false,
@@ -438,6 +439,15 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   triggerPurge: false,
                 );
                 if (!mounted) return;
+                if (!sessionTeardownConfirmed) {
+                  setState(() {
+                    _isValidating = false;
+                    _pin = '';
+                    _hasError = true;
+                    _statusMessage = 'Sesi belum dapat dibuka. Coba lagi.';
+                  });
+                  return;
+                }
                 autoLock.markAppUnlocked(ref: ref);
                 if (authState.user != null && authState.user!.id.isNotEmpty) {
                   unawaited(
@@ -567,7 +577,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                 return;
               }
             }
-            await MasterSessionBootstrap.prepareSession(
+            final sessionTeardownConfirmed =
+                await MasterSessionBootstrap.prepareSession(
               ref,
               isDecoy: isDecoy,
               isDuress: false,
@@ -576,6 +587,21 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               vaultOpened: vaultOpened,
             );
             if (!mounted) return;
+            if (!sessionTeardownConfirmed) {
+              // C6: prepareSession false (teardown guest belum
+              // terkonfirmasi) memblokir navigasi masuk; tetap di
+              // PIN agar percobaan berikutnya mengulang teardown.
+              HapticService.trigger(MekaarHapticIntent.destructive);
+              setState(() {
+                _isValidating = false;
+                _pin = '';
+                _hasError = true;
+                _statusMessage = isDecoy
+                    ? 'Sesi tamu belum dapat dibuka. Coba lagi.'
+                    : 'Sesi belum dapat dibuka. Coba lagi.';
+              });
+              return;
+            }
           }
 
           final autoLock = ref.read(autoLockControllerProvider);

@@ -460,9 +460,17 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
             final hiddenRooms = ref.read(hiddenRoomIdsProvider);
             if (isGuest && v2.isEngineReady) {
               unawaited(
-                v2.teardownAtomically(
-                  reason: ProtocolV2TeardownReason.guestSwitch,
-                ),
+                v2
+                    .teardownAtomically(
+                      reason: ProtocolV2TeardownReason.guestSwitch,
+                    )
+                    .catchError((Object e) {
+                      debugPrint(
+                        '[App] Teardown v2 guest resume belum '
+                        'terkonfirmasi, handle terkarantina+retry '
+                        'latar: $e',
+                      );
+                    }),
               );
             }
             if (v2.isEnabled && !isGuest) {

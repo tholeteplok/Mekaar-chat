@@ -454,7 +454,7 @@ void main() {
         ).readAsStringSync();
         expect(v2Src, contains('int _bootstrapGeneration = 0;'));
         expect(v2Src, contains('void _setBootstrapState('));
-        expect(v2Src, contains('Future<void> _closeEngineOnly('));
+        expect(v2Src, contains('Future<bool> _closeEngineOnly('));
         expect(v2Src, contains('Future<void>? _inFlightClose;'));
 
         final autoLockSrc = File(

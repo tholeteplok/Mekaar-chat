@@ -145,9 +145,11 @@ class ProtocolV2BootstrapException implements Exception {
 }
 
 /// Penutupan engine native belum terkonfirmasi (C5): bool close Rust
-/// `false` berarti handle masih terdaftar (evict dibatalkan sesudah
-/// batas tunggu clone in-flight). Handle wajib dikarantina Dart dan
-/// penutupannya dicoba lagi; ia tidak boleh dipakai sesudah teardown.
+/// `false` HANYA berarti handle masih terdaftar (evict dibatalkan
+/// sesudah batas tunggu clone in-flight); handle yang sudah tidak
+/// terdaftar mengembalikan `true` (sudah tertutup, idempoten).
+/// Handle `false` wajib dikarantina Dart dan penutupannya dicoba
+/// lagi; ia tidak boleh dipakai sesudah teardown.
 class ProtocolV2CloseUnconfirmedException implements Exception {
   final BigInt handleId;
   const ProtocolV2CloseUnconfirmedException(this.handleId);
@@ -1721,13 +1723,42 @@ class ProtocolV2Service {
     final uid = (userId == null || userId.trim().isEmpty)
         ? null
         : userId.trim();
+    final previousSessionUserId = _sessionUserId;
     _sessionUserId = uid;
-    if (_handleId != null && _activeUserId != uid) {
+    // Ganti akun (termasuk ke null/logout) menggugurkan generasi
+    // bukan hanya bila engine user lama sudah terpasang, tetapi
+    // juga bila init/bootstrap user lama masih in-flight dan
+    // handle-nya belum terpasang (C4): tanpa kenaikan generasi,
+    // job lama menyelesaikan state `running`-nya menjadi
+    // ready/failed di atas sesi baru. State ready/failed basi
+    // milik akun sebelumnya juga tidak menempel ke sesi baru.
+    // Bind ulang user yang sama tetap mengarantina engine/job
+    // user lain yang menyusup, tetapi tidak membatalkan job
+    // user itu sendiri.
+    final liveJob = _bootstrapJob;
+    final jobForOtherUser =
+        liveJob != null && !liveJob.isCompleted && liveJob.userId != uid;
+    final engineForOtherUser = _handleId != null && _activeUserId != uid;
+    final initForPreviousUser = uid != previousSessionUserId &&
+        _inFlightInit != null &&
+        previousSessionUserId != null;
+    final staleStateForPreviousUser = uid != previousSessionUserId &&
+        previousSessionUserId != null &&
+        _activeUserId != uid &&
+        (bootstrapStateNotifier.value.isReady ||
+            bootstrapStateNotifier.value.hasFailed ||
+            bootstrapStateNotifier.value.isRunning);
+    if (jobForOtherUser ||
+        engineForOtherUser ||
+        initForPreviousUser ||
+        staleStateForPreviousUser) {
       _bootstrapGeneration++;
       _lastBootstrapArgs = null;
       _needsNetworkPublishSync = false;
       bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
-      _quarantineEngineSync();
+      if (engineForOtherUser) {
+        _quarantineEngineSync();
+      }
     }
   }
 
@@ -2083,6 +2114,18 @@ class ProtocolV2Service {
     required String dbPath,
     int? expectedGeneration,
   }) {
+    // Pemanggil basi user lama sesudah ganti akun tidak boleh
+    // mengikat sesi kembali ke usernya (C4): sesi terikat user
+    // lain + user ini tidak lagi layak = tolak tanpa bind.
+    if (_sessionUserId != null &&
+        _sessionUserId != userId.trim() &&
+        !_isSessionEligible(userId)) {
+      return Future<void>.error(
+        const ProtocolV2BootstrapException(
+          ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        ),
+      );
+    }
     // Ikatan sesi dipasang sinkron: engine user lain dikarantina
     // sebelum job lifecycle ini antre, bukan sesudahnya (C7).
     bindActiveSessionUser(userId);
@@ -2091,6 +2134,9 @@ class ProtocolV2Service {
           expectedGeneration != _bootstrapGeneration) {
         return;
       }
+      // Sesi berganti selagi job ini antre: jangan buka engine
+      // user lama di bawah sesi baru (C4).
+      if (_sessionUserId != userId.trim()) return;
       if (!_isSessionEligible(userId)) {
         throw const ProtocolV2BootstrapException(
           ProtocolV2BootstrapFailureCode.sessionNotEligible,
@@ -2116,8 +2162,9 @@ class ProtocolV2Service {
       final masterKey = await _loadOrCreateMasterKey(userId, dbPath: dbPath);
       BigInt? newHandle;
       try {
-        if (expectedGeneration != null &&
-            expectedGeneration != _bootstrapGeneration) {
+        if ((expectedGeneration != null &&
+                expectedGeneration != _bootstrapGeneration) ||
+            _sessionUserId != userId.trim()) {
           return;
         }
         try {
@@ -2129,8 +2176,11 @@ class ProtocolV2Service {
         } catch (e) {
           throw bootstrapExceptionFromNative(e);
         }
-        if (expectedGeneration != null &&
-            expectedGeneration != _bootstrapGeneration) {
+        if ((expectedGeneration != null &&
+                expectedGeneration != _bootstrapGeneration) ||
+            _sessionUserId != userId.trim()) {
+          // Init selesai sesudah ganti akun/logout: handle user
+          // lama ditutup, tidak pernah terpasang di sesi baru (C4).
           await _closeHandleConfirmed(newHandle);
           return;
         }
@@ -3211,11 +3261,15 @@ class ProtocolV2Service {
         onPendingStagedOverride,
   }) {
     if (!isEnabled) return Future<void>.value();
-    // Ganti akun: engine user lama dikarantina sinkron di sini,
-    // sebelum bootstrap user baru selesai atau kirim pertama (C7).
+    // Kelayakan dicek SEBELUM bind (C4): pemanggil basi user lama
+    // (retry timer/bootstrap tertunda sesudah ganti akun) atau
+    // sesi guest/locked tidak boleh mengikat sesi ke usernya dan
+    // mengarantina engine akun aktif. User yang layak adalah
+    // user sesi aktif, jadi bind di bawah tetap sinkron sebelum
+    // bootstrap/kirim pertama (C7).
+    if (!_isSessionEligible(userId)) return Future<void>.value();
     bindActiveSessionUser(userId);
     reconcileBootstrapStateWithEngine();
-    if (!_isSessionEligible(userId)) return Future<void>.value();
     if (!force &&
         _handleId != null &&
         _activeUserId == userId &&
@@ -4009,6 +4063,20 @@ class ProtocolV2Service {
     if (!isEnabled) {
       return (
         enabled: false,
+        refilledPrekeys: false,
+        pendingStagedDrained: 0,
+      );
+    }
+    // Pemanggil langsung basi user lama sesudah ganti akun tidak
+    // mengikat sesi kembali atau mengklaim job yang menggugurkan
+    // state akun aktif (C4). Jalur bergenerasi sudah divalidasi
+    // pemilik jobnya; bind-nya user yang sama.
+    if (generation == null &&
+        _sessionUserId != null &&
+        _sessionUserId != userId.trim() &&
+        !_isSessionEligible(userId)) {
+      return (
+        enabled: true,
         refilledPrekeys: false,
         pendingStagedDrained: 0,
       );

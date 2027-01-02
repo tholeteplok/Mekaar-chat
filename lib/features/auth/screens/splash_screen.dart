@@ -266,7 +266,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           authNotifier.applyPersistentUnlockMode(isGuest: true);
           // Guest: tanpa evaluasi/penulisan keputusan, vault master
           // tetap tertutup, engine v2 ditutup prepareSession decoy.
-          await MasterSessionBootstrap.prepareSession(
+          final guestTeardownConfirmed =
+              await MasterSessionBootstrap.prepareSession(
             ref,
             isDecoy: true,
             isDuress: false,
@@ -274,6 +275,18 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             triggerPurge: true,
           );
           if (!mounted) return;
+          if (!guestTeardownConfirmed) {
+            // C6: teardown guest belum terkonfirmasi tidak boleh
+            // lanjut navigasi guest; kembali ke PIN agar percobaan
+            // berikutnya mengulang teardown, bukan masuk home di
+            // atas engine master yang belum terkonfirmasi tertutup.
+            Navigator.pushReplacementNamed(
+              context,
+              AppRoutes.pin,
+              arguments: false,
+            );
+            return;
+          }
           final guestAutoLock = ref.read(autoLockControllerProvider);
           guestAutoLock.markAppUnlocked(ref: ref);
           final guestUid = updatedAuthState.user?.id;
@@ -331,7 +344,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           // Bypass PIN lock screen if disabled in settings
           // AND E2EE doesn't need restore.
           // Pastikan seluruh sesi Master (kontak Vault, draft, cache room, & purge terjadwal) tetap aktif!
-          await MasterSessionBootstrap.prepareSession(
+          final sessionTeardownConfirmed =
+              await MasterSessionBootstrap.prepareSession(
             ref,
             isDecoy: false,
             isDuress: false,
@@ -339,6 +353,14 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             triggerPurge: true,
           );
           if (!mounted) return;
+          if (!sessionTeardownConfirmed) {
+            Navigator.pushReplacementNamed(
+              context,
+              AppRoutes.pin,
+              arguments: false,
+            );
+            return;
+          }
           final autoLock = ref.read(autoLockControllerProvider);
           autoLock.markAppUnlocked(ref: ref);
           final uid = updatedAuthState.user?.id;
