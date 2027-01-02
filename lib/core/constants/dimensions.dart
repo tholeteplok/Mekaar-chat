@@ -45,4 +45,7 @@ class MekaarSizes {
   static const double composerButton = 48;
   static const double chatMediaWidth = 220;
   static const double chatMediaHeight = 180;
+
+  /// Ketebalan garis tepi tipis (1dp) untuk bingkai media gambar/video/album.
+  static const double mediaOutlineWidth = 1.0;
 }

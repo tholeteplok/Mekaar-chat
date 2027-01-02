@@ -18,6 +18,7 @@ import '../mekaar_snackbar.dart';
 import '../video/mekaar_video_player_controller.dart';
 import '../video/mekaar_video_player_screen.dart';
 import 'bubble_media_helper.dart';
+import 'media_outline_frame.dart';
 import 'media_sending_overlay.dart';
 import 'read_receipt_icon.dart';
 import 'themed_bubble_container.dart';
@@ -473,7 +474,7 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
         ),
       );
     } else {
-      videoFrame = ClipRRect(
+      videoFrame = MekaarMediaOutlineFrame(
         borderRadius: imageBorderRadius,
         child: thumbnailBox,
       );

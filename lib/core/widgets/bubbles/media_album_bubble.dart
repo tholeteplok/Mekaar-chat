@@ -19,6 +19,7 @@ import '../avatar.dart';
 import '../comic_theme_widgets.dart';
 import 'bubble_media_helper.dart';
 import 'full_screen_image_viewer.dart';
+import 'media_outline_frame.dart';
 import 'media_sending_overlay.dart';
 import 'read_receipt_icon.dart';
 import 'themed_bubble_container.dart';
@@ -256,7 +257,7 @@ class MediaAlbumBubble extends ConsumerWidget {
                 ),
               )
             else
-              ClipRRect(
+              MekaarMediaOutlineFrame(
                 borderRadius: spec.shapeType == BubbleShapeType.solarLeafBox
                     ? spec.borderRadius
                     : BorderRadius.circular(12),

@@ -229,6 +229,10 @@ class ChatBubble extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (message.isControlEvent) {
+      return const SizedBox.shrink();
+    }
+
     final chatPref =
         ref.watch(chatThemeProvider).valueOrNull ?? const ChatThemePreference();
     final isComicRoom = ChatPresetResolver.isComicPreference(chatPref);

@@ -136,6 +136,11 @@ class MekaarColors {
   static const Color borderDark = AppColors.borderDark;
   static const Color border = Color(0xFFDCE7F5);
 
+  /// Garis tepi tipis adaptif untuk media gambar/video/album obrolan agar
+  /// tangkapan layar berlatar senada tidak menyatu dengan kanvas obrolan.
+  static const Color mediaOutlineLight = Color(0x1F111E34);
+  static const Color mediaOutlineDark = Color(0x24FFFFFF);
+
   // ── Permukaan komposer chat & mockup preview-nya ──
   /// Frosted bar komposer & search bar di chat_screen (memakai token frosted terpusat).
   static const Color composerOverlayLight = frostedSurfaceLight;
@@ -248,6 +253,9 @@ class MekaarColors {
   }
 
   static Color cardBorderOf(BuildContext c) => borderOf(c);
+
+  static Color mediaOutlineOf(BuildContext c) =>
+      isDarkContext(c) ? mediaOutlineDark : mediaOutlineLight;
 
   static Color textPrimaryOf(BuildContext c) {
     final isDark = isDarkContext(c);

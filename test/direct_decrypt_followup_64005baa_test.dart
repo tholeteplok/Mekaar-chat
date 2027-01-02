@@ -906,7 +906,7 @@ void main() {
       expect(decryptedIds, ['enc-rec-1']);
     });
 
-    test('kontrol_v2_permanen_tampil_aksiabel', () async {
+    test('kontrol_v2_permanen_disembunyikan_tanpa_bubble', () async {
       final bridge = _SimV2Bridge();
       final transport = _SimV2Transport();
       final trust = E2eeKeyTrustService.forTesting(secureStorage: _MemStorage());
@@ -957,11 +957,11 @@ void main() {
       expect(res.isUndecryptable, isTrue);
       expect(res.isPermanentDecryptFailure, isTrue);
       expect(res.failureReason, DirectDecryptFailureReason.v2NormalOrOldEpoch);
-      expect(res.isControl, isFalse);
-      expect(hideCalls, 0);
+      expect(res.isControl, isTrue);
+      expect(hideCalls, 1);
     });
 
-    testWidgets('widget: ChatBubble kontrol v2 permanen menampilkan aksi Minta kirim ulang & menolak view-once',
+    testWidgets('widget: ChatBubble menekan kontrol v2 permanen, menampilkan aksi Minta kirim ulang pada pesan biasa, dan menolak view-once',
         (tester) async {
       final ctrlPerm = _msg(
         id: 'ctrl-ui-1',
@@ -971,6 +971,16 @@ void main() {
         type: MessageType.system,
         encryptionVersion: 2,
         isControlEvent: true,
+        isPermanentDecryptFailure: true,
+      );
+      final regularPerm = _msg(
+        id: 'msg-ui-1',
+        roomId: 'room-c',
+        senderId: 'bob',
+        content: E2eeService.undecryptableSentinel,
+        type: MessageType.text,
+        encryptionVersion: 2,
+        isControlEvent: false,
         isPermanentDecryptFailure: true,
       );
       final viewOncePerm = _msg(
@@ -989,6 +999,11 @@ void main() {
                 children: [
                   ChatBubble(
                     message: ctrlPerm,
+                    isMe: false,
+                    onRequestResend: (_) {},
+                  ),
+                  ChatBubble(
+                    message: regularPerm,
                     isMe: false,
                     onRequestResend: (_) {},
                   ),

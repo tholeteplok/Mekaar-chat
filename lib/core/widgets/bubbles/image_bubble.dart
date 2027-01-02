@@ -20,6 +20,7 @@ import '../animations.dart';
 import '../comic_theme_widgets.dart';
 import '../mekaar_snackbar.dart';
 import 'bubble_media_helper.dart';
+import 'media_outline_frame.dart';
 import 'media_sending_overlay.dart';
 import 'full_screen_image_viewer.dart';
 import 'read_receipt_icon.dart';
@@ -262,6 +263,12 @@ class ImageBubble extends ConsumerWidget {
             decoration: BoxDecoration(
               color: MekaarColors.surface2Of(context),
               borderRadius: borderRadius,
+              border: isSticker
+                  ? null
+                  : Border.all(
+                      color: MekaarColors.mediaOutlineOf(context),
+                      width: MekaarSizes.mediaOutlineWidth,
+                    ),
             ),
             child: Center(
               child: message.isSending
@@ -320,6 +327,12 @@ class ImageBubble extends ConsumerWidget {
             decoration: BoxDecoration(
               color: MekaarColors.surface2Of(context),
               borderRadius: borderRadius,
+              border: isSticker
+                  ? null
+                  : Border.all(
+                      color: MekaarColors.mediaOutlineOf(context),
+                      width: MekaarSizes.mediaOutlineWidth,
+                    ),
             ),
             child: Column(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -519,7 +532,7 @@ class ImageBubble extends ConsumerWidget {
           onActivate: () => _openViewer(context, file, heroTag: heroTag),
           child: GestureDetector(
             onTap: () => _openViewer(context, file, heroTag: heroTag),
-            child: ClipRRect(
+            child: MekaarMediaOutlineFrame(
               borderRadius: borderRadius,
               child: contentStack,
             ),
@@ -572,7 +585,7 @@ class ImageBubble extends ConsumerWidget {
         ),
       );
     } else {
-      clippedPreview = ClipRRect(
+      clippedPreview = MekaarMediaOutlineFrame(
         borderRadius: BorderRadius.only(
           topLeft: borderRadius.topLeft,
           topRight: borderRadius.topRight,

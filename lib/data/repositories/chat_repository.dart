@@ -2605,13 +2605,7 @@ class ChatRepository {
           reason: reason,
           isPermanent: !isTransient,
         );
-        final isPermanentV2ControlActionable =
-            msg.isControlEvent &&
-            !isTransient &&
-            reason == DirectDecryptFailureReason.v2NormalOrOldEpoch;
-        if (msg.isControlEvent &&
-            !isTransient &&
-            !isPermanentV2ControlActionable) {
+        if (msg.isControlEvent && !isTransient) {
           unawaited(
             GroupKeyDistributionService.instance
                 .markControlMessagesTerminal([msg.id]),
@@ -2632,11 +2626,7 @@ class ChatRepository {
           isPermanentDecryptFailure: !isTransient,
           failureReason: reason,
           encryptionVersion: encVer,
-          // Kontrol v2 Normal/Olm yang gagal permanen wajib tetap terlihat &
-          // aksiabel (tidak diklasifikasi sebagai kontrol tersembunyi).
-          isControl: isPermanentV2ControlActionable
-              ? false
-              : msg.isControlEvent,
+          isControl: msg.isControlEvent,
         );
       }
     } else {
@@ -6810,13 +6800,7 @@ class ChatRepository {
                   roomId: roomId,
                   msg: raw,
                 );
-                final isActionableV2Control =
-                    res.isUndecryptable &&
-                    res.isPermanentDecryptFailure &&
-                    res.failureReason ==
-                        DirectDecryptFailureReason.v2NormalOrOldEpoch;
-                if (res.isControl ||
-                    (raw.isControlEvent && !isActionableV2Control)) {
+                if (res.isControl || raw.isControlEvent) {
                   return null;
                 }
                 plain = res.content;

@@ -91,6 +91,7 @@ Dilarang keras menggunakan widget bawaan Flutter jika padanan sentralnya sudah t
 | **Media Gambar Kartu "Apa yang Baru"** | `Image.file(...)` ad-hoc tanpa ketuk/semantik | `WhatsNewCardImage(...)` (membuka `FullScreenImageViewer` dengan `FileImage` berkas cache yang sama, `Semantics` tombol dwibahasa, target seluruh area gambar, aman untuk gambar rusak/hilang) | `import 'package:mekaar_chat/core/widgets/whats_new_card_image.dart';` |
 | **Mockup Ponsel Pratinjau Tema** | Bingkai ponsel/viewport ad-hoc di layar fitur | `MekaarPhoneMockup(...)` (murni tampilan `IgnorePointer`, skala dasar internal `300 dp` → viewport `126 dp` / bingkai `136×276 dp`, skala `0.42`, status bar statis, viewport terpotong radius, mendukung `isDark` & transform kamera `MekaarPreviewCameraMode`) | `import 'package:mekaar_chat/core/widgets/mekaar_phone_mockup.dart';` |
 | **Dialog Verifikasi & Konflik Identitas E2EE** | Dialog `showDialog` + kontainer sidik jari lokal ad-hoc di screen | `SafetyNumberSheet.show(...)`, `SafetyNumberSheet.showV1FingerprintVerificationDialog(...)`, `SafetyNumberSheet.showV1IdentityConflictDialog(...)` (dipakai seragam di `ChatScreen` & `ContactSettingsScreen`), status `E2eeSecurityChip` (`v1IdentityConflict`, `v1PublishPending`, `v1IdentityUnconfirmed`, `v1StorageUnavailable`, `v2IdentityFrozen`, aksen `frostedWarnOf` + tombol `Coba Lagi`/`Tinjau`), serta blokir *fail-closed* sementara error baca penyimpanan identitas pra-onboarding berbasis `MekaarDialog.showConfirmation` / `MekaarStateView` dengan aksi `Coba Lagi` | `import 'package:mekaar_chat/features/chat/widgets/safety_number_sheet.dart';`<br>`import 'package:mekaar_chat/features/chat/widgets/e2ee_security_chip.dart';` |
+| **Bingkai Garis Tepi Media Obrolan** | `ClipRRect` media polos tanpa garis tepi / border ad-hoc | `MekaarMediaOutlineFrame(...)` (garis tepi tipis `MekaarSizes.mediaOutlineWidth` = `1.0` dengan `MekaarColors.mediaOutlineOf(context)` pada `DecorationPosition.foreground`, adaptif terang/gelap & wallpaper, non-Sticker & non-Comic) | `import 'package:mekaar_chat/core/widgets/bubbles/media_outline_frame.dart';` |
 
 ---
 
@@ -124,6 +125,7 @@ Path: `import 'package:mekaar_chat/core/constants/colors.dart';`
   * `MekaarColors.surface3Of(context)`: Permukaan tersier bersarang (`#DCE7F5` / `#1E304F`).
   * `MekaarColors.backgroundOf(context)`: Latar belakang layar (`#FAF9F6` / `#111E34`).
   * `MekaarColors.borderOf(context)`: Border adaptif (`borderLight` `#DCE7F5` / `borderDark` `#25395B`).
+  * `MekaarColors.mediaOutlineOf(context)`: Garis tepi tipis adaptif untuk bingkai media gambar/video/album (`mediaOutlineLight` `0x1F111E34` / `mediaOutlineDark` `0x24FFFFFF`).
   * `MekaarColors.dividerOf(context)`: Pemisah adaptif.
   * `MekaarColors.isDarkContext(context)`: Helper pendeteksi mode gelap sistem atau subtree `ForceDarkScope` (layar darurat / SOS).
   * *Dilarang menggunakan pengecekan manual seperti `Theme.of(context).brightness == Brightness.dark`.*
@@ -163,6 +165,7 @@ Path: `import 'package:mekaar_chat/core/constants/dimensions.dart';`
   * `iconBadge` (44px) — Kontainer ikon pada tile/list.
   * `fab` (60px) — Ukuran FAB sentral (biru solid).
   * `sos` (72px) — Tombol darurat utama SOS.
+  * `mediaOutlineWidth` (1.0px) — Ketebalan garis tepi tipis bingkai media gambar/video/album.
 
 ### 3.3. Tipografi (`MekaarTypography`)
 Path: `import 'package:mekaar_chat/core/constants/typography.dart';`
