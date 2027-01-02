@@ -10,6 +10,7 @@ import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
 import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/local_message_database.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/supabase_service.dart';
 
 /// Status hasil pemulihan satu ketuk kunci anggota grup v1.
@@ -210,12 +211,17 @@ class GroupKeyRecoveryCoordinator {
       );
       return;
     }
-    await _distributionService.requestSenderKeyFromMember(
+    final sent = await _distributionService.requestSenderKeyFromMember(
       groupId: groupId,
       currentUserId: currentUserId,
       targetSenderId: targetSenderId,
       keyId: keyId,
+      bypassCooldown: true,
+      throwOnError: true,
     );
+    if (!sent) {
+      throw StateError('Permintaan kunci grup belum terkirim.');
+    }
   }
 
   Future<
@@ -395,12 +401,32 @@ class GroupKeyRecoveryCoordinator {
 
     // 5. Jika kandidat belum ada, kirim group_sk_request untuk grup/pengirim/keyId relevan.
     final reqKeyId = preferredKeyId ?? 1;
-    await _requestSkdm(
-      groupId: groupId,
-      currentUserId: ownerUserId,
-      targetSenderId: memberUserId,
-      keyId: reqKeyId,
-    );
+    try {
+      await _requestSkdm(
+        groupId: groupId,
+        currentUserId: ownerUserId,
+        targetSenderId: memberUserId,
+        keyId: reqKeyId,
+      );
+    } on ProtocolV2DowngradeBlockedException {
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage:
+            'Kunci terverifikasi, tetapi permintaan kunci grup tertahan karena '
+            'Enkripsi v2 belum siap. Muat ulang enkripsi v2 lalu coba lagi.',
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    } catch (_) {
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage:
+            'Kunci terverifikasi, tetapi gagal meminta kunci pesan grup. '
+            'Periksa koneksi lalu coba lagi.',
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
 
     // 6. Retry terarah pesan gagal bila ada state yang sudah cocok.
     final retryRes = await _runTargetedRetry(

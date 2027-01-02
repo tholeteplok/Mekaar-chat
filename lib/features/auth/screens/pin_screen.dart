@@ -385,7 +385,26 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   AppRoutes.newDeviceOnboarding,
                 );
               } else {
+                await MasterSessionBootstrap.prepareSession(
+                  ref,
+                  isDecoy: false,
+                  isDuress: false,
+                  reloadLocalRooms: true,
+                  triggerPurge: false,
+                );
+                if (!mounted) return;
                 autoLock.markAppUnlocked(ref: ref);
+                if (authState.user != null && authState.user!.id.isNotEmpty) {
+                  unawaited(
+                    MasterSessionBootstrap.bootstrapV2AndRecoverStaged(
+                      userId: authState.user!.id,
+                      isGuestMode: false,
+                      hiddenRoomIds: ref.read(hiddenRoomIdsProvider),
+                      chatRepository: ref.read(chatRepositoryProvider),
+                      isStillUnlocked: () => !autoLock.isLockScreenActive,
+                    ),
+                  );
+                }
                 if (authState.needsUsername) {
                   Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
                 } else if (DeepLinkService.consumePendingPasswordRecovery()) {

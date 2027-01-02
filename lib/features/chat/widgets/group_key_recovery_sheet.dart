@@ -22,6 +22,7 @@ class GroupKeyRecoverySheet extends StatefulWidget {
   final String ed25519Fingerprint;
   final ChatRepository chatRepository;
   final GroupKeyRecoveryCoordinator? coordinator;
+  final int? preferredKeyId;
 
   const GroupKeyRecoverySheet({
     super.key,
@@ -33,6 +34,7 @@ class GroupKeyRecoverySheet extends StatefulWidget {
     required this.ed25519Fingerprint,
     required this.chatRepository,
     this.coordinator,
+    this.preferredKeyId,
   });
 
   /// Menampilkan sheet verifikasi & pemulihan satu ketuk menggunakan
@@ -47,6 +49,7 @@ class GroupKeyRecoverySheet extends StatefulWidget {
     required String ed25519Fingerprint,
     required ChatRepository chatRepository,
     GroupKeyRecoveryCoordinator? coordinator,
+    int? preferredKeyId,
   }) {
     return MekaarBottomSheet.show<GroupKeyRecoveryResult>(
       context: context,
@@ -60,6 +63,7 @@ class GroupKeyRecoverySheet extends StatefulWidget {
         ed25519Fingerprint: ed25519Fingerprint,
         chatRepository: chatRepository,
         coordinator: coordinator,
+        preferredKeyId: preferredKeyId,
       ),
     );
   }
@@ -103,6 +107,7 @@ class _GroupKeyRecoverySheetState extends State<GroupKeyRecoverySheet> {
       displayedX25519Fingerprint: _xFp,
       displayedEd25519Fingerprint: _edFp,
       chatRepository: widget.chatRepository,
+      preferredKeyId: widget.preferredKeyId,
     );
 
     if (!mounted) return;

@@ -33,6 +33,9 @@ class AegisMemoryGuardService {
     try {
       return await rust_memory.storeSecureKey(rawKey: rawKey);
     } catch (e) {
+      if (forceReleaseModeForTest ?? kReleaseMode) {
+        rethrow;
+      }
       _logger.d('MemoryGuard native tidak aktif, menggunakan Pure-Dart Fallback: $e');
       final slotId = _nextFallbackId;
       _nextFallbackId = _nextFallbackId + BigInt.one;

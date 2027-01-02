@@ -1077,6 +1077,10 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                         !bootState.hasFailed) {
                       return const SizedBox.shrink();
                     }
+                    final reasonLabel =
+                        ProtocolV2Service.classifyBootstrapFailureCode(
+                          bootState.errorMessage,
+                        );
                     return Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: MekaarSpacing.xl,
@@ -1093,11 +1097,23 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                           vertical: MekaarSpacing.sm,
                         ),
                         icon: SolarIconsOutline.shieldWarning,
-                        content: Text(
-                          'Enkripsi v2 gagal dimuat.',
-                          style: MekaarTypography.labelLG.copyWith(
-                            color: MekaarColors.textPrimaryOf(context),
-                          ),
+                        content: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Enkripsi v2 gagal dimuat.',
+                              style: MekaarTypography.labelLG.copyWith(
+                                color: MekaarColors.textPrimaryOf(context),
+                              ),
+                            ),
+                            Text(
+                              reasonLabel,
+                              style: MekaarTypography.caption.copyWith(
+                                color: MekaarColors.textSecondaryOf(context),
+                              ),
+                            ),
+                          ],
                         ),
                         action: TextButton(
                           style: TextButton.styleFrom(
@@ -1112,10 +1128,18 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                                   final ok = await ProtocolV2Service.instance
                                       .retryBootstrap();
                                   if (!ok && context.mounted) {
+                                    final latestReason = ProtocolV2Service
+                                        .classifyBootstrapFailureCode(
+                                          ProtocolV2Service
+                                              .instance
+                                              .bootstrapStateNotifier
+                                              .value
+                                              .errorMessage,
+                                        );
                                     MekaarSnackbar.error(
                                       context,
-                                      'Gagal menginisialisasi enkripsi v2. '
-                                      'Periksa koneksi lalu coba lagi.',
+                                      'Gagal menginisialisasi enkripsi v2 '
+                                      '($latestReason). Coba lagi.',
                                     );
                                   }
                                 },

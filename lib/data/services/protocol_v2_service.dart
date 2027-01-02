@@ -1023,6 +1023,47 @@ class ProtocolV2Service {
   @visibleForTesting
   Future<void> Function(File file)? deleteFileOverride;
 
+  @visibleForTesting
+  String? Function()? currentUserIdResolverForTest;
+
+  /// Mengklasifikasikan pesan error bootstrap Protokol v2 menjadi label
+  /// kategori singkat dan aman (tanpa kunci, token, path, atau data sensitif).
+  static String classifyBootstrapFailureCode(String? rawError) {
+    if (rawError == null || rawError.trim().isEmpty) {
+      return 'Koneksi / inisialisasi';
+    }
+    final upper = rawError.toUpperCase();
+    if (upper.contains('KEYSTORE_') ||
+        upper.contains('FLUTTER_SECURE_STORAGE') ||
+        upper.contains('BADPADDING') ||
+        upper.contains('KEYSTORE')) {
+      return 'Kunci perangkat (Keystore)';
+    }
+    if (upper.contains('FLUTTER_RUST_BRIDGE') ||
+        upper.contains('DYNAMICLIBRARY') ||
+        upper.contains('UNSATISFIEDLINK') ||
+        upper.contains('SLOT KUNCI') ||
+        upper.contains('LIBMEKAAR_AEGIS')) {
+      return 'Komponen kripto native (FFI)';
+    }
+    if (upper.contains('REDB') ||
+        upper.contains('AEAD') ||
+        upper.contains('DESERIALISASI') ||
+        upper.contains('V2_ACCOUNTS')) {
+      return 'Penyimpanan lokal (redb)';
+    }
+    if (upper.contains('POSTGREST') ||
+        upper.contains('ROLLBACK BUNDLE') ||
+        upper.contains('42501') ||
+        upper.contains('SOCKETEXCEPTION') ||
+        upper.contains('TIMEOUTEXCEPTION') ||
+        upper.contains('FAILED HOST LOOKUP') ||
+        upper.contains('RPC')) {
+      return 'Sinkronisasi server (RPC)';
+    }
+    return 'Koneksi / inisialisasi';
+  }
+
   /// Menandakan engine lokal terbuka tetapi sinkronisasi prekey/bundle ke server
   /// tertunda (mis. saat bootstrap offline) dan wajib dicoba lagi saat online.
   bool get needsNetworkPublishSync => _needsNetworkPublishSync;
@@ -2492,7 +2533,7 @@ class ProtocolV2Service {
 
   /// Mengulangi proses bootstrap Protokol v2 terakhir (tombol "Coba Lagi"),
   /// selalu menyegarkan `deviceEpoch` dari server agar tidak terjebak nilai basi.
-  Future<bool> retryBootstrap() async {
+  Future<bool> retryBootstrap({String? userIdOverride}) async {
     if (!isEnabled) return false;
     if (_inFlightClose != null) {
       await _inFlightClose;
@@ -2555,7 +2596,22 @@ class ProtocolV2Service {
         }
       }
     }
-    final uid = _lastBootstrapUserId ?? _activeUserId;
+    String? resolveFallbackUid() {
+      if (userIdOverride != null && userIdOverride.trim().isNotEmpty) {
+        return userIdOverride.trim();
+      }
+      final testUid = currentUserIdResolverForTest?.call();
+      if (testUid != null && testUid.trim().isNotEmpty) {
+        return testUid.trim();
+      }
+      try {
+        return SupabaseService().currentUserId;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    final uid = _lastBootstrapUserId ?? _activeUserId ?? resolveFallbackUid();
     if (uid == null || uid.isEmpty) return false;
     await tryBootstrapForCurrentUser(uid, force: true);
     return bootstrapStateNotifier.value.isReady;

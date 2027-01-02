@@ -1396,17 +1396,22 @@ class GroupKeyDistributionService {
   }
 
   /// Meminta kunci ulang (resync / self-healing) ke pengirim spesifik saat dekripsi pesan tertunda.
-  Future<void> requestSenderKeyFromMember({
+  /// Mengembalikan `true` jika terkirim, atau `false` jika dilewati cooldown / gagal.
+  Future<bool> requestSenderKeyFromMember({
     required String groupId,
     required String currentUserId,
     required String targetSenderId,
     required int keyId,
+    bool bypassCooldown = false,
+    bool throwOnError = false,
   }) async {
     final cooldownKey = '$groupId:$targetSenderId:$keyId';
     final now = DateTime.now().toUtc();
     final lastSent = _skRequestCooldown[cooldownKey];
-    if (lastSent != null && now.difference(lastSent) < _controlCooldown) {
-      return;
+    if (!bypassCooldown &&
+        lastSent != null &&
+        now.difference(lastSent) < _controlCooldown) {
+      return false;
     }
     _skRequestCooldown[cooldownKey] = now;
 
@@ -1432,8 +1437,12 @@ class GroupKeyDistributionService {
         isGroup: false,
       );
       _logger.i('sender_key_request dikirim ke $targetSenderId untuk grup $groupId (keyId: $keyId)');
+      return true;
     } catch (e) {
+      _skRequestCooldown.remove(cooldownKey);
       _logger.e('Gagal mengirim sender_key_request ke $targetSenderId: $e');
+      if (throwOnError) rethrow;
+      return false;
     }
   }
 

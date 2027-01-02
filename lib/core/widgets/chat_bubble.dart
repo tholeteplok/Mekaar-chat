@@ -1254,6 +1254,9 @@ class ChatBubble extends ConsumerWidget {
         createdAt: message.createdAt,
       )!;
       final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
+      final sentinelColor = isMe
+          ? textColor.withValues(alpha: 0.85)
+          : MekaarColors.textMutedOf(context);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -1264,14 +1267,14 @@ class ChatBubble extends ConsumerWidget {
               Icon(
                 SolarIconsOutline.lockKeyholeMinimalisticUnlocked,
                 size: 16,
-                color: MekaarColors.textMutedOf(context),
+                color: sentinelColor,
               ),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
                   labelText,
                   style: resolveBubbleTextStyle(
-                    color: MekaarColors.textMutedOf(context),
+                    color: sentinelColor,
                     fontSize: 13,
                     fontStyle: FontStyle.italic,
                     fontFamily: fontFamily,
@@ -1334,6 +1337,9 @@ class ChatBubble extends ConsumerWidget {
           !isMe &&
           !alreadyRequestedByMe &&
           onRequestResend != null;
+      final undecryptableColor = isMe
+          ? textColor.withValues(alpha: 0.90)
+          : MekaarColors.sosCoral;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -1344,14 +1350,14 @@ class ChatBubble extends ConsumerWidget {
               Icon(
                 SolarIconsOutline.shieldWarning,
                 size: 16,
-                color: MekaarColors.sosCoral,
+                color: undecryptableColor,
               ),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
                   E2eeSentinelPresenter.undecryptableText,
                   style: resolveBubbleTextStyle(
-                    color: MekaarColors.sosCoral,
+                    color: undecryptableColor,
                     fontSize: 13,
                     fontStyle: FontStyle.italic,
                     fontFamily: fontFamily,

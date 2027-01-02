@@ -338,7 +338,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   String? _reactionAnchorMessageId;
   PeerKeyEvaluation? _peerKeyTrust;
   bool _isUsingV2KeyTrust = false;
-  List<({String userId, String displayName, PeerKeyEvaluation evaluation})>
+  List<
+    ({
+      String userId,
+      String displayName,
+      PeerKeyEvaluation evaluation,
+      int? preferredKeyId,
+    })
+  >
   _changedGroupMemberKeys = const [];
   StreamSubscription<GroupKeyConflictEvent>? _groupKeyConflictSub;
   final GlobalKey _liveBannerKey = GlobalKey();
@@ -1408,8 +1415,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         .toList();
     if (memberIds.isEmpty) return;
 
-    final changed =
-        <({String userId, String displayName, PeerKeyEvaluation evaluation})>[];
+    final changed = <({
+      String userId,
+      String displayName,
+      PeerKeyEvaluation evaluation,
+      int? preferredKeyId,
+    })>[];
     for (final memberId in memberIds) {
       if (!mounted) return;
       try {
@@ -1430,6 +1441,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           namespace: KeyTrustNamespace.v1,
         );
         var hasActiveQuarantine = false;
+        int? preferredKeyId;
         if (!LocalMessageDatabase.instance.isDecoy) {
           try {
             final q = await SqlCipherSenderKeyStore.instance
@@ -1438,6 +1450,11 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               senderId: memberId,
             );
             hasActiveQuarantine = q.isNotEmpty;
+            if (q.isNotEmpty) {
+              preferredKeyId = q
+                  .map((c) => c.keyId)
+                  .reduce((a, b) => a > b ? a : b);
+            }
           } catch (_) {}
         }
         if (eval.shouldShowBanner || hasActiveQuarantine) {
@@ -1445,6 +1462,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             userId: memberId,
             displayName: participantNames[memberId] ?? 'Anggota',
             evaluation: eval,
+            preferredKeyId: preferredKeyId,
           ));
         }
       } catch (_) {}
@@ -1485,6 +1503,13 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final ownerId = ref.read(authProvider).user?.id ?? '';
     if (ownerId.isEmpty) return;
     final items = List.of(_changedGroupMemberKeys);
+    final blockedByVerified = items.any(
+      (item) => shouldBlockKeyBannerDismiss(
+        eval: item.evaluation,
+        storedRecord: null,
+      ),
+    );
+    if (blockedByVerified) return;
     for (final item in items) {
       await E2eeKeyTrustService.instance.acknowledgeKeyChange(
         ownerUserId: ownerId,
@@ -1703,40 +1728,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _roomPinChannel = null;
     WidgetsBinding.instance.removeObserver(this);
     _controller.removeListener(_onControllerChanged);
-    if (_burnOnExit) {
-      _container.read(chatActionsProvider).stopLiveLocationShare();
-      _triggerBurnOnExit();
-      _container.read(chatDraftsProvider.notifier).deleteDraft(widget.chatId);
-    } else {
-      _container
-          .read(chatDraftsProvider.notifier)
-          .setDraft(
-            roomId: widget.chatId,
-            content: _textController.text,
-            replyToId: _replyMessage?.id,
-            isBurnOnExit: false,
-            flushNow: true,
-          );
-    }
-    _controller.dispose();
-    // Bersihkan penanda room aktif agar notif pesan kembali aktif
-    // saat user meninggalkan percakapan ini.
-    if (_container.read(activeRoomIdProvider) == widget.chatId) {
-      _container.read(activeRoomIdProvider.notifier).state = null;
-    }
-    // Pastikan status pesan ditandai telah dibaca dan unread count disegarkan hanya bila keluar aktif (bukan Auto-Lock PIN)
+
+    final roomId = widget.chatId;
+    final container = _container;
+    final burnOnExit = _burnOnExit;
+    final draftText = _textController.text;
+    final draftReplyId = _replyMessage?.id;
+    final didMarkReadOnPop = _didMarkReadOnPop;
+    final lifecycleState = WidgetsBinding.instance.lifecycleState;
     bool isLockActive = false;
     try {
-      isLockActive = _container.read(autoLockControllerProvider).isLockScreenActive;
+      isLockActive = container.read(autoLockControllerProvider).isLockScreenActive;
     } catch (_) {}
-    if (shouldMarkRoomReadOnDispose(
-      didMarkReadOnPop: _didMarkReadOnPop,
+    final shouldMarkRead = shouldMarkRoomReadOnDispose(
+      didMarkReadOnPop: didMarkReadOnPop,
       isLockScreenActive: isLockActive,
-      lifecycleState: WidgetsBinding.instance.lifecycleState,
-    )) {
-      _container.read(chatActionsProvider).markRoomRead(widget.chatId);
-      _container.read(chatRoomsProvider.notifier).refreshRooms();
+      lifecycleState: lifecycleState,
+    );
+    List<String> pendingToCommit = const [];
+    try {
+      pendingToCommit = List<String>.from(
+        container.read(pendingHiddenMessagesProvider(roomId)),
+      );
+    } catch (_) {}
+
+    if (burnOnExit) {
+      _triggerBurnOnExit();
     }
+    _controller.dispose();
     _searchDebounceTimer?.cancel();
     _inChatSearchFocusNode.dispose();
     _composerFocusNode.removeListener(_onComposerFocusChanged);
@@ -1756,22 +1775,56 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       timer.cancel();
     }
     _pendingHideTimers.clear();
-    final pendingToCommit = _container.read(
-      pendingHiddenMessagesProvider(widget.chatId),
+
+    // Tunda seluruh mutasi provider Riverpod ke microtask berikutnya agar super.dispose()
+    // selalu tereksekusi penuh dan tidak memicu build-time mutation exception.
+    unawaited(
+      Future<void>.microtask(() {
+        try {
+          if (burnOnExit) {
+            container.read(chatActionsProvider).stopLiveLocationShare();
+            container.read(chatDraftsProvider.notifier).deleteDraft(roomId);
+          } else {
+            container
+                .read(chatDraftsProvider.notifier)
+                .setDraft(
+                  roomId: roomId,
+                  content: draftText,
+                  replyToId: draftReplyId,
+                  isBurnOnExit: false,
+                  flushNow: true,
+                );
+          }
+        } catch (_) {}
+        try {
+          if (container.read(activeRoomIdProvider) == roomId) {
+            container.read(activeRoomIdProvider.notifier).state = null;
+          }
+        } catch (_) {}
+        if (shouldMarkRead) {
+          try {
+            container.read(chatActionsProvider).markRoomRead(roomId);
+            container.read(chatRoomsProvider.notifier).refreshRooms();
+          } catch (_) {}
+        }
+        if (pendingToCommit.isNotEmpty) {
+          try {
+            for (final id in pendingToCommit) {
+              unawaited(
+                container
+                    .read(chatActionsProvider)
+                    .hideMessageForMe(id, roomId: roomId),
+              );
+            }
+            container
+                    .read(pendingHiddenMessagesProvider(roomId).notifier)
+                    .state =
+                {};
+          } catch (_) {}
+        }
+      }),
     );
-    if (pendingToCommit.isNotEmpty) {
-      for (final id in pendingToCommit) {
-        unawaited(
-          _container
-              .read(chatActionsProvider)
-              .hideMessageForMe(id, roomId: widget.chatId),
-        );
-      }
-      _container
-              .read(pendingHiddenMessagesProvider(widget.chatId).notifier)
-              .state =
-          {};
-    }
+
     super.dispose();
   }
 
@@ -3144,6 +3197,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       previous,
       next,
     ) {
+      if (!mounted) return;
       final prevList = previous?.valueOrNull;
       final nextList = next.valueOrNull;
       if (nextList != null && nextList.any((m) => m.autoDeleteAt != null)) {
@@ -3992,6 +4046,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               firstItem.evaluation.currentEd25519Fingerprint ??
                                   '',
                           chatRepository: ref.read(chatRepositoryProvider),
+                          preferredKeyId: firstItem.preferredKeyId,
                         );
                         if (!context.mounted) return;
                         if (res != null) {
@@ -4033,23 +4088,33 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                           ),
                         ),
                       ),
-                      action: IconButton(
-                        icon: Icon(
-                          SolarIconsOutline.closeCircle,
-                          size: 20,
-                          color: MekaarColors.textMutedOf(context),
-                        ),
-                        tooltip: 'Tutup peringatan',
-                        padding: const EdgeInsets.all(12),
-                        constraints: const BoxConstraints(
-                          minWidth: 48,
-                          minHeight: 48,
-                        ),
-                        onPressed: () => _confirmAndDismissKeyChangedBanner(
-                          isDanger: hasVerifiedChange,
-                          onConfirmed: _dismissGroupKeyChangedBanner,
-                        ),
-                      ),
+                      action: hasVerifiedChange
+                          ? TextButton(
+                              style: TextButton.styleFrom(
+                                minimumSize: const Size(48, 48),
+                                foregroundColor: MekaarColors.sosCoral,
+                              ),
+                              onPressed: openGroupKeyInfo,
+                              child: const Text('Tinjau'),
+                            )
+                          : IconButton(
+                              icon: Icon(
+                                SolarIconsOutline.closeCircle,
+                                size: 20,
+                                color: MekaarColors.textMutedOf(context),
+                              ),
+                              tooltip: 'Tutup peringatan',
+                              padding: const EdgeInsets.all(12),
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              onPressed: () =>
+                                  _confirmAndDismissKeyChangedBanner(
+                                    isDanger: hasVerifiedChange,
+                                    onConfirmed: _dismissGroupKeyChangedBanner,
+                                  ),
+                            ),
                     );
                   }
 
