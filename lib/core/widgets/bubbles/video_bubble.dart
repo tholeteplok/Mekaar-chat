@@ -82,6 +82,8 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
   bool _isViewOnceConsumed = false;
   File? _thumbnailFile;
   double? _resolvedAspectRatio;
+  String? _probedThumbnailPath;
+  bool _isGeneratingThumbnail = false;
 
   VideoPlaybackLifecycleService get _lifecycle =>
       widget.lifecycleService ?? VideoPlaybackLifecycleService.instance;
@@ -93,23 +95,68 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
     if (widget.message.isViewOnce && !_isViewOnceConsumed) {
       unawaited(_syncViewOnceState());
     }
+    _syncLocalThumbnail(allowSetState: false);
   }
 
   @override
   void didUpdateWidget(covariant VideoBubble oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.message.id != widget.message.id) {
+    if (oldWidget.message.id != widget.message.id ||
+        oldWidget.message.mediaUrl != widget.message.mediaUrl) {
+      _thumbnailFile = null;
       _resolvedAspectRatio = null;
+      _probedThumbnailPath = null;
+      _isGeneratingThumbnail = false;
+      _syncLocalThumbnail(allowSetState: false);
+    }
+  }
+
+  void _syncLocalThumbnail({bool allowSetState = true}) {
+    if (widget.message.isViewOnce) return;
+    final targetId = widget.message.id;
+    final cachedThumb = getCachedVideoThumbnail(targetId);
+    if (cachedThumb != null) {
+      if (allowSetState && mounted) {
+        setState(() => _thumbnailFile = cachedThumb);
+      } else {
+        _thumbnailFile = cachedThumb;
+      }
+      if (_probedThumbnailPath != cachedThumb.path &&
+          getCachedMediaAspectRatio(targetId) == null) {
+        _probedThumbnailPath = cachedThumb.path;
+        unawaited(
+          probeImageFileDimensions(cachedThumb).then((dims) {
+            if (dims == null) return;
+            registerMediaAspectRatio(targetId, dims.width, dims.height);
+            if (!mounted || widget.message.id != targetId) return;
+            final nextRatio = dims.width / dims.height;
+            if (_resolvedAspectRatio != nextRatio) {
+              setState(() => _resolvedAspectRatio = nextRatio);
+            }
+          }),
+        );
+      }
+      return;
+    }
+
+    final cachedVideo = getDecryptedFromMemory(
+      targetId,
+      widget.message.mediaUrl,
+    );
+    if (cachedVideo != null && !_isGeneratingThumbnail) {
+      unawaited(_generateThumbnail(cachedVideo));
     }
   }
 
   double? _currentAspectRatio() {
     if (widget.message.isViewOnce) return null;
+    // Prioritaskan rasio aktual dari thumbnail/cache lokal agar video lama
+    // dengan metadata w/h terbalik ikut pulih otomatis.
+    final localRatio =
+        getCachedMediaAspectRatio(widget.message.id) ?? _resolvedAspectRatio;
+    if (localRatio != null) return localRatio;
     final dims = parseMediaDimensions(widget.message);
-    final payloadRatio = aspectRatioFromDimensions(dims?.width, dims?.height);
-    if (payloadRatio != null) return payloadRatio;
-    return getCachedMediaAspectRatio(widget.message.id) ??
-        _resolvedAspectRatio;
+    return aspectRatioFromDimensions(dims?.width, dims?.height);
   }
 
   Future<void> _syncViewOnceState() async {
@@ -120,20 +167,25 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
   }
 
   Future<void> _generateThumbnail(File video) async {
+    if (_isGeneratingThumbnail || widget.message.isViewOnce) return;
+    _isGeneratingThumbnail = true;
+    final targetId = widget.message.id;
     try {
       final thumb = await VideoCompress.getFileThumbnail(
         video.path,
         quality: 50,
         position: -1,
       );
-      if (mounted && await thumb.exists()) {
+      if (await thumb.exists()) {
+        registerVideoThumbnail(targetId, thumb);
         final dims = await probeImageFileDimensions(thumb);
         if (dims != null) {
-          registerMediaAspectRatio(widget.message.id, dims.width, dims.height);
+          registerMediaAspectRatio(targetId, dims.width, dims.height);
         }
-        if (mounted) {
+        if (mounted && widget.message.id == targetId) {
           setState(() {
             _thumbnailFile = thumb;
+            _probedThumbnailPath = thumb.path;
             if (dims != null) {
               _resolvedAspectRatio = dims.width / dims.height;
             }
@@ -142,6 +194,8 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
       }
     } catch (_) {
       // Abaikan jika platform tidak mendukung VideoCompress, fallback ke backdrop kartu
+    } finally {
+      _isGeneratingThumbnail = false;
     }
   }
 

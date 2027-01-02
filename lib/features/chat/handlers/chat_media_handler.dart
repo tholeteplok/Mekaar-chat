@@ -490,6 +490,7 @@ class ChatMediaHandler {
 
       int? mediaWidth;
       int? mediaHeight;
+      File? videoThumbnailFile;
       if (!isViewOnceToSend && effectiveMediaKind == null) {
         if (type == MessageType.image) {
           final dims = await probeImageFileDimensions(fileToUpload);
@@ -499,19 +500,27 @@ class ChatMediaHandler {
           }
         } else if (type == MessageType.video) {
           try {
-            final info = await VideoCompress.getMediaInfo(fileToUpload.path);
-            final dims = normalizeOrientedDimensions(
-              width: info.width,
-              height: info.height,
-              orientation: info.orientation,
+            // Hindari VideoCompress.getMediaInfo karena bug swap width/height
+            // pada video_compress 3.1.4 Android (Utility.kt:isLandscapeImage).
+            final thumb = await VideoCompress.getFileThumbnail(
+              fileToUpload.path,
+              quality: 50,
+              position: -1,
             );
-            if (dims != null) {
-              mediaWidth = dims.width;
-              mediaHeight = dims.height;
+            if (await thumb.exists()) {
+              videoThumbnailFile = thumb;
+              final dims = await probeImageFileDimensions(thumb);
+              if (dims != null) {
+                mediaWidth = dims.width;
+                mediaHeight = dims.height;
+              }
             }
           } catch (_) {}
         }
         registerMediaAspectRatio(tempId, mediaWidth, mediaHeight);
+        if (videoThumbnailFile != null) {
+          registerVideoThumbnail(tempId, videoThumbnailFile);
+        }
       }
 
       final trimmedCaption = caption?.trim();
@@ -559,6 +568,9 @@ class ChatMediaHandler {
       // Daftarkan langsung berkas lokal ke memory & disk cache agar tidak berkedip
       registerLocalMedia(sentMsg.id, fileToUpload, url: url);
       registerMediaAspectRatio(sentMsg.id, mediaWidth, mediaHeight);
+      if (videoThumbnailFile != null) {
+        registerVideoThumbnail(sentMsg.id, videoThumbnailFile);
+      }
 
       ref
           .read(chatRoomsProvider.notifier)

@@ -98,6 +98,27 @@ void registerMediaAspectRatio(String messageId, int? width, int? height) {
   _mediaAspectRatioCache[messageId] = width / height;
 }
 
+/// Cache in-memory berkas thumbnail video per `messageId` agar pratinjau
+/// video tampil langsung (tanpa kotak gelap polos sebelum diketuk Play).
+final Map<String, File> _videoThumbnailMemoryCache = <String, File>{};
+
+/// Mengambil berkas thumbnail video yang sudah di-cache di RAM.
+File? getCachedVideoThumbnail(String messageId) {
+  final cached = _videoThumbnailMemoryCache[messageId];
+  if (cached != null && cached.existsSync()) return cached;
+  return null;
+}
+
+/// Mendaftarkan berkas thumbnail video ke RAM cache bila berkas ada.
+void registerVideoThumbnail(String messageId, File? thumbnailFile) {
+  if (messageId.isEmpty ||
+      thumbnailFile == null ||
+      !thumbnailFile.existsSync()) {
+    return;
+  }
+  _videoThumbnailMemoryCache[messageId] = thumbnailFile;
+}
+
 /// Direktori temporer yang di-cache di memori agar pengecekan disk dapat berjalan sinkron (0ms)
 String? _cachedTempDirPath;
 
@@ -107,6 +128,7 @@ void clearDecryptedMediaMemoryCache() {
   _inFlightMediaFutures.clear();
   _failedMediaSignatures.clear();
   _mediaAspectRatioCache.clear();
+  _videoThumbnailMemoryCache.clear();
 }
 
 String _extractEffectiveMediaKey(String raw) {
@@ -554,6 +576,7 @@ void clearDecryptedMemoryCacheForTesting() {
   _decryptedFileMemoryCache.clear();
   _failedMediaSignatures.clear();
   _mediaAspectRatioCache.clear();
+  _videoThumbnailMemoryCache.clear();
 }
 
 // Helper function to download, decrypt, and cache E2EE media locally with memory caching.

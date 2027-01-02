@@ -472,5 +472,108 @@ void main() {
       expect(stickerSize.width, lessThanOrEqualTo(160));
       expect(stickerSize.height, lessThanOrEqualTo(160));
     });
+
+    test('registerVideoThumbnail dan clearDecryptedMediaMemoryCache bekerja benar',
+        () {
+      expect(getCachedVideoThumbnail('vid-cache-1'), isNull);
+      registerVideoThumbnail('vid-cache-1', portraitPngFile);
+      expect(
+        getCachedVideoThumbnail('vid-cache-1')?.path,
+        portraitPngFile.path,
+      );
+      clearDecryptedMediaMemoryCache();
+      expect(getCachedVideoThumbnail('vid-cache-1'), isNull);
+    });
+
+    testWidgets(
+      'VideoBubble thumbnail portrait langsung tampil dan mengoreksi payload w/h terbalik',
+      (tester) async {
+        final legacySwappedVid = _mediaMsg(
+          id: 'vid-swapped-portrait',
+          type: MessageType.video,
+          // Payload lama terkena bug swap video_compress Android (landscape 640x360).
+          content: ChatMediaHandler.buildImageContentPayload(
+            fileKeyB64: 'k-vid-swapped',
+            width: 640,
+            height: 360,
+          ),
+        );
+        final probed = await tester.runAsync(
+          () => probeImageFileDimensions(portraitPngFile),
+        );
+        expect(probed, (width: 18, height: 32));
+        registerVideoThumbnail(legacySwappedVid.id, portraitPngFile);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 300),
+                    child: VideoBubble(
+                      message: legacySwappedVid,
+                      textColor: Colors.black,
+                      onViewOnceOpened: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(Image), findsOneWidget);
+        final videoSize = tester.getSize(find.byType(VideoBubble));
+        expect(videoSize.height, greaterThan(videoSize.width));
+        expect(videoSize.height, closeTo(MekaarSizes.chatMediaMaxHeight, 0.5));
+        expect(videoSize.width, closeTo(191.25, 0.5));
+      },
+    );
+
+    testWidgets(
+      'VideoBubble view-once tidak menampilkan thumbnail maupun rasio lokal',
+      (tester) async {
+        final viewOnceVid = _mediaMsg(
+          id: 'vid-vo-thumb',
+          type: MessageType.video,
+          content: ChatMediaHandler.buildImageContentPayload(
+            fileKeyB64: 'k-vid-vo',
+            width: 1080,
+            height: 1920,
+          ),
+          isViewOnce: true,
+        );
+        registerVideoThumbnail(viewOnceVid.id, portraitPngFile);
+        registerMediaAspectRatio(viewOnceVid.id, 18, 32);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            child: MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 300),
+                    child: VideoBubble(
+                      message: viewOnceVid,
+                      textColor: Colors.black,
+                      onViewOnceOpened: () {},
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(Image), findsNothing);
+        final size = tester.getSize(find.byType(VideoBubble));
+        expect(size.width, greaterThan(size.height));
+      },
+    );
   });
 }
