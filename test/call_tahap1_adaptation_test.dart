@@ -138,14 +138,14 @@ void main() {
         0,
       );
 
-      // Varian tidak-sehat-tanpa-kongesti (loss 3% atau umpan balik absen): berhenti di Level 5 (140 kbps)
+      // Varian tidak-sehat-tanpa-kongesti (jitter absen atau RTT tinggi sedang): berhenti di Level 5 (140 kbps)
       final unhealthyCtrl = CallSenderQualityController(clock: () => now);
       expect(
         unhealthyCtrl.evaluate(
           const SenderOutboundStatsSample(
             fractionLost: 0.03,
             rttMs: 90,
-            jitterMs: 10.0,
+            jitterMs: null,
             availableOutgoingBitrateKbps: 140,
           ),
         ),
@@ -155,12 +155,28 @@ void main() {
         unhealthyCtrl.evaluate(
           const SenderOutboundStatsSample(
             fractionLost: 0.03,
-            rttMs: 90,
+            rttMs: 300,
             jitterMs: 10.0,
             availableOutgoingBitrateKbps: 120,
           ),
         ),
         CallSenderQualityController.appLimitedAvailFloorLevel,
+      );
+      // Varian TURN ringan (loss 3.5% <= 5%, RTT 47 ms, jitter 21.6 ms): tidak jatuh dari L4 ke L5
+      final turnCtrl = CallSenderQualityController(
+        initialLevel: 4,
+        clock: () => now,
+      );
+      expect(
+        turnCtrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.035,
+            rttMs: 47,
+            jitterMs: 21.6,
+            availableOutgoingBitrateKbps: 303,
+          ),
+        ),
+        4,
       );
       final noRtcpCtrl = CallSenderQualityController(clock: () => now);
       expect(

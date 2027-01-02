@@ -241,6 +241,7 @@ class CallSenderQualityController {
   static const int samplesToClimb = 4;
   static const int samplesToPauseFromLowestActive = 3;
   static const Duration postRemoteRequestDegradeGrace = Duration(seconds: 4);
+  static const Duration postClimbAvailGrace = Duration(seconds: 5);
 
   /// Menentukan tingkat awal berdasarkan jenis jaringan.
   static int initialLevelForNetwork({required bool isWifiOrEthernet}) =>
@@ -311,6 +312,7 @@ class CallSenderQualityController {
   int _consecutiveGood = 0;
   DateTime? _enteredPausedAt;
   DateTime? _lastDegradedAt;
+  DateTime? _lastClimbedAt;
   DateTime? _lastRemoteRequestDegradedAt;
   int? _lastVideoRemoteTimestampMs;
   int? _lastAudioRemoteTimestampMs;
@@ -375,6 +377,7 @@ class CallSenderQualityController {
     _consecutiveGood = 0;
     _enteredPausedAt = null;
     _lastDegradedAt = null;
+    _lastClimbedAt = null;
     _lastRemoteRequestDegradedAt = null;
     _lastVideoRemoteTimestampMs = null;
     _lastAudioRemoteTimestampMs = null;
@@ -454,6 +457,7 @@ class CallSenderQualityController {
     _consecutiveGood = 0;
     _enteredPausedAt = null;
     _lastDegradedAt = null;
+    _lastClimbedAt = null;
     _lastRemoteRequestDegradedAt = null;
     _lastVideoRemoteTimestampMs = null;
     _lastAudioRemoteTimestampMs = null;
@@ -482,6 +486,7 @@ class CallSenderQualityController {
     _consecutiveGood = 0;
     _enteredPausedAt = null;
     _lastDegradedAt = _clock();
+    _lastClimbedAt = null;
     _lastTransitionReason = 'camera_enabled';
     return _level;
   }
@@ -508,6 +513,7 @@ class CallSenderQualityController {
       _level = _level.clamp(0, lowestActiveLevel);
     }
     _lastDegradedAt = _clock();
+    _lastClimbedAt = null;
     _lastTransitionReason = reason;
     return _level;
   }
@@ -531,7 +537,7 @@ class CallSenderQualityController {
       sample.fractionLost != null &&
       sample.rttMs != null &&
       sample.jitterMs != null &&
-      sample.fractionLost! < 0.02 &&
+      sample.fractionLost! <= 0.05 &&
       sample.rttMs! < 250.0 &&
       sample.jitterMs! <= 60.0;
 
@@ -641,6 +647,9 @@ class CallSenderQualityController {
         _lastRemoteRequestDegradedAt != null &&
         _clock().difference(_lastRemoteRequestDegradedAt!) <
             postRemoteRequestDegradeGrace;
+    final inPostClimbGrace =
+        _lastClimbedAt != null &&
+        _clock().difference(_lastClimbedAt!) < postClimbAvailGrace;
 
     // A. Penurunan cepat (1 sampel) saat tingkat aktif masih di atas terendah aktif.
     if (_level < lowestActiveLevel) {
@@ -655,9 +664,10 @@ class CallSenderQualityController {
           immediateTarget = bitrateCapLevel;
           immediateReason = 'degrade_bitrate_cap';
           seedBadTowardPause = isBitrateCriticallyStarved;
-        } else {
+        } else if (!inPostClimbGrace) {
           // Tidak sehat tanpa bukti kongesti nyata: batas sampai Level 5 (140 kbps)
-          // tanpa menanam counter menuju jeda.
+          // tanpa menanam counter menuju jeda. Ditahan sementara sesudah naik
+          // tingkat agar GCC sempat mem-probe bandwidth keluar.
           final cappedTarget = bitrateCapLevel.clamp(
             0,
             appLimitedAvailFloorLevel,
@@ -771,6 +781,7 @@ class CallSenderQualityController {
         if (_consecutiveGood >= samplesToClimb && cooldownElapsed) {
           _level = targetLevel;
           _consecutiveGood = 0;
+          _lastClimbedAt = _clock();
           _lastTransitionReason = 'recover';
         }
         return _level;
@@ -829,6 +840,7 @@ class CallSenderQualityController {
       _consecutiveGood = 0;
       _enteredPausedAt = null;
       _lastDegradedAt = now;
+      _lastClimbedAt = now;
       _lastTransitionReason = 'recover';
     }
     return _level;

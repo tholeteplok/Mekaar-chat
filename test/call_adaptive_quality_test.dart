@@ -189,11 +189,11 @@ void main() {
       );
       expect(
         videoSender.parameters.degradationPreference,
-        RTCDegradationPreference.MAINTAIN_FRAMERATE,
+        RTCDegradationPreference.BALANCED,
       );
       expect(
         videoSender.parameters.toMap()['degradationPreference'],
-        'maintain-framerate',
+        'balanced',
       );
       expect(audioSender.parameters.encodings!.single.active, isTrue);
       expect(

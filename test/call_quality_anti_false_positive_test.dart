@@ -810,4 +810,226 @@ void main() {
       expect(req?.maxBitrateKbps, CallReceiverQualityAdvisor.dataSaverMaxBitrateKbps);
     });
   });
+
+  group('Regresi diagnostik TURN 2 Jan 2027 (Paket A+B)', () {
+    test('post_climb_grace_putus_deadlock_l5_l4_app_limited_303kbps', () {
+      var now = DateTime.utc(2027, 1, 2, 16, 50, 0);
+      final ctrl = CallSenderQualityController(
+        initialLevel: 5,
+        clock: () => now,
+      );
+      const healthy = SenderOutboundStatsSample(
+        fractionLost: 0.0,
+        rttMs: 47.0,
+        jitterMs: 12.0,
+        availableOutgoingBitrateKbps: 303.2,
+      );
+
+      // Naik L5 -> L4 setelah cooldown 6 dtk + 4 sampel sehat
+      now = now.add(const Duration(seconds: 7));
+      for (var i = 0; i < 4; i++) {
+        ctrl.evaluate(healthy);
+      }
+      expect(ctrl.currentLevel, 4);
+
+      // Segera setelah naik: kondisi persis log diagnostik TURN (loss 3.5%, RTT 47.1, jitter 21.6, avail 303.2) -> tetap L4
+      now = now.add(const Duration(seconds: 1));
+      expect(
+        ctrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.035,
+            rttMs: 47.1,
+            jitterMs: 21.6,
+            availableOutgoingBitrateKbps: 303.2,
+          ),
+        ),
+        4,
+      );
+
+      // Di dalam masa postClimbAvailGrace (5 dtk), bahkan saat jitter absen (non-kongesti) tidak langsung ditembak balik ke L5
+      now = now.add(const Duration(seconds: 1));
+      expect(
+        ctrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.035,
+            rttMs: 47.1,
+            jitterMs: null,
+            availableOutgoingBitrateKbps: 303.2,
+          ),
+        ),
+        4,
+      );
+
+      // Kongesti nyata (loss 8%) selama postClimbAvailGrace tetap langsung menurunkan tingkat
+      now = now.add(const Duration(milliseconds: 500));
+      expect(
+        ctrl.evaluate(
+          const SenderOutboundStatsSample(
+            fractionLost: 0.08,
+            rttMs: 47.1,
+            jitterMs: 21.6,
+            availableOutgoingBitrateKbps: 303.2,
+          ),
+        ),
+        5,
+      );
+    });
+
+    test('freeze_turn_loss_3_5_persen_tidak_terjun_ke_140_atau_80kbps', () {
+      var now = DateTime.utc(2027, 1, 2, 16, 51, 0);
+      final advisor = CallReceiverQualityAdvisor(clock: () => now);
+      // Baseline & lewati startup grace 4 dtk
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 0,
+          packetsLost: 0,
+          packetsReceived: 100,
+          bytesReceived: 100000,
+          jitterMs: 12,
+          freezeCount: 0,
+          totalFreezesDurationSec: 0.0,
+          framesDecoded: 10,
+        ),
+        dataSaverEnabled: false,
+      );
+      now = now.add(const Duration(seconds: 5));
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 5000,
+          packetsLost: 0,
+          packetsReceived: 500,
+          bytesReceived: 662500, // 900 kbps
+          jitterMs: 15,
+          freezeCount: 0,
+          totalFreezesDurationSec: 0.0,
+          framesDecoded: 150,
+        ),
+        dataSaverEnabled: false,
+      );
+
+      // 1 freeze 0.3s dengan loss 3.5% (khas TURN) pada jitter 21.6ms -> null (bukan badai jaringan)
+      now = now.add(const Duration(seconds: 1));
+      expect(
+        advisor.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 6000,
+            packetsLost: 7,
+            packetsReceived: 693, // 7/200 = 3.5%
+            bytesReceived: 775000, // 900 kbps
+            jitterMs: 21.6,
+            freezeCount: 1,
+            totalFreezesDurationSec: 0.3,
+            framesDecoded: 170,
+          ),
+          dataSaverEnabled: false,
+        ),
+        isNull,
+      );
+
+      // Freeze jaringan nyata (loss 6%, jitter 70ms) di bitrate 600 kbps -> turun bertahap ke 400 kbps (bukan 140)
+      now = now.add(const Duration(seconds: 1));
+      final stepped = advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 7000,
+          packetsLost: 19,
+          packetsReceived: 881, // 12/200 = 6%
+          bytesReceived: 850000, // 600 kbps
+          jitterMs: 70,
+          freezeCount: 2,
+          totalFreezesDurationSec: 0.7,
+          framesDecoded: 190,
+        ),
+        dataSaverEnabled: false,
+      );
+      expect(stepped?.reason, 'receiver_freeze');
+      expect(stepped?.maxBitrateKbps, 400);
+
+      // 1 dtk kemudian (dalam postFreezeEscalationGrace 3 dtk), freeze susulan di 140 kbps tidak membypass throttle ke 80 kbps
+      now = now.add(const Duration(seconds: 1));
+      expect(
+        advisor.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 8000,
+            packetsLost: 31,
+            packetsReceived: 1069, // 12/200 = 6%
+            bytesReceived: 867500, // 140 kbps
+            jitterMs: 70,
+            freezeCount: 3,
+            totalFreezesDurationSec: 1.1,
+            framesDecoded: 205,
+          ),
+          dataSaverEnabled: false,
+        ),
+        isNull,
+      );
+    });
+
+    test('freeze_jaringan_nyata_tetap_turun_bertahap_dan_kongesti_berat_tetap_terlindungi', () {
+      var now = DateTime.utc(2027, 1, 2, 16, 52, 0);
+      final advisor = CallReceiverQualityAdvisor(clock: () => now);
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 0,
+          packetsLost: 0,
+          packetsReceived: 100,
+          bytesReceived: 100000,
+          jitterMs: 12,
+          freezeCount: 0,
+          totalFreezesDurationSec: 0.0,
+          framesDecoded: 10,
+        ),
+        dataSaverEnabled: false,
+      );
+      now = now.add(const Duration(seconds: 5));
+      advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 5000,
+          packetsLost: 0,
+          packetsReceived: 300,
+          bytesReceived: 350000,
+          jitterMs: 20,
+          freezeCount: 0,
+          totalFreezesDurationSec: 0.0,
+          framesDecoded: 120,
+        ),
+        dataSaverEnabled: false,
+      );
+
+      // Freeze berat (loss 10%, jitter 110ms) di 400 kbps -> 140 kbps
+      now = now.add(const Duration(seconds: 1));
+      final heavy = advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 6000,
+          packetsLost: 20,
+          packetsReceived: 480, // 10%
+          bytesReceived: 400000, // 400 kbps
+          jitterMs: 110,
+          freezeCount: 1,
+          totalFreezesDurationSec: 0.5,
+          framesDecoded: 135,
+        ),
+        dataSaverEnabled: false,
+      );
+      expect(heavy?.reason, 'receiver_freeze');
+      expect(heavy?.maxBitrateKbps, 140);
+
+      // Loss ekstrem (> 15%) pada bitrate < 180 kbps tetap segera melindungi ke 80 kbps meski dalam grace
+      now = now.add(const Duration(seconds: 1));
+      final extreme = advisor.evaluate(
+        const VideoInboundStatsSample(
+          timestampMs: 7000,
+          packetsLost: 56,
+          packetsReceived: 644, // 36/200 = 18%
+          bytesReceived: 415000, // 120 kbps
+          jitterMs: 110,
+          freezeCount: 2,
+          totalFreezesDurationSec: 1.0,
+          framesDecoded: 145,
+        ),
+        dataSaverEnabled: false,
+      );
+      expect(extreme?.reason, 'receiver_freeze');
+      expect(extreme?.maxBitrateKbps, 80);
+    });
+  });
 }

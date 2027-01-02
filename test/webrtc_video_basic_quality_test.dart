@@ -177,7 +177,7 @@ void main() {
       expect(videoSender.nativeNetworkPriority, RTCPriorityType.low);
       expect(
         videoSender.parameters.toMap()['degradationPreference'],
-        'maintain-framerate',
+        'balanced',
       );
 
       await signaling.applyVideoQualityLevel(0);

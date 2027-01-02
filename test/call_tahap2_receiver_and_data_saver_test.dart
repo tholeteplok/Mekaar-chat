@@ -333,7 +333,7 @@ void main() {
         isNull,
       );
 
-      // Freeze baru dengan gejala jaringan (jitter > 65 ms) pada bitrate sehat -> langsung minta 140 kbps
+      // Freeze baru dengan gejala jaringan (jitter > 65 ms) pada bitrate 400 kbps -> bertahap ke 250 kbps
       now = now.add(const Duration(seconds: 4));
       final freezeReq = advisor.evaluate(
         const VideoInboundStatsSample(
@@ -348,7 +348,7 @@ void main() {
         ),
         dataSaverEnabled: false,
       );
-      expect(freezeReq?.maxBitrateKbps, 140);
+      expect(freezeReq?.maxBitrateKbps, 250);
       expect(freezeReq?.reason, 'receiver_freeze');
 
       // Throttle 2 detik: freeze serupa 1 detik kemudian ditahan
@@ -370,18 +370,37 @@ void main() {
         isNull,
       );
 
-      // Eskalasi lebih ketat (bitrate < 180 + freeze jaringan -> 80 kbps) lolos throttle segera
+      // Masih di dalam postFreezeEscalationGrace (1.5 dtk < 3 dtk): tidak langsung membypass ke 80 kbps
       now = now.add(const Duration(milliseconds: 500));
+      expect(
+        advisor.evaluate(
+          const VideoInboundStatsSample(
+            timestampMs: 1700000006500,
+            packetsLost: 0,
+            packetsReceived: 420,
+            bytesReceived: 505000, // 80 kbps
+            jitterMs: 70,
+            ssrc: 101,
+            freezeCount: 5,
+            totalFreezesDurationSec: 2.3,
+          ),
+          dataSaverEnabled: false,
+        ),
+        isNull,
+      );
+
+      // Setelah melewati postFreezeEscalationGrace (>= 3 dtk), freeze jaringan berat <180 kbps turun ke 80 kbps
+      now = now.add(const Duration(seconds: 2));
       final escalationReq = advisor.evaluate(
         const VideoInboundStatsSample(
-          timestampMs: 1700000006500,
+          timestampMs: 1700000008500,
           packetsLost: 0,
-          packetsReceived: 420,
-          bytesReceived: 505000, // 80 kbps
+          packetsReceived: 440,
+          bytesReceived: 525000, // 80 kbps
           jitterMs: 70,
           ssrc: 101,
-          freezeCount: 5,
-          totalFreezesDurationSec: 2.3,
+          freezeCount: 6,
+          totalFreezesDurationSec: 2.8,
         ),
         dataSaverEnabled: false,
       );

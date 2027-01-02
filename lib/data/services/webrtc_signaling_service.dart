@@ -81,11 +81,11 @@ class WebRtcSignalingService {
   static const int defaultVideoCaptureFrameRate = 30;
 
   /// Nilai `--dart-define` untuk uji A/B `degradationPreference` pada sender video.
-  /// Default: `maintain-framerate` (override: `--dart-define=CALL_VIDEO_DEGRADATION_PREFERENCE=balanced`).
+  /// Default: `balanced` (override: `--dart-define=CALL_VIDEO_DEGRADATION_PREFERENCE=maintain-framerate`).
   static const String defaultVideoDegradationPreferenceDefine =
       String.fromEnvironment(
         'CALL_VIDEO_DEGRADATION_PREFERENCE',
-        defaultValue: 'maintain-framerate',
+        defaultValue: 'balanced',
       );
 
   /// Plafon bitrate sender audio (Opus) agar suara terlindungi tanpa mencuri
@@ -100,12 +100,13 @@ class WebRtcSignalingService {
     encoding.maxBitrate = audioMaxBitrateBps;
   }
 
-  /// Preferensi urutan codec video untuk uji A/B (default `auto` = tanpa perubahan).
-  /// Override: `--dart-define=CALL_VIDEO_CODEC_PREFERENCE=vp8_first|h264_first`.
+  /// Preferensi urutan codec video untuk uji A/B (default `h264_first` untuk
+  /// memprioritaskan encoder hardware di Android dengan fallback VP8 otomatis).
+  /// Override: `--dart-define=CALL_VIDEO_CODEC_PREFERENCE=auto|vp8_first|h264_first`.
   static const String defaultVideoCodecPreferenceDefine =
       String.fromEnvironment(
         'CALL_VIDEO_CODEC_PREFERENCE',
-        defaultValue: 'auto',
+        defaultValue: 'h264_first',
       );
 
   /// Memetakan nilai string konfigurasi ke enum [RTCDegradationPreference].

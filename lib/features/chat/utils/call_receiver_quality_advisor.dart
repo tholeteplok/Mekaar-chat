@@ -9,6 +9,7 @@ class CallReceiverQualityAdvisor {
   static const int dataSaverMaxFramerate = 18;
   static const Duration minSendInterval = Duration(seconds: 2);
   static const Duration dataSaverRefreshInterval = Duration(seconds: 5);
+  static const Duration postFreezeEscalationGrace = Duration(seconds: 3);
   static const Duration startupGracePeriod = Duration(seconds: 4);
   static const Duration severeMinDuration = Duration(milliseconds: 1800);
   static const Duration moderateMinDuration = Duration(milliseconds: 1800);
@@ -25,6 +26,7 @@ class CallReceiverQualityAdvisor {
   int _severeDurationMs = 0;
   int _moderateDurationMs = 0;
   DateTime? _lastSentAt;
+  DateTime? _lastFreezeRequestSentAt;
   int? _lastSentMaxBitrateKbps;
 
   CallReceiverQualityAdvisor({DateTime Function()? clock})
@@ -39,6 +41,7 @@ class CallReceiverQualityAdvisor {
     _severeDurationMs = 0;
     _moderateDurationMs = 0;
     _lastSentAt = null;
+    _lastFreezeRequestSentAt = null;
     _lastSentMaxBitrateKbps = null;
   }
 
@@ -52,6 +55,7 @@ class CallReceiverQualityAdvisor {
     _consecutiveCleanFreeze = 0;
     _severeDurationMs = 0;
     _moderateDurationMs = 0;
+    _lastFreezeRequestSentAt = null;
   }
 
   /// Membangun permintaan segera saat mode hemat data aktif di panggilan ini
@@ -79,6 +83,7 @@ class CallReceiverQualityAdvisor {
     _baselineStartedAt ??= now;
 
     CallVideoQualityRequest? dynamicRequest;
+    bool allowImmediateFreezeEscalation = true;
 
     if (prev != null) {
       final ssrcChanged =
@@ -139,7 +144,7 @@ class CallReceiverQualityAdvisor {
           final hasNewFreeze =
               deltaFreezeCount > 0 || deltaFreezeDurationSec >= 0.3;
           final hasNetworkFreezeSymptom =
-              lossRatio > 0.03 || jitterMs > moderateJitterMsThreshold;
+              lossRatio > 0.05 || jitterMs > moderateJitterMsThreshold;
           final bool isStalled;
           if (sample.framesDecoded != null && prev.framesDecoded != null) {
             final deltaFrames = (sample.framesDecoded! - prev.framesDecoded!)
@@ -168,19 +173,57 @@ class CallReceiverQualityAdvisor {
             _moderateDurationMs = 0;
             if (hasNetworkFreezeSymptom) {
               _consecutiveCleanFreeze = 0;
-              dynamicRequest = bitrateKbps < 180.0
-                  ? const CallVideoQualityRequest(
-                      maxBitrateKbps: 80,
-                      maxFramerate: 12,
-                      ttlMs: CallVideoQualityRequest.defaultTtlMs,
-                      reason: 'receiver_freeze',
-                    )
-                  : const CallVideoQualityRequest(
-                      maxBitrateKbps: 140,
-                      maxFramerate: 15,
-                      ttlMs: CallVideoQualityRequest.defaultTtlMs,
-                      reason: 'receiver_freeze',
-                    );
+              final isHeavyNetworkFreeze =
+                  lossRatio > 0.08 ||
+                  jitterMs > severeJitterMsThreshold ||
+                  deltaFreezeDurationSec >= 1.0;
+              final inPostFreezeGrace =
+                  _lastFreezeRequestSentAt != null &&
+                  now.difference(_lastFreezeRequestSentAt!) <
+                      postFreezeEscalationGrace;
+              final isExtremeForImmediate80 =
+                  effectiveStalled || lossRatio > 0.15;
+              if (inPostFreezeGrace && !isExtremeForImmediate80) {
+                allowImmediateFreezeEscalation = false;
+              }
+              if (bitrateKbps < 180.0) {
+                if (inPostFreezeGrace && !isExtremeForImmediate80) {
+                  dynamicRequest = const CallVideoQualityRequest(
+                    maxBitrateKbps: 140,
+                    maxFramerate: 15,
+                    ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                    reason: 'receiver_freeze',
+                  );
+                } else {
+                  dynamicRequest = const CallVideoQualityRequest(
+                    maxBitrateKbps: 80,
+                    maxFramerate: 12,
+                    ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                    reason: 'receiver_freeze',
+                  );
+                }
+              } else if (bitrateKbps >= 450.0 && !isHeavyNetworkFreeze) {
+                dynamicRequest = const CallVideoQualityRequest(
+                  maxBitrateKbps: 400,
+                  maxFramerate: 20,
+                  ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                  reason: 'receiver_freeze',
+                );
+              } else if (!isHeavyNetworkFreeze) {
+                dynamicRequest = const CallVideoQualityRequest(
+                  maxBitrateKbps: dataSaverMaxBitrateKbps,
+                  maxFramerate: dataSaverMaxFramerate,
+                  ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                  reason: 'receiver_freeze',
+                );
+              } else {
+                dynamicRequest = const CallVideoQualityRequest(
+                  maxBitrateKbps: 140,
+                  maxFramerate: 15,
+                  ttlMs: CallVideoQualityRequest.defaultTtlMs,
+                  reason: 'receiver_freeze',
+                );
+              }
             } else if (!inStartupGrace) {
               _consecutiveCleanFreeze++;
               if (_consecutiveCleanFreeze >= 2 ||
@@ -270,7 +313,9 @@ class CallReceiverQualityAdvisor {
     final lastSentAt = _lastSentAt;
     final lastCap = _lastSentMaxBitrateKbps;
     final isStricterEscalation =
-        lastCap != null && candidate.maxBitrateKbps < lastCap;
+        lastCap != null &&
+        candidate.maxBitrateKbps < lastCap &&
+        allowImmediateFreezeEscalation;
 
     if (!isStricterEscalation && lastSentAt != null) {
       final elapsedSinceLastSend = now.difference(lastSentAt);
@@ -284,6 +329,9 @@ class CallReceiverQualityAdvisor {
 
     _lastSentAt = now;
     _lastSentMaxBitrateKbps = candidate.maxBitrateKbps;
+    if (candidate.reason == 'receiver_freeze') {
+      _lastFreezeRequestSentAt = now;
+    }
     return candidate;
   }
 }

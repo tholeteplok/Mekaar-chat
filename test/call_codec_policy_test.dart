@@ -166,7 +166,7 @@ void main() {
         ).readAsStringSync();
         expect(src, contains("if (track.kind == 'video')"));
         expect(src, contains('CALL_VIDEO_CODEC_PREFERENCE'));
-        expect(src, contains("defaultValue: 'auto'"));
+        expect(src, contains("defaultValue: 'h264_first'"));
         expect(src.contains('sdp.replaceAll'), isFalse);
         expect(RegExp(r'\.getStats\(').allMatches(src).length, 1);
       },
