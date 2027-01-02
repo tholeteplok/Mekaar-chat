@@ -1074,6 +1074,70 @@ class OptInDiagnosticsService {
     return _invokeRpc('submit_chat_diagnostic', payload);
   }
 
+  static const Set<String> allowedBootstrapCodes = <String>{
+    'OK',
+    'KEYSTORE_MISSING',
+    'KEYSTORE_CORRUPT',
+    'KEYSTORE_ERROR',
+    'RUST_INIT',
+    'REDB_LOCKED',
+    'REDB_ERROR',
+    'PUBLISH_RPC',
+    'TIMEOUT',
+    'NETWORK',
+    'SESSION_NOT_ELIGIBLE',
+    'UNKNOWN',
+  };
+
+  static const int _maxRecentBootstrapOutcomes = 50;
+  final List<Map<String, Object>> _recentBootstrapOutcomes = <Map<String, Object>>[];
+
+  @visibleForTesting
+  void Function(Map<String, Object> outcome)? onBootstrapOutcomeForTest;
+
+  /// Salinan read-only log ring buffer bootstrap v2 (hanya kode whitelist).
+  List<Map<String, Object>> get recentBootstrapOutcomes =>
+      List<Map<String, Object>>.unmodifiable(_recentBootstrapOutcomes);
+
+  /// Membersihkan ring buffer bootstrap (dipanggil saat opt-out / reset uji).
+  void clearBootstrapOutcomes() {
+    _recentBootstrapOutcomes.clear();
+  }
+
+  /// Mencatat hasil bootstrap Protokol v2 menggunakan kode whitelist tertutup
+  /// tanpa path, uid, atau teks error mentah (Adendum 6 / R1).
+  /// Tidak mengirim key asing ke RPC `submit_chat_diagnostic` agar tetap
+  /// mematuhi allowlist migrasi 193.
+  Future<bool> recordBootstrapOutcome({
+    required String code,
+    required String phase,
+    required bool success,
+    required int latencyMs,
+  }) async {
+    if (!canCollect) return false;
+    final safeCode = allowedBootstrapCodes.contains(code) ? code : 'UNKNOWN';
+    final safePhase = const {'local', 'network', 'retry', 'session'}.contains(phase)
+        ? phase
+        : 'session';
+    final bucketMs = latencyMs < 0 ? 0 : (latencyMs > 60000 ? 60000 : latencyMs);
+    final outcome = <String, Object>{
+      'event': 'v2_bootstrap',
+      'code': safeCode,
+      'phase': safePhase,
+      'success': success,
+      'latency_ms_bucket': (bucketMs ~/ 100) * 100,
+    };
+    if (_recentBootstrapOutcomes.length >= _maxRecentBootstrapOutcomes) {
+      _recentBootstrapOutcomes.removeAt(0);
+    }
+    _recentBootstrapOutcomes.add(outcome);
+    onBootstrapOutcomeForTest?.call(Map<String, Object>.unmodifiable(outcome));
+    debugPrint(
+      '[OptInDiag][v2_bootstrap] code=$safeCode phase=$safePhase ok=$success bucketMs=${outcome['latency_ms_bucket']}',
+    );
+    return true;
+  }
+
   Future<bool> _invokeRpc(String rpcName, Map<String, dynamic> payload) async {
     try {
       if (rpcOverride != null) {

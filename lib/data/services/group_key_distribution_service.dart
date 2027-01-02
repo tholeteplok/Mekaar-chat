@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:logger/logger.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import '../../features/auth/services/new_device_clean_slate_service.dart';
 import '../models/group_sender_key_models.dart';
 import '../models/group_skdm_models.dart';
 import '../models/message_model.dart';
@@ -128,10 +129,46 @@ class SystemControlProcessResult {
   final SkdmFailureReason reason;
 }
 
+/// Hasil terstruktur permintaan ulang SKDM (R6/C16).
+enum SenderKeyRequestOutcome {
+  sent,
+  cooldownSuppressed,
+  inFlightDeduped,
+  blockedSessionOrCloak,
+  failed,
+}
+
+class SenderKeyRequestResult {
+  final SenderKeyRequestOutcome outcome;
+  final Duration? retryAfter;
+  final Object? error;
+  final String? reason;
+
+  const SenderKeyRequestResult({
+    required this.outcome,
+    this.retryAfter,
+    this.error,
+    this.reason,
+  });
+
+  bool get isSent => outcome == SenderKeyRequestOutcome.sent;
+}
+
 /// Token kepemilikan lock distribusi per grup di Zone (C3).
 /// Dimatikan di `finally` agar callback lolos (`Timer`/`unawaited`) tidak reentrant.
 class _DistLockOwnershipToken {
   bool active = true;
+}
+
+/// Entri antrean FIFO lock distribusi yang aman terhadap timeout waiter (R8/C23).
+class _FifoLockWaiter {
+  final Completer<void> grant = Completer<void>();
+  bool cancelled = false;
+}
+
+class _FifoLockQueue {
+  bool held = false;
+  final List<_FifoLockWaiter> waiters = <_FifoLockWaiter>[];
 }
 
 /// Service untuk orkestrasi distribusi Sender Key Distribution Message (SKDM),
@@ -163,6 +200,10 @@ class GroupKeyDistributionService {
   static const Duration _controlCooldown = Duration(seconds: 15);
   static const Duration signatureFailureCooldown = Duration(minutes: 5);
   static const Duration _publishedIdentityCacheTtl = Duration(seconds: 60);
+  static const String controlTypeSkUnavailable = 'group_sk_unavailable';
+  static const int maxPendingRetryAttempts = 6;
+  static const Duration defaultLockTimeout = Duration(seconds: 20);
+  static const Duration defaultLockOperationTimeout = Duration(seconds: 25);
 
   final GroupE2eeService _groupE2eeService;
   final ChatRepository _chatRepository;
@@ -177,26 +218,43 @@ class GroupKeyDistributionService {
   final Map<String, String> _publishedIdentityKeyCache = {};
   final Map<String, DateTime> _publishedIdentityKeyCacheAt = {};
   final Map<String, DateTime> _skRequestCooldown = {};
+  final Map<String, Future<SenderKeyRequestResult>> _inFlightSkRequests = {};
   final Map<String, DateTime> _sigFailureRequestCooldown = {};
   final Map<String, Future<bool>> _inFlightSigFailureRequests = {};
   final Map<String, DateTime> _skReplyCooldown = {};
+  final Map<String, DateTime> _skUnavailableCooldown = {};
   final Map<SkdmFailureReason, int> _diagnosticsCounters = {};
   final Set<String> _undecryptableControlIds = {};
   final Set<String> _terminalControlIdsCache = {};
   final StreamController<GroupKeyConflictEvent> _conflictController =
       StreamController<GroupKeyConflictEvent>.broadcast();
 
-  static final Map<String, Future<void>> _groupDistLocks = {};
+  /// Hook opsional dipanggil saat `group_sk_unavailable` terverifikasi diterima
+  /// untuk mengeskalasi pesan pending ke status terminal jujur (R6/C17).
+  void Function({
+    required String groupId,
+    required String senderId,
+    required int requestedKeyId,
+  })? onKeyUnavailableReceived;
+
+  /// Hook kelayakan sesi untuk runner pending durabel (R6 / Adendum 4).
+  bool Function(String userId)? pendingRetrySessionGuard;
+
+  @visibleForTesting
+  Duration? lockTimeoutOverride;
+
+  static final Map<String, _FifoLockQueue> _groupDistLockQueues = {};
   static final Object _groupDistLockZoneKey = Object();
 
-  /// Menjalankan [action] di dalam serialisasi distribusi `dist:<groupId>` (C3).
-  /// Lock bersifat static/bersama lintas instance service agar store singleton
-  /// tetap terserialisasi. Panggilan bersarang yang di-`await` di dalam Zone
-  /// aktif bersifat reentrant; callback lolos sesudah lock dilepas wajib antre.
+  /// Menjalankan [action] di dalam serialisasi distribusi `dist:<groupId>` (C3 / R8 / C23).
+  /// Menggunakan antrean FIFO aman-timeout: waiter yang timeout hanya menandai dirinya
+  /// `cancelled` tanpa melepas lock milik pemegang aktif.
   Future<T> runSenderKeyGroupSerialized<T>(
     String groupId,
-    Future<T> Function() action,
-  ) async {
+    Future<T> Function() action, {
+    Duration? acquireTimeout,
+    Duration? operationTimeout,
+  }) async {
     final lockKey = 'dist:$groupId';
     final zoneTokens = Zone.current[_groupDistLockZoneKey]
         as Map<String, _DistLockOwnershipToken>?;
@@ -205,27 +263,58 @@ class GroupKeyDistributionService {
       return await action();
     }
 
-    final prev = _groupDistLocks[lockKey] ?? Future<void>.value();
-    final completer = Completer<void>();
-    _groupDistLocks[lockKey] = completer.future;
+    final queue =
+        _groupDistLockQueues.putIfAbsent(lockKey, () => _FifoLockQueue());
+    var acquired = false;
+    if (!queue.held) {
+      queue.held = true;
+      acquired = true;
+    } else {
+      final waiter = _FifoLockWaiter();
+      queue.waiters.add(waiter);
+      final waitLimit = acquireTimeout ?? lockTimeoutOverride ?? defaultLockTimeout;
+      try {
+        await waiter.grant.future.timeout(waitLimit);
+        acquired = true;
+      } on TimeoutException {
+        waiter.cancelled = true;
+        queue.waiters.remove(waiter);
+        throw TimeoutException(
+          'Timeout menunggu lock distribusi grup $groupId.',
+          waitLimit,
+        );
+      }
+    }
+
     final token = _DistLockOwnershipToken();
     final nextTokens = <String, _DistLockOwnershipToken>{
       ...?zoneTokens,
       lockKey: token,
     };
     try {
-      await prev;
+      final opLimit =
+          operationTimeout ?? lockTimeoutOverride ?? defaultLockOperationTimeout;
       return await runZoned(
-        action,
+        () => action().timeout(opLimit),
         zoneValues: {_groupDistLockZoneKey: nextTokens},
       );
     } finally {
       token.active = false;
-      if (!completer.isCompleted) {
-        completer.complete();
-      }
-      if (identical(_groupDistLocks[lockKey], completer.future)) {
-        _groupDistLocks.remove(lockKey);
+      if (acquired) {
+        _FifoLockWaiter? next;
+        while (queue.waiters.isNotEmpty) {
+          final candidate = queue.waiters.removeAt(0);
+          if (!candidate.cancelled && !candidate.grant.isCompleted) {
+            next = candidate;
+            break;
+          }
+        }
+        if (next != null) {
+          next.grant.complete();
+        } else {
+          queue.held = false;
+          _groupDistLockQueues.remove(lockKey);
+        }
       }
     }
   }
@@ -1166,238 +1255,414 @@ class GroupKeyDistributionService {
     required List<String> memberUserIds,
     bool forceResend = false,
     bool forceServerCheck = false,
+    int? requiredKeyId,
   }) async {
     final uniqueTargets =
         memberUserIds.where((id) => id != currentUserId).toSet().toList();
 
-    // 1. Ambil/generate kunci (strict/CAS); cutover lewat CAS maks 3 percobaan (C1/C5).
-    SenderKeyRecord ourRecord;
-    try {
-      ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(groupId);
-      var attempts = 0;
-      while (ourRecord.ledgerCutoverRequired && attempts < 3) {
-        attempts++;
-        final casRes = await _groupE2eeService.rotateOurSenderKeyCas(
-          groupId,
-          expected: ourRecord,
+    for (var epochAttempt = 0; epochAttempt < 3; epochAttempt++) {
+      // 1. Ambil/generate kunci (strict/CAS); bila requiredKeyId ditentukan (balasan
+      //    group_sk_request), jangan pernah membuat kunci baru secara otomatis (C17).
+      SenderKeyRecord ourRecord;
+      try {
+        if (requiredKeyId != null) {
+          final strict = await _senderKeyStore.getOurSenderKeyStrict(groupId);
+          if (strict == null || strict.keyId != requiredKeyId) {
+            return SkdmDistributionReport(
+              attempted: 0,
+              succeeded: 0,
+              failed: uniqueTargets.length,
+              failedMemberIds: List.unmodifiable(uniqueTargets),
+              identityPublished: true,
+              ledgerPersistFailed: false,
+            );
+          }
+          ourRecord = strict;
+        } else {
+          ourRecord = await _groupE2eeService.getOrGenerateOurSenderKey(groupId);
+          var attempts = 0;
+          while (ourRecord.ledgerCutoverRequired && attempts < 3) {
+            attempts++;
+            final casRes = await _groupE2eeService.rotateOurSenderKeyCas(
+              groupId,
+              expected: ourRecord,
+            );
+            ourRecord = casRes.record;
+          }
+          if (ourRecord.ledgerCutoverRequired) {
+            throw StateError(
+              'Cutover sender key grup $groupId belum tuntas sesudah 3 percobaan CAS.',
+            );
+          }
+        }
+      } catch (e) {
+        _logger.e('Gagal menyiapkan/cutover sender key grup $groupId: $e');
+        return SkdmDistributionReport(
+          attempted: uniqueTargets.length,
+          succeeded: 0,
+          failed: uniqueTargets.length,
+          failedMemberIds: List.unmodifiable(uniqueTargets),
+          identityPublished: true,
+          ledgerPersistFailed: true,
         );
-        ourRecord = casRes.record;
       }
-      if (ourRecord.ledgerCutoverRequired) {
-        throw StateError(
-          'Cutover sender key grup $groupId belum tuntas sesudah 3 percobaan CAS.',
-        );
-      }
-    } catch (e) {
-      _logger.e('Gagal menyiapkan/cutover sender key grup $groupId: $e');
-      return SkdmDistributionReport(
-        attempted: uniqueTargets.length,
-        succeeded: 0,
-        failed: uniqueTargets.length,
-        failedMemberIds: List.unmodifiable(uniqueTargets),
-        identityPublished: true,
-        ledgerPersistFailed: true,
-      );
-    }
 
-    // 2. R1a: Selalu periksa identitas Ed25519 terbit SEBELUM jalan pintas target kosong.
-    final built = await _buildSignedSkdmWithPublishStatus(
-      ourRecord,
-      currentUserId,
-      forceServerCheck: forceServerCheck,
-    );
-    if (!built.identityPublished) {
-      _logger.w(
-        'Distribusi SKDM grup $groupId ditahan: ed25519_identity_key belum terbit di server.',
-      );
-      return SkdmDistributionReport(
-        attempted: uniqueTargets.length,
-        succeeded: 0,
-        failed: uniqueTargets.length,
-        failedMemberIds: List.unmodifiable(uniqueTargets),
-        identityPublished: false,
-      );
-    }
-
-    // 3. M1: Baca ledger; gagal baca = tidak kirim ke siapa pun, laporan gagal jujur.
-    final SenderKeyHolderLedger ledger;
-    try {
-      ledger = await _senderKeyStore.getHolderLedger(groupId, ourRecord.keyId);
-    } catch (e) {
-      _logger.w(
-        'Distribusi SKDM grup $groupId ditahan: gagal membaca ledger (${e.runtimeType}).',
-      );
-      return SkdmDistributionReport(
-        attempted: uniqueTargets.length,
-        succeeded: 0,
-        failed: uniqueTargets.length,
-        failedMemberIds: List.unmodifiable(uniqueTargets),
-        identityPublished: true,
-        ledgerPersistFailed: true,
-      );
-    }
-
-    // 4. M3: Penerima `sent` dilewati pada distribusi biasa; `intent` dikirim ulang.
-    final pendingTargets = forceResend
-        ? uniqueTargets
-        : uniqueTargets.where((id) => !ledger.sent.contains(id)).toList();
-
-    if (pendingTargets.isEmpty) {
-      return const SkdmDistributionReport(
-        attempted: 0,
-        succeeded: 0,
-        failed: 0,
-        identityPublished: true,
-      );
-    }
-
-    final skdm = built.skdm;
-    final controlPayload = jsonEncode({
-      'type': controlTypeSkdm,
-      'payload': skdm.toJson(),
-    });
-
-    final newlyDistributed = <String>[];
-    final frozenMemberIds = <String>[];
-    final v2DowngradeBlockedMemberIds = <String>[];
-    final failedMemberIds = <String>[];
-    final deniedMemberIds = <String>[];
-    var ledgerPersistFailed = false;
-    for (var i = 0; i < pendingTargets.length; i++) {
-      final memberId = pendingTargets[i];
-      // 5a. D2a/R3: Verifikasi keanggotaan aktif segar (tri-state) sebelum intent/kirim.
-      final isAuthorized = await _verifyBothActiveGroupMembersDetailed(
-        groupId,
-        memberId,
+      // 2. R1a: Selalu periksa identitas Ed25519 terbit SEBELUM jalan pintas target kosong.
+      final built = await _buildSignedSkdmWithPublishStatus(
+        ourRecord,
         currentUserId,
+        forceServerCheck: forceServerCheck,
       );
-      if (isAuthorized == null) {
-        failedMemberIds.add(memberId);
-        _recordResult(
-          SystemControlProcessOutcome.transientFailure,
-          SkdmFailureReason.membershipCheckTransient,
-        );
+      if (!built.identityPublished) {
         _logger.w(
-          'Distribusi SKDM ke $memberId tertahan: verifikasi keanggotaan grup $groupId gagal sementara.',
+          'Distribusi SKDM grup $groupId ditahan: ed25519_identity_key belum terbit di server.',
         );
-        continue;
-      }
-      if (!isAuthorized) {
-        deniedMemberIds.add(memberId);
-        failedMemberIds.add(memberId);
-        _logger.w(
-          'PCS BLOCK: Distribusi SKDM ke $memberId grup $groupId dibatalkan karena bukan anggota aktif.',
+        return SkdmDistributionReport(
+          attempted: uniqueTargets.length,
+          succeeded: 0,
+          failed: uniqueTargets.length,
+          failedMemberIds: List.unmodifiable(uniqueTargets),
+          identityPublished: false,
         );
-        continue;
       }
 
-      // 5b. M1/C2: Tulis intent durabel berpenjaga epoch SEBELUM SKDM keluar.
+      // 3. M1: Baca ledger; gagal baca = tidak kirim ke siapa pun, laporan gagal jujur.
+      final SenderKeyHolderLedger ledger;
       try {
-        await _senderKeyStore.recordDistributionIntent(
+        ledger = await _senderKeyStore.getHolderLedger(groupId, ourRecord.keyId);
+      } catch (e) {
+        _logger.w(
+          'Distribusi SKDM grup $groupId ditahan: gagal membaca ledger (${e.runtimeType}).',
+        );
+        return SkdmDistributionReport(
+          attempted: uniqueTargets.length,
+          succeeded: 0,
+          failed: uniqueTargets.length,
+          failedMemberIds: List.unmodifiable(uniqueTargets),
+          identityPublished: true,
+          ledgerPersistFailed: true,
+        );
+      }
+
+      // 4. M3: Penerima `sent` dilewati pada distribusi biasa; `intent` dikirim ulang.
+      final pendingTargets = forceResend
+          ? uniqueTargets
+          : uniqueTargets.where((id) => !ledger.sent.contains(id)).toList();
+
+      if (pendingTargets.isEmpty) {
+        return const SkdmDistributionReport(
+          attempted: 0,
+          succeeded: 0,
+          failed: 0,
+          identityPublished: true,
+        );
+      }
+
+      final skdm = built.skdm;
+      final controlPayload = jsonEncode({
+        'type': controlTypeSkdm,
+        'payload': skdm.toJson(),
+      });
+
+      final newlyDistributed = <String>[];
+      final frozenMemberIds = <String>[];
+      final v2DowngradeBlockedMemberIds = <String>[];
+      final failedMemberIds = <String>[];
+      final deniedMemberIds = <String>[];
+      var ledgerPersistFailed = false;
+      var retryWinnerEpoch = false;
+
+      for (var i = 0; i < pendingTargets.length; i++) {
+        final memberId = pendingTargets[i];
+        // 5a. D2a/R3: Verifikasi keanggotaan aktif segar (tri-state) sebelum intent/kirim.
+        final isAuthorized = await _verifyBothActiveGroupMembersDetailed(
           groupId,
-          ourRecord.keyId,
-          [memberId],
-          expectedSigningPublicKeyBytes: ourRecord.signingPublicKeyBytes,
+          memberId,
+          currentUserId,
         );
-      } on SenderKeyStaleEpochException catch (e) {
-        ledgerPersistFailed = true;
-        failedMemberIds.addAll(pendingTargets.sublist(i));
-        _logger.w(
-          'Distribusi SKDM grup $groupId berhenti karena snapshot epoch basi saat intent: $e',
-        );
-        break;
-      } catch (e) {
-        ledgerPersistFailed = true;
-        failedMemberIds.add(memberId);
-        _logger.w(
-          'Distribusi SKDM ke $memberId dibatalkan: gagal menulis intent ledger (${e.runtimeType}).',
-        );
+        if (isAuthorized == null) {
+          failedMemberIds.add(memberId);
+          _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.membershipCheckTransient,
+          );
+          _logger.w(
+            'Distribusi SKDM ke $memberId tertahan: verifikasi keanggotaan grup $groupId gagal sementara.',
+          );
+          continue;
+        }
+        if (!isAuthorized) {
+          deniedMemberIds.add(memberId);
+          failedMemberIds.add(memberId);
+          _logger.w(
+            'PCS BLOCK: Distribusi SKDM ke $memberId grup $groupId dibatalkan karena bukan anggota aktif.',
+          );
+          continue;
+        }
+
+        // 5b. M1/C2: Tulis intent durabel berpenjaga epoch SEBELUM SKDM keluar.
+        try {
+          await _senderKeyStore.recordDistributionIntent(
+            groupId,
+            ourRecord.keyId,
+            [memberId],
+            expectedSigningPublicKeyBytes: ourRecord.signingPublicKeyBytes,
+          );
+        } on SenderKeyStaleEpochException catch (e) {
+          // R5/C14: Muat ulang record pemenang & distribusikan ulang ke seluruh target.
+          _logger.w(
+            'Distribusi SKDM grup $groupId menemui epoch basi saat intent (percobaan ${epochAttempt + 1}/3): $e',
+          );
+          if (requiredKeyId == null && epochAttempt < 2) {
+            retryWinnerEpoch = true;
+            break;
+          }
+          ledgerPersistFailed = true;
+          failedMemberIds.addAll(pendingTargets.sublist(i));
+          break;
+        } catch (e) {
+          ledgerPersistFailed = true;
+          failedMemberIds.add(memberId);
+          _logger.w(
+            'Distribusi SKDM ke $memberId dibatalkan: gagal menulis intent ledger (${e.runtimeType}).',
+          );
+          continue;
+        }
+
+        try {
+          final directRoomId = await _chatRepository.createRoom(memberId, 'normal');
+          await _chatRepository.sendMessage(
+            directRoomId,
+            controlPayload,
+            type: MessageType.system,
+            isGroup: false,
+          );
+        } on ProtocolV2IdentityFreezeException {
+          frozenMemberIds.add(memberId);
+          _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.peerIdentityFrozen,
+          );
+          _logger.w(
+            'Distribusi SKDM ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
+          );
+          continue;
+        } on ProtocolV2DowngradeBlockedException {
+          v2DowngradeBlockedMemberIds.add(memberId);
+          _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.v2DowngradeBlocked,
+          );
+          _logger.w(
+            'Distribusi SKDM ke $memberId tertahan: ruang 1:1 sudah Protokol v2 sedangkan aplikasi berjalan tanpa Protokol v2.',
+          );
+          continue;
+        } catch (e) {
+          failedMemberIds.add(memberId);
+          _logger.w('Gagal mendistribusikan SKDM ke anggota $memberId: $e');
+          continue;
+        }
+
+        // 5c. M3/C2: Konfirmasi intent -> sent berpenjaga epoch.
+        try {
+          await _senderKeyStore.confirmDistributionSent(
+            groupId,
+            ourRecord.keyId,
+            [memberId],
+            expectedSigningPublicKeyBytes: ourRecord.signingPublicKeyBytes,
+          );
+          newlyDistributed.add(memberId);
+          _logger.d(
+            'SKDM terkirim ke anggota $memberId untuk grup $groupId '
+            '(keyId: ${ourRecord.keyId}, ctr: ${ourRecord.counter})',
+          );
+        } on SenderKeyStaleEpochException catch (e) {
+          _logger.w(
+            'Distribusi SKDM grup $groupId menemui epoch basi saat confirm (percobaan ${epochAttempt + 1}/3): $e',
+          );
+          if (requiredKeyId == null && epochAttempt < 2) {
+            retryWinnerEpoch = true;
+            break;
+          }
+          ledgerPersistFailed = true;
+          failedMemberIds.addAll(pendingTargets.sublist(i));
+          break;
+        } catch (e) {
+          ledgerPersistFailed = true;
+          failedMemberIds.add(memberId);
+          _logger.w(
+            'SKDM terkirim ke $memberId tetapi gagal konfirmasi ledger (${e.runtimeType}).',
+          );
+        }
+      }
+
+      if (retryWinnerEpoch) {
         continue;
       }
 
-      try {
-        final directRoomId = await _chatRepository.createRoom(memberId, 'normal');
-        await _chatRepository.sendMessage(
-          directRoomId,
-          controlPayload,
-          type: MessageType.system,
-          isGroup: false,
-        );
-      } on ProtocolV2IdentityFreezeException {
-        frozenMemberIds.add(memberId);
-        _recordResult(
-          SystemControlProcessOutcome.transientFailure,
-          SkdmFailureReason.peerIdentityFrozen,
-        );
-        _logger.w(
-          'Distribusi SKDM ke $memberId tertahan: identitas v2 terverifikasi berubah (frozen).',
-        );
-        continue;
-      } on ProtocolV2DowngradeBlockedException {
-        v2DowngradeBlockedMemberIds.add(memberId);
-        _recordResult(
-          SystemControlProcessOutcome.transientFailure,
-          SkdmFailureReason.v2DowngradeBlocked,
-        );
-        _logger.w(
-          'Distribusi SKDM ke $memberId tertahan: ruang 1:1 sudah Protokol v2 sedangkan aplikasi berjalan tanpa Protokol v2.',
-        );
-        continue;
-      } catch (e) {
-        failedMemberIds.add(memberId);
-        _logger.w('Gagal mendistribusikan SKDM ke anggota $memberId: $e');
-        continue;
-      }
-
-      // 5c. M3/C2: Konfirmasi intent -> sent berpenjaga epoch.
-      try {
-        await _senderKeyStore.confirmDistributionSent(
-          groupId,
-          ourRecord.keyId,
-          [memberId],
-          expectedSigningPublicKeyBytes: ourRecord.signingPublicKeyBytes,
-        );
-        newlyDistributed.add(memberId);
-        _logger.d(
-          'SKDM terkirim ke anggota $memberId untuk grup $groupId '
-          '(keyId: ${ourRecord.keyId}, ctr: ${ourRecord.counter})',
-        );
-      } on SenderKeyStaleEpochException catch (e) {
-        ledgerPersistFailed = true;
-        failedMemberIds.addAll(pendingTargets.sublist(i));
-        _logger.w(
-          'Distribusi SKDM grup $groupId berhenti karena snapshot epoch basi saat confirm: $e',
-        );
-        break;
-      } catch (e) {
-        ledgerPersistFailed = true;
-        failedMemberIds.add(memberId);
-        _logger.w(
-          'SKDM terkirim ke $memberId tetapi gagal konfirmasi ledger (${e.runtimeType}).',
-        );
-      }
+      return SkdmDistributionReport(
+        attempted: pendingTargets.length,
+        succeeded: newlyDistributed.length,
+        failed: frozenMemberIds.length +
+            v2DowngradeBlockedMemberIds.length +
+            failedMemberIds.length,
+        succeededMemberIds: List.unmodifiable(newlyDistributed),
+        frozenMemberIds: List.unmodifiable(frozenMemberIds),
+        v2DowngradeBlockedMemberIds:
+            List.unmodifiable(v2DowngradeBlockedMemberIds),
+        failedMemberIds: List.unmodifiable(failedMemberIds),
+        deniedMemberIds: List.unmodifiable(deniedMemberIds),
+        identityPublished: true,
+        ledgerPersistFailed: ledgerPersistFailed,
+      );
     }
 
     return SkdmDistributionReport(
-      attempted: pendingTargets.length,
-      succeeded: newlyDistributed.length,
-      failed: frozenMemberIds.length +
-          v2DowngradeBlockedMemberIds.length +
-          failedMemberIds.length,
-      succeededMemberIds: List.unmodifiable(newlyDistributed),
-      frozenMemberIds: List.unmodifiable(frozenMemberIds),
-      v2DowngradeBlockedMemberIds:
-          List.unmodifiable(v2DowngradeBlockedMemberIds),
-      failedMemberIds: List.unmodifiable(failedMemberIds),
-      deniedMemberIds: List.unmodifiable(deniedMemberIds),
+      attempted: uniqueTargets.length,
+      succeeded: 0,
+      failed: uniqueTargets.length,
+      failedMemberIds: List.unmodifiable(uniqueTargets),
       identityPublished: true,
-      ledgerPersistFailed: ledgerPersistFailed,
+      ledgerPersistFailed: true,
     );
   }
 
+  /// Mendaftarkan tuple `(groupId, senderId, keyId)` ke registry pending durabel (R6/C15).
+  Future<void> registerPendingKeyRequest({
+    required String groupId,
+    required String senderId,
+    required int keyId,
+    DateTime? now,
+  }) async {
+    if (groupId.isEmpty || senderId.isEmpty || keyId <= 0) return;
+    final ref = (now ?? DateTime.now()).toUtc();
+    try {
+      await _senderKeyStore.upsertPendingKeyRequest(
+        PendingGroupKeyRequest(
+          groupId: groupId,
+          senderId: senderId,
+          keyId: keyId,
+          firstSeenAtUtc: ref,
+          nextRetryAtUtc: ref,
+          attemptCount: 0,
+          lastStatus: 'pending',
+        ),
+      );
+    } catch (e) {
+      _logger.w('Gagal mencatat pending key request ($groupId, $senderId, $keyId): ${e.runtimeType}');
+    }
+  }
+
+  /// Menghapus tuple `(groupId, senderId, keyId)` dari registry pending durabel (R6/C15).
+  Future<void> resolvePendingKeyRequest({
+    required String groupId,
+    required String senderId,
+    required int keyId,
+  }) async {
+    try {
+      await _senderKeyStore.deletePendingKeyRequest(groupId, senderId, keyId);
+    } catch (_) {}
+  }
+
+  /// Runner backoff pending durabel (berjalan tanpa room terbuka, ber-guard sesi — Adendum 4).
+  Future<int> processDuePendingKeyRequests({
+    required String currentUserId,
+    DateTime? now,
+    int limit = 10,
+  }) async {
+    if (currentUserId.isEmpty || LocalMessageDatabase.instance.isDecoy) {
+      return 0;
+    }
+    if (pendingRetrySessionGuard != null &&
+        !pendingRetrySessionGuard!(currentUserId)) {
+      return 0;
+    }
+    if (await NewDeviceCleanSlateService.instance
+        .shouldSkipBackgroundIdentityInit(currentUserId)) {
+      return 0;
+    }
+    final ref = (now ?? DateTime.now()).toUtc();
+    List<PendingGroupKeyRequest> due;
+    try {
+      due = await _senderKeyStore.getDuePendingKeyRequests(now: ref, limit: limit);
+    } catch (_) {
+      return 0;
+    }
+    var attempted = 0;
+    for (final entry in due) {
+      if (LocalMessageDatabase.instance.isDecoy) break;
+      if (pendingRetrySessionGuard != null &&
+          !pendingRetrySessionGuard!(currentUserId)) {
+        break;
+      }
+      if (guestCloakGuard != null &&
+          guestCloakGuard!(entry.groupId, entry.senderId)) {
+        continue;
+      }
+      // Bila state sudah terpasang, bersihkan registry segera.
+      try {
+        final existing = await _senderKeyStore.getSenderState(
+          entry.groupId,
+          entry.senderId,
+          entry.keyId,
+        );
+        if (existing != null) {
+          await _senderKeyStore.deletePendingKeyRequest(
+            entry.groupId,
+            entry.senderId,
+            entry.keyId,
+          );
+          continue;
+        }
+      } catch (_) {
+        // Storage transient: jadwalkan ulang tanpa menghapus.
+        continue;
+      }
+      if (entry.attemptCount >= maxPendingRetryAttempts) {
+        await _senderKeyStore.deletePendingKeyRequest(
+          entry.groupId,
+          entry.senderId,
+          entry.keyId,
+        );
+        onKeyUnavailableReceived?.call(
+          groupId: entry.groupId,
+          senderId: entry.senderId,
+          requestedKeyId: entry.keyId,
+        );
+        continue;
+      }
+      attempted++;
+      final result = await requestSenderKeyFromMember(
+        groupId: entry.groupId,
+        currentUserId: currentUserId,
+        targetSenderId: entry.senderId,
+        keyId: entry.keyId,
+      );
+      final nextAttempt = result.isSent ? entry.attemptCount + 1 : entry.attemptCount;
+      final backoffSeconds = 30 * (1 << nextAttempt.clamp(0, 6));
+      final nextDelay = result.outcome == SenderKeyRequestOutcome.cooldownSuppressed
+          ? (result.retryAfter ?? _controlCooldown)
+          : Duration(seconds: backoffSeconds.clamp(30, 1800));
+      await _senderKeyStore.upsertPendingKeyRequest(
+        PendingGroupKeyRequest(
+          groupId: entry.groupId,
+          senderId: entry.senderId,
+          keyId: entry.keyId,
+          firstSeenAtUtc: entry.firstSeenAtUtc,
+          lastRequestedAtUtc: result.isSent ? ref : entry.lastRequestedAtUtc,
+          nextRetryAtUtc: ref.add(nextDelay),
+          attemptCount: nextAttempt,
+          lastStatus: result.outcome.name,
+        ),
+      );
+    }
+    return attempted;
+  }
+
   /// Meminta kunci ulang (resync / self-healing) ke pengirim spesifik saat dekripsi pesan tertunda.
-  /// Mengembalikan `true` jika terkirim, atau `false` jika dilewati cooldown / gagal.
-  Future<bool> requestSenderKeyFromMember({
+  /// Mengembalikan [SenderKeyRequestResult] terstruktur; cooldown hanya dibakar sesudah
+  /// pesan `group_sk_request` benar-benar ter-insert (R6/C16).
+  Future<SenderKeyRequestResult> requestSenderKeyFromMember({
     required String groupId,
     required String currentUserId,
     required String targetSenderId,
@@ -1405,15 +1670,34 @@ class GroupKeyDistributionService {
     bool bypassCooldown = false,
     bool throwOnError = false,
   }) async {
+    if (LocalMessageDatabase.instance.isDecoy ||
+        (guestCloakGuard != null && guestCloakGuard!(groupId, targetSenderId))) {
+      return const SenderKeyRequestResult(
+        outcome: SenderKeyRequestOutcome.blockedSessionOrCloak,
+        reason: 'session_or_cloak',
+      );
+    }
     final cooldownKey = '$groupId:$targetSenderId:$keyId';
     final now = DateTime.now().toUtc();
     final lastSent = _skRequestCooldown[cooldownKey];
     if (!bypassCooldown &&
         lastSent != null &&
         now.difference(lastSent) < _controlCooldown) {
-      return false;
+      final remaining = _controlCooldown - now.difference(lastSent);
+      return SenderKeyRequestResult(
+        outcome: SenderKeyRequestOutcome.cooldownSuppressed,
+        retryAfter: remaining,
+        reason: 'cooldown',
+      );
     }
-    _skRequestCooldown[cooldownKey] = now;
+
+    final existing = _inFlightSkRequests[cooldownKey];
+    if (existing != null) {
+      return const SenderKeyRequestResult(
+        outcome: SenderKeyRequestOutcome.inFlightDeduped,
+        reason: 'in_flight',
+      );
+    }
 
     final request = SenderKeyRequest(
       groupId: groupId,
@@ -1428,22 +1712,38 @@ class GroupKeyDistributionService {
       'payload': request.toJson(),
     });
 
-    try {
-      final directRoomId = await _chatRepository.createRoom(targetSenderId, 'normal');
-      await _chatRepository.sendMessage(
-        directRoomId,
-        controlPayload,
-        type: MessageType.system,
-        isGroup: false,
-      );
-      _logger.i('sender_key_request dikirim ke $targetSenderId untuk grup $groupId (keyId: $keyId)');
-      return true;
-    } catch (e) {
-      _skRequestCooldown.remove(cooldownKey);
-      _logger.e('Gagal mengirim sender_key_request ke $targetSenderId: $e');
-      if (throwOnError) rethrow;
-      return false;
-    }
+    final job = () async {
+      try {
+        final directRoomId =
+            await _chatRepository.createRoom(targetSenderId, 'normal');
+        await _chatRepository.sendMessage(
+          directRoomId,
+          controlPayload,
+          type: MessageType.system,
+          isGroup: false,
+        );
+        // R6/C16: Cooldown dibakar HANYA sesudah insert sukses (termasuk bypass manual).
+        _skRequestCooldown[cooldownKey] = DateTime.now().toUtc();
+        _logger.i(
+          'sender_key_request dikirim ke $targetSenderId untuk grup $groupId (keyId: $keyId)',
+        );
+        return const SenderKeyRequestResult(
+          outcome: SenderKeyRequestOutcome.sent,
+        );
+      } catch (e) {
+        _logger.e('Gagal mengirim sender_key_request ke $targetSenderId: $e');
+        if (throwOnError) rethrow;
+        return SenderKeyRequestResult(
+          outcome: SenderKeyRequestOutcome.failed,
+          error: e,
+          reason: e.runtimeType.toString(),
+        );
+      } finally {
+        _inFlightSkRequests.remove(cooldownKey);
+      }
+    }();
+    _inFlightSkRequests[cooldownKey] = job;
+    return job;
   }
 
   /// Meminta SKDM terarah akibat kegagalan verifikasi tanda tangan pesan grup.
@@ -1619,8 +1919,8 @@ class GroupKeyDistributionService {
           );
         }
 
-        // Rate-limit balasan SKDM agar tidak terjadi badai loop
-        final replyCooldownKey = '${req.groupId}:$senderId';
+        // Rate-limit balasan SKDM per (groupId, senderId, keyId) agar tidak badai loop.
+        final replyCooldownKey = '${req.groupId}:$senderId:${req.keyId}';
         final now = DateTime.now().toUtc();
         final lastReply = _skReplyCooldown[replyCooldownKey];
         if (lastReply != null && now.difference(lastReply) < _controlCooldown) {
@@ -1630,7 +1930,111 @@ class GroupKeyDistributionService {
           );
         }
 
-        // M6/C3: Auto-reply mengunci cabang distribusi SK-request via lock dist:<groupId>.
+        // R6/C17: Periksa apakah keyId yang diminta masih kita miliki (tanpa auto-generate!).
+        SenderKeyRecord? currentRecord;
+        try {
+          currentRecord =
+              await _senderKeyStore.getOurSenderKeyStrict(req.groupId);
+        } catch (e) {
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.unexpectedError,
+          );
+        }
+
+        // D1/R6: Bila identitas Ed25519 belum terbit, tahan sebagai transientFailure
+        // (jangan membalas group_sk_unavailable atau menandai processed sebelum identitas terbit).
+        if (currentRecord == null) {
+          try {
+            final identityKey = await _groupE2eeService
+                .getOrGenerateIdentityKeyPair(userId: currentUserId);
+            final published = await _ensureOwnIdentityKeyPublished(
+              currentUserId,
+              identityKey,
+              forceServerCheck: true,
+            );
+            if (!published) {
+              return _recordResult(
+                SystemControlProcessOutcome.transientFailure,
+                SkdmFailureReason.identityKeyMissing,
+              );
+            }
+          } catch (_) {
+            return _recordResult(
+              SystemControlProcessOutcome.transientFailure,
+              SkdmFailureReason.identityKeyMissing,
+            );
+          }
+        }
+
+        if (currentRecord == null || currentRecord.keyId != req.keyId) {
+          // Adendum 3: Kirim group_sk_unavailable dengan cooldown terpisah
+          // agar tidak tertelan oleh cooldown balasan SKDM.
+          final unavailKey = '${req.groupId}:$senderId:${req.keyId}';
+          final lastUnavail = _skUnavailableCooldown[unavailKey];
+          if (lastUnavail == null ||
+              now.difference(lastUnavail) >= _controlCooldown) {
+            final notice = SenderKeyUnavailableNotice(
+              groupId: req.groupId,
+              senderId: currentUserId,
+              targetRequesterId: senderId,
+              requestedKeyId: req.keyId,
+              currentKeyId: currentRecord?.keyId,
+              sentAt: now,
+            );
+            final unavailPayload = jsonEncode({
+              'type': controlTypeSkUnavailable,
+              'payload': notice.toJson(),
+            });
+            try {
+              final directRoomId =
+                  await _chatRepository.createRoom(senderId, 'normal');
+              await _chatRepository.sendMessage(
+                directRoomId,
+                unavailPayload,
+                type: MessageType.system,
+                isGroup: false,
+              );
+              _skUnavailableCooldown[unavailKey] = now;
+            } catch (e) {
+              _logger.w(
+                'Gagal mengirim group_sk_unavailable ke $senderId: ${e.runtimeType}',
+              );
+              return _recordResult(
+                SystemControlProcessOutcome.transientFailure,
+                SkdmFailureReason.sendFailed,
+              );
+            }
+          }
+          // Jika kita punya keyId baru aktif yang belum `sent` ke peminta, kirimkan juga.
+          if (currentRecord != null) {
+            try {
+              final ledger = await _senderKeyStore.getHolderLedger(
+                req.groupId,
+                currentRecord.keyId,
+              );
+              if (!ledger.sent.contains(senderId)) {
+                await runSenderKeyGroupSerialized(
+                  req.groupId,
+                  () => _distributeSenderKeyToGroupMembersDetailedUnlocked(
+                    groupId: req.groupId,
+                    currentUserId: currentUserId,
+                    memberUserIds: [senderId],
+                    forceResend: false,
+                    forceServerCheck: true,
+                  ),
+                );
+              }
+            } catch (_) {}
+          }
+          return _recordResult(
+            SystemControlProcessOutcome.processed,
+            SkdmFailureReason.none,
+          );
+        }
+
+        // M6/C3/C17: Auto-reply mengunci distribusi SK-request via lock dist:<groupId>
+        // dan terikat tepat pada req.keyId.
         final report = await runSenderKeyGroupSerialized(
           req.groupId,
           () => _distributeSenderKeyToGroupMembersDetailedUnlocked(
@@ -1639,6 +2043,7 @@ class GroupKeyDistributionService {
             memberUserIds: [senderId],
             forceResend: true,
             forceServerCheck: true,
+            requiredKeyId: req.keyId,
           ),
         );
         if (report.allSucceeded) {
@@ -1680,6 +2085,57 @@ class GroupKeyDistributionService {
           _lastFailureReason == SkdmFailureReason.membershipCheckTransient
               ? SkdmFailureReason.membershipCheckTransient
               : SkdmFailureReason.sendFailed,
+        );
+      } else if (type == controlTypeSkUnavailable) {
+        final notice = SenderKeyUnavailableNotice.tryParse(payload);
+        if (notice == null) {
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.parseFailed,
+          );
+        }
+        if (notice.targetRequesterId != currentUserId) {
+          return _recordResult(
+            SystemControlProcessOutcome.processed,
+            SkdmFailureReason.none,
+          );
+        }
+        if (notice.senderId != senderId || senderId == currentUserId) {
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.senderMismatch,
+          );
+        }
+        final isAuthorized = await _verifyBothActiveGroupMembersDetailed(
+          notice.groupId,
+          senderId,
+          currentUserId,
+        );
+        if (isAuthorized == null) {
+          return _recordResult(
+            SystemControlProcessOutcome.transientFailure,
+            SkdmFailureReason.membershipCheckTransient,
+          );
+        }
+        if (!isAuthorized) {
+          return _recordResult(
+            SystemControlProcessOutcome.permanentReject,
+            SkdmFailureReason.membershipDenied,
+          );
+        }
+        await resolvePendingKeyRequest(
+          groupId: notice.groupId,
+          senderId: notice.senderId,
+          keyId: notice.requestedKeyId,
+        );
+        onKeyUnavailableReceived?.call(
+          groupId: notice.groupId,
+          senderId: notice.senderId,
+          requestedKeyId: notice.requestedKeyId,
+        );
+        return _recordResult(
+          SystemControlProcessOutcome.processed,
+          SkdmFailureReason.none,
         );
       }
 

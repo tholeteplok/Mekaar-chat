@@ -82,6 +82,14 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
     return NewDeviceOnboardingDecision.showOnboarding;
   }
 
+  // C26 / R10: Hormati keputusan durabel freshRegistration / notNeeded / completed.
+  final durableDecision = await slate.readDecision(uid);
+  if (durableDecision == CleanSlateDecision.freshRegistration ||
+      durableDecision == CleanSlateDecision.notNeeded ||
+      durableDecision == CleanSlateDecision.completed) {
+    return NewDeviceOnboardingDecision.notNeeded;
+  }
+
   final isExistingAccount =
       (authState.profile?.hasUsername ?? false) || authState.newDeviceLogin;
   if (!isExistingAccount) return NewDeviceOnboardingDecision.notNeeded;

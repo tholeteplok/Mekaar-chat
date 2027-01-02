@@ -213,3 +213,81 @@ class SenderKeyRequest {
     }
   }
 }
+
+/// Pemberitahuan kontrol eksplisit bahwa `requestedKeyId` tidak lagi dimiliki
+/// oleh pengirim (mis. sudah dirotasi/hilang), sehingga penerima dapat
+/// mengakhiri status pending menjadi terminal jujur (R6 / C17 / Adendum 3).
+class SenderKeyUnavailableNotice {
+  final int version;
+  final String groupId;
+  final String senderId;
+  final String targetRequesterId;
+  final int requestedKeyId;
+  final int? currentKeyId;
+  final DateTime sentAt;
+
+  const SenderKeyUnavailableNotice({
+    this.version = 1,
+    required this.groupId,
+    required this.senderId,
+    required this.targetRequesterId,
+    required this.requestedKeyId,
+    this.currentKeyId,
+    required this.sentAt,
+  });
+
+  Map<String, dynamic> toJson() {
+    return {
+      'v': version,
+      'type': 'sk_unavailable',
+      'gid': groupId,
+      'sid': senderId,
+      'req_id': targetRequesterId,
+      'kid': requestedKeyId,
+      if (currentKeyId != null) 'ckid': currentKeyId,
+      'sat': sentAt.toUtc().toIso8601String(),
+    };
+  }
+
+  String toJsonString() => jsonEncode(toJson());
+
+  static SenderKeyUnavailableNotice? tryParse(dynamic raw) {
+    try {
+      Map<String, dynamic> map;
+      if (raw is String) {
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map<String, dynamic>) return null;
+        map = decoded;
+      } else if (raw is Map<String, dynamic>) {
+        map = raw;
+      } else {
+        return null;
+      }
+      if (map['v'] != 1 || map['type'] != 'sk_unavailable') return null;
+      final gid = map['gid'] as String?;
+      final sid = map['sid'] as String?;
+      final reqId = map['req_id'] as String?;
+      final kid = map['kid'] as int?;
+      final ckid = map['ckid'] as int?;
+      final sat = map['sat'] as String?;
+      if (gid == null ||
+          sid == null ||
+          reqId == null ||
+          kid == null ||
+          sat == null) {
+        return null;
+      }
+      return SenderKeyUnavailableNotice(
+        version: map['v'] as int? ?? 1,
+        groupId: gid,
+        senderId: sid,
+        targetRequesterId: reqId,
+        requestedKeyId: kid,
+        currentKeyId: ckid,
+        sentAt: DateTime.parse(sat).toUtc(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}

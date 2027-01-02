@@ -15,6 +15,7 @@ class SystemControlPayloadGuard {
   static const Set<String> internalControlTypes = {
     'group_skdm',
     'group_sk_request',
+    'group_sk_unavailable',
   };
 
   static const Set<String> appendOnlyV2ControlTypes = {
@@ -24,7 +25,7 @@ class SystemControlPayloadGuard {
   };
 
   /// Mengembalikan `true` jika [content] adalah JSON payload kontrol internal
-  /// (`group_skdm` atau `group_sk_request`).
+  /// (`group_skdm`, `group_sk_request`, atau `group_sk_unavailable`).
   static bool isInternalControlPayload(String content) {
     final trimmed = content.trim();
     if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;

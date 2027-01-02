@@ -175,6 +175,33 @@ class AppRealtimeListener {
         otherUserId: senderId,
       );
     };
+    // Adendum 4 / R6: Guard sesi runner pending durabel agar tidak mengirim
+    // saat terkunci, decoy, logout, atau clean-slate belum selesai.
+    GroupKeyDistributionService.instance.pendingRetrySessionGuard =
+        (String uid) {
+      final activeUid = _ref.read(supabaseServiceProvider).currentUserId;
+      if (activeUid == null || activeUid != uid) return false;
+      if (LocalMessageDatabase.instance.isDecoy) return false;
+      final lock = _ref.read(autoLockControllerProvider);
+      if (!lock.isSessionUnlocked || lock.isLockScreenActive) return false;
+      if (NewDeviceCleanSlateService.instance.isOnboardingArmed(uid)) {
+        return false;
+      }
+      return true;
+    };
+    GroupKeyDistributionService.instance.onKeyUnavailableReceived = ({
+      required String groupId,
+      required String senderId,
+      required int requestedKeyId,
+    }) {
+      unawaited(
+        _ref.read(chatRepositoryProvider).markGroupMessagesKeyUnavailable(
+              roomId: groupId,
+              senderId: senderId,
+              keyId: requestedKeyId,
+            ),
+      );
+    };
     final autoLock = _ref.read(autoLockControllerProvider);
     if (!LocalMessageDatabase.instance.isDecoy &&
         autoLock.isSessionUnlocked &&
@@ -644,6 +671,18 @@ class AppRealtimeListener {
       if (_channel == null || _subscribedUserId != userId) {
         _log.w('AppRealtimeListener: heartbeat mendeteksi channel mati, auto-healing...');
         start(force: true);
+      }
+
+      // Adendum 4 / R6: Jalankan retry pending durabel tanpa menuntut room terbuka.
+      if (!LocalMessageDatabase.instance.isDecoy) {
+        final lock = _ref.read(autoLockControllerProvider);
+        if (lock.isSessionUnlocked && !lock.isLockScreenActive) {
+          unawaited(
+            GroupKeyDistributionService.instance
+                .processDuePendingKeyRequests(currentUserId: userId)
+                .catchError((_) => 0),
+          );
+        }
       }
     });
   }

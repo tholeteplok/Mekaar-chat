@@ -102,6 +102,7 @@ typedef TargetedRetryRunner = Future<
       int recoveredCount,
       int unrecoverableCounterCount,
       int remainingFailedCount,
+      bool fetchFailed,
     })> Function({
   required String roomId,
   required String senderId,
@@ -169,7 +170,9 @@ class GroupKeyRecoveryCoordinator {
     return E2eeService.instance.getPeerPublicKeys(userId);
   }
 
-  Future<bool> _isActiveMember(
+  /// Tri-state cek keanggotaan (C22 / R8): `true` aktif, `false` terbukti keluar,
+  /// `null` error transient (jangan mengklaim bukan anggota).
+  Future<bool?> _isActiveMember(
     String groupId,
     String memberUserId,
     String ownerUserId,
@@ -191,7 +194,7 @@ class GroupKeyRecoveryCoordinator {
           .toSet();
       return ids.contains(memberUserId) && ids.contains(ownerUserId);
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
@@ -211,7 +214,7 @@ class GroupKeyRecoveryCoordinator {
       );
       return;
     }
-    final sent = await _distributionService.requestSenderKeyFromMember(
+    final res = await _distributionService.requestSenderKeyFromMember(
       groupId: groupId,
       currentUserId: currentUserId,
       targetSenderId: targetSenderId,
@@ -219,8 +222,17 @@ class GroupKeyRecoveryCoordinator {
       bypassCooldown: true,
       throwOnError: true,
     );
-    if (!sent) {
-      throw StateError('Permintaan kunci grup belum terkirim.');
+    if (!res.isSent) {
+      if (res.outcome == SenderKeyRequestOutcome.cooldownSuppressed &&
+          res.retryAfter != null) {
+        final secs = res.retryAfter!.inSeconds.clamp(1, 3600);
+        throw StateError(
+          'Permintaan kunci grup sedang jeda ($secs dtk lagi). Coba lagi sebentar.',
+        );
+      }
+      throw StateError(
+        res.reason ?? 'Permintaan kunci grup belum terkirim.',
+      );
     }
   }
 
@@ -229,6 +241,7 @@ class GroupKeyRecoveryCoordinator {
         int recoveredCount,
         int unrecoverableCounterCount,
         int remainingFailedCount,
+        bool fetchFailed,
       })> _runTargetedRetry({
     required ChatRepository chatRepository,
     required String roomId,
@@ -315,6 +328,17 @@ class GroupKeyRecoveryCoordinator {
 
     final normDispX = displayedX25519Fingerprint.trim();
     final normDispEd = displayedEd25519Fingerprint.trim();
+    // C19 / R7: Sidik jari kosong bukan sukses dan bukan fingerprintChangedMidFlight.
+    if (freshXFp.isEmpty ||
+        freshEdFp.isEmpty ||
+        normDispX.isEmpty ||
+        normDispEd.isEmpty) {
+      return const GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage:
+            'Sidik jari enkripsi anggota belum lengkap atau gagal dimuat. Coba lagi.',
+      );
+    }
     if (freshXFp != normDispX || freshEdFp != normDispEd) {
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.fingerprintChangedMidFlight,
@@ -323,13 +347,22 @@ class GroupKeyRecoveryCoordinator {
       );
     }
 
-    // 2. Pastikan pengirim masih anggota aktif grup.
+    // 2. Pastikan pengirim masih anggota aktif grup (null = error transient).
     final isActive = await _isActiveMember(
       groupId,
       memberUserId,
       ownerUserId,
       chatRepository,
     );
+    if (isActive == null) {
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage:
+            'Gagal memverifikasi status keanggotaan grup. Periksa koneksi lalu coba lagi.',
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
     if (!isActive) {
       return const GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.notActiveMember,
@@ -434,6 +467,19 @@ class GroupKeyRecoveryCoordinator {
       roomId: groupId,
       senderId: memberUserId,
     );
+    if (retryRes.fetchFailed) {
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage:
+            'Kunci terverifikasi, tetapi gagal mengambil pesan lama untuk dipulihkan. Coba lagi.',
+        recoveredCount: retryRes.recoveredCount,
+        unrecoverableCounterCount: retryRes.unrecoverableCounterCount,
+        remainingFailedCount: retryRes.remainingFailedCount,
+        requestedSkdm: true,
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
 
     return GroupKeyRecoveryResult(
       status: GroupKeyRecoveryStatus.verifiedAwaitingSkdm,
@@ -461,6 +507,17 @@ class GroupKeyRecoveryCoordinator {
 
     late final Future<GroupKeyRecoveryResult> future;
     future = () async {
+      // C19 / R7: Tolak verifikasi bila sidik jari yang ditampilkan kosong.
+      final normX = displayedX25519Fingerprint.trim();
+      final normEd = displayedEd25519Fingerprint.trim();
+      if (normX.isEmpty || normEd.isEmpty) {
+        return const GroupKeyRecoveryResult(
+          status: GroupKeyRecoveryStatus.failed,
+          errorMessage:
+              'Sidik jari enkripsi kontak belum lengkap. Muat ulang lalu coba lagi.',
+        );
+      }
+
       // Ambil daftar kandidat karantina untuk peer ini terlebih dahulu.
       final quarantined = await _senderKeyStore.getQuarantinedCandidates(
         senderId: peerUserId,
@@ -481,10 +538,8 @@ class GroupKeyRecoveryCoordinator {
         await _keyTrustService.markVerified(
           ownerUserId: ownerUserId,
           peerUserId: peerUserId,
-          currentFingerprint: displayedX25519Fingerprint,
-          currentEd25519Fingerprint: displayedEd25519Fingerprint.isNotEmpty
-              ? displayedEd25519Fingerprint
-              : null,
+          currentFingerprint: normX,
+          currentEd25519Fingerprint: normEd,
           namespace: KeyTrustNamespace.v1,
         );
         unawaited(
@@ -495,8 +550,8 @@ class GroupKeyRecoveryCoordinator {
         );
         return GroupKeyRecoveryResult(
           status: GroupKeyRecoveryStatus.appliedAndRecovered,
-          refreshedX25519Fingerprint: displayedX25519Fingerprint,
-          refreshedEd25519Fingerprint: displayedEd25519Fingerprint,
+          refreshedX25519Fingerprint: normX,
+          refreshedEd25519Fingerprint: normEd,
         );
       }
 

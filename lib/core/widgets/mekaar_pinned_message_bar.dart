@@ -34,7 +34,9 @@ bool shouldShowPinnedMessageBanner({
   required DateTime? myHistoryClearedAt,
 }) {
   if (pinnedMessageId == null || pinnedMessageId.isEmpty) return false;
-  if (myHistoryClearedAt != null && pinnedMessageCreatedAt != null) {
+  if (myHistoryClearedAt != null) {
+    // C29 / R10: Fail-closed bila cutoff aktif tetapi waktu pembuatan pin tidak diketahui.
+    if (pinnedMessageCreatedAt == null) return false;
     if (!pinnedMessageCreatedAt.toUtc().isAfter(myHistoryClearedAt.toUtc())) {
       return false;
     }

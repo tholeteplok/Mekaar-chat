@@ -11,9 +11,42 @@ final chatDraftsProvider =
 class ChatDraftsNotifier extends StateNotifier<Map<String, ChatDraft>> {
   final LocalMessageDatabase _db;
   final Map<String, Timer> _debounceTimers = {};
+  final Map<String, int> _roomSessionEpochs = {};
+  int _nextSessionEpoch = 1;
 
   ChatDraftsNotifier(this._db) : super({}) {
     _loadInitialDrafts();
+  }
+
+  /// Membuka epoch sesi baru untuk [roomId] dan mengembalikan tokennya (C24 / R9).
+  /// Mutasi tertunda dari dispose layar lama tidak akan menimpa draf sesi baru.
+  int enterRoomDraftSession(String roomId) {
+    final epoch = _nextSessionEpoch++;
+    _roomSessionEpochs[roomId] = epoch;
+    return epoch;
+  }
+
+  /// Apakah [epoch] masih menjadi sesi aktif terkini untuk [roomId].
+  bool isCurrentRoomDraftSession(String roomId, int epoch) =>
+      _roomSessionEpochs[roomId] == epoch;
+
+  /// Menyimpan draf hanya bila [epoch] masih menjadi sesi terkini untuk [roomId].
+  void setDraftIfCurrentSession({
+    required String roomId,
+    required int epoch,
+    required String content,
+    String? replyToId,
+    required bool isBurnOnExit,
+    bool flushNow = false,
+  }) {
+    if (!isCurrentRoomDraftSession(roomId, epoch)) return;
+    setDraft(
+      roomId: roomId,
+      content: content,
+      replyToId: replyToId,
+      isBurnOnExit: isBurnOnExit,
+      flushNow: flushNow,
+    );
   }
 
   Future<void> _loadInitialDrafts() async {

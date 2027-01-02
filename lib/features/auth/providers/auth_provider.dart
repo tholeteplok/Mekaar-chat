@@ -382,6 +382,26 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await _armCleanSlateIfLocalIdentityAbsent(user.id);
       state = state.copyWith(user: user);
       await loadProfile();
+      // Adendum 5 / R10: Hanya akun OAuth baru yang TERBUKTI (tanpa kunci server,
+      // belum punya username, dan 0 room) yang ditandai freshRegistration.
+      try {
+        final prof = state.profile;
+        final hasServerKeys = (prof?.e2eePublicKey?.isNotEmpty ?? false) ||
+            (prof?.ed25519IdentityKey?.isNotEmpty ?? false);
+        if (prof != null && !prof.hasUsername && !hasServerKeys) {
+          final roomCheck = await Supabase.instance.client
+              .from('room_participants')
+              .select('room_id')
+              .eq('profile_id', user.id)
+              .limit(1);
+          if ((roomCheck as List).isEmpty) {
+            await NewDeviceCleanSlateService.instance.writeDecision(
+              userId: user.id,
+              decision: CleanSlateDecision.freshRegistration,
+            );
+          }
+        }
+      } catch (_) {}
       final isNewDevice = await _recordDeviceLogin();
       state = state.copyWith(newDeviceLogin: isNewDevice);
       return true;
@@ -392,8 +412,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   /// Menahan inisialisasi identitas E2EE latar belakang segera setelah login
-  /// bila kunci X25519 atau Ed25519 lokal terbukti tidak ada (instal ulang),
-  /// sebelum layar PIN / onboarding sempat terbuka.
+  /// bila kunci X25519 atau Ed25519 lokal terbukti tidak ada ATAU error baca
+  /// (fail-closed, C27 / R10), sebelum layar PIN / onboarding sempat terbuka.
   Future<void> _armCleanSlateIfLocalIdentityAbsent(String userId) async {
     if (userId.isEmpty) return;
     try {
@@ -402,14 +422,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
       final edState = await GroupE2eeService.instance
           .checkLocalEd25519IdentityState(userId: userId);
       if (xState == LocalIdentityStorageState.error ||
-          edState == LocalIdentityStorageState.error) {
-        return;
-      }
-      if (xState == LocalIdentityStorageState.provenAbsent ||
+          edState == LocalIdentityStorageState.error ||
+          xState == LocalIdentityStorageState.provenAbsent ||
           edState == LocalIdentityStorageState.provenAbsent) {
         NewDeviceCleanSlateService.instance.markOnboardingArmed(userId);
       }
-    } catch (_) {}
+    } catch (_) {
+      NewDeviceCleanSlateService.instance.markOnboardingArmed(userId);
+    }
   }
 
   Future<bool> setUsername(String newUsername) async {
@@ -472,6 +492,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
         username,
       );
       if (user != null) {
+        // C26 / R10: Catat keputusan freshRegistration segera setelah registrasi email.
+        await NewDeviceCleanSlateService.instance.writeDecision(
+          userId: user.id,
+          decision: CleanSlateDecision.freshRegistration,
+        );
         state = state.copyWith(user: user);
         await loadProfile();
         return true;
@@ -587,10 +612,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
       isDecoy: false,
       isGuest: false,
     );
-    unawaited(ProtocolV2Service.instance.closeSession());
-    unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-    unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
-    unawaited(DatabaseKeyService.instance.lockVault());
+    // R1/C6: Serialisasikan teardown closeSession -> zeroizeAllKeys -> lockVault.
+    unawaited(() async {
+      await ProtocolV2Service.instance.closeSession();
+      await AegisMemoryGuardService.instance.zeroizeAllKeys();
+      await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
+      await DatabaseKeyService.instance.lockVault();
+    }());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
     unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());
@@ -671,9 +699,13 @@ class AuthNotifier extends StateNotifier<AuthState> {
       isDecoy: false,
       isGuest: false,
     );
-    unawaited(AegisMemoryGuardService.instance.zeroizeAllKeys());
-    unawaited(DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock());
-    unawaited(DatabaseKeyService.instance.lockVault());
+    // R1/C6: Serialisasikan teardown closeSession -> zeroizeAllKeys -> lockVault.
+    unawaited(() async {
+      await ProtocolV2Service.instance.closeSession();
+      await AegisMemoryGuardService.instance.zeroizeAllKeys();
+      await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
+      await DatabaseKeyService.instance.lockVault();
+    }());
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
     unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());

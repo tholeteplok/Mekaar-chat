@@ -43,6 +43,7 @@ class Profile {
   final DateTime? lastSeenAt;
   final String? e2eePublicKey;
   final String? ed25519IdentityKey;
+  final DateTime? e2eeKeyUpdatedAt;
   final String? fcmToken;
   final bool isSuspended;
   final DateTime? suspendedAt;
@@ -81,6 +82,7 @@ class Profile {
     this.lastSeenAt,
     this.e2eePublicKey,
     this.ed25519IdentityKey,
+    this.e2eeKeyUpdatedAt,
     this.fcmToken,
     this.isSuspended = false,
     this.suspendedAt,
@@ -156,6 +158,9 @@ class Profile {
           : null,
       e2eePublicKey: json['e2ee_public_key'] as String?,
       ed25519IdentityKey: json['ed25519_identity_key'] as String?,
+      e2eeKeyUpdatedAt: json['e2ee_key_updated_at'] != null
+          ? DateTime.tryParse(json['e2ee_key_updated_at'].toString())?.toUtc()
+          : null,
       fcmToken: json['fcm_token'] as String?,
       isSuspended: json['is_suspended'] as bool? ?? false,
       suspendedAt: json['suspended_at'] != null
@@ -200,6 +205,7 @@ class Profile {
       'last_seen_at': lastSeenAt?.toIso8601String(),
       'e2ee_public_key': e2eePublicKey,
       'ed25519_identity_key': ed25519IdentityKey,
+      'e2ee_key_updated_at': e2eeKeyUpdatedAt?.toUtc().toIso8601String(),
       'fcm_token': fcmToken,
       'is_suspended': isSuspended,
       'suspended_at': suspendedAt?.toIso8601String(),
@@ -239,6 +245,7 @@ class Profile {
     DateTime? lastSeenAt,
     String? e2eePublicKey,
     String? ed25519IdentityKey,
+    DateTime? e2eeKeyUpdatedAt,
     String? fcmToken,
     bool? isSuspended,
     DateTime? suspendedAt,
@@ -277,6 +284,7 @@ class Profile {
       lastSeenAt: lastSeenAt ?? this.lastSeenAt,
       e2eePublicKey: e2eePublicKey ?? this.e2eePublicKey,
       ed25519IdentityKey: ed25519IdentityKey ?? this.ed25519IdentityKey,
+      e2eeKeyUpdatedAt: e2eeKeyUpdatedAt ?? this.e2eeKeyUpdatedAt,
       fcmToken: fcmToken ?? this.fcmToken,
       isSuspended: isSuspended ?? this.isSuspended,
       suspendedAt: suspendedAt ?? this.suspendedAt,

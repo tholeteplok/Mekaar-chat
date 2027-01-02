@@ -93,6 +93,20 @@ fn get_handle(handle_id: u64) -> Result<Arc<Mutex<V2EngineHandle>>, String> {
         .ok_or_else(|| format!("Handle engine v2 {handle_id} tidak ditemukan"))
 }
 
+fn wait_and_drop_handle(handle: Arc<Mutex<V2EngineHandle>>) {
+    // Tunggu operasi FFI yang sedang memegang mutex selesai terlebih dulu.
+    {
+        let _guard = lock_handle(&handle);
+    }
+    // Tunggu kloning Arc in-flight lain lepas (maks 500ms) agar redb::Database
+    // benar-benar di-drop sebelum CryptoStore::open berikutnya berjalan.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while Arc::strong_count(&handle) > 1 && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    drop(handle);
+}
+
 pub(crate) fn close_all_engines() -> usize {
     let _lifecycle = lock_engine_lifecycle();
     let drained: Vec<Arc<Mutex<V2EngineHandle>>> = {
@@ -101,9 +115,7 @@ pub(crate) fn close_all_engines() -> usize {
     };
     let count = drained.len();
     for handle in drained {
-        let _guard = lock_handle(&handle);
-        drop(_guard);
-        drop(handle);
+        wait_and_drop_handle(handle);
     }
     count
 }
@@ -206,27 +218,36 @@ pub fn v2_init_engine(
     let _lifecycle = lock_engine_lifecycle();
     let normalized_path = normalize_db_path(&db_path);
 
-    // Evict handle yatim (mis. Activity/isolate Android dibuat ulang saat proses
-    // OS masih hidup) yang memegang lock eksklusif redb pada db_path yang sama.
-    let evicted: Vec<Arc<Mutex<V2EngineHandle>>> = {
+    // Snapshot daftar handle di bawah registry lock lalu SEGERA lepas registry lock
+    // agar tidak menahan seluruh engine lain saat mengunci tiap handle.
+    let snapshot: Vec<(u64, Arc<Mutex<V2EngineHandle>>)> = {
+        let registry = lock_engine_registry();
+        registry.iter().map(|(id, h)| (*id, h.clone())).collect()
+    };
+    let mut matched_ids = Vec::new();
+    for (id, handle) in snapshot {
+        let guard = lock_handle(&handle);
+        if guard.db_path == normalized_path {
+            if guard.user_id != user_id || !guard.store.matches_master_key(&master_key) {
+                return Err(
+                    "REDB_HANDLE_AUTH_MISMATCH: kredensial tidak cocok dengan handle aktif; evict dibatalkan."
+                        .to_string(),
+                );
+            }
+            matched_ids.push(id);
+        }
+    }
+    let evicted: Vec<Arc<Mutex<V2EngineHandle>>> = if matched_ids.is_empty() {
+        Vec::new()
+    } else {
         let mut registry = lock_engine_registry();
-        let ids: Vec<u64> = registry
-            .iter()
-            .filter_map(|(id, handle)| {
-                let guard = lock_handle(handle);
-                if guard.db_path == normalized_path {
-                    Some(*id)
-                } else {
-                    None
-                }
-            })
-            .collect();
-        ids.into_iter().filter_map(|id| registry.remove(&id)).collect()
+        matched_ids
+            .into_iter()
+            .filter_map(|id| registry.remove(&id))
+            .collect()
     };
     for handle in evicted {
-        let _guard = lock_handle(&handle);
-        drop(_guard);
-        drop(handle);
+        wait_and_drop_handle(handle);
     }
 
     let mut attempt = 0u32;
@@ -265,9 +286,7 @@ pub fn v2_close_engine(handle_id: u64) -> bool {
         registry.remove(&handle_id)
     };
     if let Some(handle) = removed {
-        let _guard = lock_handle(&handle);
-        drop(_guard);
-        drop(handle);
+        wait_and_drop_handle(handle);
         true
     } else {
         false
@@ -1354,6 +1373,57 @@ mod tests {
         assert!(v2_close_engine(h2));
         memory_guard::zeroize_key(slot1);
         memory_guard::zeroize_key(slot2);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn v2_init_engine_wrong_key_or_user_does_not_evict_healthy_handle() {
+        let pid = std::process::id();
+        let db = std::env::temp_dir().join(format!("mekaar_no_evict_mismatch_{pid}.redb"));
+        let _ = std::fs::remove_file(&db);
+
+        let slot_good = memory_guard::store_secure_key(vec![0x44u8; 32]).unwrap();
+        let h_good = v2_init_engine(
+            "healthy-user".to_string(),
+            db.to_string_lossy().to_string(),
+            slot_good,
+        )
+        .unwrap();
+
+        let slot_bad = memory_guard::store_secure_key(vec![0x55u8; 32]).unwrap();
+        let err_key = v2_init_engine(
+            "healthy-user".to_string(),
+            db.to_string_lossy().to_string(),
+            slot_bad,
+        )
+        .unwrap_err();
+        assert!(
+            err_key.contains("REDB_HANDLE_AUTH_MISMATCH"),
+            "error tak terduga: {err_key}"
+        );
+        assert!(
+            v2_local_identity(h_good).is_ok(),
+            "handle sehat tidak boleh di-evict oleh master key salah"
+        );
+
+        let err_user = v2_init_engine(
+            "other-user".to_string(),
+            db.to_string_lossy().to_string(),
+            slot_good,
+        )
+        .unwrap_err();
+        assert!(
+            err_user.contains("REDB_HANDLE_AUTH_MISMATCH"),
+            "error tak terduga: {err_user}"
+        );
+        assert!(
+            v2_local_identity(h_good).is_ok(),
+            "handle sehat tidak boleh di-evict oleh user_id salah"
+        );
+
+        assert!(v2_close_engine(h_good));
+        memory_guard::zeroize_key(slot_good);
+        memory_guard::zeroize_key(slot_bad);
         let _ = std::fs::remove_file(&db);
     }
 }

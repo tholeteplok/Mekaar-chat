@@ -17,6 +17,7 @@ enum E2eeRoomStatus {
   v1StorageUnavailable,
   groupServerEncrypted,
   groupE2eeReady,
+  groupV2Blocked,
   v2Ready,
   v2ReadyFallback,
   v2BootstrapFailed,
@@ -83,6 +84,10 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     if (!_isGroup && _encryptionVersion >= 2) {
       return;
     }
+    if (_isGroup && _encryptionVersion >= 2) {
+      state = E2eeRoomStatus.groupV2Blocked;
+      return;
+    }
     if (_isGroup && _encryptionVersion >= 1) {
       final blocker = _resolveOwnIdentityBlockerStatus();
       if (blocker != null) {
@@ -132,22 +137,26 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     if (!v2.isEnabled) {
       return E2eeRoomStatus.v2DowngradeBlocked;
     }
+    // R3: Engine siap SELALU mengalahkan state failed lama.
+    if (v2.isEngineReady) {
+      if (peerUserId != null && v2.isPeerFrozen(peerUserId)) {
+        return E2eeRoomStatus.v2IdentityFrozen;
+      }
+      if (peerUserId != null && v2.isPeerPendingApproval(peerUserId)) {
+        return E2eeRoomStatus.v2PendingApproval;
+      }
+      if (peerUserId != null && v2.didPeerUseFallbackPrekey(peerUserId)) {
+        return E2eeRoomStatus.v2ReadyFallback;
+      }
+      return E2eeRoomStatus.v2Ready;
+    }
     if (v2.bootstrapStateNotifier.value.hasFailed) {
       return E2eeRoomStatus.v2BootstrapFailed;
     }
-    if (!v2.isEngineReady) {
-      return E2eeRoomStatus.v2DowngradeBlocked;
+    if (v2.bootstrapStateNotifier.value.isRunning) {
+      return E2eeRoomStatus.preparing;
     }
-    if (peerUserId != null && v2.isPeerFrozen(peerUserId)) {
-      return E2eeRoomStatus.v2IdentityFrozen;
-    }
-    if (peerUserId != null && v2.isPeerPendingApproval(peerUserId)) {
-      return E2eeRoomStatus.v2PendingApproval;
-    }
-    if (peerUserId != null && v2.didPeerUseFallbackPrekey(peerUserId)) {
-      return E2eeRoomStatus.v2ReadyFallback;
-    }
-    return E2eeRoomStatus.v2Ready;
+    return E2eeRoomStatus.v2DowngradeBlocked;
   }
 
   void configureForRoom({
@@ -163,7 +172,9 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       _peerUserId = peerUserId;
     }
     if (isGroup) {
-      if (encryptionVersion >= 1) {
+      if (encryptionVersion >= 2) {
+        state = E2eeRoomStatus.groupV2Blocked;
+      } else if (encryptionVersion >= 1) {
         final blocker = _resolveOwnIdentityBlockerStatus();
         if (blocker != null) {
           state = blocker;
@@ -179,6 +190,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       state = _resolveDirectV2Status(_peerUserId);
     } else if (state == E2eeRoomStatus.groupServerEncrypted ||
         state == E2eeRoomStatus.groupE2eeReady ||
+        state == E2eeRoomStatus.groupV2Blocked ||
         state == E2eeRoomStatus.v2Ready ||
         state == E2eeRoomStatus.v2ReadyFallback ||
         state == E2eeRoomStatus.v2BootstrapFailed ||
@@ -207,6 +219,10 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
       _peerUserId = peerUserId;
     }
     if (isGroup) {
+      if (encryptionVersion >= 2) {
+        state = E2eeRoomStatus.groupV2Blocked;
+        return;
+      }
       if (encryptionVersion >= 1) {
         final initialBlocker = _resolveOwnIdentityBlockerStatus();
         if (initialBlocker != null) {

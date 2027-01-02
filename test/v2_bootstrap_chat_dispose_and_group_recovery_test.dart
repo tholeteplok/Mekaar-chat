@@ -21,6 +21,7 @@ import 'package:mekaar_chat/data/services/group_key_distribution_service.dart';
 import 'package:mekaar_chat/data/services/group_sender_key_store.dart';
 import 'package:mekaar_chat/data/services/protocol_v2_service.dart';
 import 'package:mekaar_chat/data/services/supabase_service.dart';
+import 'package:mekaar_chat/features/auth/services/new_device_clean_slate_service.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_draft_provider.dart';
 import 'package:mekaar_chat/features/chat/providers/chat_provider.dart';
 import 'package:mekaar_chat/features/chat/services/group_key_recovery_coordinator.dart';
@@ -326,6 +327,10 @@ void main() {
         bridge: bridge,
         transport: _MinimalV2Transport(),
       );
+      await NewDeviceCleanSlateService.instance.writeDecision(
+        userId: 'uid-fallback-01',
+        decision: CleanSlateDecision.notNeeded,
+      );
       v2.protocolV2EnabledOverride = true;
       v2.currentUserIdResolverForTest = () => 'uid-fallback-01';
 
@@ -344,7 +349,7 @@ void main() {
         ProtocolV2Service.classifyBootstrapFailureCode(
           'KEYSTORE_MASTER_KEY_MISSING: /data/user/0/secret',
         ),
-        'Kunci perangkat (Keystore)',
+        'Kunci perangkat (Keystore) hilang',
       );
       expect(
         ProtocolV2Service.classifyBootstrapFailureCode(
@@ -381,12 +386,19 @@ void main() {
     'AegisMemoryGuardService.storeKey fail-closed di release mode',
     () async {
       AegisMemoryGuardService.instance.forceReleaseModeForTest = true;
-      expect(
+      // Jalur init Protokol v2 wajib fail-closed di release mode.
+      await expectLater(
         () => AegisMemoryGuardService.instance.storeKey(
           List<int>.filled(32, 9),
+          failClosedInRelease: true,
         ),
         throwsA(anything),
       );
+      // Jalur default (fallback Pure-Dart SOS) tetap berjalan tanpa melempar.
+      final slot = await AegisMemoryGuardService.instance.storeKey(
+        List<int>.filled(32, 9),
+      );
+      expect(slot, isA<BigInt>());
     },
   );
 
@@ -435,6 +447,7 @@ void main() {
               recoveredCount: 0,
               unrecoverableCounterCount: 0,
               remainingFailedCount: 0,
+              fetchFailed: false,
             ),
         isDecoyChecker: () => false,
       );
@@ -467,14 +480,18 @@ void main() {
         targetSenderId: 'bobys',
         keyId: 77,
       );
-      expect(firstSent, isTrue);
+      expect(firstSent.isSent, isTrue);
       final skippedByCooldown = await okDist.requestSenderKeyFromMember(
         groupId: 'grp-1',
         currentUserId: 'me',
         targetSenderId: 'bobys',
         keyId: 77,
       );
-      expect(skippedByCooldown, isFalse);
+      expect(skippedByCooldown.isSent, isFalse);
+      expect(
+        skippedByCooldown.outcome,
+        SenderKeyRequestOutcome.cooldownSuppressed,
+      );
 
       final okCoord = GroupKeyRecoveryCoordinator(
         keyTrustService: trust,
@@ -493,6 +510,7 @@ void main() {
               recoveredCount: 0,
               unrecoverableCounterCount: 0,
               remainingFailedCount: 0,
+              fetchFailed: false,
             ),
         isDecoyChecker: () => false,
       );

@@ -339,10 +339,28 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
     });
   }
 
+  String _blockedSendNotice() {
+    return switch (widget.e2eeStatus) {
+      E2eeRoomStatus.v2DowngradeBlocked =>
+        'Pengiriman ditahan karena build ini tidak mendukung ruang Protokol v2.',
+      E2eeRoomStatus.groupV2Blocked =>
+        'Pengiriman grup v2 ditahan sementara sampai versi ruang didukung.',
+      E2eeRoomStatus.v2BootstrapFailed =>
+        'Enkripsi v2 belum siap. Ketuk Coba Lagi pada indikator keamanan.',
+      E2eeRoomStatus.v2IdentityFrozen =>
+        'Kunci keamanan berubah. Tinjau kunci sebelum mengirim pesan.',
+      E2eeRoomStatus.v2PendingApproval =>
+        'Menunggu persetujuan penerima sebelum pesan dapat dikirim.',
+      E2eeRoomStatus.peerMissingKey =>
+        'Kunci enkripsi penerima belum tersedia.',
+      _ => 'Menyiapkan enkripsi kamar...',
+    };
+  }
+
   void _handleSend() {
     if (!widget.canSend) {
       HapticService.trigger(MekaarHapticIntent.warning);
-      MekaarSnackbar.info(context, 'Menyiapkan enkripsi kamar...');
+      MekaarSnackbar.info(context, _blockedSendNotice());
       return;
     }
     final shouldKeepKeyboardFocus =
@@ -395,7 +413,7 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
   Future<void> _startRecording() async {
     if (!widget.canSend) {
       HapticService.trigger(MekaarHapticIntent.warning);
-      MekaarSnackbar.info(context, 'Menyiapkan enkripsi kamar...');
+      MekaarSnackbar.info(context, _blockedSendNotice());
       return;
     }
     if (_isVoiceSessionActive) return;
@@ -2270,7 +2288,14 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
                   : secondaryAccent,
               size: 22,
             ),
-            onPressed: widget.enabled ? _showAttachmentSheet : null,
+            onPressed: (widget.enabled && widget.canSend)
+                ? _showAttachmentSheet
+                : (!widget.enabled
+                      ? null
+                      : () {
+                          HapticService.trigger(MekaarHapticIntent.warning);
+                          MekaarSnackbar.info(context, _blockedSendNotice());
+                        }),
             tooltip: 'Lampiran',
           ),
       ],

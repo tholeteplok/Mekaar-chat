@@ -6,6 +6,7 @@ import 'package:solar_icons/solar_icons.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../constants/colors.dart';
 import '../widgets/mika_illustration.dart';
+import '../../data/repositories/chat_repository.dart';
 import '../../data/repositories/chat_request_repository.dart';
 import '../../data/services/protocol_v2_service.dart';
 
@@ -80,6 +81,26 @@ class ErrorResolver {
     }
     if (errStr.contains('tanpa persetujuan penerima')) {
       return 'Penerima harus menyetujui undangan dulu.';
+    }
+    if (error is GroupSenderKeyDistributionException) {
+      return error.toUserMessage();
+    }
+    if (error is ProtocolV2DowngradeBlockedException) {
+      switch (error.reason) {
+        case ProtocolV2SendBlockReason.flagDisabled:
+          return 'Ruang ini memakai Protokol v2 yang belum aktif di build ini.';
+        case ProtocolV2SendBlockReason.groupV2Unsupported:
+          return 'Grup ini berstatus Protokol v2 yang belum didukung. Pengiriman ditahan.';
+        case ProtocolV2SendBlockReason.bootstrapFailed:
+        case ProtocolV2SendBlockReason.engineNotReady:
+          return 'Enkripsi Protokol v2 belum siap. Coba lagi.';
+        case ProtocolV2SendBlockReason.timeout:
+          return 'Inisialisasi Protokol v2 melebihi batas waktu. Coba lagi.';
+        case ProtocolV2SendBlockReason.peerNotFound:
+          return 'Identitas penerima belum ditemukan. Coba lagi.';
+        case ProtocolV2SendBlockReason.encryptFailed:
+          return 'Gagal mengenkripsi pesan Protokol v2. Coba lagi.';
+      }
     }
     if (error is ProtocolV2PendingApprovalException ||
         ProtocolV2Service.isPendingApprovalBundleError(error)) {

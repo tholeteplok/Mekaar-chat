@@ -100,15 +100,27 @@ class _GroupKeyRecoverySheetState extends State<GroupKeyRecoverySheet> {
     });
 
     final coord = widget.coordinator ?? GroupKeyRecoveryCoordinator.instance;
-    final result = await coord.verifyAndRecoverGroupMember(
-      groupId: widget.groupId,
-      ownerUserId: widget.ownerUserId,
-      memberUserId: widget.memberUserId,
-      displayedX25519Fingerprint: _xFp,
-      displayedEd25519Fingerprint: _edFp,
-      chatRepository: widget.chatRepository,
-      preferredKeyId: widget.preferredKeyId,
-    );
+    final GroupKeyRecoveryResult result;
+    try {
+      result = await coord.verifyAndRecoverGroupMember(
+        groupId: widget.groupId,
+        ownerUserId: widget.ownerUserId,
+        memberUserId: widget.memberUserId,
+        displayedX25519Fingerprint: _xFp,
+        displayedEd25519Fingerprint: _edFp,
+        chatRepository: widget.chatRepository,
+        preferredKeyId: widget.preferredKeyId,
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _isSubmitting = false;
+        _inlineNotice =
+            'Gagal memverifikasi kunci ${widget.memberDisplayName}. '
+            'Periksa koneksi atau penyimpanan lalu coba lagi.';
+      });
+      return;
+    }
 
     if (!mounted) return;
     if (result.status == GroupKeyRecoveryStatus.fingerprintChangedMidFlight) {
@@ -119,6 +131,15 @@ class _GroupKeyRecoverySheetState extends State<GroupKeyRecoverySheet> {
         _inlineNotice =
             'Sidik jari ${widget.memberDisplayName} berubah lagi saat halaman ini terbuka. '
             'Sidik jari di bawah sudah diperbarui — silakan cocokkan ulang.';
+      });
+      return;
+    }
+
+    if (result.status == GroupKeyRecoveryStatus.failed) {
+      setState(() {
+        _isSubmitting = false;
+        _inlineNotice = result.errorMessage ??
+            'Gagal memverifikasi kunci ${widget.memberDisplayName}. Silakan coba lagi.';
       });
       return;
     }

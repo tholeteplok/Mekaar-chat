@@ -15,6 +15,7 @@ import '../../../data/services/deep_link_service.dart';
 import '../../../main.dart';
 import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
+import 'new_device_onboarding_screen.dart';
 
 /// Layar penetapan PIN kedua satu kali di sesi utama bagi pengguna lama
 /// yang baru memiliki satu PIN.
@@ -138,6 +139,29 @@ class _GuestPinSetupGateScreenState
       HapticService.trigger(MekaarHapticIntent.success);
       MekaarSnackbar.success(context, 'PIN kedua berhasil ditetapkan.');
       final authState = ref.read(authProvider);
+      // C25 / R10: Evaluasi onboarding perangkat baru sebelum masuk ke Home.
+      if (!authState.isGuestActive) {
+        var onboardingDecision = await shouldShowNewDeviceOnboarding(
+          authState: authState,
+        );
+        while (onboardingDecision ==
+                NewDeviceOnboardingDecision.storageErrorBlocked &&
+            mounted) {
+          final retry = await showNewDeviceStorageErrorRetryDialog(context);
+          if (!mounted || !retry) return;
+          onboardingDecision = await shouldShowNewDeviceOnboarding(
+            authState: authState,
+          );
+        }
+        if (!mounted) return;
+        if (onboardingDecision == NewDeviceOnboardingDecision.showOnboarding) {
+          Navigator.pushReplacementNamed(
+            context,
+            AppRoutes.newDeviceOnboarding,
+          );
+          return;
+        }
+      }
       if (authState.needsUsername) {
         Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
       } else if (DeepLinkService.consumePendingPasswordRecovery()) {

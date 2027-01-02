@@ -17,6 +17,7 @@ import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../providers/password_change_alert_listener.dart';
 import '../services/master_session_bootstrap.dart';
+import '../services/new_device_clean_slate_service.dart';
 import 'new_device_onboarding_screen.dart';
 
 class SplashScreen extends ConsumerStatefulWidget {
@@ -226,8 +227,10 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           );
           return;
         }
+        // C26 / R10: Baca ulang authProvider sesudah setProfileSilently(freshProfile).
+        final updatedAuthState = ref.read(authProvider);
         var onboardingDecision = await shouldShowNewDeviceOnboarding(
-          authState: authState,
+          authState: updatedAuthState,
         );
         while (onboardingDecision ==
                 NewDeviceOnboardingDecision.storageErrorBlocked &&
@@ -235,7 +238,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           final retry = await showNewDeviceStorageErrorRetryDialog(context);
           if (!mounted || !retry) return;
           onboardingDecision = await shouldShowNewDeviceOnboarding(
-            authState: authState,
+            authState: updatedAuthState,
           );
         }
         if (!mounted) return;
@@ -245,6 +248,13 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
             AppRoutes.newDeviceOnboarding,
           );
         } else {
+          final bypassUid = updatedAuthState.user?.id;
+          if (bypassUid != null && bypassUid.isNotEmpty) {
+            await NewDeviceCleanSlateService.instance.writeDecision(
+              userId: bypassUid,
+              decision: CleanSlateDecision.notNeeded,
+            );
+          }
           // Bypass PIN lock screen if disabled in settings
           // AND E2EE doesn't need restore.
           // Pastikan seluruh sesi Master (kontak Vault, draft, cache room, & purge terjadwal) tetap aktif!
@@ -258,7 +268,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
           if (!mounted) return;
           final autoLock = ref.read(autoLockControllerProvider);
           autoLock.markAppUnlocked(ref: ref);
-          final uid = authState.user?.id;
+          final uid = updatedAuthState.user?.id;
           if (uid != null && uid.isNotEmpty) {
             unawaited(
               MasterSessionBootstrap.bootstrapV2AndRecoverStaged(
@@ -270,7 +280,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
               ),
             );
           }
-          if (authState.needsUsername) {
+          if (updatedAuthState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
           } else {
             Navigator.pushReplacementNamed(context, AppRoutes.home);

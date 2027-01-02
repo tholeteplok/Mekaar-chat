@@ -234,6 +234,10 @@ pub(crate) struct CryptoStore {
 }
 
 impl CryptoStore {
+    pub fn matches_master_key(&self, candidate: &[u8; 32]) -> bool {
+        ct_eq_32(&self.master_key, candidate)
+    }
+
     pub fn open(path: impl AsRef<Path>, master_key: [u8; 32]) -> Result<Self, String> {
         let db = Database::create(path.as_ref())
             .map_err(|e| format!("Gagal membuka DB kripto redb: {e}"))?;

@@ -11,8 +11,19 @@ import '../models/group_sender_key_models.dart';
 import 'e2ee_storage_state.dart';
 import 'group_sender_key_store.dart';
 import 'supabase_service.dart';
+import '../../features/auth/services/new_device_clean_slate_service.dart';
 
 export 'e2ee_storage_state.dart';
+
+class _ChainLockWaiter {
+  final Completer<void> grant = Completer<void>();
+  bool timedOut = false;
+}
+
+class _ChainLockQueue {
+  bool locked = false;
+  final List<_ChainLockWaiter> waiters = [];
+}
 
 /// Pengecualian dasar untuk kesalahan kriptografi obrolan grup E2EE.
 class GroupE2eeException implements Exception {
@@ -146,7 +157,6 @@ class GroupE2eeService {
   SimpleKeyPair? _identityKeyPair;
   String? _identityKeyUserId;
   bool _hasInjectedIdentityKey;
-  final Map<String, Future<void>> _chainLocks = {};
 
   @visibleForTesting
   FlutterSecureStorage? secureStorageOverrideForTest;
@@ -162,20 +172,54 @@ class GroupE2eeService {
     secureStorageOverrideForTest = null;
   }
 
-  /// Serialisasi akses baca-ubah-tulis pada rantai kunci agar tidak korup akibat konkurensi async.
+  /// Serialisasi akses baca-ubah-tulis pada rantai kunci berbasis antrean FIFO
+  /// ber-timeout agar tidak korup dan tidak pernah membeku selamanya (C23 / R8).
+  final Map<String, _ChainLockQueue> _chainLockQueues = {};
+
+  @visibleForTesting
+  Duration? lockTimeoutOverride;
+
+  static const Duration _defaultChainLockTimeout = Duration(seconds: 15);
+
   Future<T> _withChainLock<T>(String lockKey, Future<T> Function() action) async {
-    final prev = _chainLocks[lockKey] ?? Future<void>.value();
-    final completer = Completer<void>();
-    _chainLocks[lockKey] = completer.future;
-    try {
-      await prev;
-      return await action();
-    } finally {
-      if (!completer.isCompleted) {
-        completer.complete();
+    final timeout = lockTimeoutOverride ?? _defaultChainLockTimeout;
+    final queue = _chainLockQueues.putIfAbsent(lockKey, _ChainLockQueue.new);
+    if (!queue.locked) {
+      queue.locked = true;
+    } else {
+      final waiter = _ChainLockWaiter();
+      queue.waiters.add(waiter);
+      try {
+        await waiter.grant.future.timeout(timeout);
+      } on TimeoutException {
+        waiter.timedOut = true;
+        queue.waiters.remove(waiter);
+        throw TimeoutException(
+          'Antrean kunci grup sedang sibuk. Silakan coba lagi.',
+          timeout,
+        );
       }
-      if (identical(_chainLocks[lockKey], completer.future)) {
-        _chainLocks.remove(lockKey);
+    }
+
+    try {
+      return await action().timeout(timeout);
+    } finally {
+      if (queue.waiters.isNotEmpty) {
+        while (queue.waiters.isNotEmpty) {
+          final next = queue.waiters.removeAt(0);
+          if (!next.timedOut && !next.grant.isCompleted) {
+            next.grant.complete();
+            break;
+          }
+        }
+        if (queue.waiters.isEmpty && !queue.locked) {
+          _chainLockQueues.remove(lockKey);
+        }
+      } else {
+        queue.locked = false;
+        if (identical(_chainLockQueues[lockKey], queue)) {
+          _chainLockQueues.remove(lockKey);
+        }
       }
     }
   }
@@ -233,11 +277,31 @@ class GroupE2eeService {
   /// Jika terbukti belum ada (`provenAbsent`), membuat seed 32-byte acak baru dan
   /// menyimpannya secara aman. Error baca/data korup/gagal tulis bersifat
   /// fail-closed ([E2eeStorageReadException]) — DILARANG merotasi atau menimpa server.
-  Future<SimpleKeyPair> getOrGenerateIdentityKeyPair({String? userId}) async {
+  Future<SimpleKeyPair> getOrGenerateIdentityKeyPair({
+    String? userId,
+    bool allowDuringPendingCleanSlate = false,
+  }) async {
     final storageKey = _getStorageKey(userId);
     if (_identityKeyPair != null &&
         (_hasInjectedIdentityKey || _identityKeyUserId == storageKey)) {
       return _identityKeyPair!;
+    }
+
+    // C28 / R10: Tahan pembuatan identitas Ed25519 baru bila clean-slate belum dievaluasi/armed.
+    if (!allowDuringPendingCleanSlate) {
+      final effectiveUid = userId ?? _supabase.currentUserId;
+      if (effectiveUid != null && effectiveUid.isNotEmpty) {
+        final slate = NewDeviceCleanSlateService.instance;
+        final skip = identical(this, GroupE2eeService.instance)
+            ? await slate.shouldSkipBackgroundIdentityInit(effectiveUid)
+            : (slate.isOnboardingArmed(effectiveUid) ||
+                await slate.hasPendingCleanSlate(effectiveUid));
+        if (skip) {
+          throw E2eeStorageReadException(
+            'Inisialisasi identitas grup ditahan sampai pemeriksaan perangkat baru selesai.',
+          );
+        }
+      }
     }
 
     final String? raw;

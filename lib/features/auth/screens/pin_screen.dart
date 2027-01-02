@@ -33,6 +33,7 @@ import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../services/fase3_migration_service.dart';
 import '../services/master_session_bootstrap.dart';
+import '../services/new_device_clean_slate_service.dart';
 import '../screens/new_device_onboarding_screen.dart';
 import '../../../main.dart';
 
@@ -359,6 +360,24 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               });
             } else {
               if (!mounted) return;
+              // C25 / R10: Paritas vault Master pada jalur setup-PIN.
+              try {
+                final vaultSpace = authState.vaultSpace;
+                final vaultKey = await DatabaseKeyService.instance.deriveVaultKey(
+                  _masterPin,
+                  space: vaultSpace,
+                );
+                DatabaseKeyService.instance.setActiveVaultKey(
+                  vaultKey,
+                  space: vaultSpace,
+                );
+                await LocalVaultDatabase.instance.openVault(
+                  key: vaultKey,
+                  space: vaultSpace,
+                  pin: _masterPin,
+                );
+              } catch (_) {}
+              if (!mounted) return;
               HapticService.trigger(MekaarHapticIntent.success);
               final autoLock = ref.read(autoLockControllerProvider);
               var onboardingDecision = await shouldShowNewDeviceOnboarding(
@@ -385,6 +404,12 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   AppRoutes.newDeviceOnboarding,
                 );
               } else {
+                if (authState.user != null && authState.user!.id.isNotEmpty) {
+                  await NewDeviceCleanSlateService.instance.writeDecision(
+                    userId: authState.user!.id,
+                    decision: CleanSlateDecision.notNeeded,
+                  );
+                }
                 await MasterSessionBootstrap.prepareSession(
                   ref,
                   isDecoy: false,
@@ -446,36 +471,25 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                 .hangupActiveCallBeforeSignOut();
           }
 
-          // Eksekusi paralel I/O lokal (mode DB, draf, rooms cache, preload & buka Vault, dan init vault key)
-          await Future.wait([
-            MasterSessionBootstrap.prepareSession(
-              ref,
-              isDecoy: isDecoy,
-              isDuress: false,
-              reloadLocalRooms: true,
-              triggerPurge: true,
-            ),
-
-            // Inisialisasi kunci brankas 2-jalur (Argon2id v2 sesuai ruang Master/Guest)
-            () async {
-              try {
-                final vaultSpace = authState.vaultSpace;
-                final vaultKey = await DatabaseKeyService.instance.deriveVaultKey(
-                  _pin,
-                  space: vaultSpace,
-                );
-                DatabaseKeyService.instance.setActiveVaultKey(
-                  vaultKey,
-                  space: vaultSpace,
-                );
-                await LocalVaultDatabase.instance.openVault(
-                  key: vaultKey,
-                  space: vaultSpace,
-                  pin: _pin,
-                );
-              } catch (_) {}
-            }(),
-          ]);
+          // C25 / R10: Evaluasi clean-slate SEBELUM MasterSessionBootstrap.prepareSession
+          // agar tidak menerbitkan identitas latar pra-keputusan.
+          // Inisialisasi kunci brankas 2-jalur (Argon2id v2 sesuai ruang Master/Guest)
+          try {
+            final vaultSpace = authState.vaultSpace;
+            final vaultKey = await DatabaseKeyService.instance.deriveVaultKey(
+              _pin,
+              space: vaultSpace,
+            );
+            DatabaseKeyService.instance.setActiveVaultKey(
+              vaultKey,
+              space: vaultSpace,
+            );
+            await LocalVaultDatabase.instance.openVault(
+              key: vaultKey,
+              space: vaultSpace,
+              pin: _pin,
+            );
+          } catch (_) {}
 
           if (!mounted) return;
 
@@ -508,6 +522,25 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           final needsOnboarding = onboardingDecision ==
               NewDeviceOnboardingDecision.showOnboarding;
 
+          if (!needsOnboarding) {
+            if (!isDecoy &&
+                authState.user != null &&
+                authState.user!.id.isNotEmpty) {
+              await NewDeviceCleanSlateService.instance.writeDecision(
+                userId: authState.user!.id,
+                decision: CleanSlateDecision.notNeeded,
+              );
+            }
+            await MasterSessionBootstrap.prepareSession(
+              ref,
+              isDecoy: isDecoy,
+              isDuress: false,
+              reloadLocalRooms: true,
+              triggerPurge: true,
+            );
+            if (!mounted) return;
+          }
+
           final autoLock = ref.read(autoLockControllerProvider);
           if (!needsOnboarding) {
             autoLock.markAppUnlocked(ref: ref);
@@ -522,18 +555,18 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                 ),
               );
             }
+            unawaited(
+              PushNotificationService.ingestNativeOpaqueEnvelopes()
+                  .then((_) async {
+                if (!mounted) return;
+                final gate = ref.read(sessionVisibilityGateProvider);
+                await PushNotificationService.drainOpaqueQueueForActiveSession(
+                  gate: gate,
+                  isStillUnlocked: () => !autoLock.isLockScreenActive,
+                );
+              }),
+            );
           }
-          unawaited(
-            PushNotificationService.ingestNativeOpaqueEnvelopes()
-                .then((_) async {
-              if (!mounted) return;
-              final gate = ref.read(sessionVisibilityGateProvider);
-              await PushNotificationService.drainOpaqueQueueForActiveSession(
-                gate: gate,
-                isStillUnlocked: () => !autoLock.isLockScreenActive,
-              );
-            }),
-          );
           // PIN unlocked; lanjutkan sinkronisasi antrean buram & migrasi Fase 3.
 
           final migration =

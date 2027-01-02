@@ -55,6 +55,62 @@ enum _RoomHistoryMetadataStatus {
   failedUnknown,
 }
 
+/// Exception terstruktur untuk kegagalan distribusi SKDM pra-enkripsi grup (R5 / C13).
+class GroupSenderKeyDistributionException implements Exception {
+  final String roomId;
+  final SkdmDistributionReport report;
+  final List<String> blockingMemberIds;
+  final List<String> blockingMemberNames;
+  final Map<String, String> causesByMember;
+  final bool identityUnpublished;
+  final bool ledgerPersistFailed;
+  final bool staleEpoch;
+
+  const GroupSenderKeyDistributionException({
+    required this.roomId,
+    required this.report,
+    required this.blockingMemberIds,
+    required this.blockingMemberNames,
+    this.causesByMember = const {},
+    this.identityUnpublished = false,
+    this.ledgerPersistFailed = false,
+    this.staleEpoch = false,
+  });
+
+  String toUserMessage() {
+    if (identityUnpublished) {
+      return 'Identitas enkripsi grup belum terbit di server. Coba lagi.';
+    }
+    final names = blockingMemberNames.isNotEmpty
+        ? blockingMemberNames.join(', ')
+        : (blockingMemberIds.isNotEmpty
+            ? blockingMemberIds.join(', ')
+            : 'anggota grup');
+    final causes = <String>[];
+    if (report.v2DowngradeBlockedMemberIds.isNotEmpty) {
+      causes.add('ruang 1:1 sudah Protokol v2');
+    }
+    if (report.frozenMemberIds.isNotEmpty) {
+      causes.add('identitas anggota perlu diverifikasi');
+    }
+    if (ledgerPersistFailed) {
+      causes.add('gagal menyimpan catatan distribusi kunci');
+    }
+    if (staleEpoch) {
+      causes.add('kunci grup berubah bersamaan');
+    }
+    if (report.failed > 0 && causes.isEmpty) {
+      causes.add('kendala jaringan atau pengiriman kunci');
+    }
+    final causeText = causes.isNotEmpty ? causes.join('; ') : 'distribusi kunci gagal';
+    return 'Gagal mengirim ke grup karena $names ($causeText). Coba lagi.';
+  }
+
+  @override
+  String toString() =>
+      'GroupSenderKeyDistributionException($roomId): ${toUserMessage()}';
+}
+
 /// Hasil terstruktur dekripsi pesan 1:1 (v1 / v2 / v2-self).
 class DirectMessageDecryptResult {
   final String content;
@@ -1813,7 +1869,9 @@ class ChatRepository {
       final memberIds = (membersResp as List)
           .map((r) => r['profile_id'] as String)
           .toList();
-      _roomActiveMemberIds[roomId] = memberIds.toSet();
+      if (memberIds.isNotEmpty && memberIds.contains(userId)) {
+        _roomActiveMemberIds[roomId] = memberIds.toSet();
+      }
       await GroupKeyDistributionService.instance.checkAndRekeyIfMembershipShrunk(
         groupId: roomId,
         currentUserId: userId,
@@ -1865,6 +1923,8 @@ class ChatRepository {
     _pendingV2ControlEventsByTargetId.clear();
     _appliedV2ControlEventIds.clear();
     _roomEncryptionVersions.clear();
+    _roomEncryptionVersionFetchedAt.clear();
+    _knownV2OrHigherRoomIds.clear();
     _roomTypeCache.clear();
     _activeRoomMessagePools.clear();
     _activeRoomSyncCallbacks.clear();
@@ -1937,6 +1997,28 @@ class ChatRepository {
 
   /// Cache versi enkripsi room (0 = legacy TLS+RLS, 1 = Signal Sender Keys E2EE)
   final Map<String, int> _roomEncryptionVersions = {};
+  final Map<String, DateTime> _roomEncryptionVersionFetchedAt = {};
+  final Set<String> _knownV2OrHigherRoomIds = {};
+  static const Duration _roomEncryptionVersionTtl = Duration(minutes: 5);
+
+  /// Mencatat versi enkripsi room secara aman (lantai >=2 tidak pernah turun diam-diam ke 0).
+  void _recordRoomEncryptionVersion(String roomId, int version) {
+    _roomEncryptionVersions[roomId] = version;
+    _roomEncryptionVersionFetchedAt[roomId] = DateTime.now().toUtc();
+    if (version >= 2) {
+      _knownV2OrHigherRoomIds.add(roomId);
+    } else if (version == 1) {
+      // Penurunan sah server (mis. migrasi 206 grup terdampar) boleh menurunkan floor.
+      _knownV2OrHigherRoomIds.remove(roomId);
+    }
+  }
+
+  /// Menghapus cache versi enkripsi room agar pembacaan berikutnya selalu segar.
+  @visibleForTesting
+  void invalidateRoomEncryptionVersion(String roomId) {
+    _roomEncryptionVersions.remove(roomId);
+    _roomEncryptionVersionFetchedAt.remove(roomId);
+  }
 
   /// Cache tipe room ('normal', 'group', 'guardian', dsb)
   final Map<String, String> _roomTypeCache = {};
@@ -1967,9 +2049,27 @@ class ChatRepository {
   /// ID pengguna saat ini dari Supabase Auth
   String? get currentUserId => _supabaseService.currentUserId;
 
-  /// Mengambil versi enkripsi untuk suatu room.
-  Future<int> getRoomEncryptionVersion(String roomId) async {
-    if (_roomEncryptionVersions.containsKey(roomId)) {
+  /// Mengambil versi enkripsi untuk suatu room (kompatibel 1 argumen).
+  Future<int> getRoomEncryptionVersion(String roomId) =>
+      getRoomEncryptionVersionFresh(
+        roomId,
+        forceRefresh: false,
+        failClosed: false,
+      );
+
+  /// Mengambil versi enkripsi untuk suatu room dengan TTL + lantai >=2 anti fail-open (C10 / R4).
+  Future<int> getRoomEncryptionVersionFresh(
+    String roomId, {
+    bool forceRefresh = true,
+    bool failClosed = false,
+  }) async {
+    final now = DateTime.now().toUtc();
+    final fetchedAt = _roomEncryptionVersionFetchedAt[roomId];
+    final isFresh = !forceRefresh &&
+        _roomEncryptionVersions.containsKey(roomId) &&
+        fetchedAt != null &&
+        now.difference(fetchedAt) < _roomEncryptionVersionTtl;
+    if (isFresh) {
       return _roomEncryptionVersions[roomId]!;
     }
     try {
@@ -1978,11 +2078,33 @@ class ChatRepository {
           .select('encryption_version')
           .eq('id', roomId)
           .maybeSingle();
-      final ver = (res?['encryption_version'] as int?) ?? 0;
-      _roomEncryptionVersions[roomId] = ver;
+      if (res == null) {
+        if (_knownV2OrHigherRoomIds.contains(roomId)) {
+          return _roomEncryptionVersions[roomId] ?? 2;
+        }
+        return _roomEncryptionVersions[roomId] ?? 0;
+      }
+      final ver = res['encryption_version'] as int?;
+      if (ver == null) {
+        if (_knownV2OrHigherRoomIds.contains(roomId)) {
+          return _roomEncryptionVersions[roomId] ?? 2;
+        }
+        return _roomEncryptionVersions[roomId] ?? 0;
+      }
+      _recordRoomEncryptionVersion(roomId, ver);
       return ver;
     } catch (_) {
-      return 0;
+      if (_knownV2OrHigherRoomIds.contains(roomId)) {
+        return (_roomEncryptionVersions[roomId] ?? 2) >= 2
+            ? (_roomEncryptionVersions[roomId] ?? 2)
+            : 2;
+      }
+      if (failClosed) {
+        final cached = _roomEncryptionVersions[roomId];
+        if (cached != null) return cached;
+        rethrow;
+      }
+      return _roomEncryptionVersions[roomId] ?? 0;
     }
   }
 
@@ -3246,9 +3368,20 @@ class ChatRepository {
     if (roomVer >= 2 &&
         (!ProtocolV2Service.instance.isEnabled ||
             !ProtocolV2Service.instance.isEngineReady)) {
+      final blockReason = !ProtocolV2Service.instance.isEnabled
+          ? ProtocolV2SendBlockReason.flagDisabled
+          : (ProtocolV2Service.instance.bootstrapStateNotifier.value
+                      .failureCode ==
+                  ProtocolV2BootstrapFailureCode.timeout
+              ? ProtocolV2SendBlockReason.timeout
+              : (ProtocolV2Service.instance.bootstrapStateNotifier.value
+                      .hasFailed
+                  ? ProtocolV2SendBlockReason.bootstrapFailed
+                  : ProtocolV2SendBlockReason.engineNotReady));
       throw ProtocolV2DowngradeBlockedException(
         roomId: roomId,
         peerUserId: peerUserId,
+        reason: blockReason,
         message: 'Room sudah Protokol v2; downgrade diam-diam ke v1 diblokir.',
       );
     }
@@ -3271,7 +3404,8 @@ class ChatRepository {
         throw ProtocolV2DowngradeBlockedException(
           roomId: roomId,
           peerUserId: peerUserId,
-          message: 'Enkripsi Protokol v2 gagal ($e); downgrade ke v1 diblokir.',
+          reason: ProtocolV2SendBlockReason.encryptFailed,
+          message: 'Enkripsi Protokol v2 gagal; downgrade ke v1 diblokir.',
         );
       }
       rethrow;
@@ -3281,13 +3415,14 @@ class ChatRepository {
   /// Fast-path nol network untuk memastikan sender key aktif telah terdistribusi
   /// sebelum enkripsi pesan grup.
   ///
-  /// Closure produksi report→throw untuk distribusi SKDM pra-enkripsi grup (R1b/R4b).
+  /// Closure produksi report→throw untuk distribusi SKDM pra-enkripsi grup (R1b/R4b/R5/C13).
   @visibleForTesting
   static Future<void> distributeOrThrowForGroupSend({
     required GroupKeyDistributionService distributionService,
     required String roomId,
     required String currentUserId,
     required List<String> memberIds,
+    Map<String, String> memberDisplayNames = const {},
   }) async {
     final report = await distributionService
         .distributeSenderKeyToGroupMembersDetailed(
@@ -3296,22 +3431,49 @@ class ChatRepository {
       memberUserIds: memberIds,
     );
     if (!report.identityPublished) {
-      throw StateError(
-        'Identitas Ed25519 belum terbit di server; pengiriman pesan grup ditunda.',
+      throw GroupSenderKeyDistributionException(
+        roomId: roomId,
+        report: report,
+        blockingMemberIds: const [],
+        blockingMemberNames: const [],
+        identityUnpublished: true,
       );
     }
     if (report.v2DowngradeBlockedMemberIds.isNotEmpty) {
+      final names = report.v2DowngradeBlockedMemberIds
+          .map((id) => memberDisplayNames[id] ?? id)
+          .join(', ');
       throw ProtocolV2DowngradeBlockedException(
         roomId: roomId,
+        reason: ProtocolV2Service.instance.isEnabled
+            ? ProtocolV2SendBlockReason.engineNotReady
+            : ProtocolV2SendBlockReason.flagDisabled,
         message:
-            'Distribusi kunci grup tertahan karena ruang 1:1 anggota sudah Protokol v2, sedangkan aplikasi ini berjalan tanpa Protokol v2.',
+            'Gagal mengirim ke grup karena $names (ruang 1:1 sudah Protokol v2). Coba lagi.',
       );
     }
     if (report.hasAnyFailure) {
-      throw StateError(
-        'Distribusi sender key grup belum tuntas '
-        '(failed=${report.failed}, frozen=${report.frozenMemberIds.length}, '
-        'ledgerPersistFailed=${report.ledgerPersistFailed}).',
+      final blockingIds = <String>{
+        ...report.frozenMemberIds,
+        ...report.failedMemberIds,
+      }.toList();
+      final blockingNames = blockingIds
+          .map((id) => memberDisplayNames[id] ?? id)
+          .toList();
+      final causesByMember = <String, String>{};
+      for (final id in report.frozenMemberIds) {
+        causesByMember[id] = 'identitas anggota perlu diverifikasi';
+      }
+      for (final id in report.failedMemberIds) {
+        causesByMember.putIfAbsent(id, () => 'kendala pengiriman kunci');
+      }
+      throw GroupSenderKeyDistributionException(
+        roomId: roomId,
+        report: report,
+        blockingMemberIds: blockingIds,
+        blockingMemberNames: blockingNames,
+        causesByMember: causesByMember,
+        ledgerPersistFailed: report.ledgerPersistFailed,
       );
     }
   }
@@ -3339,6 +3501,36 @@ class ChatRepository {
     return true;
   }
 
+  Future<Map<String, String>> _resolveMemberDisplayNames(
+    List<String> memberIds,
+  ) async {
+    if (memberIds.isEmpty) return const {};
+    final names = <String, String>{};
+    try {
+      final rows = await _supabaseService.client
+          .from('public_profiles')
+          .select('id, display_name, full_name, username')
+          .inFilter('id', memberIds);
+      for (final row in (rows as List)) {
+        if (row is! Map) continue;
+        final id = row['id'] as String?;
+        if (id == null || id.isEmpty) continue;
+        final display = (row['display_name'] as String?)?.trim();
+        final full = (row['full_name'] as String?)?.trim();
+        final username = (row['username'] as String?)?.trim();
+        final label = (display != null && display.isNotEmpty)
+            ? display
+            : (full != null && full.isNotEmpty)
+                ? full
+                : (username != null && username.isNotEmpty)
+                    ? username
+                    : id;
+        names[id] = label;
+      }
+    } catch (_) {}
+    return names;
+  }
+
   /// Memastikan sender key kita telah didistribusikan ke anggota grup aktif
   Future<void> _ensureSenderKeyDistributedToGroupMembers(
     String roomId,
@@ -3354,16 +3546,24 @@ class ChatRepository {
             .select('profile_id')
             .eq('room_id', roomId)
             .isFilter('deleted_at', null);
-        return (membersResp as List)
+        final ids = (membersResp as List)
             .map((r) => r['profile_id'] as String)
             .toList();
+        if (ids.isNotEmpty && ids.contains(currentUserId)) {
+          _roomActiveMemberIds[roomId] = ids.toSet();
+        }
+        return ids;
       },
-      distributeToMembers: (memberIds) => distributeOrThrowForGroupSend(
-        distributionService: GroupKeyDistributionService.instance,
-        roomId: roomId,
-        currentUserId: currentUserId,
-        memberIds: memberIds,
-      ),
+      distributeToMembers: (memberIds) async {
+        final names = await _resolveMemberDisplayNames(memberIds);
+        await distributeOrThrowForGroupSend(
+          distributionService: GroupKeyDistributionService.instance,
+          roomId: roomId,
+          currentUserId: currentUserId,
+          memberIds: memberIds,
+          memberDisplayNames: names,
+        );
+      },
     );
   }
 
@@ -3410,37 +3610,97 @@ class ChatRepository {
 
   /// Retry pemulihan terarah untuk pesan `undecryptable` & `pending` milik
   /// [senderId] di grup [roomId] (opsional disaring [keyId]).
-  /// Diurutkan kronologis, diperbarui di pool & SQLite, lalu dipancarkan ke stream UI.
+  /// Mendukung pool aktif maupun di luar pool aktif (C21 / R7).
+  /// Fetch envelope gagal dilaporkan jujur melalui `fetchFailed: true`.
   Future<
       ({
         int recoveredCount,
         int unrecoverableCounterCount,
         int remainingFailedCount,
+        bool fetchFailed,
       })> retryTargetedGroupMessages({
     required String roomId,
     required String senderId,
     int? keyId,
     Future<Map<String, String>> Function(List<String> messageIds)?
         rawEnvelopeFetcherForTest,
+    Future<List<Message>> Function({
+      required String roomId,
+      required String senderId,
+    })? offPoolMessageFetcherForTest,
   }) async {
     final pool = _activeRoomMessagePools[roomId];
     final ctrl = _activeRoomControllers[roomId];
-    if (pool == null) {
-      return (
-        recoveredCount: 0,
-        unrecoverableCounterCount: 0,
-        remainingFailedCount: 0,
-      );
+
+    final Map<String, Message> targetById = {};
+    final Map<String, String> rawById = {};
+    bool fetchFailed = false;
+
+    if (pool != null) {
+      for (final e in pool.entries) {
+        if (e.value.senderId == senderId &&
+            (e.value.content == GroupE2eeService.undecryptableSentinel ||
+                GroupE2eeService.isPendingKey(e.value.content))) {
+          targetById[e.key] = e.value;
+        }
+      }
     }
 
-    final targetEntries = pool.entries
-        .where(
-          (e) =>
-              e.value.senderId == senderId &&
-              (e.value.content == GroupE2eeService.undecryptableSentinel ||
-                  GroupE2eeService.isPendingKey(e.value.content)),
-        )
-        .toList()
+    // C21: Ketika pool tidak terbuka (atau untuk menangkap pesan di luar pool),
+    // ambil kandidat pesan terenkripsi dari server / fetcher uji.
+    if (pool == null) {
+      try {
+        final List<Message> remoteMsgs;
+        if (offPoolMessageFetcherForTest != null) {
+          remoteMsgs = await offPoolMessageFetcherForTest(
+            roomId: roomId,
+            senderId: senderId,
+          );
+        } else {
+          final rows = await _supabaseService.client
+              .from('messages')
+              .select()
+              .eq('room_id', roomId)
+              .eq('sender_id', senderId)
+              .eq('is_encrypted', true)
+              .eq('is_deleted', false)
+              .eq('is_silent_deleted', false)
+              .order('created_at', ascending: true)
+              .limit(100);
+          remoteMsgs = (rows as List)
+              .whereType<Map<String, dynamic>>()
+              .map(Message.fromJson)
+              .toList();
+        }
+        for (final msg in remoteMsgs) {
+          final cached = _decryptedContentCache[msg.id];
+          if (cached != null &&
+              cached.isNotEmpty &&
+              !GroupE2eeService.isUndecryptable(cached)) {
+            continue;
+          }
+          try {
+            final localMsg = loadLocalMessageOverrideForTest != null
+                ? await loadLocalMessageOverrideForTest!(msg.id)
+                : await LocalMessageDatabase.instance.getMessage(msg.id);
+            if (localMsg != null &&
+                localMsg.content.isNotEmpty &&
+                !GroupE2eeService.isUndecryptable(localMsg.content) &&
+                !E2eeService.isUndecryptable(localMsg.content)) {
+              continue;
+            }
+          } catch (_) {}
+          targetById[msg.id] = msg;
+          if (msg.content.isNotEmpty) {
+            rawById[msg.id] = msg.content;
+          }
+        }
+      } catch (_) {
+        fetchFailed = true;
+      }
+    }
+
+    final targetEntries = targetById.entries.toList()
       ..sort((a, b) => a.value.createdAt.compareTo(b.value.createdAt));
 
     if (targetEntries.isEmpty) {
@@ -3448,27 +3708,38 @@ class ChatRepository {
         recoveredCount: 0,
         unrecoverableCounterCount: 0,
         remainingFailedCount: 0,
+        fetchFailed: fetchFailed,
       );
     }
 
-    final targetIds = targetEntries.map((e) => e.key).toList();
-    final Map<String, String> rawById = {};
-    if (rawEnvelopeFetcherForTest != null) {
-      rawById.addAll(await rawEnvelopeFetcherForTest(targetIds));
-    } else {
-      try {
-        final rawRows = await _supabaseService.client
-            .from('messages')
-            .select('id, content')
-            .inFilter('id', targetIds);
-        for (final row in rawRows) {
-          final id = row['id'] as String?;
-          final content = row['content'] as String?;
-          if (id != null && content != null) {
-            rawById[id] = content;
-          }
+    final missingRawIds = targetEntries
+        .map((e) => e.key)
+        .where((id) => !rawById.containsKey(id))
+        .toList();
+    if (missingRawIds.isNotEmpty) {
+      if (rawEnvelopeFetcherForTest != null) {
+        try {
+          rawById.addAll(await rawEnvelopeFetcherForTest(missingRawIds));
+        } catch (_) {
+          fetchFailed = true;
         }
-      } catch (_) {}
+      } else {
+        try {
+          final rawRows = await _supabaseService.client
+              .from('messages')
+              .select('id, content')
+              .inFilter('id', missingRawIds);
+          for (final row in rawRows) {
+            final id = row['id'] as String?;
+            final content = row['content'] as String?;
+            if (id != null && content != null) {
+              rawById[id] = content;
+            }
+          }
+        } catch (_) {
+          fetchFailed = true;
+        }
+      }
     }
 
     final filtered =
@@ -3503,7 +3774,9 @@ class ChatRepository {
         );
         if (plain.isNotEmpty && !GroupE2eeService.isUndecryptable(plain)) {
           final updatedMsg = item.msg.copyWith(content: plain);
-          pool[item.msg.id] = updatedMsg;
+          if (pool != null) {
+            pool[item.msg.id] = updatedMsg;
+          }
           updatedMsgs.add(updatedMsg);
           recoveredCount++;
           hasUpdated = true;
@@ -3511,7 +3784,8 @@ class ChatRepository {
           remainingFailedCount++;
         }
       } on GroupE2eeReplayOrMissingKeyException {
-        if (item.msg.content != GroupE2eeService.unrecoverableCounterSentinel) {
+        if (pool != null &&
+            item.msg.content != GroupE2eeService.unrecoverableCounterSentinel) {
           pool[item.msg.id] = item.msg.copyWith(
             content: GroupE2eeService.unrecoverableCounterSentinel,
           );
@@ -3527,7 +3801,7 @@ class ChatRepository {
       unawaited(LocalMessageDatabase.instance.saveMessagesBatch(updatedMsgs));
     }
 
-    if (hasUpdated && ctrl != null && !ctrl.isClosed) {
+    if (hasUpdated && pool != null && ctrl != null && !ctrl.isClosed) {
       final sorted = pool.values.toList()
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
       ctrl.add(sorted);
@@ -3537,7 +3811,65 @@ class ChatRepository {
       recoveredCount: recoveredCount,
       unrecoverableCounterCount: unrecoverableCounterCount,
       remainingFailedCount: remainingFailedCount,
+      fetchFailed: fetchFailed,
     );
+  }
+
+  /// Menandai pesan pending untuk tuple `(groupId, senderId, keyId)` sebagai
+  /// terminal jujur ketika pengirim menyatakan keyId tidak lagi dimiliki (C17 / R6).
+  Future<void> markGroupMessagesKeyUnavailable({
+    required String roomId,
+    required String senderId,
+    required int keyId,
+  }) async {
+    final pool = _activeRoomMessagePools[roomId];
+    final ctrl = _activeRoomControllers[roomId];
+    if (pool == null) return;
+
+    final pendingEntries = pool.entries
+        .where(
+          (e) =>
+              e.value.senderId == senderId &&
+              GroupE2eeService.isPendingKey(e.value.content),
+        )
+        .toList();
+    if (pendingEntries.isEmpty) return;
+
+    final ids = pendingEntries.map((e) => e.key).toList();
+    final Map<String, String> rawById = {};
+    try {
+      final rows = await _supabaseService.client
+          .from('messages')
+          .select('id, content')
+          .inFilter('id', ids);
+      for (final row in rows) {
+        final id = row['id'] as String?;
+        final content = row['content'] as String?;
+        if (id != null && content != null) {
+          rawById[id] = content;
+        }
+      }
+    } catch (_) {
+      return;
+    }
+
+    bool changed = false;
+    for (final entry in pendingEntries) {
+      final raw = rawById[entry.key];
+      if (raw == null) continue;
+      final env = GroupMessageEnvelope.tryParse(raw);
+      if (env != null && env.keyId == keyId) {
+        pool[entry.key] = entry.value.copyWith(
+          content: GroupE2eeService.unrecoverableCounterSentinel,
+        );
+        changed = true;
+      }
+    }
+    if (changed && ctrl != null && !ctrl.isClosed) {
+      final sorted = pool.values.toList()
+        ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      ctrl.add(sorted);
+    }
   }
 
   /// Mencoba mendekripsi ulang pesan grup yang sebelumnya tertunda (pending key)
@@ -4372,7 +4704,7 @@ class ChatRepository {
               ? DateTime.tryParse(otherLastReadRaw.toString())?.toUtc()
               : null;
 
-          _roomEncryptionVersions[roomId] = encVer;
+          _recordRoomEncryptionVersion(roomId, encVer);
           _roomTypeCache[roomId] = isGroup ? 'group' : 'normal';
 
           return (
@@ -4610,8 +4942,10 @@ class ChatRepository {
       if (roomData == null) return null;
       final roomType = roomData['room_type'] as String;
       final bool isGroup = (roomType == 'group');
-      final encVer = (roomData['encryption_version'] as int?) ?? 0;
-      _roomEncryptionVersions[roomId] = encVer;
+      final encVer = roomData['encryption_version'] as int?;
+      if (encVer != null) {
+        _recordRoomEncryptionVersion(roomId, encVer);
+      }
       _roomTypeCache[roomId] = roomType;
 
       String chatName = 'User';
@@ -4774,12 +5108,15 @@ class ChatRepository {
         isRoomCloaked: isRoomCloaked,
       );
 
-      // Cek apakah pesan aktif terakhir sudah terdekripsi di database lokal (0ms, direct indexed query)
       Message? localLastMsg;
       if (!cloakedInGuest) {
         try {
           localLastMsg = await LocalMessageDatabase.instance
-              .getLastActiveMessageForRoom(roomId, hiddenIds: hiddenMsgIds);
+              .getLastActiveMessageForRoom(
+                roomId,
+                hiddenIds: hiddenMsgIds,
+                historyClearedAt: historyClearedAt,
+              );
         } catch (_) {}
       }
 
@@ -4958,6 +5295,23 @@ class ChatRepository {
     }
     if (directRoomIds.isEmpty) return;
 
+    final Map<String, DateTime?> clearedByRoom = {};
+    for (final roomId in directRoomIds) {
+      final cached =
+          _roomHistoryClearedAt[roomId] ?? _lastKnownHistoryClearedAt[roomId];
+      if (cached != null) {
+        clearedByRoom[roomId] = cached;
+      } else if (!LocalMessageDatabase.instance.isDecoy) {
+        try {
+          final meta = await LocalMessageDatabase.instance
+              .getRoomHistoryClearedMeta(roomId);
+          if (meta.isKnown && meta.historyClearedAt != null) {
+            clearedByRoom[roomId] = meta.historyClearedAt;
+          }
+        } catch (_) {}
+      }
+    }
+
     final Map<String, CallModel> merged = {};
     try {
       final localCalls = await LocalMessageDatabase.instance
@@ -4965,7 +5319,15 @@ class ChatRepository {
             directRoomIds,
             hiddenCallIdsByRoom: hiddenByRoom,
           );
-      merged.addAll(localCalls);
+      for (final entry in localCalls.entries) {
+        if (!isAllowedByHistoryClearedAt(
+          entry.value.createdAt,
+          clearedByRoom[entry.key],
+        )) {
+          continue;
+        }
+        merged[entry.key] = entry.value;
+      }
     } catch (_) {}
 
     try {
@@ -4984,6 +5346,12 @@ class ChatRepository {
         final call = CallModel.fromJson(row);
         if (call.roomId.isEmpty || call.id.isEmpty) continue;
         if (hiddenByRoom[call.roomId]?.contains(call.id) == true) continue;
+        if (!isAllowedByHistoryClearedAt(
+          call.createdAt,
+          clearedByRoom[call.roomId],
+        )) {
+          continue;
+        }
 
         final existing = merged[call.roomId];
         if (existing == null ||
@@ -5616,6 +5984,14 @@ class ChatRepository {
                               if (canSyncNow) {
                                 unawaited(
                                   GroupKeyDistributionService.instance
+                                      .registerPendingKeyRequest(
+                                    groupId: roomId,
+                                    senderId: m.senderId,
+                                    keyId: keyId,
+                                  ),
+                                );
+                                unawaited(
+                                  GroupKeyDistributionService.instance
                                       .requestSenderKeyFromMember(
                                     groupId: roomId,
                                     currentUserId: userId,
@@ -5625,6 +6001,11 @@ class ChatRepository {
                                 );
                               }
                               // Jangan simpan sentinel tertunda ke SQLite agar selalu dicoba ulang saat room dibuka
+                              return m.copyWith(
+                                content: GroupE2eeService.pendingKeySentinel,
+                              );
+                            } on SenderKeyStorageException {
+                              // C22 / R8: Error storage bersifat transient, jangan ubah ke undecryptable.
                               return m.copyWith(
                                 content: GroupE2eeService.pendingKeySentinel,
                               );
@@ -6314,7 +6695,17 @@ class ChatRepository {
               parsed,
             ),
           );
-        } catch (_) {}
+        } catch (_) {
+          // C29: Fallback ke metadata cutoff lokal bila server tidak terjangkau.
+          try {
+            final meta = await LocalMessageDatabase.instance
+                .getRoomHistoryClearedMeta(roomId);
+            if (meta.isKnown) {
+              historyCleared = meta.historyClearedAt;
+              _lastKnownHistoryClearedAt[roomId] = meta.historyClearedAt;
+            }
+          } catch (_) {}
+        }
       }
     }
 
@@ -6615,13 +7006,38 @@ class ChatRepository {
       }
 
       if (roomVer >= 2) {
+        // C7 / R2: Jika flag aktif dan engine belum siap, coba bootstrap single-flight
+        // terbatas sebelum menolak (tetap 0 INSERT, tanpa downgrade v1).
+        if (ProtocolV2Service.instance.isEnabled &&
+            !ProtocolV2Service.instance.isEngineReady &&
+            peerId != null) {
+          await ProtocolV2Service.instance
+              .tryBootstrapForCurrentUser(userId)
+              .timeout(
+                const Duration(seconds: 15),
+                onTimeout: () {},
+              );
+        }
         // W-1: Room sudah v2 — blokir fallback diam-diam ke v1 (0 INSERT).
         if (!ProtocolV2Service.instance.isEnabled ||
             !ProtocolV2Service.instance.isEngineReady ||
             peerId == null) {
+          final blockReason = !ProtocolV2Service.instance.isEnabled
+              ? ProtocolV2SendBlockReason.flagDisabled
+              : (peerId == null
+                  ? ProtocolV2SendBlockReason.peerNotFound
+                  : (ProtocolV2Service.instance.bootstrapStateNotifier.value
+                              .failureCode ==
+                          ProtocolV2BootstrapFailureCode.timeout
+                      ? ProtocolV2SendBlockReason.timeout
+                      : (ProtocolV2Service.instance.bootstrapStateNotifier
+                              .value.hasFailed
+                          ? ProtocolV2SendBlockReason.bootstrapFailed
+                          : ProtocolV2SendBlockReason.engineNotReady)));
           throw ProtocolV2DowngradeBlockedException(
             roomId: roomId,
             peerUserId: peerId,
+            reason: blockReason,
             message:
                 'Room sudah Protokol v2; downgrade diam-diam ke v1 diblokir.',
           );
@@ -6703,9 +7119,22 @@ class ChatRepository {
         finalContent = envelope;
         isEncrypted = true;
       }
-    } else if (content.isNotEmpty && effectiveIsGroup) {
-      final encVersion = await getRoomEncryptionVersion(roomId);
-      if (encVersion >= 1) {
+    } else if (effectiveIsGroup) {
+      // C11 / R4: Revalidasi versi grup (termasuk media-only) sebelum enkripsi/INSERT.
+      final encVersion = await getRoomEncryptionVersionFresh(
+        roomId,
+        forceRefresh: true,
+        failClosed: true,
+      );
+      if (encVersion >= 2) {
+        throw ProtocolV2DowngradeBlockedException(
+          roomId: roomId,
+          reason: ProtocolV2SendBlockReason.groupV2Unsupported,
+          message:
+              'Grup ini masih berstatus Protokol v2 yang belum didukung. Pengiriman ditahan.',
+        );
+      }
+      if (content.isNotEmpty && encVersion >= 1) {
         try {
           // C4: Ikat shrink-check, rotasi berkala, ensure-distribusi, dan enkripsi
           // dalam satu serialisasi grup agar rotasi/shrink konkuren tidak menyela.
@@ -6746,6 +7175,10 @@ class ChatRepository {
           });
           finalContent = groupEnvelope.toJsonString();
           isEncrypted = true;
+        } on GroupSenderKeyDistributionException {
+          rethrow;
+        } on ProtocolV2DowngradeBlockedException {
+          rethrow;
         } catch (e) {
           throw Exception(
             'Gagal mengenkripsi pesan grup (Sender Keys): $e',
@@ -7736,6 +8169,54 @@ class ChatRepository {
     return (isHeld: false, clearedAtUtc: clearedAt);
   }
 
+  /// Varian retroaktif cutoff (C27 / R10 / Adendum 1):
+  /// Menandai riwayat room `<= cutoffUtc` sebagai kosong-untuk-diri melalui
+  /// RPC `mark_room_history_cleared_at_cutoff` tanpa menyembunyikan pesan baru
+  /// pasca-cutoff dan tetap menghormati `legal_hold_active`.
+  Future<({bool isHeld, DateTime? clearedAtUtc})>
+      markRoomHistoryClearedAtCutoff(
+    String roomId,
+    DateTime cutoffUtc,
+  ) async {
+    final userId = _supabaseService.currentUserId;
+    if (userId == null) {
+      throw StateError('Pengguna belum masuk.');
+    }
+
+    final raw = await _supabaseService.client.rpc(
+      'mark_room_history_cleared_at_cutoff',
+      params: {
+        'p_room_id': roomId,
+        'p_cutoff_at': cutoffUtc.toUtc().toIso8601String(),
+      },
+    );
+    if (raw is! Map) {
+      throw StateError('Respons RPC penanda cutoff tidak valid.');
+    }
+    final status = raw['status']?.toString();
+    if (status == 'held') {
+      return (isHeld: true, clearedAtUtc: null);
+    }
+    if (status != 'cleared') {
+      throw StateError('Status RPC penanda cutoff tidak dikenal: $status');
+    }
+    final clearedAtStr = raw['cleared_at']?.toString();
+    final clearedAt =
+        clearedAtStr != null ? DateTime.tryParse(clearedAtStr)?.toUtc() : null;
+    if (clearedAt == null) {
+      throw StateError('Waktu penanda cutoff dari server tidak valid.');
+    }
+    _roomHistoryClearedAt[roomId] = clearedAt;
+    _lastKnownHistoryClearedAt[roomId] = clearedAt;
+    unawaited(
+      LocalMessageDatabase.instance.saveRoomHistoryClearedMeta(
+        roomId,
+        clearedAt,
+      ),
+    );
+    return (isHeld: false, clearedAtUtc: clearedAt);
+  }
+
   /// Mengambil seluruh daftar room milik user dari `room_participants` (tidak bergantung
   /// pada apa yang termuat di `chatRoomsProvider`) tanpa membaca status legal hold peserta lain.
   Future<List<({String roomId, bool isGroup, String? otherUserId})>>
@@ -8568,8 +9049,10 @@ class ChatRepository {
       }
 
       if (roomResp == null) return null;
-      final encVer = (roomResp['encryption_version'] as int?) ?? 0;
-      _roomEncryptionVersions[roomId] = encVer;
+      final encVer = roomResp['encryption_version'] as int?;
+      if (encVer != null) {
+        _recordRoomEncryptionVersion(roomId, encVer);
+      }
       _roomTypeCache[roomId] = 'group';
 
       // Ambil daftar peserta dari room_participants
@@ -8625,7 +9108,10 @@ class ChatRepository {
       // Deteksi penyusutan maupun penambahan anggota untuk pengamat pasif
       // (Temuan 2, Brief §4.2 & distribusi SKDM semua anggota aktif).
       final currentUserId = _supabaseService.currentUserId;
-      if (currentUserId != null && encVer >= 1 && profileIds.isNotEmpty) {
+      if (currentUserId != null &&
+          encVer != null &&
+          encVer >= 1 &&
+          profileIds.isNotEmpty) {
         unawaited(
           GroupKeyDistributionService.instance.checkAndRekeyIfMembershipShrunk(
             groupId: roomId,

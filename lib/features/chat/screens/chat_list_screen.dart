@@ -28,6 +28,8 @@ import '../../../core/widgets/mika_illustration.dart';
 import '../../../core/widgets/whats_new_chat_list_tile.dart';
 import '../../../core/widgets/whats_new_feed_viewer_sheet.dart';
 import '../../auth/providers/auth_provider.dart';
+import '../../auth/providers/auto_lock_provider.dart';
+import '../../auth/services/new_device_clean_slate_service.dart';
 import '../../sos/providers/sos_provider.dart';
 import '../../sos/widgets/emergency_active_banner.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -37,6 +39,7 @@ import '../providers/private_vault_provider.dart';
 import '../providers/whats_new_feed_provider.dart';
 import '../utils/chat_list_whats_new_ordering.dart';
 import '../../../data/services/database_key_service.dart';
+import '../../../data/services/local_message_database.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../../guardian/widgets/guardian_sos_alert_banner.dart';
 import '../../../data/models/contact_model.dart';
@@ -136,6 +139,17 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
       final pendingShare = ref.read(sharedPayloadProvider);
       if (pendingShare != null && pendingShare.isNotEmpty) {
         _showShareTargetDialog(pendingShare);
+      }
+      // C27 / C29 / R10: Evaluasi retroaktif satu kali untuk sesi Master aktif.
+      final authState = ref.read(authProvider);
+      final isLocked = ref.read(autoLockControllerProvider).isLockScreenActive;
+      if (!authState.isGuestActive &&
+          !LocalMessageDatabase.instance.isDecoy &&
+          !isLocked) {
+        unawaited(
+          NewDeviceCleanSlateService.instance
+              .runRetroactiveCheckForActiveMaster(ref),
+        );
       }
     });
   }
@@ -1068,19 +1082,142 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                 const EmergencyActiveBanner(),
                 // Banner Darurat SOS untuk Guardian (jika orang yang dijaga dalam bahaya)
                 const GuardianSOSAlertBanner(),
-                // Banner kegagalan bootstrap Protokol v2 (addendum Gelombang 1)
+                // Banner pilihan manual / pemberitahuan legal-hold retroaktif (C27 / C29 / R10)
+                ValueListenableBuilder<RetroactiveCleanSlateResult?>(
+                  valueListenable: NewDeviceCleanSlateService
+                      .instance.retroactiveNoticeNotifier,
+                  builder: (context, notice, _) {
+                    if (notice == null) return const SizedBox.shrink();
+                    if (notice.status == RetroactiveCleanSlateStatus.cleaned &&
+                        notice.hasLegalHoldExclusions) {
+                      WidgetsBinding.instance.addPostFrameCallback((_) {
+                        if (!mounted) return;
+                        NewDeviceCleanSlateService.instance
+                            .dismissRetroactiveNotice();
+                        MekaarSnackbar.info(
+                          context,
+                          'Sebagian riwayat tetap dipertahankan karena penahanan hukum aktif.',
+                        );
+                      });
+                      return const SizedBox.shrink();
+                    }
+                    if (notice.status !=
+                        RetroactiveCleanSlateStatus.needsManualChoice) {
+                      return const SizedBox.shrink();
+                    }
+                    return Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: MekaarSpacing.xl,
+                        vertical: MekaarSpacing.xs,
+                      ),
+                      child: MekaarBanner(
+                        key: const ValueKey(
+                          'retroactive_clean_slate_manual_banner',
+                        ),
+                        color: MekaarColors.warnAmber,
+                        margin: EdgeInsets.zero,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: MekaarSpacing.lg,
+                          vertical: MekaarSpacing.sm,
+                        ),
+                        icon: SolarIconsOutline.shieldWarning,
+                        content: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              'Riwayat lama perlu ditinjau',
+                              style: MekaarTypography.labelLG.copyWith(
+                                color: MekaarColors.textPrimaryOf(context),
+                              ),
+                            ),
+                            Text(
+                              'Pesan lama tidak terbaca dan batas waktunya belum dapat dibuktikan otomatis. Riwayat Anda belum dihapus.',
+                              style: MekaarTypography.caption.copyWith(
+                                color: MekaarColors.textSecondaryOf(context),
+                              ),
+                            ),
+                          ],
+                        ),
+                        action: TextButton(
+                          style: TextButton.styleFrom(
+                            minimumSize: const Size(
+                              MekaarSizes.touchTargetMin,
+                              MekaarSizes.touchTargetMin,
+                            ),
+                          ),
+                          onPressed: () async {
+                            final confirmed =
+                                await MekaarDialog.showConfirmation<bool>(
+                              context: context,
+                              title: 'Bersihkan Riwayat Lama?',
+                              message:
+                                  'Jika dilanjutkan, riwayat obrolan lama yang tidak terbaca akan disembunyikan untuk perangkat ini. Pesan baru tetap aman, dan ruang dengan penahanan hukum tidak dibersihkan.',
+                              isDestructive: true,
+                              actions: [
+                                TextButton(
+                                  onPressed: () {
+                                    NewDeviceCleanSlateService.instance
+                                        .dismissRetroactiveNotice();
+                                    Navigator.of(context).pop(false);
+                                  },
+                                  child: const Text('Biarkan'),
+                                ),
+                                ElevatedButton(
+                                  onPressed: () =>
+                                      Navigator.of(context).pop(true),
+                                  child: const Text('Bersihkan Riwayat Lama'),
+                                ),
+                              ],
+                            );
+                            if (confirmed == true && context.mounted) {
+                              final res = await NewDeviceCleanSlateService
+                                  .instance
+                                  .executeManualRetroactiveCleanupForActiveMaster(
+                                ref,
+                              );
+                              if (!context.mounted) return;
+                              if (res.completed) {
+                                if (res.hasLegalHoldExclusions) {
+                                  MekaarSnackbar.info(
+                                    context,
+                                    'Sebagian riwayat tetap dipertahankan karena penahanan hukum aktif.',
+                                  );
+                                } else {
+                                  MekaarSnackbar.success(
+                                    context,
+                                    'Riwayat lama telah dibersihkan.',
+                                  );
+                                }
+                              } else {
+                                MekaarSnackbar.error(
+                                  context,
+                                  res.errorMessage ??
+                                      'Gagal membersihkan riwayat lama.',
+                                );
+                              }
+                            }
+                          },
+                          child: const Text('Tinjau'),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                // Banner kegagalan bootstrap Protokol v2 (addendum Gelombang 1 / R1)
                 ValueListenableBuilder<ProtocolV2BootstrapState>(
                   valueListenable:
                       ProtocolV2Service.instance.bootstrapStateNotifier,
                   builder: (context, bootState, _) {
                     if (!ProtocolV2Service.instance.isEnabled ||
-                        !bootState.hasFailed) {
+                        (!bootState.hasFailed && !bootState.isRunning) ||
+                        ProtocolV2Service.instance.isEngineReady) {
                       return const SizedBox.shrink();
                     }
-                    final reasonLabel =
-                        ProtocolV2Service.classifyBootstrapFailureCode(
-                          bootState.errorMessage,
-                        );
+                    final isLoadingRetry = bootState.isRunning;
+                    final reasonLabel = isLoadingRetry
+                        ? 'Menyiapkan enkripsi lokal...'
+                        : bootState.safeReasonLabel;
                     return Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: MekaarSpacing.xl,
@@ -1102,7 +1239,9 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text(
-                              'Enkripsi v2 gagal dimuat.',
+                              isLoadingRetry
+                                  ? 'Memuat enkripsi v2...'
+                                  : 'Enkripsi v2 gagal dimuat.',
                               style: MekaarTypography.labelLG.copyWith(
                                 color: MekaarColors.textPrimaryOf(context),
                               ),
@@ -1122,29 +1261,26 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen>
                               MekaarSizes.touchTargetMin,
                             ),
                           ),
-                          onPressed: bootState.isRunning
+                          onPressed: isLoadingRetry
                               ? null
                               : () async {
                                   final ok = await ProtocolV2Service.instance
                                       .retryBootstrap();
                                   if (!ok && context.mounted) {
                                     final latestReason = ProtocolV2Service
-                                        .classifyBootstrapFailureCode(
-                                          ProtocolV2Service
-                                              .instance
-                                              .bootstrapStateNotifier
-                                              .value
-                                              .errorMessage,
-                                        );
+                                        .instance
+                                        .bootstrapStateNotifier
+                                        .value
+                                        .safeReasonLabel;
                                     MekaarSnackbar.error(
                                       context,
                                       'Gagal menginisialisasi enkripsi v2 '
-                                      '($latestReason). Coba lagi.',
+                                      '($latestReason).',
                                     );
                                   }
                                 },
                           child: Text(
-                            bootState.isRunning ? 'Memuat...' : 'Coba Lagi',
+                            isLoadingRetry ? 'Memuat...' : 'Coba Lagi',
                           ),
                         ),
                       ),

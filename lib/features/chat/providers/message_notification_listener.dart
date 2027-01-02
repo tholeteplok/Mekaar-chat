@@ -14,6 +14,7 @@ import '../../../data/models/message_model.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
+import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/local_message_database.dart';
 import '../../../data/services/notification_service.dart';
 import '../../../data/services/notification_dedup_service.dart';
@@ -156,6 +157,9 @@ class MessageNotificationListener {
     final activeRoomId = _ref.read(activeRoomIdProvider);
     final isCurrentlyInRoom = activeRoomId == roomId;
     final isFromOtherUser = senderId != currentUserId;
+    final createdAt =
+        DateTime.tryParse(newRow['created_at'] as String? ?? '')?.toUtc() ??
+            DateTime.now().toUtc();
 
     if (isCurrentlyInRoom) {
       unawaited(NotificationService.cancelMessageNotification(roomId));
@@ -165,9 +169,6 @@ class MessageNotificationListener {
     // Jangan mutasi inbox jika pesan adalah event kontrol append-only v2 atau paket kontrol internal E2EE.
     final isPotentialControl =
         isControlEvent || (msgType == 'system' && isEncrypted);
-    final createdAt =
-        DateTime.tryParse(newRow['created_at'] as String? ?? '')?.toUtc() ??
-            DateTime.now().toUtc();
 
     if (!isPotentialControl) {
       final instantPreview = formatPreviewText(
@@ -249,6 +250,20 @@ class MessageNotificationListener {
       return;
     }
 
+    // C29 / R10: Hormati cutoff `history_cleared_at` agar pesan tertunda
+    // pra-cutoff tidak pernah bocor ke cache, inbox, atau notifikasi.
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      try {
+        final meta = await LocalMessageDatabase.instance
+            .getRoomHistoryClearedMeta(roomId);
+        if (meta.isKnown &&
+            meta.historyClearedAt != null &&
+            !createdAt.toUtc().isAfter(meta.historyClearedAt!.toUtc())) {
+          return;
+        }
+      } catch (_) {}
+    }
+
     if (isEncrypted && rawContent.isNotEmpty) {
       try {
         if (GroupMessageEnvelope.tryParse(rawContent) != null) {
@@ -302,19 +317,62 @@ class MessageNotificationListener {
             if (!LocalMessageDatabase.instance.isDecoy &&
                 senderId != currentUserId &&
                 !isGuestCloaked) {
-              unawaited(
-                GroupKeyDistributionService.instance
-                    .syncPendingControlMessages(),
+              // C16 / R6: Daftarkan pending durabel, tunggu syncPendingControlMessages,
+              // coba dekripsi ulang dulu sebelum mengirim request SKDM.
+              await GroupKeyDistributionService.instance
+                  .registerPendingKeyRequest(
+                groupId: roomId,
+                senderId: senderId,
+                keyId: e.keyId,
               );
-              unawaited(
-                GroupKeyDistributionService.instance.requestSenderKeyFromMember(
+              await GroupKeyDistributionService.instance
+                  .syncPendingControlMessages()
+                  .timeout(
+                    const Duration(milliseconds: 1200),
+                    onTimeout: () => 0,
+                  );
+              try {
+                final retryMsg = messageObj ??
+                    Message(
+                      id: msgId ?? '',
+                      roomId: roomId,
+                      senderId: senderId,
+                      content: rawContent,
+                      type: MessageType.text,
+                      createdAt: createdAt,
+                      updatedAt: createdAt,
+                      isEncrypted: true,
+                    );
+                decryptedContent = await _ref
+                    .read(chatRepositoryProvider)
+                    .decryptGroupMessageOnce(
+                      roomId: roomId,
+                      msg: retryMsg,
+                      rawEnvelopeJson: rawContent,
+                    );
+                await GroupKeyDistributionService.instance
+                    .resolvePendingKeyRequest(
                   groupId: roomId,
-                  currentUserId: currentUserId,
-                  targetSenderId: senderId,
+                  senderId: senderId,
                   keyId: e.keyId,
-                ),
-              );
+                );
+              } on GroupE2eeMissingSenderStateException {
+                unawaited(
+                  GroupKeyDistributionService.instance
+                      .requestSenderKeyFromMember(
+                    groupId: roomId,
+                    currentUserId: currentUserId,
+                    targetSenderId: senderId,
+                    keyId: e.keyId,
+                  ),
+                );
+                decryptedContent = GroupE2eeService.pendingKeySentinel;
+              }
+            } else {
+              decryptedContent = GroupE2eeService.pendingKeySentinel;
             }
+          } on SenderKeyStorageException {
+            // C22 / R8: Error storage transient — tetap pending, jangan jadi undecryptable.
             decryptedContent = GroupE2eeService.pendingKeySentinel;
           }
         } else if (messageObj != null) {

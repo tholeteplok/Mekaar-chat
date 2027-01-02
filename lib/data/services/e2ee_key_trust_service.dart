@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/storage/mekaar_secure_storage.dart';
+import 'group_sender_key_store.dart';
 
 /// Namespace isolasi catatan kepercayaan kunci agar koeksistensi Protokol v1
 /// dan Protokol v2 tidak saling menimpa maupun memicu false-positive freeze.
@@ -711,21 +712,11 @@ class E2eeKeyTrustService {
           );
         }
 
-        final PeerKeyTrustRecord? stored;
-        try {
-          stored = await readRecordStrict(
-            ownerUserId: ownerUserId,
-            peerUserId: peerUserId,
-            namespace: namespace,
-          );
-        } catch (_) {
-          return PeerKeyEvaluation(
-            status: PeerKeyTrustStatus.unverified,
-            currentFingerprint: normalizedFp,
-            shouldShowBanner: false,
-            currentEd25519Fingerprint: validEdFp,
-          );
-        }
+        final PeerKeyTrustRecord? stored = await readRecordStrict(
+          ownerUserId: ownerUserId,
+          peerUserId: peerUserId,
+          namespace: namespace,
+        );
         if (stored == null || stored.fingerprint.isEmpty) {
           final storedEdFp = stored?.ed25519Fingerprint;
           final edChanged = validEdFp != null &&
@@ -847,21 +838,11 @@ class E2eeKeyTrustService {
           );
         }
 
-        final PeerKeyTrustRecord? stored;
-        try {
-          stored = await readRecordStrict(
-            ownerUserId: ownerUserId,
-            peerUserId: peerUserId,
-            namespace: namespace,
-          );
-        } catch (_) {
-          return PeerKeyEvaluation(
-            status: PeerKeyTrustStatus.unverified,
-            currentFingerprint: '',
-            shouldShowBanner: false,
-            currentEd25519Fingerprint: normEd,
-          );
-        }
+        final PeerKeyTrustRecord? stored = await readRecordStrict(
+          ownerUserId: ownerUserId,
+          peerUserId: peerUserId,
+          namespace: namespace,
+        );
         if (stored == null) {
           if (namespace == KeyTrustNamespace.v1) {
             await _writeRecord(
@@ -946,6 +927,7 @@ class E2eeKeyTrustService {
       });
 
   /// Menandai sidik jari saat ini sebagai Terverifikasi secara eksplisit oleh pengguna.
+  /// Melempar `StateError('TRUST_STORAGE_ERROR: ...')` jika owner/peer/fingerprint kosong (C19 / R7).
   Future<PeerKeyEvaluation> markVerified({
     required String ownerUserId,
     required String peerUserId,
@@ -954,32 +936,51 @@ class E2eeKeyTrustService {
     KeyTrustNamespace namespace = KeyTrustNamespace.v1,
   }) =>
       _runTrustSerialized(ownerUserId, peerUserId, namespace, () async {
+        final cleanOwner = ownerUserId.trim();
+        final cleanPeer = peerUserId.trim();
         final normalizedFp = currentFingerprint.trim();
         final normEd = currentEd25519Fingerprint?.trim();
         final validEd = (normEd != null && normEd.isNotEmpty) ? normEd : null;
-        final nowUtc = DateTime.now().toUtc();
-        if (ownerUserId.isNotEmpty &&
-            peerUserId.isNotEmpty &&
-            normalizedFp.isNotEmpty) {
-          final existing = await readRecordStrict(
-            ownerUserId: ownerUserId,
-            peerUserId: peerUserId,
-            namespace: namespace,
+        if (cleanOwner.isEmpty || cleanPeer.isEmpty || normalizedFp.isEmpty) {
+          throw StateError(
+            'TRUST_STORAGE_ERROR: ownerUserId, peerUserId, atau fingerprint kosong.',
           );
-          final effectiveEd = validEd ?? existing?.ed25519Fingerprint;
-          await _writeRecordStrict(
-            ownerUserId,
-            peerUserId,
-            PeerKeyTrustRecord(
-              fingerprint: normalizedFp,
-              isVerified: true,
-              verifiedAtUtc: nowUtc,
-              ed25519Fingerprint: effectiveEd,
-              callAuthPinned: existing?.callAuthPinned ?? false,
-              maxVerifiedBundleEpoch: existing?.maxVerifiedBundleEpoch,
-              maxVerifiedBundleSerial: existing?.maxVerifiedBundleSerial,
-            ),
-            namespace: namespace,
+        }
+        final nowUtc = DateTime.now().toUtc();
+        final existing = await readRecordStrict(
+          ownerUserId: cleanOwner,
+          peerUserId: cleanPeer,
+          namespace: namespace,
+        );
+        final keyChanged = existing != null &&
+            ((existing.fingerprint.isNotEmpty &&
+                    existing.fingerprint != normalizedFp) ||
+                (validEd != null &&
+                    existing.ed25519Fingerprint != null &&
+                    existing.ed25519Fingerprint!.isNotEmpty &&
+                    existing.ed25519Fingerprint != validEd));
+        final effectiveEd = validEd ?? existing?.ed25519Fingerprint;
+        await _writeRecordStrict(
+          cleanOwner,
+          cleanPeer,
+          PeerKeyTrustRecord(
+            fingerprint: normalizedFp,
+            isVerified: true,
+            verifiedAtUtc: nowUtc,
+            ed25519Fingerprint: effectiveEd,
+            callAuthPinned: existing?.callAuthPinned ?? false,
+            maxVerifiedBundleEpoch: existing?.maxVerifiedBundleEpoch,
+            maxVerifiedBundleSerial: existing?.maxVerifiedBundleSerial,
+          ),
+          namespace: namespace,
+        );
+        // C14 / R5: Saat identitas penerima berubah, invalidasi status `sent` di
+        // ledger distribusi sender key grup agar SKDM dikirim ulang.
+        if (keyChanged) {
+          unawaited(
+            SqlCipherSenderKeyStore.instance
+                .invalidateDistributionSentForMember(cleanPeer)
+                .catchError((_) {}),
           );
         }
         return PeerKeyEvaluation(

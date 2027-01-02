@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:logger/logger.dart';
 import 'package:sqflite_sqlcipher/sqflite.dart';
 import '../models/chat_draft_model.dart';
+import '../../core/utils/e2ee_sentinel_presenter.dart';
 import '../../features/chat/utils/message_search_helper.dart';
 import '../models/message_model.dart';
 import '../models/call_model.dart';
@@ -34,9 +35,11 @@ class LocalMessageDatabase {
   static const String _groupSenderStatesTableName = 'group_sender_states';
   static const String _groupSkippedKeysTableName = 'group_skipped_keys';
   static const String _groupSkdmQuarantineTableName = 'group_skdm_quarantine';
+  static const String _groupPendingKeyRequestsTableName =
+      'group_pending_key_requests';
   static const String _roomFilterMetaTableName = 'room_filter_metadata';
   static const String _pendingV2ControlTableName = 'pending_v2_control_events';
-  static const int _dbVersion = 13;
+  static const int _dbVersion = 14;
   static const int _sqlInChunkSize = 500;
   bool _ftsAvailable = true;
 
@@ -279,6 +282,9 @@ class LocalMessageDatabase {
           }
           if (oldVersion < 13) {
             await migrateToLedgerV13(db);
+          }
+          if (oldVersion < 14) {
+            await _createGroupPendingKeyRequestsTable(db);
           }
         },
       );
@@ -723,6 +729,23 @@ class LocalMessageDatabase {
     ''');
 
     await _createGroupSkdmQuarantineTable(db);
+    await _createGroupPendingKeyRequestsTable(db);
+  }
+
+  Future<void> _createGroupPendingKeyRequestsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $_groupPendingKeyRequestsTableName (
+        group_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        key_id INTEGER NOT NULL,
+        first_seen_at TEXT NOT NULL,
+        last_requested_at TEXT,
+        next_retry_at TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_status TEXT NOT NULL DEFAULT 'pending',
+        PRIMARY KEY (group_id, sender_id, key_id)
+      )
+    ''');
   }
 
   Future<void> _createGroupSkdmQuarantineTable(Database db) async {
@@ -1040,7 +1063,25 @@ class LocalMessageDatabase {
         if (rawJsonStr == null || rawJsonStr.isEmpty) continue;
 
         final decoded = jsonDecode(rawJsonStr) as Map<String, dynamic>;
-        result.add(deserializeRoomFromCache(decoded));
+        final roomMap = deserializeRoomFromCache(decoded);
+        final rid = roomMap['id'] as String?;
+        if (rid != null && rid.isNotEmpty) {
+          final meta = await getRoomHistoryClearedMeta(rid);
+          final cutoff = meta.historyClearedAt;
+          final ts = roomMap['timestamp'];
+          if (cutoff != null &&
+              ts is DateTime &&
+              !ts.toUtc().isAfter(cutoff.toUtc())) {
+            roomMap['lastMessage'] = '';
+            roomMap['last_message'] = '';
+            roomMap['unreadCount'] = 0;
+            roomMap['unread_count'] = 0;
+            roomMap['timestamp'] = null;
+            roomMap['lastMessageIsCall'] = false;
+            roomMap.remove('lastMessageSenderId');
+          }
+        }
+        result.add(roomMap);
       }
       return result;
     } catch (e) {
@@ -1327,6 +1368,7 @@ class LocalMessageDatabase {
     decoded['lastMessage'] = '';
     decoded['unreadCount'] = 0;
     decoded['lastMessageIsCall'] = false;
+    decoded.remove('timestamp');
     decoded.remove('lastMessageSenderId');
     decoded.remove('lastMessageIsSending');
     decoded.remove('lastMessageCallDirection');
@@ -1800,9 +1842,15 @@ class LocalMessageDatabase {
   Future<Message?> getLastActiveMessageForRoom(
     String roomId, {
     Set<String> hiddenIds = const {},
+    DateTime? historyClearedAt,
   }) async {
     try {
       final db = await database;
+      DateTime? effectiveCutoff = historyClearedAt?.toUtc();
+      if (effectiveCutoff == null) {
+        final meta = await getRoomHistoryClearedMeta(roomId);
+        effectiveCutoff = meta.historyClearedAt?.toUtc();
+      }
       final rows = await db.query(
         _tableName,
         where: 'room_id = ? AND is_deleted = 0 AND is_silent_deleted = 0',
@@ -1813,9 +1861,13 @@ class LocalMessageDatabase {
 
       for (final row in rows) {
         final id = row['id'] as String?;
-        if (id != null && !hiddenIds.contains(id)) {
-          return _mapToMessage(row);
+        if (id == null || hiddenIds.contains(id)) continue;
+        final msg = _mapToMessage(row);
+        if (effectiveCutoff != null &&
+            !msg.createdAt.toUtc().isAfter(effectiveCutoff)) {
+          continue;
         }
+        return msg;
       }
       return null;
     } catch (e) {
@@ -2337,6 +2389,8 @@ class LocalMessageDatabase {
         await deleteTableIfExists(_groupSenderKeysTableName);
         await deleteTableIfExists(_groupSenderStatesTableName);
         await deleteTableIfExists(_groupSkippedKeysTableName);
+        await deleteTableIfExists(_groupSkdmQuarantineTableName);
+        await deleteTableIfExists(_groupPendingKeyRequestsTableName);
         await deleteTableIfExists('group_membership_tracker');
         await deleteTableIfExists('group_skdm_distributed');
         await deleteTableIfExists(_roomFilterMetaTableName);
@@ -2708,7 +2762,22 @@ class LocalMessageDatabase {
         ''';
 
         final rows = await db.rawQuery(sql, whereArgs);
-        return rows.map(_mapToMessage).toList();
+        final mapped = rows.map(_mapToMessage).toList();
+        final filtered = <Message>[];
+        final cutoffCache = <String, DateTime?>{};
+        for (final m in mapped) {
+          if (m.content.startsWith('[E2EE:')) continue;
+          if (!cutoffCache.containsKey(m.roomId)) {
+            final meta = await getRoomHistoryClearedMeta(m.roomId);
+            cutoffCache[m.roomId] = meta.historyClearedAt?.toUtc();
+          }
+          final cutoff = cutoffCache[m.roomId];
+          if (cutoff != null && !m.createdAt.toUtc().isAfter(cutoff)) {
+            continue;
+          }
+          filtered.add(m);
+        }
+        return filtered;
       } else {
         // Fallback LIKE query jika FTS5 tidak didukung pada engine
         final escapedQuery = trimmed
@@ -2751,14 +2820,25 @@ class LocalMessageDatabase {
 
         final rows = await db.rawQuery(sql, whereArgs);
         final lowerTrimmed = trimmed.toLowerCase();
-        return rows
-            .map(_mapToMessage)
-            .where(
-              (m) =>
-                  m.searchableText?.toLowerCase().contains(lowerTrimmed) ==
-                  true,
-            )
-            .toList();
+        final mapped = rows.map(_mapToMessage).where(
+          (m) =>
+              !m.content.startsWith('[E2EE:') &&
+              m.searchableText?.toLowerCase().contains(lowerTrimmed) == true,
+        );
+        final filtered = <Message>[];
+        final cutoffCache = <String, DateTime?>{};
+        for (final m in mapped) {
+          if (!cutoffCache.containsKey(m.roomId)) {
+            final meta = await getRoomHistoryClearedMeta(m.roomId);
+            cutoffCache[m.roomId] = meta.historyClearedAt?.toUtc();
+          }
+          final cutoff = cutoffCache[m.roomId];
+          if (cutoff != null && !m.createdAt.toUtc().isAfter(cutoff)) {
+            continue;
+          }
+          filtered.add(m);
+        }
+        return filtered;
       }
     } catch (e, st) {
       _logger.w(
@@ -3224,5 +3304,79 @@ class LocalMessageDatabase {
       limit: 1,
     );
     return rows.isNotEmpty;
+  }
+
+  /// Menghitung pesan lokal terbaca (non-sentinel, non-ciphertext, non-kontrol,
+  /// non-terhapus) bertimestamp `<= cutoffUtc` untuk syarat bukti retroaktif (C27 / R10).
+  Future<int> countReadableNonSentinelMessagesUpTo(DateTime cutoffUtc) async {
+    try {
+      final db = await database;
+      final cutoffIso = cutoffUtc.toUtc().toIso8601String();
+      final rows = await db.query(
+        _tableName,
+        columns: ['content', 'msg_type'],
+        where:
+            'is_deleted = 0 AND is_silent_deleted = 0 AND is_control_event = 0 AND created_at <= ?',
+        whereArgs: [cutoffIso],
+      );
+      var count = 0;
+      for (final row in rows) {
+        final msgType = row['msg_type'] as String? ?? 'text';
+        if (msgType == 'system') continue;
+        final content = (row['content'] as String? ?? '').trim();
+        if (content.isEmpty) continue;
+        if (E2eeSentinelPresenter.isSentinel(content)) continue;
+        if (content.startsWith('[E2EE:')) continue;
+        if (content.startsWith('{"v":') || content.startsWith('{"e2ee":')) {
+          continue;
+        }
+        count++;
+      }
+      return count;
+    } catch (_) {
+      // Fail-closed: bila gagal membaca, jangan mengklaim 0 pesan terbaca.
+      return 1;
+    }
+  }
+
+  /// Mengecek apakah cache ringkasan room mengandung pratinjau sentinel / tak terbaca
+  /// atau riwayat lama bertimestamp `<= cutoffUtc`.
+  Future<bool> hasAnyUndecryptableOrPreCutoffRoomSummary(
+    DateTime? cutoffUtc,
+  ) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        _roomsCacheTableName,
+        columns: ['raw_json'],
+      );
+      for (final row in rows) {
+        final raw = row['raw_json'] as String?;
+        if (raw == null || raw.isEmpty) continue;
+        final decoded = jsonDecode(raw);
+        if (decoded is! Map) continue;
+        final preview = (decoded['lastMessage'] as String? ?? '').trim();
+        if (preview.isNotEmpty &&
+            (E2eeSentinelPresenter.isSentinel(preview) ||
+                preview.contains('Pesan tidak dapat dibaca') ||
+                preview.contains('Pesan tidak dapat dipulihkan') ||
+                preview.contains('Memulihkan kunci pesan'))) {
+          return true;
+        }
+        if (cutoffUtc != null) {
+          final tsRaw = decoded['timestamp'] as String?;
+          final ts = tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null;
+          if (ts != null &&
+              !ts.isAfter(cutoffUtc.toUtc()) &&
+              preview.isNotEmpty &&
+              preview != 'Mulai percakapan...') {
+            return true;
+          }
+        }
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
   }
 }

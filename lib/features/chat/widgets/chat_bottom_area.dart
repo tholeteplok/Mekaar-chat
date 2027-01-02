@@ -97,8 +97,9 @@ class ChatBottomArea extends ConsumerWidget {
         e2eeStatus == E2eeRoomStatus.v1PublishPending ||
         e2eeStatus == E2eeRoomStatus.v1IdentityUnconfirmed ||
         e2eeStatus == E2eeRoomStatus.v1StorageUnavailable;
-    final isComposerEnabled =
-        isGroup ? !isOwnIdentityBlocked : e2eeStatus.isE2ee;
+    final isComposerEnabled = isGroup
+        ? (!isOwnIdentityBlocked && e2eeStatus != E2eeRoomStatus.groupV2Blocked)
+        : e2eeStatus.isE2ee;
     final isOtherTyping = ref.watch(typingStateProvider(chatId));
 
     final Widget content;

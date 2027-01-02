@@ -12,6 +12,7 @@ import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_dialog.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/protocol_v2_service.dart';
 
 /// Pilihan sadar pengguna saat kunci perangkat lokal berbeda dari kunci server (§3).
 enum V1IdentityConflictChoice {
@@ -336,31 +337,78 @@ class SafetyNumberSheet extends StatelessWidget {
   }
 
   /// Dialog status/konfirmasi jujur untuk ruang terkunci Protokol v2 atau
-  /// lawan bicara yang belum memakai Protokol v2 (D-8 A).
+  /// lawan bicara yang belum memakai Protokol v2 (D-8 A / R2).
   ///
   /// Bila [isRoomLockedV2] bernilai `true`, dialog **tidak** menawarkan tombol
   /// maupun menjanjikan pengiriman berlabel v1 karena ruang terkunci v2 menolak
-  /// downgrade.
+  /// downgrade. Untuk sebab yang dapat dipulihkan (`engineNotReady`,
+  /// `bootstrapFailed`, `timeout`), dialog menawarkan aksi `'Coba Lagi'` yang
+  /// mengembalikan `true` agar pemanggil mengulang bootstrap lalu kirim ulang.
   static Future<bool> showDowngradeConfirmation(
     BuildContext context, {
     required String peerDisplayName,
     bool isRoomLockedV2 = true,
+    ProtocolV2SendBlockReason? blockReason,
   }) async {
     if (isRoomLockedV2) {
-      await MekaarDialog.showConfirmation<bool>(
+      final reason = blockReason;
+      final canRetry = reason == ProtocolV2SendBlockReason.engineNotReady ||
+          reason == ProtocolV2SendBlockReason.bootstrapFailed ||
+          reason == ProtocolV2SendBlockReason.timeout;
+      final title = switch (reason) {
+        ProtocolV2SendBlockReason.flagDisabled =>
+          'Enkripsi v2 Tidak Aktif di Build Ini',
+        ProtocolV2SendBlockReason.encryptFailed =>
+          'Gagal Mengenkripsi Pesan v2',
+        ProtocolV2SendBlockReason.peerNotFound =>
+          'Penerima Tidak Ditemukan',
+        ProtocolV2SendBlockReason.groupV2Unsupported =>
+          'Grup Protokol v2 Ditahan',
+        ProtocolV2SendBlockReason.bootstrapFailed =>
+          'Inisialisasi Enkripsi v2 Gagal',
+        ProtocolV2SendBlockReason.timeout =>
+          'Batas Waktu Enkripsi v2 Habis',
+        _ => 'Ruang Terkunci Protokol v2',
+      };
+      final message = switch (reason) {
+        ProtocolV2SendBlockReason.flagDisabled =>
+          'Pesan ke $peerDisplayName ditahan karena build ini tidak mengaktifkan Protokol v2. Tidak diturunkan ke v1.',
+        ProtocolV2SendBlockReason.encryptFailed =>
+          'Pesan ke $peerDisplayName gagal dienkripsi pada sesi v2. Teks Anda tetap aman di kolom pesan.',
+        ProtocolV2SendBlockReason.peerNotFound =>
+          'Identitas penerima $peerDisplayName tidak ditemukan sehingga pesan ditahan.',
+        ProtocolV2SendBlockReason.groupV2Unsupported =>
+          'Pengiriman ke grup $peerDisplayName ditahan sementara karena versi enkripsi grup >= 2 belum didukung klien ini.',
+        ProtocolV2SendBlockReason.bootstrapFailed =>
+          'Enkripsi v2 gagal dimuat sehingga pesan ke $peerDisplayName ditahan. Ketuk Coba Lagi untuk memuat ulang dan mengirim ulang.',
+        ProtocolV2SendBlockReason.timeout =>
+          'Waktu inisialisasi enkripsi v2 habis sehingga pesan ke $peerDisplayName ditahan. Ketuk Coba Lagi untuk mencoba kembali.',
+        _ =>
+          'Pesan ke $peerDisplayName ditahan. Ruang ini terkunci pada Protokol v2 sehingga tidak dapat dikirim menggunakan v1.',
+      };
+      final res = await MekaarDialog.showConfirmation<bool>(
         context: context,
-        title: 'Ruang Terkunci Protokol v2',
-        message:
-            'Pesan ke $peerDisplayName ditahan. Ruang ini terkunci pada Protokol v2 sehingga tidak dapat dikirim menggunakan v1.',
+        title: title,
+        message: message,
         isDestructive: false,
         actions: [
-          ElevatedButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: const Text('Mengerti'),
-          ),
+          if (canRetry) ...[
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Coba Lagi'),
+            ),
+          ] else
+            ElevatedButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Mengerti'),
+            ),
         ],
       );
-      return false;
+      return res == true;
     }
     final result = await MekaarDialog.showConfirmation<bool>(
       context: context,

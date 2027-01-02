@@ -478,6 +478,23 @@ class E2eeService {
         LocalIdentityStorageState.present;
   }
 
+  /// Membaca kunci publik X25519 lokal (base64) HANYA bila sudah tersimpan di
+  /// perangkat tanpa pernah membuat identitas baru (dipakai evaluasi retroaktif C27 / R10).
+  Future<String?> readExistingLocalPublicKeyB64({required String userId}) async {
+    if (userId.isEmpty) return null;
+    try {
+      final raw = await _effectiveStorage.read(key: _storageKeyFor(userId));
+      if (raw == null || raw.isEmpty) return null;
+      final seed = base64Decode(raw);
+      if (seed.length != 32) return null;
+      final kp = await _x25519.newKeyPairFromSeed(seed);
+      final pub = await kp.extractPublicKey();
+      return base64Encode(pub.bytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Menandai bahwa pemeriksaan identitas server vs lokal wajib dijalankan
   /// sebelum pengiriman jaringan berikutnya (mis. pasca foreground resume).
   void markPostResumeIdentityCheckRequired() {
@@ -1000,7 +1017,7 @@ class E2eeService {
     }
     return _supabase.client
         .from('profiles')
-        .select('e2ee_public_key, ed25519_identity_key')
+        .select('e2ee_public_key, ed25519_identity_key, e2ee_key_updated_at')
         .eq('id', userId)
         .maybeSingle();
   }
@@ -2593,7 +2610,7 @@ class E2eeService {
     try {
       final row = await _supabase.client
           .from('public_profiles')
-          .select('e2ee_public_key, ed25519_identity_key')
+          .select('e2ee_public_key, ed25519_identity_key, e2ee_key_updated_at')
           .eq('id', otherUserId)
           .maybeSingle();
       return (

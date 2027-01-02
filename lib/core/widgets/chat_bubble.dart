@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
@@ -1245,88 +1246,92 @@ class ChatBubble extends ConsumerWidget {
     if (sentinelKind == E2eeSentinelKind.pendingFresh ||
         sentinelKind == E2eeSentinelKind.pendingStale ||
         sentinelKind == E2eeSentinelKind.unrecoverableCounter) {
-      final isStalePending = E2eeSentinelPresenter.isStaleOrUnrecoverable(
-        message.content,
-        createdAt: message.createdAt,
-      );
-      final labelText = E2eeSentinelPresenter.humanTextFor(
-        message.content,
-        createdAt: message.createdAt,
-      )!;
-      final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
       final sentinelColor = isMe
           ? textColor.withValues(alpha: 0.85)
           : MekaarColors.textMutedOf(context);
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
+      return _PendingSentinelEscalator(
+        content: message.content,
+        createdAt: message.createdAt,
+        builder: (context, activeKind) {
+          final isStalePending =
+              activeKind == E2eeSentinelKind.pendingStale ||
+              activeKind == E2eeSentinelKind.unrecoverableCounter;
+          final labelText = activeKind == E2eeSentinelKind.pendingFresh
+              ? E2eeSentinelPresenter.pendingKeyFreshText
+              : E2eeSentinelPresenter.staleOrUnrecoverableText;
+          final alreadyRequestedByMe = resendMarker?.requestedByMe == true;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(
-                SolarIconsOutline.lockKeyholeMinimalisticUnlocked,
-                size: 16,
-                color: sentinelColor,
-              ),
-              const SizedBox(width: 6),
-              Flexible(
-                child: Text(
-                  labelText,
-                  style: resolveBubbleTextStyle(
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    SolarIconsOutline.lockKeyholeMinimalisticUnlocked,
+                    size: 16,
                     color: sentinelColor,
-                    fontSize: 13,
-                    fontStyle: FontStyle.italic,
-                    fontFamily: fontFamily,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      labelText,
+                      style: resolveBubbleTextStyle(
+                        color: sentinelColor,
+                        fontSize: 13,
+                        fontStyle: FontStyle.italic,
+                        fontFamily: fontFamily,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (isStalePending &&
+                  !isMe &&
+                  !message.isViewOnce &&
+                  !alreadyRequestedByMe &&
+                  onRequestResend != null) ...[
+                const SizedBox(height: MekaarSpacing.xs),
+                Semantics(
+                  button: true,
+                  excludeSemantics: true,
+                  label: 'Minta kirim ulang pesan',
+                  onTap: () => onRequestResend!(message),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(MekaarRadius.sm),
+                    onTap: () => onRequestResend!(message),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 2,
+                        horizontal: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            MekaarIcons.restart,
+                            size: 14,
+                            color: MekaarColors.primary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            'Minta kirim ulang',
+                            style: resolveBubbleTextStyle(
+                              color: MekaarColors.primary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              fontFamily: fontFamily,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                   ),
                 ),
-              ),
+              ],
             ],
-          ),
-          if (isStalePending &&
-              !isMe &&
-              !message.isViewOnce &&
-              !alreadyRequestedByMe &&
-              onRequestResend != null) ...[
-            const SizedBox(height: MekaarSpacing.xs),
-            Semantics(
-              button: true,
-              excludeSemantics: true,
-              label: 'Minta kirim ulang pesan',
-              onTap: () => onRequestResend!(message),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(MekaarRadius.sm),
-                onTap: () => onRequestResend!(message),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 2,
-                    horizontal: 4,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        MekaarIcons.restart,
-                        size: 14,
-                        color: MekaarColors.primary,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        'Minta kirim ulang',
-                        style: resolveBubbleTextStyle(
-                          color: MekaarColors.primary,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          fontFamily: fontFamily,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ],
+          );
+        },
       );
     }
     if (sentinelKind == E2eeSentinelKind.undecryptable) {
@@ -1836,6 +1841,72 @@ class ChatBubble extends ConsumerWidget {
         ),
       ),
     );
+  }
+}
+
+class _PendingSentinelEscalator extends StatefulWidget {
+  final String content;
+  final DateTime createdAt;
+  final Widget Function(BuildContext context, E2eeSentinelKind kind) builder;
+
+  const _PendingSentinelEscalator({
+    required this.content,
+    required this.createdAt,
+    required this.builder,
+  });
+
+  @override
+  State<_PendingSentinelEscalator> createState() =>
+      _PendingSentinelEscalatorState();
+}
+
+class _PendingSentinelEscalatorState extends State<_PendingSentinelEscalator> {
+  Timer? _staleTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _scheduleTimer();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PendingSentinelEscalator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.content != widget.content ||
+        oldWidget.createdAt != widget.createdAt) {
+      _scheduleTimer();
+    }
+  }
+
+  void _scheduleTimer() {
+    _staleTimer?.cancel();
+    _staleTimer = null;
+    final remaining = E2eeSentinelPresenter.remainingUntilPendingStale(
+      widget.content,
+      createdAt: widget.createdAt,
+    );
+    if (remaining != null) {
+      _staleTimer = Timer(remaining, () {
+        if (mounted) setState(() {});
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _staleTimer?.cancel();
+    _staleTimer = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final kind = E2eeSentinelPresenter.classify(
+          widget.content,
+          createdAt: widget.createdAt,
+        ) ??
+        E2eeSentinelKind.unrecoverableCounter;
+    return widget.builder(context, kind);
   }
 }
 

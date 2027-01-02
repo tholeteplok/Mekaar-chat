@@ -11,6 +11,7 @@ import '../../../core/constants/strings.dart';
 import '../../../core/constants/typography.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/widgets/mekaar_glass_blur_container.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../providers/e2ee_room_status_provider.dart';
 
 /// Floating security pill chip placed right above the [ChatComposer]
@@ -285,12 +286,19 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         }
         break;
 
+      case E2eeRoomStatus.groupV2Blocked:
+        iconData = SolarIconsOutline.dangerTriangle;
+        accentColor = MekaarColors.frostedWarnOf(context);
+        message = 'Pengiriman grup v2 ditahan sementara';
+        showSpinner = false;
+        break;
+
       case E2eeRoomStatus.v2DowngradeBlocked:
         iconData = SolarIconsOutline.dangerTriangle;
         accentColor = MekaarColors.frostedWarnOf(context);
         message = 'Enkripsi v2 terkunci (tidak turun ke v1)';
         showSpinner = false;
-        if (widget.onRetry != null) {
+        if (ProtocolV2Service.instance.isEnabled && widget.onRetry != null) {
           actionWidget = _buildActionButton(
             label: 'Coba Lagi',
             icon: SolarIconsOutline.restart,

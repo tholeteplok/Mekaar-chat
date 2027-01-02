@@ -13,6 +13,40 @@ class SenderKeyStaleEpochException extends StateError {
   SenderKeyStaleEpochException(super.message);
 }
 
+/// Dilempar bila operasi baca/tulis penyimpanan sender key gagal secara teknis
+/// sehingga pemanggil wajib memperlakukannya sebagai *transient* (bukan state absen) (R8/C22).
+class SenderKeyStorageException implements Exception {
+  final String message;
+  final Object? cause;
+  const SenderKeyStorageException(this.message, [this.cause]);
+
+  @override
+  String toString() => 'SenderKeyStorageException: $message';
+}
+
+/// Entri registry pending pemulihan sender key grup yang durabel (R6/C15).
+class PendingGroupKeyRequest {
+  final String groupId;
+  final String senderId;
+  final int keyId;
+  final DateTime firstSeenAtUtc;
+  final DateTime? lastRequestedAtUtc;
+  final DateTime nextRetryAtUtc;
+  final int attemptCount;
+  final String lastStatus;
+
+  const PendingGroupKeyRequest({
+    required this.groupId,
+    required this.senderId,
+    required this.keyId,
+    required this.firstSeenAtUtc,
+    this.lastRequestedAtUtc,
+    required this.nextRetryAtUtc,
+    this.attemptCount = 0,
+    this.lastStatus = 'pending',
+  });
+}
+
 /// Snapshot satu sumber kebenaran ledger pemegang sender key `(groupId, keyId)`.
 /// [holders] = seluruh baris `intent ∪ sent`; [sent] = subset yang sudah dikonfirmasi `sent`.
 class SenderKeyHolderLedger {
@@ -124,6 +158,26 @@ abstract class SenderKeyStore {
   /// dengan `holders` (`intent ∪ sent`) dan `sent`. Melempar pada kegagalan baca.
   Future<SenderKeyHolderLedger> getHolderLedger(String groupId, int keyId);
 
+  /// Menurunkan status ledger `sent` -> `intent` untuk [memberId] ketika identitas
+  /// penerima berubah (R5/C14) agar SKDM didistribusikan ulang sambil tetap menjaga
+  /// `holders` untuk deteksi shrink/PCS.
+  Future<void> invalidateDistributionSentForMember(
+    String memberId, {
+    String? groupId,
+  });
+
+  /// Registry pending durabel per `(groupId, senderId, keyId)` (R6/C15).
+  Future<void> upsertPendingKeyRequest(PendingGroupKeyRequest entry);
+  Future<List<PendingGroupKeyRequest>> getDuePendingKeyRequests({
+    DateTime? now,
+    int limit = 20,
+  });
+  Future<void> deletePendingKeyRequest(
+    String groupId,
+    String senderId,
+    int keyId,
+  );
+
   /// Menyimpan beberapa state sender key terakhir per `(groupId, senderId)`
   /// berdasarkan kebaruan `updated_at DESC`; state dengan [keepKeyId] tidak dibuang.
   /// Skipped keys milik state yang dibuang ikut dihapus.
@@ -184,6 +238,10 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   final Map<String, Map<String, String>> _ledgerStates = {};
   final Set<String> _terminalControlIds = {};
   final Map<String, QuarantinedSkdmCandidate> _quarantinedCandidates = {};
+  final Map<String, PendingGroupKeyRequest> _pendingKeyRequests = {};
+
+  String _pendingKeyId(String groupId, String senderId, int keyId) =>
+      '$groupId:$senderId:$keyId';
 
   String _quarantineKey(
     String groupId,
@@ -395,6 +453,49 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   }
 
   @override
+  Future<void> invalidateDistributionSentForMember(
+    String memberId, {
+    String? groupId,
+  }) async {
+    if (memberId.isEmpty) return;
+    _ledgerStates.forEach((key, map) {
+      if (groupId != null && !key.startsWith('$groupId:')) return;
+      if (map[memberId] == 'sent') {
+        map[memberId] = 'intent';
+      }
+    });
+  }
+
+  @override
+  Future<void> upsertPendingKeyRequest(PendingGroupKeyRequest entry) async {
+    _pendingKeyRequests[_pendingKeyId(entry.groupId, entry.senderId, entry.keyId)] =
+        entry;
+  }
+
+  @override
+  Future<List<PendingGroupKeyRequest>> getDuePendingKeyRequests({
+    DateTime? now,
+    int limit = 20,
+  }) async {
+    final ref = (now ?? DateTime.now()).toUtc();
+    final due = _pendingKeyRequests.values
+        .where((e) => !e.nextRetryAtUtc.toUtc().isAfter(ref))
+        .toList()
+      ..sort((a, b) => a.nextRetryAtUtc.compareTo(b.nextRetryAtUtc));
+    if (due.length > limit) return due.sublist(0, limit);
+    return due;
+  }
+
+  @override
+  Future<void> deletePendingKeyRequest(
+    String groupId,
+    String senderId,
+    int keyId,
+  ) async {
+    _pendingKeyRequests.remove(_pendingKeyId(groupId, senderId, keyId));
+  }
+
+  @override
   Future<void> pruneSenderStatesByRecency(
     String groupId,
     String senderId, {
@@ -602,6 +703,7 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     _ledgerStates.clear();
     _terminalControlIds.clear();
     _quarantinedCandidates.clear();
+    _pendingKeyRequests.clear();
   }
 }
 
@@ -618,6 +720,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   static const String tableSkdmDistributed = 'group_skdm_distributed';
   static const String tableProcessedControls = 'group_processed_controls';
   static const String tableSkdmQuarantine = 'group_skdm_quarantine';
+  static const String tablePendingKeyRequests = 'group_pending_key_requests';
   static const int _maxProcessedControls = 3000;
   static const int _retainedProcessedControls = 2500;
 
@@ -940,7 +1043,10 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       );
     } catch (e) {
       _logger.w('Gagal membaca sender state ($groupId, $senderId, $keyId): $e');
-      return null;
+      throw SenderKeyStorageException(
+        'Gagal membaca sender state ($groupId, $senderId, $keyId)',
+        e,
+      );
     }
   }
 
@@ -1350,7 +1456,10 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
           .toList();
     } catch (e) {
       _logger.w('Gagal membaca kandidat karantina SKDM: ${e.runtimeType}');
-      return const [];
+      throw SenderKeyStorageException(
+        'Gagal membaca kandidat karantina SKDM',
+        e,
+      );
     }
   }
 
@@ -1456,7 +1565,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       );
     } catch (e) {
       _logger.w('Gagal mengambil skipped key: $e');
-      return null;
+      throw SenderKeyStorageException('Gagal mengambil skipped key', e);
     }
   }
 
@@ -1474,7 +1583,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       ));
       return count ?? 0;
     } catch (e) {
-      return 0;
+      throw SenderKeyStorageException('Gagal menghitung skipped keys', e);
     }
   }
 
@@ -1519,7 +1628,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
           .toSet();
     } catch (e) {
       _logger.w('Gagal membaca processed controls: $e');
-      return <String>{};
+      throw SenderKeyStorageException('Gagal membaca processed controls', e);
     }
   }
 
@@ -1567,6 +1676,145 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   }
 
   @override
+  Future<void> invalidateDistributionSentForMember(
+    String memberId, {
+    String? groupId,
+  }) async {
+    if (memberId.isEmpty) return;
+    try {
+      final db = await _db;
+      if (groupId != null && groupId.isNotEmpty) {
+        await db.update(
+          tableSkdmDistributed,
+          {'delivery_state': 'intent'},
+          where: 'group_id = ? AND member_id = ? AND delivery_state = ?',
+          whereArgs: [groupId, memberId, 'sent'],
+        );
+      } else {
+        await db.update(
+          tableSkdmDistributed,
+          {'delivery_state': 'intent'},
+          where: 'member_id = ? AND delivery_state = ?',
+          whereArgs: [memberId, 'sent'],
+        );
+      }
+    } catch (e) {
+      throw SenderKeyStorageException(
+        'Gagal menurunkan status ledger sent untuk $memberId',
+        e,
+      );
+    }
+  }
+
+  Future<void> _ensurePendingKeyRequestsTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS $tablePendingKeyRequests (
+        group_id TEXT NOT NULL,
+        sender_id TEXT NOT NULL,
+        key_id INTEGER NOT NULL,
+        first_seen_at TEXT NOT NULL,
+        last_requested_at TEXT,
+        next_retry_at TEXT NOT NULL,
+        attempt_count INTEGER NOT NULL DEFAULT 0,
+        last_status TEXT NOT NULL DEFAULT 'pending',
+        PRIMARY KEY (group_id, sender_id, key_id)
+      )
+    ''');
+  }
+
+  @override
+  Future<void> upsertPendingKeyRequest(PendingGroupKeyRequest entry) async {
+    try {
+      final db = await _db;
+      await _ensurePendingKeyRequestsTable(db);
+      await db.insert(
+        tablePendingKeyRequests,
+        {
+          'group_id': entry.groupId,
+          'sender_id': entry.senderId,
+          'key_id': entry.keyId,
+          'first_seen_at': entry.firstSeenAtUtc.toUtc().toIso8601String(),
+          'last_requested_at':
+              entry.lastRequestedAtUtc?.toUtc().toIso8601String(),
+          'next_retry_at': entry.nextRetryAtUtc.toUtc().toIso8601String(),
+          'attempt_count': entry.attemptCount,
+          'last_status': entry.lastStatus,
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    } catch (e) {
+      throw SenderKeyStorageException(
+        'Gagal menyimpan pending key request (${entry.groupId}, ${entry.senderId}, ${entry.keyId})',
+        e,
+      );
+    }
+  }
+
+  @override
+  Future<List<PendingGroupKeyRequest>> getDuePendingKeyRequests({
+    DateTime? now,
+    int limit = 20,
+  }) async {
+    try {
+      final db = await _db;
+      await _ensurePendingKeyRequestsTable(db);
+      final ref = (now ?? DateTime.now()).toUtc().toIso8601String();
+      final rows = await db.query(
+        tablePendingKeyRequests,
+        where: 'next_retry_at <= ?',
+        whereArgs: [ref],
+        orderBy: 'next_retry_at ASC',
+        limit: limit,
+      );
+      return rows
+          .map(
+            (r) => PendingGroupKeyRequest(
+              groupId: r['group_id'] as String,
+              senderId: r['sender_id'] as String,
+              keyId: r['key_id'] as int,
+              firstSeenAtUtc:
+                  DateTime.parse(r['first_seen_at'] as String).toUtc(),
+              lastRequestedAtUtc: r['last_requested_at'] != null
+                  ? DateTime.parse(r['last_requested_at'] as String).toUtc()
+                  : null,
+              nextRetryAtUtc:
+                  DateTime.parse(r['next_retry_at'] as String).toUtc(),
+              attemptCount: (r['attempt_count'] as int?) ?? 0,
+              lastStatus: (r['last_status'] as String?) ?? 'pending',
+            ),
+          )
+          .toList();
+    } catch (e) {
+      throw SenderKeyStorageException(
+        'Gagal membaca daftar pending key request',
+        e,
+      );
+    }
+  }
+
+  @override
+  Future<void> deletePendingKeyRequest(
+    String groupId,
+    String senderId,
+    int keyId,
+  ) async {
+    try {
+      final db = await _db;
+      await _ensurePendingKeyRequestsTable(db);
+      await db.delete(
+        tablePendingKeyRequests,
+        where: 'group_id = ? AND sender_id = ? AND key_id = ?',
+        whereArgs: [groupId, senderId, keyId],
+      );
+    } catch (e) {
+      throw SenderKeyStorageException(
+        'Gagal menghapus pending key request ($groupId, $senderId, $keyId)',
+        e,
+      );
+    }
+  }
+
+  @override
   Future<void> clearAll() async {
     try {
       final db = await _db;
@@ -1583,6 +1831,10 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       try {
         await _ensureQuarantineTable(db);
         await db.delete(tableSkdmQuarantine);
+      } catch (_) {}
+      try {
+        await _ensurePendingKeyRequestsTable(db);
+        await db.delete(tablePendingKeyRequests);
       } catch (_) {}
     } catch (e) {
       _logger.e('Gagal clear all sender keys: $e');

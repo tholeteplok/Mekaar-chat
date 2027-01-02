@@ -94,6 +94,10 @@ final activeLiveLocationProvider = StateProvider<LiveLocationSessionState?>(
 // ─────────────────────────────────────────
 final activeRoomIdProvider = StateProvider<String?>((ref) => null);
 
+/// Token kepemilikan layar chat aktif agar dispose tertunda dari room lama
+/// tidak pernah mengosongkan `activeRoomIdProvider` milik sesi room baru (C24 / R9).
+final activeRoomOwnerTokenProvider = StateProvider<Object?>((ref) => null);
+
 // ─────────────────────────────────────────
 // Pending Hidden Messages (Deferred Commit UX-11)
 // ─────────────────────────────────────────
@@ -206,6 +210,13 @@ class ChatRoomsNotifier
       if (cur == null) return inc;
       final curTs = _parseRoomTimestamp(cur['timestamp']);
       final incTs = _parseRoomTimestamp(inc['timestamp']);
+      final incCleared = incTs == null &&
+          cur['lastMessageIsSending'] != true &&
+          (inc['historyClearedAt'] != null ||
+              inc['lastMessage'] == 'Mulai percakapan...');
+      if (incCleared) {
+        return inc;
+      }
       if (curTs != null && (incTs == null || curTs.isAfter(incTs))) {
         preservedNewer = true;
         final kept = Map<String, dynamic>.from(inc);

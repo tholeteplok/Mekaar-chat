@@ -26,6 +26,7 @@ import 'core/services/session_visibility_gate.dart';
 import 'data/services/aegis_memory_guard_service.dart';
 import 'data/services/app_lifecycle_grace_coordinator.dart';
 import 'data/services/e2ee_service.dart';
+import 'data/services/group_key_distribution_service.dart';
 import 'data/services/protocol_v2_service.dart';
 import 'data/services/push_notification_service.dart';
 import 'data/services/database_key_service.dart';
@@ -157,6 +158,15 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     try {
       final auth = ref.read(authProvider);
       final autoLock = ref.read(autoLockControllerProvider);
+      ProtocolV2Service.instance.sessionEligibilityGuard = (String uid) {
+        if (!mounted) return false;
+        final currentAuth = ref.read(authProvider);
+        final currentLock = ref.read(autoLockControllerProvider);
+        return currentAuth.user?.id == uid &&
+            currentLock.isSessionUnlocked &&
+            !currentLock.isLockScreenActive &&
+            !LocalMessageDatabase.instance.isDecoy;
+      };
       OptInDiagnosticsService.instance.updateSessionGate(
         isAuthenticated: auth.user != null,
         isPinUnlocked:
@@ -261,20 +271,30 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
                   v2.bootstrapStateNotifier.value.hasFailed) &&
               uid != null &&
               uid.isNotEmpty) {
-            unawaited(
-              v2.tryBootstrapForCurrentUser(uid).then((_) {
-                if (!mounted || LocalMessageDatabase.instance.isDecoy) return;
-                if (ref.read(autoLockControllerProvider).isLockScreenActive) {
-                  return;
-                }
-                unawaited(
-                  ref.read(chatRepositoryProvider).recoverStagedV2Messages(
-                        isGuestMode: isGuest,
-                        hiddenRoomIds: hiddenRooms,
-                      ),
-                );
-              }),
-            );
+            unawaited(() async {
+              final pendingTeardown =
+                  AppLifecycleGraceCoordinator.instance.activeTeardownFuture;
+              if (pendingTeardown != null) {
+                try {
+                  await pendingTeardown;
+                } catch (_) {}
+              }
+              if (!mounted || LocalMessageDatabase.instance.isDecoy) return;
+              if (ref.read(autoLockControllerProvider).isLockScreenActive) {
+                return;
+              }
+              await v2.tryBootstrapForCurrentUser(uid);
+              if (!mounted || LocalMessageDatabase.instance.isDecoy) return;
+              if (ref.read(autoLockControllerProvider).isLockScreenActive) {
+                return;
+              }
+              unawaited(
+                ref.read(chatRepositoryProvider).recoverStagedV2Messages(
+                      isGuestMode: isGuest,
+                      hiddenRoomIds: hiddenRooms,
+                    ),
+              );
+            }());
           } else if (v2.isEngineReady) {
             if (v2.needsNetworkPublishSync && uid != null && uid.isNotEmpty) {
               unawaited(
@@ -396,6 +416,16 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
                   .onForegroundResumeOrConnectivity()
                   .catchError((_) => E2eeService.instance.identityStatusNotifier.value),
             );
+            final activeUidForPending = ref.read(authProvider).user?.id;
+            if (activeUidForPending != null && activeUidForPending.isNotEmpty) {
+              unawaited(
+                GroupKeyDistributionService.instance
+                    .processDuePendingKeyRequests(
+                      currentUserId: activeUidForPending,
+                    )
+                    .catchError((_) => 0),
+              );
+            }
             final v2 = ProtocolV2Service.instance;
             final isGuest = ref.read(authProvider).isGuestActive;
             final hiddenRooms = ref.read(hiddenRoomIdsProvider);

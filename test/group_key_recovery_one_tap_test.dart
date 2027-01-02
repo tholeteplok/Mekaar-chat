@@ -262,6 +262,7 @@ void main() {
                 recoveredCount: 0,
                 unrecoverableCounterCount: 0,
                 remainingFailedCount: 0,
+                fetchFailed: false,
               ),
           isDecoyChecker: () => false,
         );

@@ -204,6 +204,16 @@ void main() {
     });
 
     test('shouldSkipBackgroundIdentityInit true saat armed atau pending', () async {
+      // Belum dievaluasi + identitas lokal tidak ada => fail-closed (true).
+      expect(
+        await NewDeviceCleanSlateService.instance
+            .shouldSkipBackgroundIdentityInit('user-unevaluated'),
+        isTrue,
+      );
+      await NewDeviceCleanSlateService.instance.writeDecision(
+        userId: 'user-2',
+        decision: CleanSlateDecision.notNeeded,
+      );
       expect(
         await NewDeviceCleanSlateService.instance
             .shouldSkipBackgroundIdentityInit('user-2'),

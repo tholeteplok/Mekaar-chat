@@ -18,6 +18,7 @@ import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/models/chat_theme_model.dart';
 import '../../../data/models/location_payload.dart';
+import '../../../data/repositories/chat_repository.dart';
 import '../../../data/services/location_service.dart';
 import '../../../data/services/media_compressor.dart';
 import '../../../data/services/media_upload_service.dart';
@@ -580,10 +581,10 @@ class ChatMediaHandler {
           MekaarSnackbar.info(context, 'Pengunggahan media dibatalkan.');
         }
       } else if (context.mounted) {
-        MekaarSnackbar.error(
-          context,
-          'Gagal mengirim media: ${ErrorResolver.resolve(e)}',
-        );
+        final msg = e is GroupSenderKeyDistributionException
+            ? e.toUserMessage()
+            : 'Gagal mengirim media: ${ErrorResolver.resolve(e)}';
+        MekaarSnackbar.error(context, msg);
       }
     } finally {
       ref.read(pendingMessagesProvider(chatId).notifier).removePending(tempId);
@@ -647,10 +648,10 @@ class ChatMediaHandler {
       onScrollToBottom();
     } catch (e) {
       if (context.mounted) {
-        MekaarSnackbar.error(
-          context,
-          'Gagal mendapatkan lokasi: ${ErrorResolver.resolve(e)}',
-        );
+        final msg = e is GroupSenderKeyDistributionException
+            ? e.toUserMessage()
+            : 'Gagal mendapatkan lokasi: ${ErrorResolver.resolve(e)}';
+        MekaarSnackbar.error(context, msg);
       }
     }
   }

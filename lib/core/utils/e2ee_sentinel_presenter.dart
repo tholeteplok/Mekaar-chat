@@ -34,7 +34,7 @@ class E2eeSentinelPresenter {
     if (content == GroupE2eeService.pendingKeySentinel) {
       if (createdAt != null) {
         final referenceNow = (now ?? DateTime.now().toUtc()).toUtc();
-        if (referenceNow.difference(createdAt.toUtc()) >
+        if (referenceNow.difference(createdAt.toUtc()) >=
             pendingKeyStaleThreshold) {
           return E2eeSentinelKind.pendingStale;
         }
@@ -50,6 +50,20 @@ class E2eeSentinelPresenter {
 
   /// Apakah [content] merupakan salah satu sentinel E2EE internal.
   static bool isSentinel(String? content) => classify(content) != null;
+
+  /// Sisa durasi sampai sentinel `pendingFresh` melewati ambang stale (R6/C18).
+  /// Mengembalikan `null` jika bukan `pendingFresh` atau sudah stale.
+  static Duration? remainingUntilPendingStale(
+    String? content, {
+    required DateTime createdAt,
+    DateTime? now,
+  }) {
+    if (content != GroupE2eeService.pendingKeySentinel) return null;
+    final referenceNow = (now ?? DateTime.now().toUtc()).toUtc();
+    final elapsed = referenceNow.difference(createdAt.toUtc());
+    if (elapsed >= pendingKeyStaleThreshold) return null;
+    return pendingKeyStaleThreshold - elapsed;
+  }
 
   /// Apakah sentinel menandakan pesan lama/terlewat yang dapat diminta kirim ulang.
   static bool isStaleOrUnrecoverable(

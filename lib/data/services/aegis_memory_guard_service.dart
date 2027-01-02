@@ -22,8 +22,13 @@ class AegisMemoryGuardService {
   @visibleForTesting
   bool? forceReleaseModeForTest;
 
-  /// Menyimpan kunci 32-byte ke dalam slot memori terisolasi
-  Future<BigInt> storeKey(List<int> rawKey) async {
+  /// Menyimpan kunci 32-byte ke dalam slot memori terisolasi.
+  /// Gunakan [failClosedInRelease] = `true` hanya untuk jalur init native Rust
+  /// seperti Protokol v2 agar fallback Pure-Dart SOS tetap berfungsi.
+  Future<BigInt> storeKey(
+    List<int> rawKey, {
+    bool failClosedInRelease = false,
+  }) async {
     if (rawKey.length != 32) {
       throw ArgumentError('Panjang kunci wajib 32 byte (256-bit)');
     }
@@ -33,7 +38,7 @@ class AegisMemoryGuardService {
     try {
       return await rust_memory.storeSecureKey(rawKey: rawKey);
     } catch (e) {
-      if (forceReleaseModeForTest ?? kReleaseMode) {
+      if (failClosedInRelease && (forceReleaseModeForTest ?? kReleaseMode)) {
         rethrow;
       }
       _logger.d('MemoryGuard native tidak aktif, menggunakan Pure-Dart Fallback: $e');
@@ -197,19 +202,41 @@ class AegisMemoryGuardService {
     }
   }
 
+  /// Hook serialisasi lifecycle bersama `ProtocolV2Service` agar `zeroizeAllKeys`
+  /// tidak pernah menyela di antara `storeKey` dan `v2InitEngine` (C6).
+  static Future<T> Function<T>(Future<T> Function() action)?
+      lifecycleSerializer;
+
+  /// Hook pra-zeroize untuk membersihkan `_handleId` Dart sebelum Rust
+  /// memanggil `close_all_engines()`.
+  static Future<void> Function()? onBeforeZeroizeAllKeys;
+
   /// Menghancurkan seluruh kunci rahasia di memori RAM (Panic Lockdown / Logout)
   Future<int> zeroizeAllKeys() async {
-    await AegisShredderService.ensureInitialized();
-    try {
-      return await rust_memory.zeroizeAllKeys();
-    } catch (_) {
-      final count = _fallbackKeyRegistry.length;
-      for (final key in _fallbackKeyRegistry.values) {
-        key.fillRange(0, key.length, 0);
+    Future<int> run() async {
+      await AegisShredderService.ensureInitialized();
+      if (onBeforeZeroizeAllKeys != null) {
+        try {
+          await onBeforeZeroizeAllKeys!();
+        } catch (_) {}
       }
-      _fallbackKeyRegistry.clear();
-      return count;
+      try {
+        return await rust_memory.zeroizeAllKeys();
+      } catch (_) {
+        final count = _fallbackKeyRegistry.length;
+        for (final key in _fallbackKeyRegistry.values) {
+          key.fillRange(0, key.length, 0);
+        }
+        _fallbackKeyRegistry.clear();
+        return count;
+      }
     }
+
+    final serializer = lifecycleSerializer;
+    if (serializer != null) {
+      return serializer<int>(run);
+    }
+    return run();
   }
 
   /// Mengambil referensi kunci untuk fallback stream cipher jika di lingkungan non-native
