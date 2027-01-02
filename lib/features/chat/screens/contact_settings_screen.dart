@@ -1345,7 +1345,10 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                 chatRepositoryProvider,
                                               ),
                                             );
-                                    if (recovery.isSuccess) {
+                                    // C19: sesi kedua/cloaked — trust global
+                                    // tidak ditandai dari pemulihan ini.
+                                    if (recovery.isSuccess &&
+                                        !recovery.trustMarkSuppressed) {
                                       try {
                                         await E2eeKeyTrustService.instance
                                             .markVerified(

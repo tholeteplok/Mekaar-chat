@@ -856,7 +856,14 @@ class AuthRepository {
       GroupKeyDistributionService.instance.clearSession();
       TurnCredentialsService.clearCache();
       ChatRepository.clearAllSessionCaches();
-      await ProtocolV2Service.instance.closeSession();
+      try {
+        await ProtocolV2Service.instance.closeSession();
+      } catch (e) {
+        debugPrint(
+          '[AuthRepo] Penutupan v2 signOut belum terkonfirmasi, '
+          'handle terkarantina+retry latar: $e',
+        );
+      }
       await DeviceIdentityService.rotateDeviceId();
       await VideoPlaybackLifecycleService.instance.sweepAllVideoCaches();
       await LocalMessageDatabase.instance.clearAll();
@@ -999,7 +1006,11 @@ class AuthRepository {
         GroupKeyDistributionService.instance.clearSession();
         TurnCredentialsService.clearCache();
         ChatRepository.clearAllSessionCaches();
-        await ProtocolV2Service.instance.closeSession();
+        try {
+          await ProtocolV2Service.instance.closeSession();
+        } catch (e) {
+          failedSteps.add('v2_close_unconfirmed:$e');
+        }
         await DeviceIdentityService.rotateDeviceId();
         if (clearMessageDbOverride != null) {
           await clearMessageDbOverride();
@@ -1290,6 +1301,9 @@ class AuthRepository {
     bool isExistingColdSession = false,
   }) async {
     if (newUserId.isEmpty) return;
+    // Ganti akun: karantina engine user lama sinkron sebelum await
+    // apa pun di jalur login ini (C7).
+    ProtocolV2Service.instance.bindActiveSessionUser(newUserId);
     const legacySecureKeys = <String>[
       'pin_hash',
       'duress_pin_hash',

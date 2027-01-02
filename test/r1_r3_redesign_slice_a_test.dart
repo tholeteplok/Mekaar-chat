@@ -423,8 +423,12 @@ void main() {
       );
       expect(svc.isEngineReady, isTrue);
 
-      await svc.teardownAtomically(
-        reason: ProtocolV2TeardownReason.guestSwitch,
+      // Penutupan belum terkonfirmasi bukan sukses diam-diam (C5).
+      await expectLater(
+        svc.teardownAtomically(
+          reason: ProtocolV2TeardownReason.guestSwitch,
+        ),
+        throwsA(isA<ProtocolV2CloseUnconfirmedException>()),
       );
       // Bool close false dihormati: Dart tidak memegang engine, handle
       // terkarantina dan tidak dapat dipakai lagi (C5).
@@ -461,9 +465,12 @@ void main() {
 
     // lock_handle/close native menggantung: teardown tetap selesai
     // dalam batas Dart, handle terkarantina (C5).
-    await svc
-        .teardownAtomically(reason: ProtocolV2TeardownReason.guestSwitch)
-        .timeout(const Duration(seconds: 2));
+    await expectLater(
+      svc
+          .teardownAtomically(reason: ProtocolV2TeardownReason.guestSwitch)
+          .timeout(const Duration(seconds: 2)),
+      throwsA(isA<ProtocolV2CloseUnconfirmedException>()),
+    );
     expect(svc.isEngineReady, isFalse);
     expect(svc.retiredHandleIdsForTest, {BigInt.one});
 

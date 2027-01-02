@@ -79,13 +79,41 @@ fn lock_engine_registry(
     })
 }
 
+/// Batas tunggu `lock_handle` (C5): operasi FFI yang memegang mutex
+/// handle lebih lama dari ini tidak menyandera penutupan/operasi
+/// berikutnya selamanya; pemanggil menerima error bertipe dan
+/// handle tetap terdaftar untuk dicoba lagi.
+const LOCK_HANDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn lock_mutex_bounded<'a, T>(
+    mutex: &'a Mutex<T>,
+    timeout: std::time::Duration,
+) -> Result<std::sync::MutexGuard<'a, T>, String> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => {
+                mutex.clear_poison();
+                return Ok(e.into_inner());
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if std::time::Instant::now() >= deadline {
+                    return Err(
+                        "LOCK_HANDLE_TIMEOUT: mutex handle engine v2 masih dipegang operasi lain"
+                            .to_string(),
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+    }
+}
+
 fn lock_handle<'a>(
     handle: &'a Arc<Mutex<V2EngineHandle>>,
-) -> std::sync::MutexGuard<'a, V2EngineHandle> {
-    handle.lock().unwrap_or_else(|e| {
-        handle.clear_poison();
-        e.into_inner()
-    })
+) -> Result<std::sync::MutexGuard<'a, V2EngineHandle>, String> {
+    lock_mutex_bounded(handle, LOCK_HANDLE_TIMEOUT)
 }
 
 fn get_handle(handle_id: u64) -> Result<Arc<Mutex<V2EngineHandle>>, String> {
@@ -134,7 +162,11 @@ fn unmark_evicting(ids: &[u64]) {
 /// mengeluarkan handle sehat dari registry.
 fn wait_for_handle_clones(handle: &Arc<Mutex<V2EngineHandle>>) -> bool {
     {
-        let _guard = lock_handle(handle);
+        // Mutex masih dipegang melewati batas: evict dibatalkan,
+        // handle sehat tetap terdaftar (close belum terkonfirmasi).
+        if lock_handle(handle).is_err() {
+            return false;
+        }
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while Arc::strong_count(handle) > 2 {
@@ -147,9 +179,11 @@ fn wait_for_handle_clones(handle: &Arc<Mutex<V2EngineHandle>>) -> bool {
 }
 
 fn wait_and_drop_handle(handle: Arc<Mutex<V2EngineHandle>>) {
-    // Tunggu operasi FFI yang sedang memegang mutex selesai terlebih dulu.
+    // Tunggu operasi FFI yang sedang memegang mutex selesai terlebih
+    // dulu, berbatas waktu: timeout tidak menggantung penutupan;
+    // Arc terakhir yang lepas tetap men-drop redb.
     {
-        let _guard = lock_handle(&handle);
+        drop(lock_handle(&handle));
     }
     // Tunggu kloning Arc in-flight lain lepas agar redb::Database
     // benar-benar di-drop sebelum CryptoStore::open berikutnya berjalan.
@@ -298,7 +332,7 @@ pub fn v2_init_engine(
     };
     let mut matched: Vec<(u64, Arc<Mutex<V2EngineHandle>>)> = Vec::new();
     for (id, handle) in snapshot {
-        let guard = lock_handle(&handle);
+        let guard = lock_handle(&handle)?;
         if guard.db_path == normalized_path {
             if guard.user_id != user_id || !guard.store.matches_master_key(&master_key) {
                 return Err(
@@ -404,7 +438,7 @@ pub fn v2_close_engine(handle_id: u64) -> bool {
 
 pub fn v2_local_identity(handle_id: u64) -> Result<V2IdentityDto, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let id = guard.engine.local_identity()?;
     Ok(V2IdentityDto {
         x25519: id.x25519.to_vec(),
@@ -418,7 +452,7 @@ pub fn v2_export_signed_bundle_json(
     device_epoch: u64,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let bundle = guard.engine.export_signed_bundle(&device_id, device_epoch)?;
     serde_json::to_string(&bundle).map_err(|e| format!("Serialisasi bundle v2 gagal: {e}"))
 }
@@ -429,7 +463,7 @@ pub fn v2_refill_prekeys_json(
     target_count: u32,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let batch = guard
         .engine
         .refill_prekeys(&device_id, target_count as usize)?;
@@ -438,26 +472,26 @@ pub fn v2_refill_prekeys_json(
 
 pub fn v2_mark_prekeys_published(handle_id: u64) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.engine.mark_prekeys_published()
 }
 
 pub fn v2_needs_fallback_rotation(handle_id: u64) -> Result<bool, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.engine.needs_fallback_rotation()
 }
 
 pub fn v2_rotate_fallback_key_json(handle_id: u64, device_id: String) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let fb = guard.engine.rotate_fallback_key(&device_id)?;
     serde_json::to_string(&fb).map_err(|e| format!("Serialisasi fallback key v2 gagal: {e}"))
 }
 
 pub fn v2_reset_peer_session(handle_id: u64, peer_user_id: String) -> Result<bool, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     if peer_user_id.trim_start().starts_with('{') {
         let req: V2ResetPeerSessionRequest = serde_json::from_str(&peer_user_id)
             .map_err(|e| format!("Deserialisasi V2ResetPeerSessionRequest gagal: {e}"))?;
@@ -489,7 +523,7 @@ pub fn v2_compute_safety_number(
         ed25519: bytes_to_32(&peer_ed25519, "peer_ed25519")?,
     };
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.engine.compute_safety_number_with(&peer_identity)
 }
 
@@ -517,7 +551,7 @@ pub fn v2_init_outbound_session(
         _ => None,
     };
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.engine.init_outbound_session_for_peer_with_floor(
         &req.bundle,
         Some(req.expected_peer_user_id.as_str()),
@@ -534,7 +568,7 @@ pub fn v2_encrypt_message_json(
     plaintext: Vec<u8>,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let env = guard
         .engine
         .encrypt_message(&peer_user_id, &room_id, &plaintext)?;
@@ -586,7 +620,7 @@ pub fn v2_decrypt_envelope_json(
         _ => None,
     };
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     if let (Some(ep), Some(ser)) = (req.min_bundle_epoch, req.min_bundle_serial) {
         guard
             .engine
@@ -609,7 +643,7 @@ pub fn v2_ack_message_persisted(handle_id: u64, message_id: String) -> Result<bo
         )
     })?;
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     match req {
         V2AckStagingRequest::Dm {
             peer_user_id,
@@ -652,13 +686,13 @@ pub fn v2_ack_message_persisted(handle_id: u64, message_id: String) -> Result<bo
 
 pub fn v2_list_pending_staged(handle_id: u64) -> Result<Vec<String>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.engine.list_pending_staged_messages()
 }
 
 pub fn v2_initiate_pq_rekey(handle_id: u64, peer_user_id: String) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.engine.initiate_pq_rekey(&peer_user_id)
 }
 
@@ -670,7 +704,7 @@ pub fn v2_seal_self_message(
     plaintext: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     seal_self_message(&guard.store, &guard.user_id, &room_id, &plaintext)
 }
 
@@ -680,7 +714,7 @@ pub fn v2_open_self_message(
     blob: Vec<u8>,
 ) -> Result<Vec<u8>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     open_self_message(&guard.store, &guard.user_id, &room_id, &blob)
 }
 
@@ -692,7 +726,7 @@ pub fn v2_group_ensure_sender_key_json(
     now_ms: i64,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let skdm = guard.group.ensure_our_sender_key(&group_id, now_ms)?;
     serde_json::to_string(&skdm).map_err(|e| format!("Serialisasi SKDM grup gagal: {e}"))
 }
@@ -705,7 +739,7 @@ pub fn v2_group_register_skdm_json(
     let skdm: SkdmPayload = serde_json::from_str(&skdm_json)
         .map_err(|e| format!("Deserialisasi SKDM grup gagal: {e}"))?;
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.group.register_sender_key_state(&skdm, now_ms)
 }
 
@@ -716,7 +750,7 @@ pub fn v2_group_encrypt_json(
     now_ms: i64,
 ) -> Result<String, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let env = guard
         .group
         .encrypt_group_message(&group_id, &plaintext, now_ms)?;
@@ -741,7 +775,7 @@ pub fn v2_group_decrypt_json(
         );
     }
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.group.decrypt_group_message_with_context(
         &message_id,
         Some(&req.expected_group_id),
@@ -758,7 +792,7 @@ pub fn v2_group_sync_members(
     now_ms: i64,
 ) -> Result<V2GroupSyncDto, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     let res = guard
         .group
         .sync_group_members(&group_id, &current_members, now_ms)?;
@@ -783,7 +817,7 @@ pub fn v2_group_mark_skdm_distributed(
     member_ids: Vec<String>,
 ) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard
         .group
         .mark_skdm_distributed(&group_id, key_id, &member_ids)
@@ -796,7 +830,7 @@ pub fn v2_group_pending_skdm_recipients(
     current_members: Vec<String>,
 ) -> Result<Vec<String>, String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard
         .group
         .pending_skdm_recipients(&group_id, key_id, &current_members)
@@ -804,7 +838,7 @@ pub fn v2_group_pending_skdm_recipients(
 
 pub fn v2_group_clear(handle_id: u64, group_id: String) -> Result<(), String> {
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.group.clear_group(&group_id)
 }
 
@@ -924,7 +958,7 @@ pub fn v2_sign_call_sdp_v2(
 ) -> Result<Vec<u8>, String> {
     let inner = call_sdp_dto_to_payload(payload)?;
     let handle = get_handle(handle_id)?;
-    let guard = lock_handle(&handle);
+    let guard = lock_handle(&handle)?;
     guard.engine.sign_call_sdp_v2(&inner)
 }
 
@@ -942,6 +976,25 @@ pub fn v2_verify_call_sdp_v2(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_lock_mutex_bounded_times_out_instead_of_hanging() {
+        let mutex = Mutex::new(7u32);
+        {
+            let guard = lock_mutex_bounded(&mutex, std::time::Duration::from_millis(50))
+                .expect("mutex bebas harus terkunci");
+            assert_eq!(*guard, 7);
+        }
+        let held = mutex.lock().unwrap();
+        let started = std::time::Instant::now();
+        let err = lock_mutex_bounded(&mutex, std::time::Duration::from_millis(50))
+            .expect_err("mutex terpegang harus timeout, bukan menggantung");
+        assert!(err.contains("LOCK_HANDLE_TIMEOUT"), "got: {err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        drop(held);
+        // Sesudah lepas, kunci dapat diambil lagi (tidak permanen).
+        assert!(lock_mutex_bounded(&mutex, std::time::Duration::from_millis(50)).is_ok());
+    }
 
     #[test]
     fn test_protocol_v2_ffi_end_to_end_roundtrip() {

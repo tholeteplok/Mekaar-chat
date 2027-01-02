@@ -150,7 +150,11 @@ class ProtocolV2DecryptionCoordinator {
   }) async {
     final pendingEntries = await _service.listPendingStaged();
     var processed = 0;
-    for (final entry in pendingEntries) {
+    // Drain berbatas entri per putaran (C2): sisa tetap di staging
+    // Rust (tidak di-ack) untuk putaran drain berikutnya.
+    for (final entry in pendingEntries.take(
+      ProtocolV2Service.maxStagedDrainEntriesPerRound,
+    )) {
       if (!_inFlightStagedKeys.add(entry.rawKey)) {
         continue;
       }

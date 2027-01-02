@@ -421,6 +421,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _draftSessionEpoch = ref
           .read(chatDraftsProvider.notifier)
           .enterRoomDraftSession(widget.chatId);
+      // C24 penutup: controller (timer/stream/pengaturan room/purge/
+      // wipe/burn/last-seen) terikat room aktif, bukan chatId awal State.
+      // Burn room lama dieksekusi rebind untuk room lama; pengaturan
+      // room lama direset sebelum pengaturan room baru dimuat.
+      _controller.rebindToRoom(
+        widget.chatId,
+        effectiveOtherUserId: widget.otherUserId,
+      );
       _isGroup = widget.isGroup;
       _peerKeyTrust = null;
       _changedGroupMemberKeys = const [];
@@ -1425,9 +1433,19 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       if (namespaceChanged && mounted) {
         setState(() => _peerKeyTrust = null);
       }
-      if (!mounted || peerPub == null || peerPub.isEmpty) return;
+      if (!mounted) return;
+      // C22: peerPub kosong/sidik jari kosong bukan "aman tanpa banner" —
+      // tampilkan status belum terperiksa (dismiss terblokir sidik jari
+      // kosong), sama seperti error trust/pubkey pada catch di bawah.
+      if (peerPub == null || peerPub.isEmpty) {
+        _showPeerKeyCheckFailedBanner();
+        return;
+      }
       final fp = E2eeService.getPublicKeyFingerprint(peerPub);
-      if (fp.isEmpty) return;
+      if (fp.isEmpty) {
+        _showPeerKeyCheckFailedBanner();
+        return;
+      }
       final edFp = (peerEdPub != null && peerEdPub.isNotEmpty)
           ? E2eeService.getPublicKeyFingerprint(peerEdPub)
           : null;
@@ -1460,19 +1478,22 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         setState(() => _peerKeyTrust = eval);
       }
     } catch (_) {
-      // C22: error trust/pubkey 1:1 tidak ditelan tanpa banner — tampilkan
-      // status belum terperiksa (dismiss terblokir sidik jari kosong +
-      // cek karantina), bukan menganggap aman.
-      if (mounted) {
-        setState(
-          () => _peerKeyTrust = const PeerKeyEvaluation(
-            status: PeerKeyTrustStatus.unverified,
-            currentFingerprint: '',
-            shouldShowBanner: true,
-          ),
-        );
-      }
+      // C22: error trust/pubkey 1:1 tidak ditelan tanpa banner.
+      _showPeerKeyCheckFailedBanner();
     }
+  }
+
+  /// C22: banner jujur "belum terperiksa" untuk peerPub kosong / error
+  /// trust — bukan menganggap aman; dismiss terblokir sidik jari kosong.
+  void _showPeerKeyCheckFailedBanner() {
+    if (!mounted) return;
+    setState(
+      () => _peerKeyTrust = const PeerKeyEvaluation(
+        status: PeerKeyTrustStatus.unverified,
+        currentFingerprint: '',
+        shouldShowBanner: true,
+      ),
+    );
   }
 
   Future<void> _dismissKeyChangedBanner() async {
@@ -1697,7 +1718,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           // C22/R8: error trust tidak ditelan menjadi tanpa-banner.
           checkFailed = true;
         }
-      } else if (hasActiveQuarantine) {
+      } else {
+        // C22: peerPub anggota kosong = belum terperiksa (banner jujur),
+        // bukan diam-diam aman — sama seperti error pubkey/trust.
         checkFailed = true;
       }
       if (eval == null && (hasActiveQuarantine || checkFailed)) {

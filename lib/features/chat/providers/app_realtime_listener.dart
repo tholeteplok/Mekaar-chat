@@ -22,6 +22,7 @@ import '../../auth/services/new_device_clean_slate_service.dart';
 import '../../guardian/providers/guardian_provider.dart';
 import 'call_invitation_listener.dart';
 import 'message_notification_listener.dart';
+import '../services/group_key_recovery_coordinator.dart';
 import 'private_vault_provider.dart';
 import 'sos_alert_listener.dart';
 import 'chat_provider.dart';
@@ -85,6 +86,7 @@ class AppRealtimeListener {
     }
     _subscribedUserId = null;
     GroupKeyDistributionService.instance.guestCloakGuard = null;
+    GroupKeyRecoveryCoordinator.instance.isGuestChecker = null;
     GroupKeyDistributionService.instance.pendingRetrySessionGuard = null;
     GroupKeyDistributionService.instance.onKeyUnavailableReceived = null;
     GroupKeyDistributionService.instance.pendingPlaintextProbe = null;
@@ -171,6 +173,9 @@ class AppRealtimeListener {
     // Pastikan identitas E2EE lokal (termasuk publikasi ed25519_identity_key
     // ke profil) langsung berjalan saat sesi aktif, termasuk bila pengguna
     // hanya memakai ruang 1:1 Protokol v2 tanpa membuka ruang v1.
+    // C19: satu sumber sesi yang sama untuk suppress trust pemulihan grup.
+    GroupKeyRecoveryCoordinator.instance.isGuestChecker =
+        () => _ref.read(authProvider).isGuestActive;
     GroupKeyDistributionService.instance.guestCloakGuard =
         (String roomId, String senderId) {
       final isGuestActive = _ref.read(authProvider).isGuestActive;

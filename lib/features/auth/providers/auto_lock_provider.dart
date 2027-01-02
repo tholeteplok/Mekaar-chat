@@ -585,9 +585,14 @@ class AutoLockController {
     unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
     unawaited(
-      ProtocolV2Service.instance.teardownAtomically(
-        reason: ProtocolV2TeardownReason.autoLock,
-      ),
+      ProtocolV2Service.instance
+          .teardownAtomically(reason: ProtocolV2TeardownReason.autoLock)
+          .catchError((Object e) {
+            debugPrint(
+              '[AutoLock] Teardown v2 belum terkonfirmasi, handle '
+              'terkarantina+retry latar: $e',
+            );
+          }),
     );
 
     // Keputusan 2A: flush agregat chat sebelum menutup sessionGate.
@@ -629,9 +634,14 @@ class AutoLockController {
     unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
     unawaited(
-      ProtocolV2Service.instance.teardownAtomically(
-        reason: ProtocolV2TeardownReason.autoLock,
-      ),
+      ProtocolV2Service.instance
+          .teardownAtomically(reason: ProtocolV2TeardownReason.autoLock)
+          .catchError((Object e) {
+            debugPrint(
+              '[AutoLock] Teardown v2 belum terkonfirmasi, handle '
+              'terkarantina+retry latar: $e',
+            );
+          }),
     );
 
     // Keputusan 2A: flush agregat chat sebelum menutup sessionGate.

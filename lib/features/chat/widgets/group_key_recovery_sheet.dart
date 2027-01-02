@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:solar_icons/solar_icons.dart';
 
 import '../../../core/constants/colors.dart';
@@ -9,11 +10,12 @@ import '../../../core/widgets/custom_card.dart';
 import '../../../core/widgets/mekaar_bottom_sheet.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/repositories/chat_repository.dart';
+import '../../auth/providers/auth_provider.dart';
 import '../services/group_key_recovery_coordinator.dart';
 
 /// Bottom sheet terpusat untuk verifikasi satu ketuk kunci anggota grup v1
 /// dan pemulihan sender state karantina.
-class GroupKeyRecoverySheet extends StatefulWidget {
+class GroupKeyRecoverySheet extends ConsumerStatefulWidget {
   final String groupId;
   final String ownerUserId;
   final String memberUserId;
@@ -69,10 +71,11 @@ class GroupKeyRecoverySheet extends StatefulWidget {
   }
 
   @override
-  State<GroupKeyRecoverySheet> createState() => _GroupKeyRecoverySheetState();
+  ConsumerState<GroupKeyRecoverySheet> createState() =>
+      _GroupKeyRecoverySheetState();
 }
 
-class _GroupKeyRecoverySheetState extends State<GroupKeyRecoverySheet> {
+class _GroupKeyRecoverySheetState extends ConsumerState<GroupKeyRecoverySheet> {
   late String _xFp;
   late String _edFp;
   bool _isSubmitting = false;
@@ -110,6 +113,9 @@ class _GroupKeyRecoverySheetState extends State<GroupKeyRecoverySheet> {
         displayedEd25519Fingerprint: _edFp,
         chatRepository: widget.chatRepository,
         preferredKeyId: widget.preferredKeyId,
+        // C19: sheet di sesi kedua (guest) memulihkan grup terlihat ini
+        // tanpa menandai trust global (vault tidak terlihat di sesi ini).
+        suppressTrustMark: ref.read(authProvider).isGuestActive,
       );
     } catch (_) {
       if (!mounted) return;
@@ -205,6 +211,17 @@ class _GroupKeyRecoverySheetState extends State<GroupKeyRecoverySheet> {
             color: MekaarColors.textSecondaryOf(context),
           ),
         ),
+        if (ref.watch(authProvider).isGuestActive) ...[
+          const SizedBox(height: MekaarSpacing.sm),
+          Text(
+            'Pemulihan berlaku untuk grup ini. Verifikasi kunci penuh '
+            'dilakukan di sesi utama.',
+            style: MekaarTypography.caption.copyWith(
+              fontWeight: FontWeight.w600,
+              color: MekaarColors.textSecondaryOf(context),
+            ),
+          ),
+        ],
         if (_inlineNotice != null) ...[
           const SizedBox(height: MekaarSpacing.sm),
           CustomCard(

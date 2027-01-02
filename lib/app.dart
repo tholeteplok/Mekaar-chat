@@ -272,9 +272,16 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
         final hiddenRooms = ref.read(hiddenRoomIdsProvider);
         if (isGuest && v2.isEngineReady) {
           unawaited(
-            v2.teardownAtomically(
-              reason: ProtocolV2TeardownReason.guestSwitch,
-            ),
+            v2
+                .teardownAtomically(
+                  reason: ProtocolV2TeardownReason.guestSwitch,
+                )
+                .catchError((Object e) {
+                  debugPrint(
+                    '[App] Teardown v2 guest belum terkonfirmasi, '
+                    'handle terkarantina+retry latar: $e',
+                  );
+                }),
           );
         }
         if (v2.isEnabled && !isGuest) {
@@ -374,16 +381,23 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       // D-C4: Hormati jendela grace picker (galeri/kamera/file), kecuali detached,
       // lalu jalankan teardown berurutan: closeSession -> zeroizeAllKeys -> lockVault.
       unawaited(
-        AppLifecycleGraceCoordinator.instance.runSerializedTeardown(
+        AppLifecycleGraceCoordinator.instance
+            .runSerializedTeardown(
           forceImmediate: state == AppLifecycleState.detached,
           // Teardown atomik: tutup engine + zeroize satu antrean
           // lifecycle, bootstrap tak bisa antre di antaranya (R1).
           closeV2Session: () => ProtocolV2Service.instance.teardownAtomically(
             reason: ProtocolV2TeardownReason.pause,
           ),
-          zeroizeAllKeys: () async {},
-          lockVault: () => DatabaseKeyService.instance.lockVault(),
-        ),
+              zeroizeAllKeys: () async {},
+              lockVault: () => DatabaseKeyService.instance.lockVault(),
+            )
+            .catchError((Object e) {
+              debugPrint(
+                '[App] Teardown lifecycle belum terkonfirmasi, '
+                'handle terkarantina+retry latar: $e',
+              );
+            }),
       );
     } else if (state == AppLifecycleState.resumed) {
       AppLifecycleGraceCoordinator.instance.onAppResumed();

@@ -6,6 +6,7 @@ import 'package:sqflite_sqlcipher/sqflite.dart';
 
 import '../models/group_sender_key_models.dart';
 import 'local_message_database.dart';
+import 'pending_key_outcome_classifier.dart';
 
 /// Dilempar bila transaksi CAS atau penjaga epoch ledger mendeteksi record aktif
 /// sudah berubah dari snapshot `(keyId, signingPublicKeyBytes)` yang diharapkan (C1/C2).
@@ -53,7 +54,18 @@ PendingGroupKeyRequest mergePendingKeyRequest(
   PendingGroupKeyRequest existing,
   PendingGroupKeyRequest incoming,
 ) {
-  final incomingWinsStatus = incoming.attemptCount >= existing.attemptCount;
+  // C15 penutup: hitungan eskalasi probe yang terkode di last_status tidak
+  // boleh tereset registrasi ulang ('pending' attempt 0) — tanpa ini probe
+  // inconclusive tidak pernah mencapai batas terminal. Status eskalasi
+  // masuk yang lebih baru tetap menang; status non-eskalasi dengan attempt
+  // lebih tinggi (request benar-benar terkirim lagi) juga menang karena
+  // itu siklus kunci baru.
+  final preserveEscalation =
+      PendingProbeEscalation.isEscalationStatus(existing.lastStatus) &&
+      !PendingProbeEscalation.isEscalationStatus(incoming.lastStatus) &&
+      incoming.attemptCount <= existing.attemptCount;
+  final incomingWinsStatus = !preserveEscalation &&
+      incoming.attemptCount >= existing.attemptCount;
   DateTime? lastRequested;
   final a = existing.lastRequestedAtUtc;
   final b = incoming.lastRequestedAtUtc;
@@ -1871,7 +1883,19 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         'WHEN excluded.last_requested_at IS NULL THEN $tablePendingKeyRequests.last_requested_at '
         'ELSE MAX($tablePendingKeyRequests.last_requested_at, excluded.last_requested_at) END, '
         'next_retry_at = MAX($tablePendingKeyRequests.next_retry_at, excluded.next_retry_at), '
-        'last_status = CASE WHEN excluded.attempt_count >= $tablePendingKeyRequests.attempt_count '
+        // C15 penutup: cermin mergePendingKeyRequest — status eskalasi
+        // probe lama dipertahankan terhadap registrasi ulang non-eskalasi
+        // dengan attempt tidak lebih tinggi.
+        'last_status = CASE '
+        'WHEN ($tablePendingKeyRequests.last_status LIKE \'probeInconclusive:%\' '
+        'OR $tablePendingKeyRequests.last_status LIKE \'probeUnavailable:%\' '
+        'OR $tablePendingKeyRequests.last_status LIKE \'pendingDeleteFailed:%\') '
+        'AND excluded.last_status NOT LIKE \'probeInconclusive:%\' '
+        'AND excluded.last_status NOT LIKE \'probeUnavailable:%\' '
+        'AND excluded.last_status NOT LIKE \'pendingDeleteFailed:%\' '
+        'AND excluded.attempt_count <= $tablePendingKeyRequests.attempt_count '
+        'THEN $tablePendingKeyRequests.last_status '
+        'WHEN excluded.attempt_count >= $tablePendingKeyRequests.attempt_count '
         'THEN excluded.last_status ELSE $tablePendingKeyRequests.last_status END, '
         'attempt_count = MAX($tablePendingKeyRequests.attempt_count, excluded.attempt_count)',
         [

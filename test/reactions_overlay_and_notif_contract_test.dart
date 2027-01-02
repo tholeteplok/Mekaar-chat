@@ -245,7 +245,11 @@ void main() {
     Duration coalesceWindow = Duration.zero,
   }) {
     final supa = _FakeSupabaseService()..uid = currentUserId;
-    final repo = ChatRepository(supa);
+    final repo = ChatRepository(supa)
+      ..resolveHistoryClearedMetaOverrideForTest = ((_) async => (
+        isKnown: true,
+        historyClearedAt: null,
+      ));
     final auth = _FakeAuthNotifier(
       AuthState(
         user: _fakeUser(currentUserId),
@@ -1251,6 +1255,111 @@ void main() {
         ),
       );
       await hPre.listener.lastPendingReactionForTest;
+      expect(emitted.length, 1);
+      expect(emitted.first['body'], contains('❤️'));
+    });
+
+    test('reaksi_pra_cutoff_tidak_meracuni_dedup_reaksi_sah', () async {
+      final emitted = <Map<String, dynamic>>[];
+      NotificationService.debugNotificationSink = (e) async => emitted.add(e);
+      final cutoff = DateTime.utc(2027, 1, 2, 9, 0);
+      final h = buildNotifHarness();
+      Map<String, dynamic> rec(Map<String, dynamic> reactions) => {
+        'id': 'mc-poison',
+        'room_id': 'r1',
+        'sender_id': 'u-me',
+        'created_at': cutoff
+            .add(const Duration(minutes: 5))
+            .toIso8601String(),
+        'reactions': reactions,
+      };
+      // 1. Metadata mengklaim pra-cutoff: diam DAN tanpa mutasi dedup.
+      h.listener.resolveHistoryClearedMetaOverrideForTest =
+          (_) async => (
+            isKnown: true,
+            historyClearedAt: cutoff.add(const Duration(hours: 1)),
+          );
+      h.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: rec({}),
+          newRecord: rec({
+            '❤️': ['u-budi'],
+          }),
+        ),
+      );
+      await h.listener.lastPendingReactionForTest;
+      expect(emitted, isEmpty);
+
+      // 2. Reaksi sama terbukti pasca-cutoff: tetap banner (dedup
+      //    tidak teracuni mutasi pra-gerbang).
+      h.listener.resolveHistoryClearedMetaOverrideForTest =
+          (_) async => (isKnown: true, historyClearedAt: cutoff);
+      h.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: rec({}),
+          newRecord: rec({
+            '❤️': ['u-budi'],
+          }),
+        ),
+      );
+      await h.listener.lastPendingReactionForTest;
+      expect(emitted.length, 1);
+      expect(emitted.first['body'], contains('❤️'));
+    });
+
+    test('reaksi_pra_cutoff_tidak_membatalkan_coalesce_sah', () async {
+      final emitted = <Map<String, dynamic>>[];
+      NotificationService.debugNotificationSink = (e) async => emitted.add(e);
+      final cutoff = DateTime.utc(2027, 1, 2, 9, 0);
+      final h = buildNotifHarness(
+        coalesceWindow: const Duration(milliseconds: 60),
+      );
+      Map<String, dynamic> rec(Map<String, dynamic> reactions) => {
+        'id': 'mc-coalesce',
+        'room_id': 'r1',
+        'sender_id': 'u-me',
+        'created_at': cutoff
+            .add(const Duration(minutes: 5))
+            .toIso8601String(),
+        'reactions': reactions,
+      };
+      // Reaksi sah masuk jendela coalesce.
+      h.listener.resolveHistoryClearedMetaOverrideForTest =
+          (_) async => (isKnown: true, historyClearedAt: cutoff);
+      h.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: rec({}),
+          newRecord: rec({
+            '❤️': ['u-budi'],
+          }),
+        ),
+      );
+      // Beri gerbang async kesempatan menempatkannya di coalesce.
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      // Reaksi pra-cutoff pesan sama tidak boleh membatalkan/mengganti
+      // coalesce sah yang sedang menunggu.
+      h.listener.resolveHistoryClearedMetaOverrideForTest =
+          (_) async => (
+            isKnown: true,
+            historyClearedAt: cutoff.add(const Duration(hours: 1)),
+          );
+      h.listener.handleMessageChange(
+        _updatePayload(
+          oldRecord: rec({
+            '❤️': ['u-budi'],
+          }),
+          newRecord: rec({
+            '❤️': ['u-budi'],
+            '🔥': ['u-ani'],
+          }),
+        ),
+      );
+      // Gerbang pra-cutoff selesai; pulihkan metadata sah sebelum
+      // timer coalesce meledak agar gerbang emisi menilai keadaan sah.
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      h.listener.resolveHistoryClearedMetaOverrideForTest =
+          (_) async => (isKnown: true, historyClearedAt: cutoff);
+      await Future<void>.delayed(const Duration(milliseconds: 150));
       expect(emitted.length, 1);
       expect(emitted.first['body'], contains('❤️'));
     });

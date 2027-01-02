@@ -867,7 +867,65 @@ class MessageNotificationListener {
     _pendingReactionCoalesce.clear();
   }
 
+  /// Gerbang cutoff SEBELUM mutasi apa pun (C29): reaksi pra-cutoff /
+  /// metadata tak diketahui tidak boleh meracuni dedup, membatalkan
+  /// coalesce sah yang sedang menunggu, atau masuk antrean — gerbang
+  /// di titik emisi saja tidak cukup karena mutasi itu sudah terjadi.
+  /// Gerbang emisi di [_deliverCoalescedReaction] tetap dipertahankan
+  /// untuk cutoff yang berubah selama jendela coalesce.
   void _enqueueIncomingReaction(IncomingReactionNotificationEvent event) {
+    final authState = _ref.read(authProvider);
+    final sessionUserId = _ref.read(supabaseServiceProvider).currentUserId;
+    final completer = Completer<void>();
+    lastPendingReactionForTest = completer.future;
+    unawaited(
+      _enqueueReactionAfterCutoffGate(
+        event: event,
+        sessionUserId: sessionUserId,
+        isGuestActive: authState.isGuestActive,
+        unlockMode: authState.unlockMode,
+      ).whenComplete(() {
+        if (!completer.isCompleted) completer.complete();
+      }),
+    );
+  }
+
+  Future<void> _enqueueReactionAfterCutoffGate({
+    required IncomingReactionNotificationEvent event,
+    required String? sessionUserId,
+    required bool isGuestActive,
+    required AuthUnlockMode unlockMode,
+  }) async {
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      try {
+        final meta = resolveHistoryClearedMetaOverrideForTest != null
+            ? await resolveHistoryClearedMetaOverrideForTest!(event.roomId)
+            : await _ref
+                  .read(chatRepositoryProvider)
+                  .resolveHistoryClearedMeta(event.roomId);
+        if (!cutoffAllowsNotificationEmission(
+          metaKnown: meta.isKnown,
+          historyClearedAt: meta.historyClearedAt,
+          createdAtUtc: event.targetCreatedAtUtc,
+        )) {
+          return;
+        }
+      } catch (_) {
+        return;
+      }
+    }
+    // Sesi berubah selama gerbang: jangan mutasi buffer sesi baru.
+    if (_disposed) return;
+    final currentAuth = _ref.read(authProvider);
+    if (_ref.read(supabaseServiceProvider).currentUserId != sessionUserId ||
+        currentAuth.isGuestActive != isGuestActive ||
+        currentAuth.unlockMode != unlockMode) {
+      return;
+    }
+    if (_ref.read(activeRoomIdProvider) == event.roomId) {
+      return;
+    }
+
     final now = nowProvider();
     _pruneRecentReactionKeys(now);
     final dedupKey =
@@ -877,28 +935,20 @@ class MessageNotificationListener {
     }
     _recentReactionKeys[dedupKey] = now;
 
-    if (_ref.read(activeRoomIdProvider) == event.roomId) {
-      return;
-    }
-
-    final authState = _ref.read(authProvider);
-    final sessionUserId = _ref.read(supabaseServiceProvider).currentUserId;
     final coalesceKey = '${event.roomId}|${event.messageId}';
     final existing = _pendingReactionCoalesce.remove(coalesceKey);
     existing?.timer?.cancel();
     final completer = existing?.completer ?? Completer<void>();
 
     if (reactionCoalesceWindow <= Duration.zero) {
-      final fut = _deliverCoalescedReaction(
+      await _deliverCoalescedReaction(
         event: event,
         sessionUserId: sessionUserId,
-        isGuestActive: authState.isGuestActive,
-        unlockMode: authState.unlockMode,
+        isGuestActive: isGuestActive,
+        unlockMode: unlockMode,
       ).whenComplete(() {
         if (!completer.isCompleted) completer.complete();
       });
-      lastPendingReactionForTest = fut;
-      unawaited(fut);
       return;
     }
 
@@ -908,8 +958,8 @@ class MessageNotificationListener {
         _deliverCoalescedReaction(
           event: event,
           sessionUserId: sessionUserId,
-          isGuestActive: authState.isGuestActive,
-          unlockMode: authState.unlockMode,
+          isGuestActive: isGuestActive,
+          unlockMode: unlockMode,
         ).whenComplete(() {
           if (!completer.isCompleted) completer.complete();
         }),
@@ -920,10 +970,10 @@ class MessageNotificationListener {
       completer: completer,
       event: event,
       sessionUserId: sessionUserId,
-      isGuestActive: authState.isGuestActive,
-      unlockMode: authState.unlockMode,
+      isGuestActive: isGuestActive,
+      unlockMode: unlockMode,
     );
-    lastPendingReactionForTest = completer.future;
+    await completer.future;
   }
 
   Future<void> _deliverCoalescedReaction({

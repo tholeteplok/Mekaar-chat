@@ -93,6 +93,63 @@ class PendingTerminalMarkingUnprovenException implements Exception {
       'PendingTerminalMarkingUnprovenException(${evidence.name})';
 }
 
+/// Eskalasi terukur-berbatas untuk probe dekripsi pending yang berulang
+/// kali inconclusive (C15 penutup): hitungan probe durabel dikodekan di
+/// `last_status` registry (`probeInconclusive:<n>`) agar tidak perlu kolom
+/// baru, jeda antar-probe naik eksponensial berplafon, dan sesudah
+/// [maxProbeInconclusiveAttempts] probe inconclusive berturut-turut runner
+/// wajib menandai terminal jujur (minta kirim ulang) — bukan menjadwal
+/// ulang 5 menit selamanya tanpa penjelasan akhir.
+///
+/// Probe yang tidak dapat berjalan sama sekali (hook absen / error tak
+/// dikenal) BUKAN bukti dekripsi gagal: hitungannya terpisah
+/// (`probeUnavailable:<n>`), jedanya naik berplafon yang sama, tetapi tidak
+/// pernah menandai terminal karena plaintext belum pernah dicoba.
+abstract final class PendingProbeEscalation {
+  /// Batas probe inconclusive berturut-turut sebelum terminal jujur.
+  static const int maxProbeInconclusiveAttempts = 8;
+
+  /// Plafon jeda antar-probe / antar-percobaan terminal.
+  static const Duration maxProbeDelay = Duration(hours: 4);
+
+  static const String inconclusivePrefix = 'probeInconclusive:';
+  static const String unavailablePrefix = 'probeUnavailable:';
+  static const String deleteFailedPrefix = 'pendingDeleteFailed:';
+
+  /// Jeda sesudah probe inconclusive/unavailable ke-[count] (1-based):
+  /// 5, 10, 20, 40, 80, 160, 240 menit lalu berplafon [maxProbeDelay].
+  static Duration delayForCount(int count) {
+    final minutes = 5 << (count - 1).clamp(0, 6);
+    final delay = Duration(minutes: minutes);
+    return delay > maxProbeDelay ? maxProbeDelay : delay;
+  }
+
+  static String inconclusiveStatus(int count) => '$inconclusivePrefix$count';
+  static String unavailableStatus(int count) => '$unavailablePrefix$count';
+  static String deleteFailedStatus(int count) => '$deleteFailedPrefix$count';
+
+  /// Hitungan eskalasi yang terkode di [lastStatus] untuk [prefix];
+  /// 0 bila status bukan eskalasi jenis itu.
+  static int countFromStatus(String lastStatus, String prefix) {
+    if (!lastStatus.startsWith(prefix)) return 0;
+    return int.tryParse(lastStatus.substring(prefix.length)) ?? 0;
+  }
+
+  static int inconclusiveCount(String lastStatus) =>
+      countFromStatus(lastStatus, inconclusivePrefix);
+  static int unavailableCount(String lastStatus) =>
+      countFromStatus(lastStatus, unavailablePrefix);
+  static int deleteFailedCount(String lastStatus) =>
+      countFromStatus(lastStatus, deleteFailedPrefix);
+
+  /// Apakah [lastStatus] memuat hitungan eskalasi probe yang wajib
+  /// dipertahankan merge monoton (registrasi ulang tidak meresetnya).
+  static bool isEscalationStatus(String lastStatus) =>
+      lastStatus.startsWith(inconclusivePrefix) ||
+      lastStatus.startsWith(unavailablePrefix) ||
+      lastStatus.startsWith(deleteFailedPrefix);
+}
+
 abstract final class PendingKeyOutcomeClassifier {
   static const PendingKeyDecision _transient = PendingKeyDecision(
     mayDeletePending: false,

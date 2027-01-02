@@ -1137,7 +1137,15 @@ class ProtocolV2Service {
   final E2eeKeyTrustService _keyTrustService;
 
   BigInt? _handleId;
+
+  /// Pemilik engine yang sedang terpasang di [_handleId]. Engine
+  /// terikat ke user ini; ia tidak pernah sah dipakai user lain (C4/C7).
   String? _activeUserId;
+
+  /// User sesi aktif yang terikat ke service ini (login/bootstrap).
+  /// `ready` hanya sah bila pemilik engine == user ini; engine milik
+  /// user lama sesudah ganti akun tidak pernah tampil siap.
+  String? _sessionUserId;
   String? _lastDeviceId;
   int? _lastDeviceEpoch;
   Future<void>? _inFlightInit;
@@ -1153,6 +1161,26 @@ class ProtocolV2Service {
   /// sini tidak pernah boleh dipakai lagi dari Dart dan penutupannya
   /// dicoba lagi di latar sampai terkonfirmasi atau batas percobaan.
   final Set<BigInt> _retiredHandleIds = <BigInt>{};
+
+  /// Penutupan native yang sedang berjalan per handle, agar karantina
+  /// sinkron, teardown, dan retry latar tidak menutup handle yang sama
+  /// dua kali secara bersamaan.
+  final Map<BigInt, Future<bool>> _closeInFlightByHandle = {};
+
+  /// Handle yang loop retry latarnya sudah aktif (satu per handle).
+  final Set<BigInt> _retiredRetryActive = <BigInt>{};
+
+  /// Batas entri drain staged per putaran bootstrap/drain (C2): sisa
+  /// tetap di staging Rust untuk putaran berikutnya, tidak di-ack.
+  static const int maxStagedDrainEntriesPerRound = 100;
+
+  /// Override jeda dasar retry penutupan handle terkarantina (tes).
+  @visibleForTesting
+  Duration? retiredCloseRetryBaseDelayOverride;
+
+  /// Override pemeriksaan clean-slate bootstrap (tes fase menggantung).
+  @visibleForTesting
+  Future<bool> Function(String userId)? cleanSlateCheckOverrideForTest;
   Future<void> _lifecycleTail = Future<void>.value();
   Future<bool>? _inFlightPublishSync;
   bool _needsNetworkPublishSync = false;
@@ -1213,7 +1241,14 @@ class ProtocolV2Service {
         _needsNetworkPublishSync = true;
         bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
       } else if (_handleId != null) {
-        bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+        // Handle terbuka milik user lain BUKAN ready untuk job ini
+        // (C4): karantina sinkron agar tidak dapat dipakai kirim,
+        // lalu akhiri jujur sebagai gagal sesi-belum-siap.
+        _quarantineEngineSync();
+        bootstrapStateNotifier.value = const ProtocolV2BootstrapState.failed(
+          'Sesi belum siap',
+          code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        );
       } else {
         bootstrapStateNotifier.value = const ProtocolV2BootstrapState.failed(
           'Inisialisasi lokal',
@@ -1234,10 +1269,15 @@ class ProtocolV2Service {
     ProtocolV2BootstrapFailureCode? rejectionCode,
   }) {
     if (gen != _bootstrapGeneration) return;
-    if (_handleId != null) {
-      if (_activeUserId == userId) _needsNetworkPublishSync = true;
+    if (_handleId != null && _activeUserId == userId) {
+      _needsNetworkPublishSync = true;
       bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
       return;
+    }
+    if (_handleId != null) {
+      // Engine user lain tidak mengalahkan penolakan sesi user ini
+      // (C4): karantina sinkron, jangan klaim ready.
+      _quarantineEngineSync();
     }
     if (rejectionCode != null) {
       bootstrapStateNotifier.value = ProtocolV2BootstrapState.failed(
@@ -1324,6 +1364,7 @@ class ProtocolV2Service {
         ProtocolV2BootstrapFailureCode.keystoreCorrupt,
       _ when upper.contains('REDB_HANDLE_AUTH_MISMATCH') ||
             upper.contains('ALREADY OPEN') ||
+            upper.contains('LOCK_HANDLE_TIMEOUT') ||
             upper.contains('CANNOT ACQUIRE LOCK') =>
         ProtocolV2BootstrapFailureCode.redbLocked,
       _ when upper.contains('REDB') || upper.contains('AEAD') =>
@@ -1347,6 +1388,7 @@ class ProtocolV2Service {
     _globalFreezeGeneration++;
     _handleId = null;
     _activeUserId = null;
+    _sessionUserId = null;
     _lastBootstrapArgs = null;
     _needsNetworkPublishSync = false;
     _peerIdentityCache.clear();
@@ -1378,13 +1420,24 @@ class ProtocolV2Service {
   /// akan pernah selesai sendiri, jadi jangan tampilkan selamanya.
   void reconcileBootstrapStateWithEngine() {
     final state = bootstrapStateNotifier.value;
-    if (_handleId != null && _activeUserId != null && state.hasFailed) {
+    // Ready hanya bila pemilik engine == user sesi aktif (C4). Engine
+    // user lain dikarantina, bukan dikoreksi menjadi ready.
+    if (_handleId != null &&
+        _sessionUserId != null &&
+        _activeUserId != _sessionUserId) {
+      _quarantineEngineSync();
+      if (state.hasFailed || state.isReady) {
+        bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
+      }
+      return;
+    }
+    if (isEngineReady && state.hasFailed) {
       _needsNetworkPublishSync = true;
       bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
       return;
     }
     if (state.isRunning && _liveBootstrapJob == null) {
-      bootstrapStateNotifier.value = _handleId != null
+      bootstrapStateNotifier.value = isEngineReady
           ? const ProtocolV2BootstrapState.ready()
           : const ProtocolV2BootstrapState.idle();
     }
@@ -1637,17 +1690,101 @@ class ProtocolV2Service {
   /// Status aktif feature flag Protokol v2.
   bool get isEnabled => protocolV2EnabledOverride ?? kEnableProtocolV2;
 
-  /// Status apakah engine Rust v2 saat ini sedang terbuka.
-  bool get isEngineReady => _handleId != null;
+  /// Pemilik engine yang sedang terpasang, bila ada.
+  String? get engineOwnerUserId => _handleId == null ? null : _activeUserId;
+
+  /// User sesi aktif yang terikat ke service ini, bila ada.
+  String? get sessionUserId => _sessionUserId;
+
+  /// Engine siap HANYA untuk pemiliknya (C4/C7): keberadaan handle
+  /// milik user lain tidak pernah berarti siap untuk user ini.
+  bool isEngineReadyFor(String? userId) {
+    final uid = userId?.trim();
+    final h = _handleId;
+    return uid != null &&
+        uid.isNotEmpty &&
+        h != null &&
+        _activeUserId == uid &&
+        !_retiredHandleIds.contains(h);
+  }
+
+  /// Status siap engine untuk user sesi aktif yang terikat. Tanpa
+  /// ikatan sesi, tidak ada engine yang boleh diklaim siap.
+  bool get isEngineReady => isEngineReadyFor(_sessionUserId);
+
+  /// Mengikat user sesi aktif (login/ganti akun/bootstrap). Bila
+  /// engine yang terpasang milik user berbeda, ia dikarantina
+  /// SINKRON di sini — sebelum kirim pertama user baru — sehingga
+  /// tidak ada jendela enkripsi dengan engine akun sebelumnya,
+  /// walau penutupan nativenya masih menggantung di latar (C7).
+  void bindActiveSessionUser(String? userId) {
+    final uid = (userId == null || userId.trim().isEmpty)
+        ? null
+        : userId.trim();
+    _sessionUserId = uid;
+    if (_handleId != null && _activeUserId != uid) {
+      _bootstrapGeneration++;
+      _lastBootstrapArgs = null;
+      _needsNetworkPublishSync = false;
+      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
+      _quarantineEngineSync();
+    }
+  }
+
+  /// Alias semantik ganti akun untuk pemanggil auth.
+  void onActiveUserChanged(String? userId) => bindActiveSessionUser(userId);
+
+  /// Handle mentah (jalur grup v2) hanya boleh dipakai bila ia bukan
+  /// handle terkarantina dan, bila engine sesi terpasang, ia adalah
+  /// handle engine milik user sesi aktif itu (C7).
+  bool isHandleUsableForSession(BigInt handleId) {
+    if (_retiredHandleIds.contains(handleId)) return false;
+    if (_handleId != null) {
+      return _handleId == handleId &&
+          _sessionUserId != null &&
+          _activeUserId == _sessionUserId;
+    }
+    return _sessionUserId == null;
+  }
+
+  /// Melepas engine terpasang secara sinkron: handle masuk karantina
+  /// (tidak dapat dipakai lagi dari Dart), cache sesi dibersihkan,
+  /// dan penutupan native dicoba di latar dengan retry tak permanen.
+  /// Mengembalikan handle yang dilepas, bila ada.
+  BigInt? _detachEngineSync() {
+    _globalFreezeGeneration++;
+    final h = _handleId;
+    _handleId = null;
+    _activeUserId = null;
+    _needsNetworkPublishSync = false;
+    _peerIdentityCache.clear();
+    _lastEvaluatedTrustOwnerByPeer.clear();
+    _peerSignedBundleCache.clear();
+    _activeSessionIdentityByPeer.clear();
+    frozenVerifiedPeersNotifier.value = const <String>{};
+    fallbackPrekeyPeersNotifier.value = const <String>{};
+    pendingApprovalPeersNotifier.value = const <String>{};
+    if (h != null) _retiredHandleIds.add(h);
+    return h;
+  }
+
+  void _quarantineEngineSync() {
+    final h = _detachEngineSync();
+    if (h != null) {
+      unawaited(_closeHandleConfirmed(h));
+    }
+  }
 
   /// Menunggu bootstrap/close Protokol v2 yang sedang berjalan (maks [timeout])
   /// agar dekripsi preview inbox pasca-resume (Opsi B) tidak langsung jatuh ke
   /// fallback generik saat engine masih dibuka ulang.
   Future<bool> waitForInFlightBootstrap({
     Duration timeout = const Duration(milliseconds: 1500),
+    String? userId,
   }) async {
     if (!isEnabled) return false;
-    if (isEngineReady) return true;
+    final uid = userId ?? _sessionUserId;
+    if (isEngineReadyFor(uid)) return true;
     final deadline = DateTime.now().add(timeout);
     final closing = _inFlightClose;
     if (closing != null) {
@@ -1667,13 +1804,20 @@ class ProtocolV2Service {
         } catch (_) {}
       }
     }
-    return isEngineReady;
+    return isEngineReadyFor(uid);
   }
 
   BigInt get _requireHandle {
     final h = _handleId;
     if (h == null || _retiredHandleIds.contains(h)) {
       throw StateError('Handle engine v2 ${h ?? '-'} tidak ditemukan');
+    }
+    // Engine terikat pemiliknya: operasi apa pun atas handle milik
+    // user lain dari sesi aktif ditolak, bukan dijalankan (C7).
+    if (_sessionUserId == null || _activeUserId != _sessionUserId) {
+      throw StateError(
+        'Handle engine v2 $h milik user lain; ditolak untuk sesi aktif',
+      );
     }
     return h;
   }
@@ -1731,9 +1875,17 @@ class ProtocolV2Service {
   Future<void> wipeLocalAccountData(String userId) async {
     final cleanUid = userId.trim();
     if (cleanUid.isEmpty) return;
-    await closeSession();
+    final wipeFailures = <String>[];
+    try {
+      await closeSession();
+    } catch (e) {
+      // Penutupan belum terkonfirmasi tidak ditelan dan tidak
+      // menghentikan pemusnahan subsistem lain; ia dicatat sebagai
+      // kegagalan wipe di akhir (handle tetap terkarantina+retry).
+      wipeFailures.add('v2_close_unconfirmed: $e');
+    }
     final safeUid = cleanUid.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final failures = <String>[];
+    final failures = <String>[...wipeFailures];
     Directory? supportDir;
     try {
       supportDir = await getApplicationSupportDirectory();
@@ -1810,76 +1962,89 @@ class ProtocolV2Service {
   /// (tidak dapat dipakai lagi dari Dart) dan penutupannya dicoba
   /// lagi di latar. Mengembalikan true hanya bila native
   /// mengonfirmasi handle keluar dari registry.
-  Future<bool> _closeHandleConfirmed(BigInt h) async {
+  Future<bool> _closeHandleConfirmed(BigInt h) {
     _retiredHandleIds.add(h);
-    final slotId = _bridge is FrbProtocolV2Bridge
-        ? _bridge.slotIdForHandle(h)
-        : null;
-    var confirmed = false;
-    try {
-      await _bridge
-          .closeEngine(handleId: h, masterKeySlotId: slotId)
-          .timeout(_localPhaseTimeout);
-      confirmed = true;
-    } catch (e) {
-      _logger.w('Penutupan handle ProtocolV2Service belum terkonfirmasi: $e');
-    }
-    if (confirmed) {
-      _retiredHandleIds.remove(h);
-      return true;
-    }
-    _logger.w(
-      'Handle ProtocolV2Service $h dikarantina: penutupan native '
-      'belum terkonfirmasi, dicoba lagi di latar.',
-    );
-    unawaited(_retryRetiredHandleClose(h));
-    return false;
-  }
-
-  /// Percobaan ulang penutupan handle terkarantina. Setiap percobaan
-  /// berbatas waktu Dart yang sama; handle tetap terkarantina selama
-  /// belum terkonfirmasi, termasuk sesudah batas percobaan habis.
-  Future<void> _retryRetiredHandleClose(BigInt h) async {
-    for (var attempt = 0; attempt < 5; attempt++) {
-      await Future<void>.delayed(const Duration(milliseconds: 250));
-      if (!_retiredHandleIds.contains(h)) return;
+    final inFlight = _closeInFlightByHandle[h];
+    if (inFlight != null) return inFlight;
+    late final Future<bool> job;
+    job = () async {
+      final slotId = _bridge is FrbProtocolV2Bridge
+          ? _bridge.slotIdForHandle(h)
+          : null;
       var confirmed = false;
       try {
         await _bridge
-            .closeEngine(handleId: h, masterKeySlotId: null)
+            .closeEngine(handleId: h, masterKeySlotId: slotId)
             .timeout(_localPhaseTimeout);
         confirmed = true;
-      } catch (_) {}
+      } catch (e) {
+        _logger.w('Penutupan handle ProtocolV2Service belum terkonfirmasi: $e');
+      } finally {
+        if (identical(_closeInFlightByHandle[h], job)) {
+          _closeInFlightByHandle.remove(h);
+        }
+      }
       if (confirmed) {
         _retiredHandleIds.remove(h);
-        return;
+        return true;
       }
-    }
-    _logger.w(
-      'Handle ProtocolV2Service $h tetap terkarantina sesudah '
-      'percobaan ulang penutupan.',
-    );
+      _logger.w(
+        'Handle ProtocolV2Service $h dikarantina: penutupan native '
+        'belum terkonfirmasi, dicoba lagi di latar.',
+      );
+      unawaited(_retryRetiredHandleClose(h));
+      return false;
+    }();
+    _closeInFlightByHandle[h] = job;
+    return job;
   }
 
-  Future<void> _closeEngineOnly({bool resetBootstrapState = false}) async {
-    _globalFreezeGeneration++;
-    final h = _handleId;
-    _handleId = null;
-    _activeUserId = null;
-    _needsNetworkPublishSync = false;
-    _peerIdentityCache.clear();
-    _lastEvaluatedTrustOwnerByPeer.clear();
-    _peerSignedBundleCache.clear();
-    _activeSessionIdentityByPeer.clear();
-    frozenVerifiedPeersNotifier.value = const <String>{};
-    fallbackPrekeyPeersNotifier.value = const <String>{};
-    pendingApprovalPeersNotifier.value = const <String>{};
+  /// Percobaan ulang penutupan handle terkarantina di latar (C5).
+  /// Karantina TIDAK permanen: retry berlanjut dengan backoff
+  /// berbatas (250 ms naik sampai maks 30 dtk) sampai native
+  /// mengonfirmasi handle keluar, berapa pun percobaan yang gagal
+  /// sebelumnya. Handle tetap tidak dapat dipakai selama menunggu.
+  Future<void> _retryRetiredHandleClose(BigInt h) async {
+    if (!_retiredRetryActive.add(h)) return;
+    try {
+      var delay =
+          retiredCloseRetryBaseDelayOverride ??
+          const Duration(milliseconds: 250);
+      const maxDelay = Duration(seconds: 30);
+      while (_retiredHandleIds.contains(h)) {
+        await Future<void>.delayed(delay);
+        if (!_retiredHandleIds.contains(h)) return;
+        // _closeHandleConfirmed menjadwalkan retry sendiri bila
+        // gagal; loop ini adalah pemilik retry-nya, jadi panggil
+        // bridge langsung agar tidak ada dua loop untuk handle sama.
+        var confirmed = false;
+        try {
+          await _bridge
+              .closeEngine(handleId: h, masterKeySlotId: null)
+              .timeout(_localPhaseTimeout);
+          confirmed = true;
+        } catch (_) {}
+        if (confirmed) {
+          _retiredHandleIds.remove(h);
+          return;
+        }
+        final doubled = delay * 2;
+        delay = doubled > maxDelay ? maxDelay : doubled;
+      }
+    } finally {
+      _retiredRetryActive.remove(h);
+    }
+  }
+
+  /// Menutup engine terpasang; mengembalikan true hanya bila native
+  /// mengonfirmasi, false bila handle terkarantina belum terkonfirmasi.
+  Future<bool> _closeEngineOnly({bool resetBootstrapState = false}) async {
+    final h = _detachEngineSync();
     if (resetBootstrapState) {
       bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
     }
-    if (h != null) {
-      await _closeHandleConfirmed(h);
-    }
+    if (h == null) return true;
+    return _closeHandleConfirmed(h);
   }
 
   /// Evaluasi gerbang clean-slate perangkat baru (C28 / R10):
@@ -1887,12 +2052,30 @@ class ProtocolV2Service {
   ///   termasuk status belum dievaluasi.
   /// - Instance uji terisolasi tetap menghormati armed / pending eksplisit.
   Future<bool> _shouldSkipForCleanSlate(String userId) async {
-    final slate = NewDeviceCleanSlateService.instance;
-    if (identical(this, ProtocolV2Service.instance)) {
-      return slate.shouldSkipBackgroundIdentityInit(userId);
+    // Fase clean-slate bootstrap berbatas waktu (C2): pemeriksaan
+    // yang menggantung berakhir sebagai kegagalan timeout jujur,
+    // bukan menyandera state `running`/antrean lifecycle selamanya
+    // dan bukan membuka engine tanpa keputusan clean-slate.
+    try {
+      final override = cleanSlateCheckOverrideForTest;
+      if (override != null) {
+        return await override(userId).timeout(_localPhaseTimeout);
+      }
+      final slate = NewDeviceCleanSlateService.instance;
+      if (identical(this, ProtocolV2Service.instance)) {
+        return await slate
+            .shouldSkipBackgroundIdentityInit(userId)
+            .timeout(_localPhaseTimeout);
+      }
+      if (slate.isOnboardingArmed(userId)) return true;
+      return await slate
+          .hasPendingCleanSlate(userId)
+          .timeout(_localPhaseTimeout);
+    } on TimeoutException {
+      throw const ProtocolV2BootstrapException(
+        ProtocolV2BootstrapFailureCode.timeout,
+      );
     }
-    return slate.isOnboardingArmed(userId) ||
-        await slate.hasPendingCleanSlate(userId);
   }
 
   Future<void> ensureInitialized({
@@ -1900,6 +2083,9 @@ class ProtocolV2Service {
     required String dbPath,
     int? expectedGeneration,
   }) {
+    // Ikatan sesi dipasang sinkron: engine user lain dikarantina
+    // sebelum job lifecycle ini antre, bukan sesudahnya (C7).
+    bindActiveSessionUser(userId);
     final job = _runLifecycleSerialized<void>(() async {
       if (expectedGeneration != null &&
           expectedGeneration != _bootstrapGeneration) {
@@ -1987,19 +2173,47 @@ class ProtocolV2Service {
     _lastDeviceEpoch = null;
     _needsNetworkPublishSync = false;
     bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
+    if (reason == ProtocolV2TeardownReason.logout ||
+        reason == ProtocolV2TeardownReason.close) {
+      _sessionUserId = null;
+    }
+    // Engine dilepas SINKRON: walau antrean lifecycle masih disandera
+    // job lain, handle lama tidak dapat dipakai kirim/dekripsi lagi
+    // sejak teardown dipanggil (C6/C7).
+    final detached = _detachEngineSync();
     late final Future<void> job;
     job = _runLifecycleSerialized<void>(() async {
+      BigInt? unconfirmed;
       try {
-        await _closeEngineOnly(
-          resetBootstrapState: teardownGen == _bootstrapGeneration,
-        );
-        if (zeroizeKeys && identical(this, ProtocolV2Service.instance)) {
-          // Sudah memegang antrean lifecycle: zeroize tanpa antre ulang.
-          await AegisMemoryGuardService.instance.zeroizeAllKeysUnlocked();
+        if (detached != null && !await _closeHandleConfirmed(detached)) {
+          unconfirmed = detached;
+        }
+        // Engine yang terpasang sesudah detach sinkron (job lifecycle
+        // yang antre sebelum teardown) ikut ditutup di sini.
+        if (_handleId != null) {
+          final current = _handleId;
+          final closed = await _closeEngineOnly(
+            resetBootstrapState: teardownGen == _bootstrapGeneration,
+          );
+          if (!closed) unconfirmed ??= current;
         }
       } finally {
-        if (identical(_inFlightClose, job)) _inFlightClose = null;
-        if (identical(_inFlightTeardown, job)) _inFlightTeardown = null;
+        try {
+          if (zeroizeKeys && identical(this, ProtocolV2Service.instance)) {
+            // Sudah memegang antrean lifecycle: zeroize tanpa antre ulang.
+            // Tetap jalan walau penutupan belum terkonfirmasi.
+            await AegisMemoryGuardService.instance.zeroizeAllKeysUnlocked();
+          }
+        } finally {
+          if (identical(_inFlightClose, job)) _inFlightClose = null;
+          if (identical(_inFlightTeardown, job)) _inFlightTeardown = null;
+        }
+      }
+      // Timeout/belum terkonfirmasi BUKAN sukses diam-diam: pemanggil
+      // menerima sebab bertipe, handle tetap terkarantina dengan
+      // retry latar tak permanen (C5/C6).
+      if (unconfirmed != null) {
+        throw ProtocolV2CloseUnconfirmedException(unconfirmed);
       }
     });
     _inFlightClose = job;
@@ -2083,8 +2297,9 @@ class ProtocolV2Service {
   /// Mencoba ulang sinkronisasi prekey/bundle ke server setelah bootstrap offline,
   /// bersifat *single-flight* (pemanggil konkuren berbagi Future yang sama tanpa duplikat).
   Future<bool> syncPendingPublishWhenOnline(String userId) {
+    if (_activeUserId == userId) bindActiveSessionUser(userId);
     if (!isEnabled ||
-        !isEngineReady ||
+        !isEngineReadyFor(userId) ||
         _activeUserId != userId ||
         !_needsNetworkPublishSync ||
         !_isSessionEligible(userId)) {
@@ -2945,13 +3160,14 @@ class ProtocolV2Service {
     required int latencyMs,
   }) {
     if (gen != _bootstrapGeneration) return;
-    // Penolakan sesi tidak menyetel failed bila engine terbuka (C4),
-    // termasuk engine user aktif yang sama-sama siap dipakai.
-    if (_handleId != null &&
-        (_activeUserId == userId ||
-            classifyBootstrapFailure(error) ==
-                ProtocolV2BootstrapFailureCode.sessionNotEligible)) {
-      if (_activeUserId == userId) _needsNetworkPublishSync = true;
+    // Penolakan sesi tidak menyetel failed bila engine MILIK user ini
+    // terbuka (C4). Engine user lain dikarantina dan kegagalan
+    // dilaporkan jujur, tidak dikoreksi menjadi ready.
+    if (_handleId != null && _activeUserId != userId) {
+      _quarantineEngineSync();
+    }
+    if (_handleId != null && _activeUserId == userId) {
+      _needsNetworkPublishSync = true;
       _setBootstrapState(gen, const ProtocolV2BootstrapState.ready());
       unawaited(
         OptInDiagnosticsService.instance.recordBootstrapOutcome(
@@ -2995,6 +3211,9 @@ class ProtocolV2Service {
         onPendingStagedOverride,
   }) {
     if (!isEnabled) return Future<void>.value();
+    // Ganti akun: engine user lama dikarantina sinkron di sini,
+    // sebelum bootstrap user baru selesai atau kirim pertama (C7).
+    bindActiveSessionUser(userId);
     reconcileBootstrapStateWithEngine();
     if (!_isSessionEligible(userId)) return Future<void>.value();
     if (!force &&
@@ -3202,7 +3421,8 @@ class ProtocolV2Service {
       }
       reconcileBootstrapStateWithEngine();
       if (_handleId != null) {
-        return _activeUserId == uid;
+        if (_activeUserId != uid) _quarantineEngineSync();
+        return _activeUserId == uid && isEngineReadyFor(uid);
       }
       if (_liveBootstrapJob == null) {
         bootstrapStateNotifier.value = const ProtocolV2BootstrapState.failed(
@@ -3424,6 +3644,9 @@ class ProtocolV2Service {
   }) async {
     final handle = _handleId;
     if (handle == null) return null;
+    if (_sessionUserId != null && _activeUserId != _sessionUserId) {
+      return null;
+    }
     if (expectedUserId != null &&
         expectedUserId.trim().isNotEmpty &&
         _activeUserId != expectedUserId.trim()) {
@@ -3442,7 +3665,7 @@ class ProtocolV2Service {
   /// bundle publik saya yang tersimpan di server (§4).
   Future<OwnIdentityFingerprintStatus> inspectOwnV2IdentityFingerprints() async {
     final uid = _activeUserId;
-    if (uid == null || uid.isEmpty || !isEngineReady) {
+    if (uid == null || uid.isEmpty || !isEngineReadyFor(uid)) {
       return const OwnIdentityFingerprintStatus(
         status: OwnIdentitySyncStatus.uninitialized,
       );
@@ -3790,6 +4013,7 @@ class ProtocolV2Service {
         pendingStagedDrained: 0,
       );
     }
+    bindActiveSessionUser(userId);
     if (generation == null) {
       // Pemanggil langsung juga wajib memiliki job: `running` tidak
       // pernah dipasang tanpa pemilik yang menyelesaikannya (C1).
@@ -3933,7 +4157,12 @@ class ProtocolV2Service {
       var drained = 0;
       if (onPendingStaged != null) {
         final pending = await listPendingStaged().timeout(_localPhaseTimeout);
-        for (final entry in pending) {
+        // Drain berbatas entri per putaran (C2): antrean staged besar
+        // tidak menyandera bootstrap; sisa tetap di staging untuk
+        // putaran berikutnya. Entri milik akun lain tidak disentuh.
+        for (final entry in pending
+            .where((e) => e.accountId == userId)
+            .take(maxStagedDrainEntriesPerRound)) {
           if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
             break;
           }
@@ -3948,6 +4177,22 @@ class ProtocolV2Service {
           gen,
           userId,
           rejectionCode: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        );
+        return (
+          enabled: true,
+          refilledPrekeys: refilled,
+          pendingStagedDrained: drained,
+        );
+      }
+      if (!isEngineReadyFor(userId)) {
+        // Engine bukan milik user ini: jangan klaim ready (C4).
+        if (_handleId != null) _quarantineEngineSync();
+        _setBootstrapState(
+          gen,
+          const ProtocolV2BootstrapState.failed(
+            'Sesi belum siap',
+            code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+          ),
         );
         return (
           enabled: true,

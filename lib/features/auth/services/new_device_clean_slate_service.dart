@@ -63,6 +63,12 @@ class CleanSlateResult {
   final String? failedAtRoomId;
   final String? errorMessage;
 
+  /// Masih ada pekerjaan di luar batch/cap yang belum dikerjakan
+  /// (C29): hasil seperti ini TIDAK boleh ditandai selesai permanen.
+  final bool hasMoreRemaining;
+  final Set<String> clearedRoomIds;
+  final Set<String> heldRoomIds;
+
   const CleanSlateResult({
     required this.completed,
     this.clearedRoomCount = 0,
@@ -70,6 +76,9 @@ class CleanSlateResult {
     this.preservedCount = 0,
     this.failedAtRoomId,
     this.errorMessage,
+    this.hasMoreRemaining = false,
+    this.clearedRoomIds = const {},
+    this.heldRoomIds = const {},
   });
 
   bool get hasLegalHoldExclusions => heldRoomCount > 0;
@@ -174,7 +183,20 @@ class NewDeviceCleanSlateService {
   /// Satu record durabel keputusan+pending (C26). Keputusan yang sudah
   /// ada SELALU mengalahkan pending warisan v1: pending tidak pernah
   /// mendahului keputusan fresh/completed/notNeeded.
-  Future<({CleanSlateDecision? decision, DateTime? pendingCutoffUtc})>
+  ///
+  /// Record v2 korup (JSON rusak, bukan map, keputusan tak dikenal,
+  /// pending tak terparse, kunci wajib hilang) TIDAK dibaca sebagai
+  /// bersih/kosong: jatuh ke warisan v1 bila warisan itu terbaca, dan
+  /// bila warisan juga tidak membuktikan apa pun hasilnya
+  /// `corruptAmbiguous` — pemanggil wajib mengarahkan ke pilihan
+  /// manual / fail-closed, bukan menandai bersih diam-diam (C26).
+  Future<
+    ({
+      CleanSlateDecision? decision,
+      DateTime? pendingCutoffUtc,
+      bool corruptAmbiguous,
+    })
+  >
   _readState(
     String userId,
     Future<SharedPreferences> Function()? prefsProvider,
@@ -182,42 +204,122 @@ class NewDeviceCleanSlateService {
     final prefs = await _getPrefs(prefsProvider);
     final raw = prefs.getString(stateKeyFor(userId));
     if (raw != null && raw.isNotEmpty) {
-      final decoded = jsonDecode(raw);
-      if (decoded is Map) {
-        CleanSlateDecision? decision;
-        for (final d in CleanSlateDecision.values) {
-          if (d.name == decoded['decision']) decision = d;
-        }
-        final pendingRaw = decoded['pending_cutoff'];
-        final pending = pendingRaw is String
-            ? DateTime.tryParse(pendingRaw)?.toUtc()
-            : null;
+      final parsed = _parseStateRecord(raw);
+      if (parsed != null) {
         return (
-          decision: decision,
-          pendingCutoffUtc: decision != null ? null : pending,
+          decision: parsed.decision,
+          pendingCutoffUtc: parsed.pendingCutoffUtc,
+          corruptAmbiguous: false,
         );
       }
-      return (decision: null, pendingCutoffUtc: null);
+      // Korup: coba warisan v1 sebelum menyatakan ambigu.
+      final legacy = _readLegacyState(prefs, userId);
+      if (legacy.decision != null || legacy.pendingCutoffUtc != null) {
+        return (
+          decision: legacy.decision,
+          pendingCutoffUtc: legacy.pendingCutoffUtc,
+          corruptAmbiguous: false,
+        );
+      }
+      return (decision: null, pendingCutoffUtc: null, corruptAmbiguous: true);
     }
-    // Migrasi baca v1 (dua kunci lama): keputusan menang atas pending.
+    final legacy = _readLegacyState(prefs, userId);
+    return (
+      decision: legacy.decision,
+      pendingCutoffUtc: legacy.pendingCutoffUtc,
+      // Warisan v1 yang ada tetapi korup juga ambigu, bukan kosong.
+      corruptAmbiguous: legacy.corrupt,
+    );
+  }
+
+  /// Parse ketat record v2; null = korup (bukan kosong sah). Record
+  /// kosong sah hanya `{"decision":null,"pending_cutoff":null}` persis
+  /// seperti yang ditulis [_writeStateLocked].
+  ({CleanSlateDecision? decision, DateTime? pendingCutoffUtc})?
+  _parseStateRecord(String raw) {
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {
+      return null;
+    }
+    if (decoded is! Map) return null;
+    if (!decoded.containsKey('decision') ||
+        !decoded.containsKey('pending_cutoff')) {
+      return null;
+    }
+    final decisionRaw = decoded['decision'];
+    CleanSlateDecision? decision;
+    if (decisionRaw != null) {
+      for (final d in CleanSlateDecision.values) {
+        if (d.name == decisionRaw) decision = d;
+      }
+      if (decision == null) return null;
+    }
+    final pendingRaw = decoded['pending_cutoff'];
+    DateTime? pending;
+    if (pendingRaw != null) {
+      if (pendingRaw is! String) return null;
+      pending = DateTime.tryParse(pendingRaw)?.toUtc();
+      if (pending == null) return null;
+    }
+    // Keputusan menang atas pending yang ikut tertulis (sembuhkan saat
+    // tulis berikutnya); keduanya sah secara bentuk.
+    return (
+      decision: decision,
+      pendingCutoffUtc: decision != null ? null : pending,
+    );
+  }
+
+  ({CleanSlateDecision? decision, DateTime? pendingCutoffUtc, bool corrupt})
+  _readLegacyState(SharedPreferences prefs, String userId) {
+    var corrupt = false;
     CleanSlateDecision? legacyDecision;
     final legacyRaw = prefs.getString(decisionKeyFor(userId));
-    for (final d in CleanSlateDecision.values) {
-      if (d.name == legacyRaw) legacyDecision = d;
+    if (legacyRaw != null && legacyRaw.isNotEmpty) {
+      for (final d in CleanSlateDecision.values) {
+        if (d.name == legacyRaw) legacyDecision = d;
+      }
+      if (legacyDecision == null) corrupt = true;
     }
     DateTime? legacyPending;
     if (legacyDecision == null) {
       final pendingRaw = prefs.getString(pendingKeyFor(userId));
       if (pendingRaw != null && pendingRaw.isNotEmpty) {
-        final decoded = jsonDecode(pendingRaw);
-        if (decoded is Map && decoded['reset_started_at'] is String) {
-          legacyPending = DateTime.tryParse(
-            decoded['reset_started_at'] as String,
-          )?.toUtc();
+        try {
+          final decoded = jsonDecode(pendingRaw);
+          if (decoded is Map && decoded['reset_started_at'] is String) {
+            legacyPending = DateTime.tryParse(
+              decoded['reset_started_at'] as String,
+            )?.toUtc();
+          }
+        } catch (_) {
+          legacyPending = null;
         }
+        if (legacyPending == null) corrupt = true;
       }
     }
-    return (decision: legacyDecision, pendingCutoffUtc: legacyPending);
+    return (
+      decision: legacyDecision,
+      pendingCutoffUtc: legacyPending,
+      corrupt: corrupt && legacyDecision == null && legacyPending == null,
+    );
+  }
+
+  /// True bila record state korup dan warisan v1 tidak membuktikan
+  /// keputusan/pending apa pun (C26): wajib pilihan manual, dilarang
+  /// ditandai bersih/notNeeded diam-diam. Error baca = true
+  /// (fail-closed).
+  Future<bool> hasCorruptAmbiguousState(
+    String userId, {
+    Future<SharedPreferences> Function()? prefsProvider,
+  }) async {
+    if (userId.isEmpty) return true;
+    try {
+      return (await _readState(userId, prefsProvider)).corruptAmbiguous;
+    } catch (_) {
+      return true;
+    }
   }
 
   /// Menulis record state dalam SATU transaksi kunci tunggal +
@@ -255,7 +357,42 @@ class NewDeviceCleanSlateService {
       // keputusan yang baru saja ditulis jalur lain.
       final current = await _readState(userId, prefsProvider);
       if (decision == null && pendingCutoffUtc == null) {
+        // Tulis kosong (clearPending) tidak boleh menghapus keputusan
+        // maupun menyembuhkan record korup jadi bersih diam-diam.
+        if (current.corruptAmbiguous) return false;
         decision = current.decision;
+      }
+      // C26: pending TIDAK PERNAH menimpa keputusan yang sudah ada,
+      // dan cutoff pending yang sudah durabel tidak digeser tulis
+      // berikutnya (kill/ack tidak menggeser cutoff). Siklus baru
+      // hanya lahir dari record tanpa keputusan (mis. instal ulang).
+      if (decision == null && pendingCutoffUtc != null) {
+        if (current.decision != null) return false;
+        final existingPending = current.pendingCutoffUtc;
+        if (existingPending != null) {
+          return existingPending.isAtSameMomentAs(pendingCutoffUtc);
+        }
+      }
+      // Keputusan berbeda tidak saling menimpa diam-diam; keputusan
+      // sama idempoten. `notNeeded` juga tidak boleh menimpa record
+      // korup ambigu — itu bersih diam-diam, wajib pilihan manual.
+      // Keputusan eksplisit lain (fresh manual / completed sesudah
+      // eksekusi) adalah resolusi manual yang sah atas record korup.
+      if (decision != null) {
+        if (current.decision != null && current.decision != decision) {
+          return false;
+        }
+        if (current.corruptAmbiguous &&
+            decision == CleanSlateDecision.notNeeded) {
+          return false;
+        }
+        // `notNeeded` otomatis juga tidak menghapus pending yang
+        // sedang hidup; fresh manual/completed adalah resolusi
+        // eksplisit atas pending itu.
+        if (decision == CleanSlateDecision.notNeeded &&
+            current.pendingCutoffUtc != null) {
+          return false;
+        }
       }
       final prefs = await _getPrefs(prefsProvider);
       final previousRaw = prefs.getString(stateKeyFor(userId));
@@ -578,6 +715,9 @@ class NewDeviceCleanSlateService {
     try {
       final state = await _readState(userId, prefsProvider);
       if (state.decision != null) return null;
+      // Record korup ambigu: jangan buat pending otomatis menimpa
+      // bukti yang rusak; onboarding mengarahkan ke pilihan manual.
+      if (state.corruptAmbiguous) return null;
       if (state.pendingCutoffUtc != null) {
         markOnboardingArmed(userId);
         return state.pendingCutoffUtc;
@@ -653,9 +793,10 @@ class NewDeviceCleanSlateService {
         null;
   }
 
-  /// Pending ditulis ke record state yang sama dan menggantikan
-  /// keputusan lama secara atomik (siklus clean slate baru): record
-  /// tidak pernah memuat keputusan+pending sekaligus.
+  /// Pending ditulis ke record state yang sama secara atomik: record
+  /// tidak pernah memuat keputusan+pending sekaligus. Menolak (false)
+  /// bila keputusan sudah ada atau cutoff pending lain sudah durabel
+  /// — pending tidak menimpa keputusan/cutoff (C26).
   Future<bool> writePendingCleanSlate({
     required String userId,
     required DateTime resetStartedAtUtc,
@@ -678,6 +819,9 @@ class NewDeviceCleanSlateService {
   }) async {
     try {
       final state = await _readState(userId, prefsProvider);
+      // Pending tak diketahui karena record korup: jangan klaim
+      // sudah terhapus.
+      if (state.corruptAmbiguous) return false;
       if (state.pendingCutoffUtc == null) {
         // Sudah tidak ada pending efektif; sembuhkan warisan v1 bila
         // keputusan ada agar tidak bangkit lagi.
@@ -725,6 +869,9 @@ class NewDeviceCleanSlateService {
       final state = await _readState(userId, prefsProvider);
       if (state.decision != null) return false;
       if (state.pendingCutoffUtc != null) return true;
+      // Record korup ambigu menahan identitas latar sampai pilihan
+      // manual, walau identitas lokal tampak ada (C26).
+      if (state.corruptAmbiguous) return true;
     } catch (_) {
       return true;
     }
@@ -827,6 +974,23 @@ class NewDeviceCleanSlateService {
       return const CleanSlateResult(
         completed: false,
         errorMessage: 'ID pengguna tidak valid.',
+      );
+    }
+
+    // Keputusan durabel yang sudah ada tidak ditimpa eksekusi baru
+    // (C26): pending baru akan ditolak gerbang tulis, jadi gagal
+    // jujur di sini sebelum menyentuh server/riwayat. Record korup
+    // ambigu boleh dilanjutkan hanya lewat eksekusi eksplisit ini
+    // (pilihan manual pengguna), bukan jalur otomatis.
+    final existingDecision = await readDecision(
+      userId,
+      prefsProvider: ports.prefsProvider,
+    );
+    if (existingDecision != null) {
+      return const CleanSlateResult(
+        completed: false,
+        errorMessage:
+            'Status perangkat ini sudah diputuskan sebelumnya sehingga pembersihan riwayat dibatalkan.',
       );
     }
 
@@ -1349,8 +1513,13 @@ class NewDeviceCleanSlateService {
   /// pesan tanpa timestamp terbukti selamat, riwayat terbaca tidak
   /// pernah disentuh, room legal-hold dilewati. Sesuai janji dialog:
   /// "riwayat lama yang tidak terbaca disembunyikan, pesan baru aman".
+  /// Cap satu batch pembersihan manual (C29). Mencapai cap berarti
+  /// pekerjaan dilanjutkan batch berikutnya, bukan selesai permanen.
+  static const int manualCleanupBatchLimit = 5000;
+
   Future<CleanSlateResult> executeManualUnreadableCleanup({
     required DateTime cutoffUtc,
+    bool mayHaveMoreBeyondBatch = false,
     required List<({String id, String roomId, DateTime? createdAt})>
     unreadableRefs,
     required Future<bool> Function(String roomId) isRoomHeld,
@@ -1370,12 +1539,12 @@ class NewDeviceCleanSlateService {
       }
       byRoom.putIfAbsent(ref.roomId, () => []).add(ref.id);
     }
-    var clearedRooms = 0;
-    var heldRooms = 0;
+    final clearedRoomIds = <String>{};
+    final heldRoomIds = <String>{};
     for (final entry in byRoom.entries) {
       final held = await isRoomHeld(entry.key);
       if (held) {
-        heldRooms++;
+        heldRoomIds.add(entry.key);
         continue;
       }
       for (final id in entry.value) {
@@ -1383,14 +1552,101 @@ class NewDeviceCleanSlateService {
       }
       await deleteLocalByIds(entry.value);
       await clearUnreadableSummaryPreview(entry.key);
-      clearedRooms++;
+      clearedRoomIds.add(entry.key);
     }
     return CleanSlateResult(
-      completed: true,
-      clearedRoomCount: clearedRooms,
-      heldRoomCount: heldRooms,
+      // Batch tepat cap belum membuktikan habis: belum selesai.
+      completed: !mayHaveMoreBeyondBatch,
+      clearedRoomCount: clearedRoomIds.length,
+      heldRoomCount: heldRoomIds.length,
       preservedCount: preserved,
+      hasMoreRemaining: mayHaveMoreBeyondBatch,
+      clearedRoomIds: clearedRoomIds,
+      heldRoomIds: heldRoomIds,
+      errorMessage: mayHaveMoreBeyondBatch
+          ? 'Masih ada riwayat lama yang belum dibersihkan. Coba lagi untuk melanjutkan.'
+          : null,
     );
+  }
+
+  /// Pembersihan manual ber-batch sampai daftar tak terbaca pra-cutoff
+  /// terbukti habis (C29): batch tepat [batchLimit] selalu dilanjutkan
+  /// pengambilan berikutnya. Berhenti belum-selesai (tanpa menandai
+  /// permanen) bila batch yang sama berulang tanpa kemajuan, mis.
+  /// seluruhnya room legal-hold yang memang tidak boleh disentuh.
+  Future<CleanSlateResult> executeManualCleanupBatches({
+    required DateTime cutoffUtc,
+    required Future<List<({String id, String roomId, DateTime? createdAt})>>
+    Function(int limit)
+    fetchBatch,
+    required Future<bool> Function(String roomId) isRoomHeld,
+    required Future<void> Function(String messageId, String roomId)
+    hideMessageStrict,
+    required Future<void> Function(List<String> ids) deleteLocalByIds,
+    required Future<void> Function(String roomId) clearUnreadableSummaryPreview,
+    int batchLimit = manualCleanupBatchLimit,
+  }) async {
+    final clearedRoomIds = <String>{};
+    final heldRoomIds = <String>{};
+    var preserved = 0;
+    Set<String>? previousBatchIds;
+    while (true) {
+      final refs = await fetchBatch(batchLimit);
+      if (refs.isEmpty) {
+        return CleanSlateResult(
+          completed: true,
+          clearedRoomCount: clearedRoomIds.length,
+          heldRoomCount: heldRoomIds.length,
+          preservedCount: preserved,
+          clearedRoomIds: clearedRoomIds,
+          heldRoomIds: heldRoomIds,
+        );
+      }
+      final batchIds = refs.map((r) => r.id).toSet();
+      if (previousBatchIds != null &&
+          batchIds.length == previousBatchIds.length &&
+          batchIds.containsAll(previousBatchIds)) {
+        // Batch identik sesudah dikerjakan = tanpa kemajuan (held /
+        // dipertahankan). Jujur belum selesai, jangan loop selamanya
+        // dan jangan tandai selesai permanen.
+        return CleanSlateResult(
+          completed: false,
+          clearedRoomCount: clearedRoomIds.length,
+          heldRoomCount: heldRoomIds.length,
+          preservedCount: preserved,
+          hasMoreRemaining: true,
+          clearedRoomIds: clearedRoomIds,
+          heldRoomIds: heldRoomIds,
+          errorMessage:
+              'Sebagian riwayat lama belum dapat dibersihkan. Coba lagi nanti untuk melanjutkan.',
+        );
+      }
+      previousBatchIds = batchIds;
+      final mayHaveMore = refs.length >= batchLimit;
+      final batch = await executeManualUnreadableCleanup(
+        cutoffUtc: cutoffUtc,
+        mayHaveMoreBeyondBatch: mayHaveMore,
+        unreadableRefs: refs,
+        isRoomHeld: isRoomHeld,
+        hideMessageStrict: hideMessageStrict,
+        deleteLocalByIds: deleteLocalByIds,
+        clearUnreadableSummaryPreview: clearUnreadableSummaryPreview,
+      );
+      clearedRoomIds.addAll(batch.clearedRoomIds);
+      heldRoomIds.addAll(batch.heldRoomIds);
+      preserved += batch.preservedCount;
+      if (!mayHaveMore) {
+        return CleanSlateResult(
+          completed: true,
+          clearedRoomCount: clearedRoomIds.length,
+          heldRoomCount: heldRoomIds.length,
+          preservedCount: preserved,
+          clearedRoomIds: clearedRoomIds,
+          heldRoomIds: heldRoomIds,
+        );
+      }
+      // Tepat cap: lanjutkan batch berikutnya, bukan selesai.
+    }
   }
 
   /// Pembersihan manual eksplisit oleh pengguna ketika cutoff otomatis tidak
@@ -1433,11 +1689,14 @@ class NewDeviceCleanSlateService {
       if (cutoffUtc.isAfter(serverNowUtc)) {
         cutoffUtc = serverNowUtc;
       }
-      final refs = await LocalMessageDatabase.instance
-          .listUnreadableLocalMessages(cutoffUtc: cutoffUtc);
-      final result = await executeManualUnreadableCleanup(
-        cutoffUtc: cutoffUtc,
-        unreadableRefs: refs,
+      final effectiveCutoff = cutoffUtc;
+      final result = await executeManualCleanupBatches(
+        cutoffUtc: effectiveCutoff,
+        fetchBatch: (limit) => LocalMessageDatabase.instance
+            .listUnreadableLocalMessages(
+              cutoffUtc: effectiveCutoff,
+              limit: limit,
+            ),
         isRoomHeld: (roomId) async {
           // Probe legal-hold lewat RPC cutoff epoch: held tidak menulis
           // apa pun; tidak held hanya memasang penanda epoch (tanpa pesan
@@ -1454,9 +1713,14 @@ class NewDeviceCleanSlateService {
             LocalMessageDatabase.instance.deleteLocalMessagesByIds,
         clearUnreadableSummaryPreview: (roomId) => LocalMessageDatabase
             .instance
-            .clearUnreadableRoomSummaryPreview(roomId, cutoffUtc: cutoffUtc),
+            .clearUnreadableRoomSummaryPreview(
+              roomId,
+              cutoffUtc: effectiveCutoff,
+            ),
       );
-      if (result.heldRoomCount == 0) {
+      // Cap/batch belum habis atau room held: TIDAK ditandai selesai
+      // permanen dan notice dipertahankan agar dapat dilanjutkan.
+      if (result.completed && result.heldRoomCount == 0) {
         final marked = await markRetroactiveDone(userId);
         if (!marked) {
           return const CleanSlateResult(
@@ -1466,7 +1730,9 @@ class NewDeviceCleanSlateService {
           );
         }
       }
-      dismissRetroactiveNotice();
+      if (result.completed && result.heldRoomCount == 0) {
+        dismissRetroactiveNotice();
+      }
       ChatRepository.clearAllSessionCaches();
       try {
         unawaited(

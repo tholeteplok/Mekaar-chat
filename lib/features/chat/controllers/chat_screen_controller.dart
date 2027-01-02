@@ -21,8 +21,8 @@ import '../providers/chat_provider.dart';
 /// 4. Supabase Realtime 'chat_rooms' settings stream subscription.
 /// 5. State pengaturan ruangan (auto-delete, burn on exit, scheduled wipe, view once, mute).
 class ChatScreenController extends ChangeNotifier {
-  final String chatId;
-  final String? effectiveOtherUserId;
+  String _chatId;
+  String? _effectiveOtherUserId;
   final String? Function()? getOtherUserId;
   final WidgetRef ref;
   final FocusNode composerFocusNode;
@@ -32,20 +32,29 @@ class ChatScreenController extends ChangeNotifier {
   final ValueNotifier<DateTime?> otherLastSeenNotifier;
 
   ChatScreenController({
-    required this.chatId,
+    required String chatId,
     required this.ref,
     required this.composerFocusNode,
     required this.isKeyboardVisible,
     required this.isMounted,
     required this.otherLastSeenNotifier,
     this.hasExpiringMessages,
-    this.effectiveOtherUserId,
+    String? effectiveOtherUserId,
     this.getOtherUserId,
-  });
+  }) : _chatId = chatId,
+       _effectiveOtherUserId = effectiveOtherUserId;
+
+  /// Room yang sedang terikat controller. Berubah hanya lewat
+  /// [rebindToRoom] saat State layar dipakai ulang untuk room lain (C24).
+  String get chatId => _chatId;
 
   String? get currentOtherUserId =>
-      getOtherUserId?.call() ?? effectiveOtherUserId;
+      getOtherUserId?.call() ?? _effectiveOtherUserId;
 
+  /// Generasi ikatan room: naik tiap [rebindToRoom] agar hasil async room
+  /// lama (load settings, last-seen, wipe/burn) tidak memutasi atau
+  /// menampilkan state room baru.
+  int _roomGeneration = 0;
   Timer? _presenceHeartbeatTimer;
   Timer? _otherLastSeenPollTimer;
   Timer? _purgeTimer;
@@ -86,6 +95,57 @@ class ChatScreenController extends ChangeNotifier {
     unawaited(loadRoomSettings());
     _startPresenceHeartbeat();
     _startPurgeTimer();
+    _startRoomSettingsStream();
+  }
+
+  /// Ikat ulang controller ke room aktif baru saat State [ChatScreen]
+  /// dipakai ulang untuk chatId lain (C24 penutup). Tanpa ini timer,
+  /// stream pengaturan, purge/wipe/burn, dan tampilan pengaturan
+  /// (auto-delete/burn/view-once/mute/last-seen) tetap milik room awal
+  /// dan bermutasi/tampil nyasar di room baru.
+  ///
+  /// Urutan: burn-on-exit room lama dieksekusi untuk room lama (keluar
+  /// room), seluruh timer/stream lama dibatalkan, state pengaturan
+  /// direset ke bawaan, lalu pengaturan room baru dimuat dan timer/stream
+  /// room baru dimulai. Hasil async room lama dibuang lewat generasi.
+  void rebindToRoom(String newChatId, {String? effectiveOtherUserId}) {
+    if (_isDisposed) return;
+    if (newChatId == _chatId) {
+      _effectiveOtherUserId = effectiveOtherUserId;
+      return;
+    }
+    if (_burnOnExit && !_burnTriggered) {
+      unawaited(triggerBurnOnExit());
+    }
+    _roomGeneration++;
+    _chatId = newChatId;
+    _effectiveOtherUserId = effectiveOtherUserId;
+    _presenceHeartbeatTimer?.cancel();
+    _presenceHeartbeatTimer = null;
+    _otherLastSeenPollTimer?.cancel();
+    _otherLastSeenPollTimer = null;
+    _purgeTimer?.cancel();
+    _purgeTimer = null;
+    _scheduledWipeTimer?.cancel();
+    _scheduledWipeTimer = null;
+    _roomSettingsSub?.cancel();
+    _roomSettingsSub = null;
+    _lastReactiveLastSeenRefreshAt = null;
+    _autoDeleteHours = 0;
+    _autoDeleteMinutes = 0;
+    _burnOnExit = false;
+    _burnTriggered = false;
+    _scheduledWipeMode = 'off';
+    _scheduledWipeTargetAt = null;
+    _isViewOnce = false;
+    _isMuted = false;
+    otherLastSeenNotifier.value = null;
+    notifyListeners();
+    unawaited(loadRoomSettings());
+    if (!_isPaused) {
+      _startPresenceHeartbeat();
+      _startPurgeTimer();
+    }
     _startRoomSettingsStream();
   }
 
@@ -130,6 +190,7 @@ class ChatScreenController extends ChangeNotifier {
     }
     final otherId = currentOtherUserId;
     if (otherId == null) return;
+    final generation = _roomGeneration;
 
     final now = DateTime.now();
     final last = _lastReactiveLastSeenRefreshAt;
@@ -140,7 +201,10 @@ class ChatScreenController extends ChangeNotifier {
 
     try {
       final lastSeen = await ref.read(chatRepositoryProvider).getLastSeen(otherId);
-      if (!_isDisposed && !_isPaused && isMounted()) {
+      if (!_isDisposed &&
+          !_isPaused &&
+          isMounted() &&
+          generation == _roomGeneration) {
         otherLastSeenNotifier.value = lastSeen;
       }
     } catch (_) {}
@@ -199,6 +263,7 @@ class ChatScreenController extends ChangeNotifier {
 
   /// Berlangganan perubahan baris tabel 'chat_rooms' di Supabase Realtime.
   void _startRoomSettingsStream() {
+    final generation = _roomGeneration;
     try {
       _roomSettingsSub?.cancel();
       _roomSettingsSub = Supabase.instance.client
@@ -207,7 +272,9 @@ class ChatScreenController extends ChangeNotifier {
           .eq('id', chatId)
           .skip(1)
           .listen((_) {
-            if (!_isDisposed && isMounted()) {
+            if (!_isDisposed &&
+                isMounted() &&
+                generation == _roomGeneration) {
               loadRoomSettings();
             }
           });
@@ -219,6 +286,8 @@ class ChatScreenController extends ChangeNotifier {
   /// Memuat konfigurasi pengaturan ruangan terkini secara paralel.
   Future<void> loadRoomSettings() async {
     if (_isDisposed) return;
+    final roomId = _chatId;
+    final generation = _roomGeneration;
     try {
       final repo = ref.read(chatRepositoryProvider);
 
@@ -230,13 +299,13 @@ class ChatScreenController extends ChangeNotifier {
         })
       > fetchPrivacySettings() async {
         try {
-          return await repo.getRoomPrivacySettings(chatId);
+          return await repo.getRoomPrivacySettings(roomId);
         } on UnimplementedError {
           // Kompatibilitas dengan Fake ChatRepository pada widget test
           final legacyResults = await Future.wait<dynamic>([
-            repo.getRoomDisappearingMinutes(chatId),
-            repo.getRoomBurnOnExit(chatId),
-            repo.getRoomScheduledWipe(chatId).catchError((_) => null),
+            repo.getRoomDisappearingMinutes(roomId),
+            repo.getRoomBurnOnExit(roomId),
+            repo.getRoomScheduledWipe(roomId).catchError((_) => null),
           ]);
           return (
             disappearingMinutes: legacyResults[0] as int,
@@ -252,7 +321,7 @@ class ChatScreenController extends ChangeNotifier {
             .then<SharedPreferences?>((p) => p)
             .catchError((_) => null),
         repo
-            .getRoomPreferences(chatId)
+            .getRoomPreferences(roomId)
             .then<dynamic>((p) => p)
             .catchError((_) => null),
       ]);
@@ -279,10 +348,14 @@ class ChatScreenController extends ChangeNotifier {
       }
 
       final savedViewOnce =
-          prefs?.getBool('room_view_once_$chatId') ?? false;
+          prefs?.getBool('room_view_once_$roomId') ?? false;
       final loadedMuted = (participantPrefs?.isMuted as bool?) ?? false;
 
-      if (_isDisposed || !isMounted()) return;
+      // C24: load room lama yang selesai terlambat tidak boleh menimpa
+      // pengaturan room aktif.
+      if (_isDisposed || !isMounted() || generation != _roomGeneration) {
+        return;
+      }
 
       _autoDeleteMinutes = roomAutoDeleteMinutes;
       _autoDeleteHours = (_autoDeleteMinutes / 60).ceil();
@@ -294,7 +367,7 @@ class ChatScreenController extends ChangeNotifier {
       notifyListeners();
 
       if (roomBurnOnExit) {
-        unawaited(LocalMessageDatabase.instance.deleteDraft(chatId));
+        unawaited(LocalMessageDatabase.instance.deleteDraft(roomId));
       }
       syncPurgeTimerState();
       scheduleWipeTimer();
@@ -305,6 +378,7 @@ class ChatScreenController extends ChangeNotifier {
   void scheduleWipeTimer() {
     _scheduledWipeTimer?.cancel();
     if (_scheduledWipeMode == 'off' || _scheduledWipeTargetAt == null) return;
+    final generation = _roomGeneration;
 
     final now = DateTime.now().toUtc();
     final diff = _scheduledWipeTargetAt!.difference(now);
@@ -322,8 +396,12 @@ class ChatScreenController extends ChangeNotifier {
     }
 
     _scheduledWipeTimer = Timer(diff, () {
+      if (generation != _roomGeneration) return;
       triggerLocalScheduledWipe();
-      if (_scheduledWipeMode == 'daily' && !_isDisposed && isMounted()) {
+      if (_scheduledWipeMode == 'daily' &&
+          !_isDisposed &&
+          isMounted() &&
+          generation == _roomGeneration) {
         _scheduledWipeTargetAt = _scheduledWipeTargetAt!.add(
           const Duration(days: 1),
         );
@@ -336,22 +414,30 @@ class ChatScreenController extends ChangeNotifier {
   /// Eksekusi pembersihan terjadwal lokal & invalidasi cache pesan.
   Future<void> triggerLocalScheduledWipe() async {
     if (_isDisposed) return;
+    // C24: wipe menarget room saat dipicu; penyelesaian terlambat sesudah
+    // rebind menginvalidasi room itu, bukan room aktif baru, dan tidak
+    // mereset mode wipe room baru / menampilkan dialog nyasar.
+    final roomId = _chatId;
+    final generation = _roomGeneration;
     try {
       final res = await ref
           .read(chatRepositoryProvider)
-          .executeRoomScheduledWipe(chatId);
+          .executeRoomScheduledWipe(roomId);
       if (res.outcome == RoomDeletionOutcome.heldByLegalHold) {
-        _showLegalHoldBlockedDialog(
-          title: 'Pembersihan Ditahan',
-          message: MekaarCopy.legalHoldClearHistoryMessage,
-        );
+        if (generation == _roomGeneration) {
+          _showLegalHoldBlockedDialog(
+            title: 'Pembersihan Ditahan',
+            message: MekaarCopy.legalHoldClearHistoryMessage,
+          );
+        }
         return;
       }
       if (res.outcome == RoomDeletionOutcome.completed &&
           !_isDisposed &&
           isMounted()) {
-        ref.invalidate(chatMessagesProvider(chatId));
-        if (_scheduledWipeMode == 'one_shot') {
+        ref.invalidate(chatMessagesProvider(roomId));
+        if (generation == _roomGeneration &&
+            _scheduledWipeMode == 'one_shot') {
           _scheduledWipeMode = 'off';
           _scheduledWipeTargetAt = null;
           notifyListeners();
@@ -364,22 +450,28 @@ class ChatScreenController extends ChangeNotifier {
   Future<void> triggerBurnOnExit() async {
     if (_burnTriggered || !_burnOnExit || _isDisposed) return;
     _burnTriggered = true;
-    unawaited(VideoPlaybackLifecycleService.instance.sweepRoomCaches(chatId));
+    // C24: burn menarget room saat dipicu (mis. room lama saat rebind),
+    // bukan room aktif sesudahnya.
+    final roomId = _chatId;
+    final generation = _roomGeneration;
+    unawaited(VideoPlaybackLifecycleService.instance.sweepRoomCaches(roomId));
     try {
       final outcome = await ref
           .read(chatRepositoryProvider)
-          .executeRoomBurnOnExit(chatId);
+          .executeRoomBurnOnExit(roomId);
       if (outcome == RoomDeletionOutcome.heldByLegalHold) {
-        _showLegalHoldBlockedDialog(
-          title: 'Penghapusan Ditahan',
-          message: MekaarCopy.legalHoldClearHistoryMessage,
-        );
+        if (generation == _roomGeneration) {
+          _showLegalHoldBlockedDialog(
+            title: 'Penghapusan Ditahan',
+            message: MekaarCopy.legalHoldClearHistoryMessage,
+          );
+        }
         return;
       }
       if (outcome == RoomDeletionOutcome.completed &&
           !_isDisposed &&
           isMounted()) {
-        ref.invalidate(chatMessagesProvider(chatId));
+        ref.invalidate(chatMessagesProvider(roomId));
       }
     } catch (_) {}
   }

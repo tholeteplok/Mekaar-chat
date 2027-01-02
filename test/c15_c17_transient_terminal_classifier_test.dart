@@ -203,8 +203,8 @@ void main() {
   });
 
   group('C15 runner pending', () {
-    test('state terpasang + probe inconclusive berulang: attempt tidak naik, '
-        'tidak terminal, tidak request', () async {
+    test('state terpasang + probe inconclusive berulang: eskalasi terukur '
+        'berbatas, terminal jujur sesudah batas, tanpa request', () async {
       final store = InMemorySenderKeyStore();
       final repo = _MemoryChatRepo();
       final dist = _dist(store: store, repo: repo)
@@ -243,20 +243,44 @@ void main() {
       );
       await _saveState(store, groupId: 'grp-c15a', keyId: 1, at: t0);
 
-      // Jauh melewati jendela eskalasi lama (±30 menit, 6 attempt).
-      for (var i = 0; i < 10; i++) {
+      // Probe mengikuti jadwal jeda naik (5,10,20,... menit): sebelum
+      // batas tidak terminal, attempt request tidak naik, tidak request.
+      var now = t0;
+      const maxProbes = PendingProbeEscalation.maxProbeInconclusiveAttempts;
+      for (var i = 1; i < maxProbes; i++) {
         await dist.processDuePendingKeyRequests(
           currentUserId: 'me',
-          now: t0.add(Duration(minutes: 6 * i)),
+          now: now,
         );
+        final pending = await _pending(store, t0);
+        expect(pending, isNotNull, reason: 'probe ke-$i belum terminal');
+        expect(pending!.attemptCount, 0);
+        expect(pending.lastStatus, 'probeInconclusive:$i');
+        expect(
+          pending.nextRetryAtUtc,
+          now.add(PendingProbeEscalation.delayForCount(i)),
+          reason: 'jeda probe ke-$i naik terukur, bukan 5 menit tetap',
+        );
+        expect(terminalCalls, 0);
+        now = pending.nextRetryAtUtc;
       }
-      expect(probeCalls, 10, reason: 'runner mencoba dekripsi tiap due');
-      expect(terminalCalls, 0);
-      expect(repo.sent, isEmpty);
-      final pending = await _pending(store, t0);
-      expect(pending, isNotNull);
-      expect(pending!.attemptCount, 0);
-      expect(pending.lastStatus, 'stateInstalledAwaitingPlaintext');
+      // Registrasi ulang di tengah eskalasi tidak mereset hitungan.
+      await dist.registerPendingKeyRequest(
+        groupId: 'grp-c15a',
+        senderId: 'bob',
+        keyId: 1,
+        now: now,
+      );
+      expect(
+        (await _pending(store, t0))!.lastStatus,
+        'probeInconclusive:${maxProbes - 1}',
+      );
+      // Probe ke-batas: terminal jujur, registry dihapus sesudah terbukti.
+      await dist.processDuePendingKeyRequests(currentUserId: 'me', now: now);
+      expect(probeCalls, maxProbes);
+      expect(terminalCalls, 1, reason: 'terminal minta kirim ulang');
+      expect(repo.sent, isEmpty, reason: 'tidak request kunci ulang');
+      expect(await _pending(store, t0), isNull);
     });
 
     test('attempt maksimum + state terpasang + probe plaintext terbukti: '
@@ -322,9 +346,16 @@ void main() {
         );
         await _saveState(store, groupId: 'grp-c15c', keyId: 1, at: t0);
 
-        // Probe absen.
+        // Probe absen: bukan bukti dekripsi gagal — tidak terminal,
+        // tetapi hitungan + jeda naik terukur (bukan 5 menit selamanya).
         await dist.processDuePendingKeyRequests(currentUserId: 'me', now: t0);
-        expect((await _pending(store, t0))!.attemptCount, 0);
+        var pendingAbsent = await _pending(store, t0);
+        expect(pendingAbsent!.attemptCount, 0);
+        expect(pendingAbsent.lastStatus, 'probeUnavailable:1');
+        expect(
+          pendingAbsent.nextRetryAtUtc,
+          t0.add(const Duration(minutes: 5)),
+        );
 
         // Probe melempar error tak dikenal.
         dist.pendingPlaintextProbe = ({
@@ -334,11 +365,17 @@ void main() {
         }) async => throw StateError('boom');
         await dist.processDuePendingKeyRequests(
           currentUserId: 'me',
-          now: t0.add(const Duration(minutes: 6)),
+          now: t0.add(const Duration(minutes: 5)),
         );
         final pending = await _pending(store, t0);
         expect(pending, isNotNull);
         expect(pending!.attemptCount, 0);
+        expect(pending.lastStatus, 'probeUnavailable:2');
+        expect(
+          pending.nextRetryAtUtc,
+          t0.add(const Duration(minutes: 15)),
+          reason: 'jeda kedua 10 menit, naik dari 5 menit',
+        );
         expect(repo.sent, isEmpty);
       },
     );

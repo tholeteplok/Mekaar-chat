@@ -1915,11 +1915,13 @@ class GroupKeyDistributionService {
           );
 
       // C15 (classifier bersama): state terpasang BUKAN bukti plaintext.
-      // Runner wajib mencoba dekripsi (probe) lebih dulu; tanpa bukti
-      // plaintext/terminal, attempt TIDAK naik menuju terminal dan pesan
-      // yang sebenarnya sudah bisa didekripsi tidak pernah terminal
-      // durabel hanya karena room tidak dibuka. Pemeriksaan ini mendahului
-      // eskalasi terminal agar state yang tiba terlambat tetap diprobe.
+      // Runner wajib mencoba dekripsi (probe) lebih dulu; attempt request
+      // TIDAK naik di jalur ini dan pesan yang terbukti bisa didekripsi
+      // tidak pernah terminal durabel hanya karena room tidak dibuka.
+      // Probe inconclusive berulang dieskalasi terukur-berbatas
+      // (PendingProbeEscalation) menuju terminal jujur sesudah batasnya.
+      // Pemeriksaan ini mendahului eskalasi terminal request agar state
+      // yang tiba terlambat tetap diprobe.
       SenderKeyState? existingState;
       try {
         existingState = await _senderKeyStore.getSenderState(
@@ -1937,14 +1939,26 @@ class GroupKeyDistributionService {
         continue;
       }
       if (existingState != null) {
-        final probe = pendingPlaintextProbe;
-        if (probe == null) {
-          // Hook probe absen: bukti plaintext tak dapat diperoleh.
+        // C15 penutup: eskalasi probe terukur-berbatas. Hitungan durabel
+        // dikodekan di last_status (PendingProbeEscalation); attempt
+        // request tidak naik, tetapi probe inconclusive berulang tidak
+        // lagi dijadwal ulang 5 menit selamanya.
+        Future<void> rescheduleProbeUnavailable() async {
+          final count =
+              PendingProbeEscalation.unavailableCount(entry.lastStatus) + 1;
           await reschedule(
             attemptCount: entry.attemptCount,
-            delay: const Duration(minutes: 5),
-            status: 'stateInstalledAwaitingPlaintext',
+            delay: PendingProbeEscalation.delayForCount(count),
+            status: PendingProbeEscalation.unavailableStatus(count),
           );
+        }
+
+        final probe = pendingPlaintextProbe;
+        if (probe == null) {
+          // Hook probe absen: plaintext belum pernah dicoba, jadi tidak
+          // pernah terminal — tetapi jeda naik berplafon dan status
+          // menjelaskan sebabnya, bukan 5 menit selamanya.
+          await rescheduleProbeUnavailable();
           continue;
         }
         PendingKeyEvidence evidence;
@@ -1963,6 +1977,10 @@ class GroupKeyDistributionService {
           );
           evidence = PendingKeyEvidence.unknownError;
         }
+        if (evidence == PendingKeyEvidence.unknownError) {
+          await rescheduleProbeUnavailable();
+          continue;
+        }
         final decision = PendingKeyOutcomeClassifier.decide(evidence);
         if (decision.mayDeletePending) {
           try {
@@ -1977,19 +1995,65 @@ class GroupKeyDistributionService {
               '(${entry.groupId}, ${entry.senderId}, '
               '${entry.keyId}): ${e.runtimeType}',
             );
+            final count =
+                PendingProbeEscalation.deleteFailedCount(entry.lastStatus) +
+                1;
             await reschedule(
               attemptCount: entry.attemptCount,
-              delay: const Duration(minutes: 5),
-              status: 'stateInstalledAwaitingPlaintext',
+              delay: PendingProbeEscalation.delayForCount(count),
+              status: PendingProbeEscalation.deleteFailedStatus(count),
             );
           }
           continue;
         }
-        // Belum terbukti: jadwalkan ulang TANPA menaikkan attempt.
+        // Probe inconclusive: naikkan hitungan durabel + jeda eksponensial
+        // berplafon. Sesudah batas, terminal jujur minta kirim ulang —
+        // hanya dihapus sesudah penandaan terminal terbukti (hook absen /
+        // unproven mempertahankan registry pada jeda plafon dengan status
+        // eskalasi yang menjelaskan, dan probe berikutnya tetap memberi
+        // kesempatan plaintext terbukti sebelum terminal dicoba lagi).
+        final probeCount =
+            PendingProbeEscalation.inconclusiveCount(entry.lastStatus) + 1;
+        if (probeCount >=
+            PendingProbeEscalation.maxProbeInconclusiveAttempts) {
+          final terminalHook = onKeyUnavailableReceived;
+          var terminalProven = false;
+          if (terminalHook != null) {
+            try {
+              await terminalHook(
+                groupId: entry.groupId,
+                senderId: entry.senderId,
+                requestedKeyId: entry.keyId,
+              );
+              await _senderKeyStore.deletePendingKeyRequest(
+                entry.groupId,
+                entry.senderId,
+                entry.keyId,
+              );
+              terminalProven = true;
+            } catch (e) {
+              _logger.w(
+                'Terminal probe inconclusive belum terbukti '
+                '(${entry.groupId}, ${entry.senderId}, '
+                '${entry.keyId}): ${e.runtimeType}',
+              );
+            }
+          }
+          if (!terminalProven) {
+            await reschedule(
+              attemptCount: entry.attemptCount,
+              delay: PendingProbeEscalation.maxProbeDelay,
+              status: PendingProbeEscalation.inconclusiveStatus(
+                PendingProbeEscalation.maxProbeInconclusiveAttempts,
+              ),
+            );
+          }
+          continue;
+        }
         await reschedule(
           attemptCount: entry.attemptCount,
-          delay: const Duration(minutes: 5),
-          status: 'stateInstalledAwaitingPlaintext',
+          delay: PendingProbeEscalation.delayForCount(probeCount),
+          status: PendingProbeEscalation.inconclusiveStatus(probeCount),
         );
         continue;
       }

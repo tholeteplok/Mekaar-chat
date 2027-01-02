@@ -296,9 +296,21 @@ void main() {
         userId: 'user-2',
         resetStartedAtUtc: DateTime.utc(2026, 12, 28, 16, 0, 0),
       );
+      // C26: keputusan durabel tidak ditimpa pending warisan.
       expect(
         await NewDeviceCleanSlateService.instance
             .shouldSkipBackgroundIdentityInit('user-2'),
+        isFalse,
+      );
+
+      // Akun tanpa keputusan durabel yang punya pending tetap ditahan.
+      await NewDeviceCleanSlateService.instance.writePendingCleanSlate(
+        userId: 'user-pending',
+        resetStartedAtUtc: DateTime.utc(2026, 12, 28, 16, 0, 0),
+      );
+      expect(
+        await NewDeviceCleanSlateService.instance
+            .shouldSkipBackgroundIdentityInit('user-pending'),
         isTrue,
       );
       },

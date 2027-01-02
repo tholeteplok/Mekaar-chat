@@ -171,12 +171,13 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
         final peerPub = peerKeys.x25519PublicKey;
         final peerEdPub = peerKeys.ed25519IdentityKey;
         if (peerPub == null || peerPub.isEmpty) {
-          if (quarantineIds.contains(memberId)) failedIds.add(memberId);
+          // C22: peerPub kosong = belum terperiksa, bukan aman diam-diam.
+          failedIds.add(memberId);
           continue;
         }
         final fp = E2eeService.getPublicKeyFingerprint(peerPub);
         if (fp.isEmpty) {
-          if (quarantineIds.contains(memberId)) failedIds.add(memberId);
+          failedIds.add(memberId);
           continue;
         }
         final edFp = (peerEdPub != null && peerEdPub.isNotEmpty)

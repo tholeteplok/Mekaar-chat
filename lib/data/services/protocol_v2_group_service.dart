@@ -245,6 +245,16 @@ class ProtocolV2GroupService {
 
   int _nowMs(DateTime? now) => (now ?? DateTime.now().toUtc()).millisecondsSinceEpoch;
 
+  /// Handle grup wajib handle engine milik user sesi aktif; handle
+  /// terkarantina/milik akun lama ditolak sebelum menyentuh Rust (C7).
+  void _requireOwnedHandle(BigInt handleId) {
+    if (!_v2.isHandleUsableForSession(handleId)) {
+      throw StateError(
+        'Handle engine v2 $handleId bukan milik sesi aktif; ditolak',
+      );
+    }
+  }
+
   Future<String> ensureSenderKey({
     required BigInt handleId,
     required String groupId,
@@ -252,11 +262,14 @@ class ProtocolV2GroupService {
   }) =>
       _coordinator.runGroupSerialized(
         groupId: groupId,
-        action: () => _bridge.ensureSenderKeyJson(
-          handleId: handleId,
-          groupId: groupId,
-          nowMs: _nowMs(now),
-        ),
+        action: () {
+          _requireOwnedHandle(handleId);
+          return _bridge.ensureSenderKeyJson(
+            handleId: handleId,
+            groupId: groupId,
+            nowMs: _nowMs(now),
+          );
+        },
       );
 
   Future<bool> registerIncomingSkdm({
@@ -267,11 +280,14 @@ class ProtocolV2GroupService {
   }) =>
       _coordinator.runGroupSerialized(
         groupId: groupId,
-        action: () => _bridge.registerSkdmJson(
-          handleId: handleId,
-          skdmJson: skdmJson,
-          nowMs: _nowMs(now),
-        ),
+        action: () {
+          _requireOwnedHandle(handleId);
+          return _bridge.registerSkdmJson(
+            handleId: handleId,
+            skdmJson: skdmJson,
+            nowMs: _nowMs(now),
+          );
+        },
       );
 
   Future<GroupV2SyncResult> syncMembersAndRotateIfNeeded({
@@ -283,6 +299,7 @@ class ProtocolV2GroupService {
       _coordinator.runGroupSerialized(
         groupId: groupId,
         action: () async {
+          _requireOwnedHandle(handleId);
           final dto = await _bridge.syncMembers(
             handleId: handleId,
             groupId: groupId,
@@ -316,6 +333,7 @@ class ProtocolV2GroupService {
       _coordinator.runGroupSerialized(
         groupId: groupId,
         action: () async {
+          _requireOwnedHandle(handleId);
           final pending = await _bridge.pendingSkdmRecipients(
             handleId: handleId,
             groupId: groupId,
@@ -358,12 +376,15 @@ class ProtocolV2GroupService {
   }) =>
       _coordinator.runGroupSerialized(
         groupId: groupId,
-        action: () => _bridge.encryptGroupJson(
-          handleId: handleId,
-          groupId: groupId,
-          plaintext: plaintext,
-          nowMs: _nowMs(now),
-        ),
+        action: () {
+          _requireOwnedHandle(handleId);
+          return _bridge.encryptGroupJson(
+            handleId: handleId,
+            groupId: groupId,
+            plaintext: plaintext,
+            nowMs: _nowMs(now),
+          );
+        },
       );
 
   Future<List<int>> decryptAndPersistGroupMessage({
@@ -393,6 +414,7 @@ class ProtocolV2GroupService {
     return _coordinator.runGroupSerialized(
       groupId: groupId,
       action: () async {
+        _requireOwnedHandle(handleId);
         final plaintext = await _bridge.decryptGroupJson(
           handleId: handleId,
           messageId: messageId,
@@ -415,9 +437,9 @@ class ProtocolV2GroupService {
   }) =>
       _coordinator.runGroupSerialized(
         groupId: groupId,
-        action: () => _bridge.clearGroup(
-          handleId: handleId,
-          groupId: groupId,
-        ),
+        action: () {
+          _requireOwnedHandle(handleId);
+          return _bridge.clearGroup(handleId: handleId, groupId: groupId);
+        },
       );
 }

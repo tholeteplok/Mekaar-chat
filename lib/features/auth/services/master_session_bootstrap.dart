@@ -63,24 +63,42 @@ class MasterSessionBootstrap {
   }
 
   /// Menyiapkan state lokal sesi Master secara penuh dan membuka seluruh slot Vault ({1, 2, 3}).
-  static Future<void> prepareSession(
+  /// Mengembalikan false bila teardown decoy belum terkonfirmasi
+  /// dalam batas waktu (engine tetap terkarantina+retry latar dan
+  /// tidak dapat dipakai); true bila tidak ada teardown gagal.
+  static Future<bool> prepareSession(
     WidgetRef ref, {
     required bool isDecoy,
     required bool isDuress,
     bool reloadLocalRooms = true,
     bool triggerPurge = false,
+    @visibleForTesting ProtocolV2Service? v2ServiceOverride,
+    @visibleForTesting Duration? teardownTimeoutOverride,
 
     /// False bila pembukaan vault dari PIN gagal: slot vault tetap
     /// terkunci walau sesi master, tidak diklaim terbuka (C25).
     bool vaultOpened = true,
   }) async {
+    var teardownConfirmed = true;
     if (isDecoy || isDuress) {
-      // Sesi guest/decoy tidak pernah memegang engine v2 terbuka (R1 P0).
-      unawaited(
-        ProtocolV2Service.instance.teardownAtomically(
-          reason: ProtocolV2TeardownReason.guestSwitch,
-        ),
-      );
+      // Sesi guest/decoy tidak pernah memegang engine v2 terbuka
+      // (R1 P0/C6): teardown di-await berbatas SEBELUM pemanggil
+      // (splash guest) boleh navigasi, bukan unawaited. Timeout/
+      // belum terkonfirmasi tidak ditelan: engine sudah dilepas
+      // sinkron+terkarantina, hasil false dilaporkan ke pemanggil.
+      try {
+        await (v2ServiceOverride ?? ProtocolV2Service.instance)
+            .teardownAtomically(
+              reason: ProtocolV2TeardownReason.guestSwitch,
+            )
+            .timeout(teardownTimeoutOverride ?? const Duration(seconds: 5));
+      } catch (e) {
+        teardownConfirmed = false;
+        debugPrint(
+          '[MasterSessionBootstrap] Teardown v2 decoy belum '
+          'terkonfirmasi, handle terkarantina+retry latar: $e',
+        );
+      }
     }
     ChatRepository.clearAllSessionCaches();
     try {
@@ -187,6 +205,7 @@ class MasterSessionBootstrap {
         await E2eeService.instance.ensureIdentity();
       }().catchError((_) {}));
     }
+    return teardownConfirmed;
   }
 
   /// Menjalankan bootstrap Protokol v2 lalu segera menguras antrean `v2_staging`
@@ -209,9 +228,18 @@ class MasterSessionBootstrap {
     final cleanUid = userId.trim();
     final v2 = v2Service ?? ProtocolV2Service.instance;
     if (isGuestMode) {
-      await v2.teardownAtomically(
-        reason: ProtocolV2TeardownReason.guestSwitch,
-      );
+      try {
+        await v2
+            .teardownAtomically(
+              reason: ProtocolV2TeardownReason.guestSwitch,
+            )
+            .timeout(const Duration(seconds: 5));
+      } catch (e) {
+        debugPrint(
+          '[MasterSessionBootstrap] Teardown v2 guest belum '
+          'terkonfirmasi, handle terkarantina+retry latar: $e',
+        );
+      }
       return 0;
     }
     if (cleanUid.isEmpty || !v2.isEnabled || LocalMessageDatabase.instance.isDecoy) {
@@ -225,7 +253,7 @@ class MasterSessionBootstrap {
     if (!isStillUnlocked() ||
         isGuestMode ||
         LocalMessageDatabase.instance.isDecoy ||
-        !v2.isEngineReady) {
+        !v2.isEngineReadyFor(cleanUid)) {
       return 0;
     }
     return chatRepository.recoverStagedV2Messages(

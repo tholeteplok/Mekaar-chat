@@ -167,17 +167,19 @@ void main() {
         CleanSlateDecision.freshRegistration,
       );
       expect(await slate.shouldSkipBackgroundIdentityInit(uid), isFalse);
-      // Siklus baru: pending menggantikan keputusan dalam record yang
-      // sama, tidak pernah keduanya sekaligus.
+      // C26 penutup: pending TIDAK menimpa keputusan yang sudah ada.
       expect(
         await slate.writePendingCleanSlate(
           userId: uid,
           resetStartedAtUtc: t0,
         ),
-        isTrue,
+        isFalse,
       );
-      expect(await slate.readDecision(uid), isNull);
-      expect(await slate.readPendingCleanSlate(uid), equals(t0));
+      expect(
+        await slate.readDecision(uid),
+        CleanSlateDecision.freshRegistration,
+      );
+      expect(await slate.readPendingCleanSlate(uid), isNull);
     });
 
     test('warisan v1 keputusan+pending: keputusan menang', () async {

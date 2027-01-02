@@ -51,6 +51,15 @@ class DecryptFailureClassifier {
           GroupE2eeService.unrecoverableCounterSentinel,
       };
 
+  /// Sentinel tampilan langsung dari error (catch luar room/notifikasi
+  /// memakai ini agar error lolos tidak menjadi sentinel permanen).
+  static String sentinelForError(Object error) =>
+      sentinelFor(classify(error));
+
+  /// Hanya error terbukti tak dapat dipulihkan yang permanen.
+  static bool isPermanentError(Object error) =>
+      classify(error) == DecryptFailureDisposition.unrecoverableCounter;
+
   static bool isTransientError(Object error) =>
       error is SenderKeyStorageException ||
       error is TimeoutException ||

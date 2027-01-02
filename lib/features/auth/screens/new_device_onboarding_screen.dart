@@ -49,6 +49,9 @@ Future<bool> ensureCleanSlateDecisionDurableBeforeHome(
   while (true) {
     final existing = await slate.readDecision(userId);
     if (existing != null) return true;
+    // Record korup ambigu tidak ditandai notNeeded diam-diam (C26);
+    // shouldShowNewDeviceOnboarding mengarahkannya ke pilihan manual.
+    if (await slate.hasCorruptAmbiguousState(userId)) return false;
     final ok = await slate.writeDecision(
       userId: userId,
       decision: CleanSlateDecision.notNeeded,
@@ -121,6 +124,13 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
   if (await slate.hasPendingCleanSlate(uid)) {
     slate.markOnboardingArmed(uid);
     return NewDeviceOnboardingDecision.showOnboarding;
+  }
+  // C26: record v2 korup tanpa bukti warisan v1 = ambigu manual,
+  // bukan bersih diam-diam — bahkan bila identitas lokal ada dan
+  // sebelum pembuktian fresh otomatis apa pun.
+  if (await slate.hasCorruptAmbiguousState(uid)) {
+    slate.markOnboardingArmed(uid);
+    return NewDeviceOnboardingDecision.needsManualChoice;
   }
   final identityPresent = xState == LocalIdentityStorageState.present &&
       edState == LocalIdentityStorageState.present;

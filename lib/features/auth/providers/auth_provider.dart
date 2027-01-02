@@ -150,6 +150,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
         case AuthChangeEvent.userUpdated:
           final incomingUser = data.session?.user;
           if (incomingUser != null) {
+            // Login/ganti akun: engine user lama dikarantina sinkron
+            // sebelum state user baru terlihat/kirim pertama (C7),
+            // walau teardown logout sebelumnya timeout/menggantung.
+            _protocolV2.bindActiveSessionUser(incomingUser.id);
             final prevUid = state.user?.id;
             if (prevUid != null && prevUid != incomingUser.id) {
               unawaited(
@@ -177,9 +181,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
             ),
           );
           unawaited(
-            _protocolV2.teardownAtomically(
-              reason: ProtocolV2TeardownReason.logout,
-            ),
+            _protocolV2
+                .teardownAtomically(reason: ProtocolV2TeardownReason.logout)
+                .catchError((Object e) {
+                  debugPrint(
+                    '[Auth] Teardown v2 signedOut belum terkonfirmasi, '
+                    'handle terkarantina+retry latar: $e',
+                  );
+                }),
           );
           unawaited(PushNotificationService.syncSessionUnlockMode('master'));
           state = AuthState(isLoading: false);
@@ -202,6 +211,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
       //    user == null karena I/O FlutterSecureStorage belum selesai.
       final session = Supabase.instance.client.auth.currentSession;
       if (session != null) {
+        _protocolV2.bindActiveSessionUser(session.user.id);
         state = state.copyWith(user: session.user);
         await _authRepository.clearStaleLocalStateIfUserChanged(
           session.user.id,
@@ -685,7 +695,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await _protocolV2
           .teardownAtomically(reason: ProtocolV2TeardownReason.logout)
           .timeout(const Duration(seconds: 5));
-    } catch (_) {}
+    } catch (e) {
+      // Timeout teardown tidak jadi sukses diam-diam: engine sudah
+      // dilepas+terkarantina sinkron dan retry latar berjalan, sesi
+      // terikat dikosongkan, logout tetap lanjut (C6/C7).
+      debugPrint(
+        '[Auth] Teardown v2 logout belum terkonfirmasi, handle '
+        'terkarantina+retry latar: $e',
+      );
+      _protocolV2.bindActiveSessionUser(null);
+    }
     await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
     await DatabaseKeyService.instance.lockVault();
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
@@ -775,7 +794,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await _protocolV2
           .teardownAtomically(reason: ProtocolV2TeardownReason.logout)
           .timeout(const Duration(seconds: 5));
-    } catch (_) {}
+    } catch (e) {
+      // Timeout teardown tidak jadi sukses diam-diam: engine sudah
+      // dilepas+terkarantina sinkron dan retry latar berjalan, sesi
+      // terikat dikosongkan, logout tetap lanjut (C6/C7).
+      debugPrint(
+        '[Auth] Teardown v2 logout belum terkonfirmasi, handle '
+        'terkarantina+retry latar: $e',
+      );
+      _protocolV2.bindActiveSessionUser(null);
+    }
     await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
     await DatabaseKeyService.instance.lockVault();
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
@@ -1131,9 +1159,15 @@ class AuthNotifier extends StateNotifier<AuthState> {
         // penutupan native dibatasi di dalam teardown itu sendiri
         // (karantina handle), jadi await ini tidak menggantung bebas.
         try {
-          await _protocolV2.teardownAtomically(
-            reason: ProtocolV2TeardownReason.guestSwitch,
-          );
+          // Awaited berbatas (C6): teardown yang menggantung di
+          // antrean lifecycle tidak menyandera transisi PIN; engine
+          // sudah dilepas sinkron, kegagalan menolak transisi ini
+          // dan percobaan berikutnya dapat berhasil.
+          await _protocolV2
+              .teardownAtomically(
+                reason: ProtocolV2TeardownReason.guestSwitch,
+              )
+              .timeout(const Duration(seconds: 5));
         } catch (_) {
           state = state.copyWith(
             isLoading: false,

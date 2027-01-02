@@ -36,6 +36,11 @@ class GroupKeyRecoveryResult {
   final String? refreshedEd25519Fingerprint;
   final String? errorMessage;
 
+  /// C19: pemulihan grup berjalan di sesi kedua (guest) / ada grup bersama
+  /// cloaked, sehingga trust global sengaja TIDAK ditandai. Pemanggil yang
+  /// menandai trust sendiri wajib menghormati flag ini.
+  final bool trustMarkSuppressed;
+
   const GroupKeyRecoveryResult({
     required this.status,
     this.recoveredCount = 0,
@@ -46,6 +51,7 @@ class GroupKeyRecoveryResult {
     this.refreshedX25519Fingerprint,
     this.refreshedEd25519Fingerprint,
     this.errorMessage,
+    this.trustMarkSuppressed = false,
   });
 
   bool get isSuccess =>
@@ -54,6 +60,20 @@ class GroupKeyRecoveryResult {
 
   /// Pesan jujur untuk snackbar/dialog pasca-pemulihan sesuai hasil aktual.
   String buildHonestSummary(String memberName) {
+    if (trustMarkSuppressed && isSuccess) {
+      final counts = unrecoverableCounterCount > 0
+          ? ' $unrecoverableCounterCount pesan sebelumnya terlewati dan perlu kirim ulang.'
+          : recoveredCount > 0
+              ? ' $recoveredCount pesan dipulihkan.'
+              : remainingFailedCount > 0
+                  ? ' $remainingFailedCount pesan lama belum pulih dan akan dicoba lagi.'
+                  : '';
+      return status == GroupKeyRecoveryStatus.verifiedAwaitingSkdm
+          ? 'Kunci pesan grup $memberName sedang diminta untuk sesi ini; '
+              'verifikasi kunci penuh dilakukan di sesi utama.$counts'
+          : 'Pemulihan grup $memberName selesai untuk sesi ini; '
+              'verifikasi kunci penuh dilakukan di sesi utama.$counts';
+    }
     switch (status) {
       case GroupKeyRecoveryStatus.appliedAndRecovered:
         if (unrecoverableCounterCount > 0) {
@@ -133,7 +153,9 @@ class GroupKeyRecoveryCoordinator {
     TargetedRetryRunner? targetedRetryRunner,
     bool Function(String groupId, String senderId)? guestCloakGuard,
     bool Function()? isDecoyChecker,
-  })  : _keyTrustService = keyTrustService ?? E2eeKeyTrustService.instance,
+    bool Function()? isGuestChecker,
+  })  : isGuestChecker = isGuestChecker,
+        _keyTrustService = keyTrustService ?? E2eeKeyTrustService.instance,
         _groupE2eeService = groupE2eeService ?? GroupE2eeService.instance,
         _senderKeyStore = senderKeyStore ?? SqlCipherSenderKeyStore.instance,
         _distributionService =
@@ -161,13 +183,57 @@ class GroupKeyRecoveryCoordinator {
   final bool Function(String groupId, String senderId)? _guestCloakGuard;
   final bool Function()? _isDecoyChecker;
 
+  /// C19: pemeriksa sesi kedua (guest) untuk singleton produksi; diikat
+  /// bersama `guestCloakGuard` dari lapisan provider (satu sumber sesi).
+  /// Null = tidak diketahui; cek cloaked grup bersama tetap berlaku.
+  bool Function()? isGuestChecker;
+
   final Map<String, Future<GroupKeyRecoveryResult>> _inFlight = {};
 
   bool _isCloaked(String groupId, String senderId) {
-    final isDecoy = _isDecoyChecker?.call() ?? LocalMessageDatabase.instance.isDecoy;
-    if (isDecoy) return true;
-    final guard = _guestCloakGuard ?? _distributionService.guestCloakGuard;
-    return guard?.call(groupId, senderId) ?? false;
+    try {
+      final isDecoy =
+          _isDecoyChecker?.call() ?? LocalMessageDatabase.instance.isDecoy;
+      if (isDecoy) return true;
+      final guard = _guestCloakGuard ?? _distributionService.guestCloakGuard;
+      return guard?.call(groupId, senderId) ?? false;
+    } catch (_) {
+      // C19 fail-closed: guard sesi gagal dibaca = anggap cloaked, jangan
+      // menandai trust global dari sesi yang tidak terbukti utama.
+      return true;
+    }
+  }
+
+  bool get _isGuestSession {
+    try {
+      return isGuestChecker?.call() ?? false;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  /// C19: apakah anggota ini punya grup bersama lain yang cloaked di sesi
+  /// ini (kandidat karantina / daftar grup bersama). Error baca =
+  /// fail-closed (suppress), bukan menganggap tidak ada grup cloaked.
+  Future<bool> _hasCloakedSharedGroup({
+    required String ownerUserId,
+    required String memberUserId,
+  }) async {
+    try {
+      final groupIds = <String>{
+        for (final c in await _senderKeyStore.getQuarantinedCandidates(
+          senderId: memberUserId,
+        ))
+          c.groupId,
+      };
+      final finder = _sharedGroupsFinder;
+      if (finder != null) {
+        groupIds.addAll(await finder(ownerUserId, memberUserId));
+      }
+      return groupIds.any((gid) => _isCloaked(gid, memberUserId));
+    } catch (_) {
+      return true;
+    }
   }
 
   Future<({String? x25519PublicKey, String? ed25519IdentityKey})> _fetchFreshPeerKeys(
@@ -385,9 +451,21 @@ class GroupKeyRecoveryCoordinator {
     }
 
     // 3. Tandai sidik jari v1 persis itu terverifikasi (TIDAK bypass v2).
-    // C19: bila ada grup bersama cloaked, trust global TIDAK ditandai dari
-    // sesi ini — menandainya akan mengakui kandidat vault tanpa sesi master.
-    if (!suppressTrustMark) {
+    // C19: verifikasi grup yang TERLIHAT di sesi kedua (guest) tidak boleh
+    // menandai trust global — trust itu juga berlaku untuk kontak/grup
+    // vault yang tidak terlihat di sesi ini (guest = master minus vault).
+    // Suppress berlaku bila pemanggil meminta, sesi ini guest, atau ada
+    // grup bersama cloaked; pemulihan grup terlihat tetap berjalan.
+    final effectiveSuppressTrustMark = suppressTrustMark ||
+        _isGuestSession ||
+        await _hasCloakedSharedGroup(
+          ownerUserId: ownerUserId,
+          memberUserId: memberUserId,
+        );
+    final verifiedPrefix = effectiveSuppressTrustMark
+        ? 'Verifikasi penuh belum dilakukan di sesi ini; '
+        : 'Kunci terverifikasi, tetapi ';
+    if (!effectiveSuppressTrustMark) {
     try {
       await _keyTrustService.markVerified(
         ownerUserId: ownerUserId,
@@ -417,8 +495,9 @@ class GroupKeyRecoveryCoordinator {
       // C22/R8: error storage karantina = transient, bukan "tidak ada kandidat".
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.failed,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
         errorMessage:
-            'Kunci terverifikasi, tetapi penyimpanan kunci grup sementara '
+            '${verifiedPrefix}penyimpanan kunci grup sementara '
             'tidak dapat dibaca. Coba lagi.',
         refreshedX25519Fingerprint: freshXFp,
         refreshedEd25519Fingerprint: freshEdFp,
@@ -468,8 +547,9 @@ class GroupKeyRecoveryCoordinator {
       } catch (_) {
         return GroupKeyRecoveryResult(
           status: GroupKeyRecoveryStatus.failed,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
           errorMessage:
-              'Kunci terverifikasi, tetapi pemulihan kunci pesan grup '
+              '${verifiedPrefix}pemulihan kunci pesan grup '
               'belum selesai. Coba lagi.',
           recoveredCount: totalRecovered,
           unrecoverableCounterCount: totalUnrecoverable,
@@ -483,8 +563,9 @@ class GroupKeyRecoveryCoordinator {
       if (anyFetchFailed) {
         return GroupKeyRecoveryResult(
           status: GroupKeyRecoveryStatus.failed,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
           errorMessage:
-              'Kunci terverifikasi dan terpasang, tetapi gagal mengambil '
+              '${verifiedPrefix}kunci terpasang, tetapi gagal mengambil '
               'pesan lama untuk dipulihkan. Coba lagi.',
           recoveredCount: totalRecovered,
           unrecoverableCounterCount: totalUnrecoverable,
@@ -497,6 +578,7 @@ class GroupKeyRecoveryCoordinator {
 
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.appliedAndRecovered,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
         recoveredCount: totalRecovered,
         unrecoverableCounterCount: totalUnrecoverable,
         remainingFailedCount: totalRemaining,
@@ -518,8 +600,9 @@ class GroupKeyRecoveryCoordinator {
     } on ProtocolV2DowngradeBlockedException {
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.failed,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
         errorMessage:
-            'Kunci terverifikasi, tetapi permintaan kunci grup tertahan karena '
+            '${verifiedPrefix}permintaan kunci grup tertahan karena '
             'Enkripsi v2 belum siap. Muat ulang enkripsi v2 lalu coba lagi.',
         refreshedX25519Fingerprint: freshXFp,
         refreshedEd25519Fingerprint: freshEdFp,
@@ -527,8 +610,9 @@ class GroupKeyRecoveryCoordinator {
     } catch (_) {
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.failed,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
         errorMessage:
-            'Kunci terverifikasi, tetapi gagal meminta kunci pesan grup. '
+            '${verifiedPrefix}gagal meminta kunci pesan grup. '
             'Periksa koneksi lalu coba lagi.',
         refreshedX25519Fingerprint: freshXFp,
         refreshedEd25519Fingerprint: freshEdFp,
@@ -551,8 +635,9 @@ class GroupKeyRecoveryCoordinator {
     } catch (_) {
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.failed,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
         errorMessage:
-            'Kunci terverifikasi dan diminta, tetapi pemulihan pesan lama '
+            '${verifiedPrefix}kunci diminta, tetapi pemulihan pesan lama '
             'belum selesai. Coba lagi.',
         requestedSkdm: true,
         refreshedX25519Fingerprint: freshXFp,
@@ -562,8 +647,9 @@ class GroupKeyRecoveryCoordinator {
     if (retryRes.fetchFailed) {
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.failed,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
         errorMessage:
-            'Kunci terverifikasi, tetapi gagal mengambil pesan lama untuk dipulihkan. Coba lagi.',
+            '${verifiedPrefix}gagal mengambil pesan lama untuk dipulihkan. Coba lagi.',
         recoveredCount: retryRes.recoveredCount,
         unrecoverableCounterCount: retryRes.unrecoverableCounterCount,
         remainingFailedCount: retryRes.remainingFailedCount,
@@ -575,6 +661,7 @@ class GroupKeyRecoveryCoordinator {
 
     return GroupKeyRecoveryResult(
       status: GroupKeyRecoveryStatus.verifiedAwaitingSkdm,
+          trustMarkSuppressed: effectiveSuppressTrustMark,
       recoveredCount: retryRes.recoveredCount,
       unrecoverableCounterCount: retryRes.unrecoverableCounterCount,
       remainingFailedCount: retryRes.remainingFailedCount,
@@ -653,7 +740,10 @@ class GroupKeyRecoveryCoordinator {
             status: GroupKeyRecoveryStatus.guestCloakedBlocked,
           );
         }
-        // Tetap tandai trust v1 bila tidak ada grup yang memiliki kandidat karantina.
+        // C19: di sesi kedua trust global tidak ditandai walau tidak ada
+        // grup berkandidat; pemanggil menghormati trustMarkSuppressed.
+        final guestSuppress = _isGuestSession;
+        if (!guestSuppress) {
         try {
           await _keyTrustService.markVerified(
           ownerUserId: ownerUserId,
@@ -669,6 +759,7 @@ class GroupKeyRecoveryCoordinator {
                 'Gagal menyimpan status verifikasi kunci. Coba lagi.',
           );
         }
+        }
         unawaited(
           chatRepository.invalidateDirectRoomKeyAndRetry(
             peerUserId: peerUserId,
@@ -677,6 +768,7 @@ class GroupKeyRecoveryCoordinator {
         );
         return GroupKeyRecoveryResult(
           status: GroupKeyRecoveryStatus.appliedAndRecovered,
+          trustMarkSuppressed: guestSuppress,
           refreshedX25519Fingerprint: normX,
           refreshedEd25519Fingerprint: normEd,
         );
@@ -692,6 +784,7 @@ class GroupKeyRecoveryCoordinator {
       var failedGroups = 0;
       var notActiveGroups = 0;
       var cloakedGroups = cloakedGroupCount;
+      var anyTrustSuppressed = cloakedGroupCount > 0 || _isGuestSession;
       String? firstFailureMessage;
 
       for (final groupId in visibleGroupIds) {
@@ -702,7 +795,7 @@ class GroupKeyRecoveryCoordinator {
           displayedX25519Fingerprint: displayedX25519Fingerprint,
           displayedEd25519Fingerprint: displayedEd25519Fingerprint,
           chatRepository: chatRepository,
-          suppressTrustMark: cloakedGroupCount > 0,
+          suppressTrustMark: cloakedGroupCount > 0 || _isGuestSession,
         );
         if (res.status == GroupKeyRecoveryStatus.fingerprintChangedMidFlight) {
           return GroupKeyRecoveryResult(
@@ -712,6 +805,7 @@ class GroupKeyRecoveryCoordinator {
                 totalUnrecoverable + res.unrecoverableCounterCount,
             remainingFailedCount: totalRemaining + res.remainingFailedCount,
             appliedKeyIds: [...appliedKeyIds, ...res.appliedKeyIds],
+            trustMarkSuppressed: anyTrustSuppressed || res.trustMarkSuppressed,
             requestedSkdm: requestedSkdm || res.requestedSkdm,
             refreshedX25519Fingerprint: res.refreshedX25519Fingerprint,
             refreshedEd25519Fingerprint: res.refreshedEd25519Fingerprint,
@@ -734,6 +828,7 @@ class GroupKeyRecoveryCoordinator {
             break;
         }
         if (res.requestedSkdm) requestedSkdm = true;
+        if (res.trustMarkSuppressed) anyTrustSuppressed = true;
         totalRecovered += res.recoveredCount;
         totalUnrecoverable += res.unrecoverableCounterCount;
         totalRemaining += res.remainingFailedCount;
@@ -766,6 +861,7 @@ class GroupKeyRecoveryCoordinator {
           unrecoverableCounterCount: totalUnrecoverable,
           remainingFailedCount: totalRemaining,
           appliedKeyIds: appliedKeyIds,
+          trustMarkSuppressed: anyTrustSuppressed,
           requestedSkdm: requestedSkdm,
           refreshedX25519Fingerprint: displayedX25519Fingerprint,
           refreshedEd25519Fingerprint: displayedEd25519Fingerprint,
@@ -779,6 +875,7 @@ class GroupKeyRecoveryCoordinator {
         unrecoverableCounterCount: totalUnrecoverable,
         remainingFailedCount: totalRemaining,
         appliedKeyIds: appliedKeyIds,
+        trustMarkSuppressed: anyTrustSuppressed,
         requestedSkdm: requestedSkdm,
         refreshedX25519Fingerprint: displayedX25519Fingerprint,
         refreshedEd25519Fingerprint: displayedEd25519Fingerprint,

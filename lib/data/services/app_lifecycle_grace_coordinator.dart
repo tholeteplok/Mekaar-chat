@@ -161,14 +161,26 @@ class AppLifecycleGraceCoordinator {
     }
     late final Future<void> job;
     job = () async {
+      Object? closeError;
+      StackTrace? closeStack;
       try {
         if (_teardownCancelled && !forceImmediate) return;
         // Urutan wajib D-C4: tutup handle Rust -> zeroize semua slot RAM -> kunci brankas.
-        await closeV2Session();
+        // Penutupan belum terkonfirmasi tidak membatalkan zeroize/
+        // lockVault dan tidak ditelan: error diteruskan sesudahnya.
+        try {
+          await closeV2Session();
+        } catch (e, st) {
+          closeError = e;
+          closeStack = st;
+        }
         if (_teardownCancelled && !forceImmediate) return;
         await zeroizeAllKeys();
         if (_teardownCancelled && !forceImmediate) return;
         await lockVault();
+        if (closeError != null) {
+          Error.throwWithStackTrace(closeError, closeStack!);
+        }
       } finally {
         if (identical(_pendingTeardown, job)) {
           _pendingTeardown = null;

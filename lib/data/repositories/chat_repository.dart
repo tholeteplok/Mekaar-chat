@@ -284,6 +284,11 @@ class ChatRepository {
   Future<void> Function(String controlMessageId)?
       deletePendingV2ControlEventOverrideForTest;
 
+  /// Hook pengujian metadata cutoff (gerbang mutasi reaksi C29).
+  @visibleForTesting
+  Future<({bool isKnown, DateTime? historyClearedAt})> Function(String roomId)?
+      resolveHistoryClearedMetaOverrideForTest;
+
   /// Satu pintu single-flight untuk dekripsi pesan grup E2EE (Sender Keys).
   /// Urutan cek: cache RAM -> SQLite lokal -> Future in-flight -> dekripsi kripto.
   /// Setelah berhasil, plaintext langsung di-cache di RAM & disimpan ke SQLite
@@ -2053,6 +2058,8 @@ class ChatRepository {
   /// fail-closed (C29 / R10), bukan dianggap tanpa batas.
   Future<({bool isKnown, DateTime? historyClearedAt})>
   resolveHistoryClearedMeta(String roomId) async {
+    final override = resolveHistoryClearedMetaOverrideForTest;
+    if (override != null) return override(roomId);
     if (_roomMetadataStatus[roomId] == _RoomHistoryMetadataStatus.known) {
       return (
         isKnown: true,
@@ -2448,7 +2455,7 @@ class ChatRepository {
     } else if (content.startsWith(ProtocolV2Service.selfMessagePrefix)) {
       final v2Service =
           protocolV2ServiceOverrideForTest ?? ProtocolV2Service.instance;
-      if (!v2Service.isEngineReady) {
+      if (!v2Service.isEngineReadyFor(myId)) {
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
@@ -2505,7 +2512,7 @@ class ChatRepository {
           shouldHidePermanently: true,
         );
       }
-      if (!v2Service.isEngineReady) {
+      if (!v2Service.isEngineReadyFor(myId)) {
         return DirectMessageDecryptResult(
           content: E2eeService.undecryptableSentinel,
           isUndecryptable: true,
@@ -2764,7 +2771,7 @@ class ChatRepository {
         final isIdentityMismatch =
             errStr.contains('PEER_IDENTITY_CHANGED') ||
             e is ProtocolV2IdentityFreezeException;
-        final isEngineUnavailable = !v2Service.isEngineReady;
+        final isEngineUnavailable = !v2Service.isEngineReadyFor(myId);
         final isNormalOrOldEpoch =
             errStr.contains(
               'Pesan pertama sesi v2 wajib berupa PreKey pada PQ epoch 1',
@@ -3164,6 +3171,32 @@ class ChatRepository {
       );
     }
 
+    // C29: mutasi reaksi ditahan SEBELUM gerbang cutoff, bukan hanya
+    // notifikasinya. Metadata tak diketahui = tahan sebagai pending
+    // durable (targetMissing) agar reaksi sah tidak hilang; target
+    // terbukti pra-cutoff = tolak tanpa mutasi DB/pool/cache apa pun.
+    if (event.type == V2AppendOnlyEventType.reaction &&
+        !LocalMessageDatabase.instance.isDecoy) {
+      final meta = await resolveHistoryClearedMeta(roomId);
+      if (!meta.isKnown) {
+        return (
+          outcome: _V2ControlApplyOutcome.targetMissing,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
+      }
+      final cutoff = meta.historyClearedAt;
+      if (cutoff != null && !target.createdAt.toUtc().isAfter(cutoff.toUtc())) {
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
+      }
+    }
+
     var reactionNewlyAdded = false;
     final Message updated;
     if (event.type == V2AppendOnlyEventType.liveLocationUpdate) {
@@ -3436,13 +3469,18 @@ class ChatRepository {
 
   Future<bool> _bootstrapV2BeforeSend(String userId) async {
     final v2 = _v2ForSend;
-    if (!v2.isEnabled || v2.isEngineReady) return false;
+    if (!v2.isEnabled) return false;
+    // Kirim cek PEMILIK engine, bukan keberadaannya (C7): engine
+    // akun lama dikarantina sinkron oleh ikatan sesi sebelum
+    // bootstrap user aktif, walau bootstrap belum selesai.
+    v2.bindActiveSessionUser(userId);
+    if (v2.isEngineReadyFor(userId)) return false;
     var timedOut = false;
     await v2.tryBootstrapForCurrentUser(userId).timeout(
       const Duration(seconds: 15),
       onTimeout: () => timedOut = true,
     );
-    return timedOut && !v2.isEngineReady;
+    return timedOut && !v2.isEngineReadyFor(userId);
   }
 
   ProtocolV2SendBlockReason _v2SendBlockReason({bool timedOut = false}) {
@@ -3484,7 +3522,7 @@ class ChatRepository {
     }
     // Kontrol append-only ikut bootstrap-dulu seperti kirim teks (R2).
     final timedOut = await _bootstrapV2BeforeSend(userId);
-    if (!_v2ForSend.isEnabled || !_v2ForSend.isEngineReady) {
+    if (!_v2ForSend.isEnabled || !_v2ForSend.isEngineReadyFor(userId)) {
       throw ProtocolV2DowngradeBlockedException(
         roomId: roomId,
         reason: _v2SendBlockReason(timedOut: timedOut),
@@ -3582,17 +3620,19 @@ class ChatRepository {
     final v2Coordinator =
         protocolV2CoordinatorOverrideForTest ??
         ProtocolV2DecryptionCoordinator.instance;
+    final myId = currentUserIdOverride ?? _supabaseService.currentUserId;
+    if (myId == null || myId.isEmpty) return 0;
     if (!v2Service.isEnabled ||
-        !v2Service.isEngineReady ||
+        !v2Service.isEngineReadyFor(myId) ||
         LocalMessageDatabase.instance.isDecoy) {
       return 0;
     }
-    final myId = currentUserIdOverride ?? _supabaseService.currentUserId;
-    if (myId == null || myId.isEmpty) return 0;
 
     var recovered = 0;
     await v2Coordinator.drainPendingStaged(
       onPendingStaged: (entry) async {
+        // Entri staged milik akun lain tidak disentuh/di-ack (C7).
+        if (entry.accountId != myId) return;
         if (entry.namespace == V2StagedNamespace.group) {
           final isGroupCloaked =
               GroupKeyDistributionService.instance.guestCloakGuard?.call(
@@ -3709,15 +3749,19 @@ class ChatRepository {
           failClosed: true,
         );
     var timedOut = false;
-    if (roomVer >= 2 && !_v2ForSend.isEngineReady) {
-      final userId = _supabaseService.currentUserId ??
-          // ignore: invalid_use_of_visible_for_testing_member
-          _v2ForSend.currentUserIdResolverForTest?.call();
-      if (userId != null && userId.isNotEmpty) {
-        timedOut = await _bootstrapV2BeforeSend(userId);
+    final sendUserId = _supabaseService.currentUserId ??
+        // ignore: invalid_use_of_visible_for_testing_member
+        _v2ForSend.currentUserIdResolverForTest?.call();
+    if (roomVer >= 2 &&
+        (sendUserId == null || !_v2ForSend.isEngineReadyFor(sendUserId))) {
+      if (sendUserId != null && sendUserId.isNotEmpty) {
+        timedOut = await _bootstrapV2BeforeSend(sendUserId);
       }
     }
-    if (roomVer >= 2 && (!_v2ForSend.isEnabled || !_v2ForSend.isEngineReady)) {
+    if (roomVer >= 2 &&
+        (!_v2ForSend.isEnabled ||
+            sendUserId == null ||
+            !_v2ForSend.isEngineReadyFor(sendUserId))) {
       throw ProtocolV2DowngradeBlockedException(
         roomId: roomId,
         peerUserId: peerUserId,
@@ -4009,11 +4053,13 @@ class ChatRepository {
   }) async {
     final pool = _activeRoomMessagePools[roomId];
     final ctrl = _activeRoomControllers[roomId];
-    // C21: batas keras fetch/lookup per retry; terpotong = fetchFailed jujur.
-    const maxRemoteMessages = 1000;
 
     final Map<String, Message> targetById = {};
     final Map<String, String> rawById = {};
+    // C21 penutup: id target yang berasal dari halaman stub server (tanpa
+    // content/metadata penuh); baris penuhnya diambil batch sebelum
+    // dekripsi agar pesan hasil pemulihan tidak kehilangan metadata.
+    final Set<String> remoteStubTargetIds = {};
     bool fetchFailed = false;
 
     if (pool != null) {
@@ -4028,10 +4074,16 @@ class ChatRepository {
 
     // C21/R7: SELALU gabungkan kandidat luar pool — pool hadir/kosong bukan
     // bukti tidak ada pending di luar pool, dan pool absen bukan sukses 0/0/0.
-    // Paginasi penuh (bukan limit(100) sekali) agar pending ke-101+ terjangkau;
-    // batas keras halaman dilaporkan jujur sebagai fetchFailed.
+    // C21 penutup: paginasi range TANPA cap total — pending di luar 1000
+    // pesan terenkripsi pertama pengirim tetap terjangkau. Halaman server
+    // hanya memuat stub (id/room/sender/created_at/updated_at) agar
+    // pemindaian riwayat panjang tidak menarik seluruh envelope; baris
+    // penuh hanya diambil batch untuk kandidat yang benar-benar target.
+    // Kegagalan fetch halaman mana pun = fetchFailed jujur (inconclusive),
+    // bukan sukses sebagian yang menyembunyikan sisa.
     try {
       final List<Message> remoteMsgs;
+      var remoteAreStubs = false;
       if (offPoolMessageFetcherForTest == null &&
           rawEnvelopeFetcherForTest != null) {
         // Harness uji pool-only: jangan sentuh jaringan.
@@ -4042,14 +4094,14 @@ class ChatRepository {
           senderId: senderId,
         );
       } else {
+        remoteAreStubs = true;
         remoteMsgs = <Message>[];
         const pageSize = 100;
-        const maxPages = maxRemoteMessages ~/ pageSize;
         var page = 0;
         while (true) {
           final rows = await _supabaseService.client
               .from('messages')
-              .select()
+              .select('id, room_id, sender_id, created_at, updated_at')
               .eq('room_id', roomId)
               .eq('sender_id', senderId)
               .eq('is_encrypted', true)
@@ -4067,23 +4119,17 @@ class ChatRepository {
           remoteMsgs.addAll(batch);
           page++;
           if (batch.length < pageSize) break;
-          if (page >= maxPages) {
-            fetchFailed = true;
-            break;
-          }
         }
       }
-      // C21: urutan deterministik (created_at, id) + batas keras; kelebihan
-      // dilaporkan fetchFailed, bukan dibuang diam-diam.
+      // C21: urutan deterministik (created_at, id) + dedup id (halaman
+      // range dapat bergeser oleh hapus/sisip bersamaan).
       final sortedRemote = List<Message>.of(remoteMsgs)
         ..sort((a, b) {
           final ts = a.createdAt.compareTo(b.createdAt);
           return ts != 0 ? ts : a.id.compareTo(b.id);
         });
-      if (sortedRemote.length > maxRemoteMessages) {
-        fetchFailed = true;
-        sortedRemote.removeRange(maxRemoteMessages, sortedRemote.length);
-      }
+      final seenRemoteIds = <String>{};
+      sortedRemote.retainWhere((msg) => seenRemoteIds.add(msg.id));
       // C21: lookup lokal batch per 100 id, bukan sekuensial per pesan.
       final localById = <String, Message>{};
       var localLookupFailed = false;
@@ -4141,6 +4187,7 @@ class ChatRepository {
           continue;
         }
         targetById[msg.id] = msg;
+        if (remoteAreStubs) remoteStubTargetIds.add(msg.id);
       }
     } catch (_) {
       fetchFailed = true;
@@ -4173,7 +4220,10 @@ class ChatRepository {
           fetchFailed = true;
         }
       } else {
-        // C21: lookup envelope batch terbatas per 100 id.
+        // C21: lookup envelope batch per 100 id. Target stub halaman
+        // server diambil baris penuhnya sekalian agar metadata pesan
+        // (tipe/media/reply/reaksi) tidak hilang saat hasil pemulihan
+        // dipersist; target pool tetap memakai pesan pool-nya.
         for (var i = 0; i < missingRawIds.length; i += 100) {
           final chunk = missingRawIds.sublist(
             i,
@@ -4182,13 +4232,16 @@ class ChatRepository {
           try {
             final rawRows = await _supabaseService.client
                 .from('messages')
-                .select('id, content')
+                .select()
                 .inFilter('id', chunk);
             for (final row in rawRows) {
               final id = row['id'] as String?;
               final content = row['content'] as String?;
               if (id != null && content != null) {
                 rawById[id] = content;
+                if (remoteStubTargetIds.contains(id)) {
+                  targetById[id] = Message.fromJson(row);
+                }
               }
             }
           } catch (_) {
@@ -4214,7 +4267,12 @@ class ChatRepository {
         continue;
       }
       if (keyId != null && env.keyId != keyId) continue;
-      filtered.add((msg: entry.value, rawEnvelope: raw, env: env));
+      // Baris penuh stub (bila baru diambil) menggantikan stub halaman.
+      filtered.add((
+        msg: targetById[entry.key] ?? entry.value,
+        rawEnvelope: raw,
+        env: env,
+      ));
     }
 
     filtered.sort((a, b) {
@@ -6892,11 +6950,14 @@ class ChatRepository {
                         _decryptedCiphertextCache[m.id] = m.content;
                       }
                       resolvedMsg = m.copyWith(content: plain);
-                    } catch (_) {
+                    } catch (e) {
+                      // C22: catch luar room — error transient/lolos
+                      // classifier tidak menjadi sentinel permanen.
                       return m.copyWith(
-                        content: isGroup
-                            ? GroupE2eeService.undecryptableSentinel
-                            : E2eeService.undecryptableSentinel,
+                        content:
+                            DecryptFailureClassifier.sentinelForError(e),
+                        isPermanentDecryptFailure:
+                            DecryptFailureClassifier.isPermanentError(e),
                       );
                     }
                   }
@@ -7832,7 +7893,7 @@ class ChatRepository {
       // A1: Auto-upgrade room 1:1 ke v2 HANYA untuk pesan pengguna non-kontrol.
       if (!isInternalControl &&
           ProtocolV2Service.instance.isEnabled &&
-          ProtocolV2Service.instance.isEngineReady &&
+          ProtocolV2Service.instance.isEngineReadyFor(userId) &&
           roomVer < 2 &&
           peerId != null &&
           peerId != userId) {
@@ -7852,7 +7913,7 @@ class ChatRepository {
         }
         // W-1: Room sudah v2 — blokir fallback diam-diam ke v1 (0 INSERT).
         if (!ProtocolV2Service.instance.isEnabled ||
-            !ProtocolV2Service.instance.isEngineReady ||
+            !ProtocolV2Service.instance.isEngineReadyFor(userId) ||
             peerId == null) {
           final blockReason = peerId == null &&
                   ProtocolV2Service.instance.isEnabled
@@ -9099,21 +9160,56 @@ class ChatRepository {
     return (isHeld: false, clearedAtUtc: clearedAt);
   }
 
+  /// Mengambil SELURUH baris lewat paginasi `range` sampai halaman
+  /// terakhir terbukti kurang dari [pageSize] (C27): satu query tanpa
+  /// paginasi terpotong batas baris PostgREST dan tidak pernah boleh
+  /// dibaca sebagai "seluruhnya / bersih". Error halaman mana pun
+  /// diteruskan ke pemanggil (fail-closed), bukan hasil sebagian.
+  @visibleForTesting
+  static Future<List<T>> fetchPaginatedRows<T>({
+    required int pageSize,
+    required Future<List<T>> Function(int from, int to) fetchPage,
+  }) async {
+    if (pageSize <= 0) {
+      throw ArgumentError.value(pageSize, 'pageSize', 'harus positif');
+    }
+    final all = <T>[];
+    var from = 0;
+    while (true) {
+      final page = await fetchPage(from, from + pageSize - 1);
+      all.addAll(page);
+      if (page.length < pageSize) return all;
+      from += pageSize;
+    }
+  }
+
+  static const int _participantPageSize = 500;
+
   /// Mengambil seluruh daftar room milik user dari `room_participants` (tidak bergantung
   /// pada apa yang termuat di `chatRoomsProvider`) tanpa membaca status legal hold peserta lain.
+  /// Terpaginasi penuh (C27): daftar terpotong tidak boleh membuat
+  /// clean slate/retroaktif ditandai selesai atas room yang terlewat.
   Future<List<({String roomId, bool isGroup, String? otherUserId})>>
       fetchAllUserRoomScopes() async {
     final userId = _supabaseService.currentUserId;
     if (userId == null) return const [];
 
-    final myRows = await _supabaseService.client
-        .from('room_participants')
-        .select('room_id, chat_rooms!inner(id, room_type)')
-        .eq('profile_id', userId);
+    final myRows = await fetchPaginatedRows<dynamic>(
+      pageSize: _participantPageSize,
+      fetchPage: (from, to) async {
+        final rows = await _supabaseService.client
+            .from('room_participants')
+            .select('room_id, chat_rooms!inner(id, room_type)')
+            .eq('profile_id', userId)
+            .order('room_id')
+            .range(from, to);
+        return rows as List;
+      },
+    );
 
     final roomIds = <String>[];
     final isGroupByRoom = <String, bool>{};
-    for (final row in myRows as List) {
+    for (final row in myRows) {
       final rid = (row['room_id'] ?? '').toString();
       if (rid.isEmpty) continue;
       final roomObj = row['chat_rooms'];
@@ -9127,13 +9223,33 @@ class ChatRepository {
     }
     if (roomIds.isEmpty) return const [];
 
-    final participants = await _supabaseService.client
-        .from('room_participants')
-        .select('room_id, profile_id')
-        .inFilter('room_id', roomIds);
+    // Peserta per potongan room, tiap potongan terpaginasi penuh agar
+    // grup besar tidak terpotong batas baris server.
+    final participants = <dynamic>[];
+    for (var i = 0; i < roomIds.length; i += 200) {
+      final chunk = roomIds.sublist(
+        i,
+        i + 200 > roomIds.length ? roomIds.length : i + 200,
+      );
+      participants.addAll(
+        await fetchPaginatedRows<dynamic>(
+          pageSize: _participantPageSize,
+          fetchPage: (from, to) async {
+            final rows = await _supabaseService.client
+                .from('room_participants')
+                .select('room_id, profile_id')
+                .inFilter('room_id', chunk)
+                .order('room_id')
+                .order('profile_id')
+                .range(from, to);
+            return rows as List;
+          },
+        ),
+      );
+    }
 
     final otherUserByRoom = <String, String>{};
-    for (final p in participants as List) {
+    for (final p in participants) {
       final rid = (p['room_id'] ?? '').toString();
       final pid = (p['profile_id'] ?? '').toString();
       if (rid.isEmpty || pid.isEmpty) continue;
@@ -9167,13 +9283,24 @@ class ChatRepository {
     final userId = _supabaseService.currentUserId;
     if (userId == null || userId.isEmpty) return null;
     try {
-      final participantRows = await _supabaseService.client
-          .from('room_participants')
-          .select('room_id, history_cleared_at')
-          .eq('profile_id', userId)
-          .timeout(const Duration(seconds: 4));
+      // C27: terpaginasi penuh berurutan room_id (PK room_id+profile_id
+      // membuat urutan stabil). Satu query terpotong batas PostgREST
+      // tidak pernah membuktikan bersih untuk ditandai permanen.
+      final participantRows = await fetchPaginatedRows<dynamic>(
+        pageSize: _participantPageSize,
+        fetchPage: (from, to) async {
+          final rows = await _supabaseService.client
+              .from('room_participants')
+              .select('room_id, history_cleared_at')
+              .eq('profile_id', userId)
+              .order('room_id')
+              .range(from, to)
+              .timeout(const Duration(seconds: 4));
+          return rows as List;
+        },
+      );
       final openRoomIds = <String>[];
-      for (final row in participantRows as List) {
+      for (final row in participantRows) {
         final rid = (row['room_id'] ?? '').toString();
         if (rid.isEmpty) continue;
         final cleared = parseHistoryClearedAt(row['history_cleared_at']);
@@ -9187,33 +9314,42 @@ class ChatRepository {
       }
       if (openRoomIds.isEmpty) return false;
       const candidateLimit = 500;
-      final candidates = await _supabaseService.client
-          .from('messages')
-          .select('id')
-          .inFilter('room_id', openRoomIds)
-          .eq('is_encrypted', true)
-          .eq('is_deleted', false)
-          .lte('created_at', cutoffUtc.toUtc().toIso8601String())
-          .limit(candidateLimit)
-          .timeout(const Duration(seconds: 4));
-      final candidateIds = (candidates as List)
-          .map((r) => (r['id'] ?? '').toString())
-          .where((id) => id.isNotEmpty)
-          .toList(growable: false);
-      if (candidateIds.isEmpty) return false;
-      final hiddenRows = await _supabaseService.client
-          .from('hidden_messages')
-          .select('message_id')
-          .eq('profile_id', userId)
-          .inFilter('message_id', candidateIds)
-          .timeout(const Duration(seconds: 4));
-      final hiddenIds = (hiddenRows as List)
-          .map((r) => (r['message_id'] ?? '').toString())
-          .toSet();
-      if (candidateIds.any((id) => !hiddenIds.contains(id))) return true;
-      // Semua kandidat terperiksa tersembunyi, tetapi kandidat tepat
-      // sebanyak batas bisa berarti masih ada yang belum terperiksa.
-      return candidateIds.length >= candidateLimit ? null : false;
+      // Per potongan room agar daftar room besar hasil paginasi tetap
+      // terperiksa seluruhnya; potongan yang mencapai batas kandidat
+      // dan seluruhnya tersembunyi = belum tuntas (null), bukan bersih.
+      var inconclusive = false;
+      for (var i = 0; i < openRoomIds.length; i += 200) {
+        final chunk = openRoomIds.sublist(
+          i,
+          i + 200 > openRoomIds.length ? openRoomIds.length : i + 200,
+        );
+        final candidates = await _supabaseService.client
+            .from('messages')
+            .select('id')
+            .inFilter('room_id', chunk)
+            .eq('is_encrypted', true)
+            .eq('is_deleted', false)
+            .lte('created_at', cutoffUtc.toUtc().toIso8601String())
+            .limit(candidateLimit)
+            .timeout(const Duration(seconds: 4));
+        final candidateIds = (candidates as List)
+            .map((r) => (r['id'] ?? '').toString())
+            .where((id) => id.isNotEmpty)
+            .toList(growable: false);
+        if (candidateIds.isEmpty) continue;
+        final hiddenRows = await _supabaseService.client
+            .from('hidden_messages')
+            .select('message_id')
+            .eq('profile_id', userId)
+            .inFilter('message_id', candidateIds)
+            .timeout(const Duration(seconds: 4));
+        final hiddenIds = (hiddenRows as List)
+            .map((r) => (r['message_id'] ?? '').toString())
+            .toSet();
+        if (candidateIds.any((id) => !hiddenIds.contains(id))) return true;
+        if (candidateIds.length >= candidateLimit) inconclusive = true;
+      }
+      return inconclusive ? null : false;
     } catch (_) {
       return null;
     }

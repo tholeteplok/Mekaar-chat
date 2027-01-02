@@ -1839,9 +1839,19 @@ class SOSNotifier extends StateNotifier<SOSState> {
     // agar zeroize lama tidak menghapus kunci sesi baru. Teardown atomik
     // berpenanda SOS: engine v2 tertutup + zeroize satu antrean, dan
     // bootstrap-dulu berikutnya tahu sebabnya bukan logout/lock (R1).
-    await ProtocolV2Service.instance.teardownAtomically(
-      reason: ProtocolV2TeardownReason.sos,
-    );
+    try {
+      await ProtocolV2Service.instance
+          .teardownAtomically(reason: ProtocolV2TeardownReason.sos)
+          .timeout(const Duration(seconds: 5));
+    } catch (e) {
+      // SOS tidak dibatalkan oleh penutupan v2 yang belum
+      // terkonfirmasi: engine terkarantina+retry latar, zeroize
+      // tetap jalan di dalam teardown sebelum error diteruskan.
+      _logger.w(
+        'Teardown v2 SOS belum terkonfirmasi, handle '
+        'terkarantina+retry latar: $e',
+      );
+    }
 
     // Generate ephemeral Ed25519 keypair for SOS telemetry anti-spoofing (SG-08)
     bool signatureDegraded = false;

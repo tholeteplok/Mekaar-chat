@@ -544,7 +544,7 @@ void main() {
         // C15 desain ulang: tanpa probe dekripsi, attempt tidak naik
         // menuju terminal (state terpasang bukan bukti).
         expect(due.single.attemptCount, 0);
-        expect(due.single.lastStatus, 'stateInstalledAwaitingPlaintext');
+        expect(due.single.lastStatus, 'probeUnavailable:1');
 
         await dist.resolvePendingKeyRequest(
           groupId: 'grp-15c',

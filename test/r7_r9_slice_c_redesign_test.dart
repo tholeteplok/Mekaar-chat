@@ -10,6 +10,7 @@ import 'package:mekaar_chat/core/providers/time_tick_provider.dart';
 import 'package:mekaar_chat/data/models/chat_theme_model.dart';
 import 'package:mekaar_chat/data/models/group_sender_key_models.dart';
 import 'package:mekaar_chat/data/models/message_model.dart';
+import 'package:mekaar_chat/data/models/room_participant_preferences.dart';
 import 'package:mekaar_chat/data/models/user_model.dart';
 import 'package:mekaar_chat/data/repositories/auth_repository.dart';
 import 'package:mekaar_chat/data/repositories/call_repository.dart';
@@ -180,8 +181,9 @@ void main() {
     });
   });
 
-  group('C21 tie-breaker & batas fetch', () {
-    test('created_at sama: urutan id deterministik, cap 1000 jujur', () async {
+  group('C21 tie-breaker & paginasi tanpa cap', () {
+    test('created_at sama: pending ke-1001 terjangkau, tanpa cap 1000',
+        () async {
       final senderStore = InMemorySenderKeyStore();
       final receiverStore = InMemorySenderKeyStore();
       final sender = GroupE2eeService(store: senderStore);
@@ -233,10 +235,12 @@ void main() {
             ({required roomId, required senderId}) async =>
                 remote.reversed.toList(),
       );
-      expect(res.recoveredCount, 1000);
-      expect(res.fetchFailed, isTrue, reason: 'kelebihan cap dilaporkan');
-      expect(localLookupIds.length, 1000,
-          reason: 'lookup dibatasi cap yang sama');
+      expect(res.recoveredCount, 1001,
+          reason: 'pending di luar 1000 pertama tetap terjangkau');
+      expect(res.remainingFailedCount, 0);
+      expect(res.fetchFailed, isFalse,
+          reason: 'tidak ada pemotongan yang disembunyikan');
+      expect(localLookupIds.length, 1001);
     });
   });
 
@@ -454,6 +458,60 @@ void main() {
       await tester.pump(const Duration(milliseconds: 500));
       expect(tester.takeException(), isNull);
     });
+
+    testWidgets('C24: State dipakai ulang room lain — controller membakar '
+        'room lama dan memuat pengaturan room aktif', (tester) async {
+      final harness = _Harness();
+      harness.repo.disappearingByRoom[_Harness.roomA] = 60;
+      harness.repo.disappearingByRoom[_Harness.roomB] = 30;
+      harness.repo.burnByRoom[_Harness.roomA] = true;
+      harness.repo.burnByRoom[_Harness.roomB] = false;
+      await tester.pumpWidget(
+        harness.build(
+          const ChatScreen(
+            chatId: _Harness.roomA,
+            chatName: 'Kontak A',
+            chatAvatar: 'A',
+            otherUserId: 'user_other',
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(harness.repo.privacyLoadRooms, contains(_Harness.roomA));
+      harness.repo.privacyLoadRooms.clear();
+      harness.repo.purgeRooms.clear();
+
+      await tester.pumpWidget(
+        harness.build(
+          const ChatScreen(
+            chatId: _Harness.roomB,
+            chatName: 'Kontak B',
+            chatAvatar: 'B',
+            otherUserId: 'user_other2',
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(
+        harness.repo.burnRooms,
+        [_Harness.roomA],
+        reason: 'burn-on-exit room lama dieksekusi untuk room lama',
+      );
+      expect(
+        harness.repo.privacyLoadRooms,
+        contains(_Harness.roomB),
+        reason: 'pengaturan room aktif dimuat, bukan room awal',
+      );
+      expect(
+        harness.repo.purgeRooms,
+        isNot(contains(_Harness.roomA)),
+        reason: 'purge tidak bermutasi room lama dari room baru',
+      );
+      await tester.pumpWidget(harness.build(const SizedBox()));
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.takeException(), isNull);
+    });
   });
 }
 
@@ -565,6 +623,11 @@ class _FakeCallRepository extends Fake implements CallRepository {
 }
 
 class _FakeChatRepository extends Fake implements ChatRepository {
+  final Map<String, int> disappearingByRoom = {};
+  final Map<String, bool> burnByRoom = {};
+  final List<String> privacyLoadRooms = [];
+  final List<String> purgeRooms = [];
+  final List<String> burnRooms = [];
   @override
   Future<int> getRoomEncryptionVersion(String roomId) async => 0;
   @override
@@ -582,14 +645,26 @@ class _FakeChatRepository extends Fake implements ChatRepository {
   @override
   Future<int> getRoomDisappearingHours(String roomId) async => 0;
   @override
-  Future<int> getRoomDisappearingMinutes(String roomId) async => 0;
+  Future<int> getRoomDisappearingMinutes(String roomId) async {
+    privacyLoadRooms.add(roomId);
+    return disappearingByRoom[roomId] ?? 0;
+  }
   @override
   Future<void> updateRoomDisappearingDuration(
     String roomId,
     int minutes,
   ) async {}
   @override
-  Future<bool> getRoomBurnOnExit(String roomId) async => false;
+  Future<bool> getRoomBurnOnExit(String roomId) async =>
+      burnByRoom[roomId] ?? false;
+  @override
+  Future<RoomDeletionOutcome> executeRoomBurnOnExit(
+    String roomId, {
+    Future<void> Function(String roomId)? rpcOverride,
+  }) async {
+    burnRooms.add(roomId);
+    return RoomDeletionOutcome.completed;
+  }
   @override
   Future<Map<String, dynamic>?> getRoomScheduledWipe(String roomId) async =>
       null;
@@ -605,7 +680,10 @@ class _FakeChatRepository extends Fake implements ChatRepository {
   Future<Message?> ensureMessageLoaded(String roomId, String messageId) async =>
       null;
   @override
-  Future<int> purgeExpiredMessages({String? targetRoomId}) async => 0;
+  Future<int> purgeExpiredMessages({String? targetRoomId}) async {
+    if (targetRoomId != null) purgeRooms.add(targetRoomId);
+    return 0;
+  }
   @override
   Future<void> markRoomRead(
     String roomId, {
@@ -630,6 +708,10 @@ class _FakeChatRepository extends Fake implements ChatRepository {
   }) => null;
   @override
   Future<Map<String, dynamic>?> getGroupDetails(String roomId) async => null;
+  @override
+  Future<RoomParticipantPreferences?> getRoomPreferences(
+    String roomId,
+  ) async => null;
 }
 
 class _FakeChatThemeNotifier extends ChatThemeNotifier {
@@ -655,6 +737,7 @@ class _FakeE2eeRoomStatusNotifier extends E2eeRoomStatusNotifier {
 class _Harness {
   static const roomA = 'room_slice_c_a';
   static const roomB = 'room_slice_c_b';
+  final repo = _FakeChatRepository();
   final autoLock = AutoLockController();
   final actions = _RecordingActions();
   final auth = _FakeAuthNotifier();
@@ -665,7 +748,7 @@ class _Harness {
       chatActionsProvider.overrideWithValue(actions),
       chatRoomsProvider.overrideWith((ref) => _FakeChatRoomsNotifier()),
       callRepositoryProvider.overrideWithValue(_FakeCallRepository()),
-      chatRepositoryProvider.overrideWithValue(_FakeChatRepository()),
+      chatRepositoryProvider.overrideWithValue(repo),
       for (final roomId in [roomA, roomB]) ...[
         chatMessagesProvider(roomId).overrideWith(
           (ref) => Stream.value([
