@@ -47,6 +47,28 @@ enum _V2ControlApplyOutcome { applied, rejected, targetMissing }
 /// Status pemuatan metadata `history_cleared_at` untuk suatu room aktif.
 enum _RoomHistoryMetadataStatus { loading, known, failedUnknown }
 
+/// Payload ringan saat reaksi baru dari pihak lain diterapkan langsung
+/// (bukan dari antrean pending target-missing) pada jalur event v2.
+class IncomingReactionNotificationEvent {
+  final String roomId;
+  final String messageId;
+  final String targetOwnerId;
+  final String reactorUserId;
+  final String emoji;
+  final String source; // 'v1' | 'v2'
+  final DateTime occurredAtUtc;
+
+  const IncomingReactionNotificationEvent({
+    required this.roomId,
+    required this.messageId,
+    required this.targetOwnerId,
+    required this.reactorUserId,
+    required this.emoji,
+    required this.source,
+    required this.occurredAtUtc,
+  });
+}
+
 /// Exception terstruktur untuk kegagalan distribusi SKDM pra-enkripsi grup (R5 / C13).
 class GroupSenderKeyDistributionException implements Exception {
   final String roomId;
@@ -3003,6 +3025,24 @@ class ChatRepository {
         false;
   }
 
+  /// Hook untuk notifikasi reaksi in-app jalur v2 (dipanggil hanya saat
+  /// event reaksi baru langsung diterapkan, bukan dari antrean pending).
+  void Function(IncomingReactionNotificationEvent event)?
+  onIncomingV2ReactionApplied;
+
+  @visibleForTesting
+  Future<void> applyIncomingV2AppendOnlyControlEventForTest({
+    required String roomId,
+    required String actorUserId,
+    required String controlMessageId,
+    required String rawJson,
+  }) => _applyIncomingV2AppendOnlyControlEvent(
+    roomId: roomId,
+    actorUserId: actorUserId,
+    controlMessageId: controlMessageId,
+    rawJson: rawJson,
+  );
+
   /// Menerapkan event kontrol *append-only* v2 (`edit`, `reaction`, `live_location_update`)
   /// secara idempoten dan durable ke SQLite lokal, baru memutasi cache RAM & pool stream.
   /// Bila pesan target belum ada, event **wajib** disimpan durable ke
@@ -3058,11 +3098,37 @@ class ChatRepository {
         actorUserId: actorUserId,
         event: event,
       ));
+    } else if (res.outcome == _V2ControlApplyOutcome.applied &&
+        res.reactionNewlyAdded &&
+        res.targetSenderId != null &&
+        res.targetSenderId != actorUserId) {
+      final emoji = event.payload['emoji'] as String?;
+      if (emoji != null && emoji.isNotEmpty) {
+        try {
+          onIncomingV2ReactionApplied?.call(
+            IncomingReactionNotificationEvent(
+              roomId: roomId,
+              messageId: targetId,
+              targetOwnerId: res.targetSenderId!,
+              reactorUserId: actorUserId,
+              emoji: emoji,
+              source: 'v2',
+              occurredAtUtc: DateTime.now().toUtc(),
+            ),
+          );
+        } catch (_) {}
+      }
     }
     _appliedV2ControlEventIds.add(controlMessageId);
   }
 
-  Future<({_V2ControlApplyOutcome outcome, Message? updated})>
+  Future<
+      ({
+        _V2ControlApplyOutcome outcome,
+        Message? updated,
+        bool reactionNewlyAdded,
+        String? targetSenderId,
+      })>
       _applySingleV2EventToTarget({
     required String roomId,
     required String targetId,
@@ -3075,28 +3141,49 @@ class ChatRepository {
         ? await loadLocalMessageOverrideForTest!(targetId)
         : await LocalMessageDatabase.instance.getMessage(targetId);
     if (target == null) {
-      return (outcome: _V2ControlApplyOutcome.targetMissing, updated: null);
+      return (
+        outcome: _V2ControlApplyOutcome.targetMissing,
+        updated: null,
+        reactionNewlyAdded: false,
+        targetSenderId: null,
+      );
     }
 
     // Tolak keras redirect lintas ruang.
     if (target.roomId != roomId) {
-      return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+      return (
+        outcome: _V2ControlApplyOutcome.rejected,
+        updated: null,
+        reactionNewlyAdded: false,
+        targetSenderId: target.senderId,
+      );
     }
 
+    var reactionNewlyAdded = false;
     final Message updated;
     if (event.type == V2AppendOnlyEventType.liveLocationUpdate) {
       // Live location hanya sah bila pengirim event sama dengan pemilik sesi
       // lokasi dan target memang pesan lokasi live.
       if (target.senderId != actorUserId ||
           target.type != MessageType.location) {
-        return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
       }
       final prevLoc = LocationPayload.tryParse(
         target.content,
         messageCreatedAt: target.createdAt,
       );
       if (prevLoc == null || !prevLoc.isLive) {
-        return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
       }
       final rawLat = (event.payload['lat'] as num?)?.toDouble();
       final rawLng = (event.payload['lng'] as num?)?.toDouble();
@@ -3109,14 +3196,24 @@ class ChatRepository {
           rawUpdMs == null ||
           rawUpdMs <= 0 ||
           isActive == null) {
-        return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
       }
       final prevUpdMs =
           prevLoc.lastUpdatedAtUtc?.millisecondsSinceEpoch ??
           target.updatedAt.toUtc().millisecondsSinceEpoch;
       // Tolak event basi atau duplikat sebelum mutasi maupun fallback koordinat.
       if (rawUpdMs <= prevUpdMs) {
-        return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
       }
       final effectiveExpMs = !isActive
           ? (rawExpMs <= rawUpdMs ? rawExpMs : rawUpdMs)
@@ -3140,16 +3237,31 @@ class ChatRepository {
     } else if (event.type == V2AppendOnlyEventType.edit) {
       // Edit hanya sah bila pengirim event sama dengan pengirim pesan asli.
       if (target.senderId != actorUserId) {
-        return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
       }
       final editedAtMs = (event.payload['edited_at_ms'] as num?)?.toInt();
       final newBody = event.payload['new_body'] as String?;
       if (editedAtMs == null || editedAtMs <= 0 || newBody == null) {
-        return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
       }
       final existingMs = target.editedAt?.toUtc().millisecondsSinceEpoch ?? 0;
       if (editedAtMs <= existingMs) {
-        return (outcome: _V2ControlApplyOutcome.rejected, updated: null);
+        return (
+          outcome: _V2ControlApplyOutcome.rejected,
+          updated: null,
+          reactionNewlyAdded: false,
+          targetSenderId: target.senderId,
+        );
       }
       updated = applyAppendOnlyControlEventToMessage(
         target: target,
@@ -3157,6 +3269,15 @@ class ChatRepository {
         actorUserId: actorUserId,
       );
     } else {
+      if (event.type == V2AppendOnlyEventType.reaction && !target.isDeleted) {
+        final remove = event.payload['remove'] as bool? ?? false;
+        final emoji = event.payload['emoji'] as String? ?? '';
+        if (!remove &&
+            emoji.isNotEmpty &&
+            !(target.reactions[emoji]?.contains(actorUserId) ?? false)) {
+          reactionNewlyAdded = true;
+        }
+      }
       updated = applyAppendOnlyControlEventToMessage(
         target: target,
         event: event,
@@ -3186,7 +3307,12 @@ class ChatRepository {
         ctrl.add(sorted);
       }
     }
-    return (outcome: _V2ControlApplyOutcome.applied, updated: updated);
+    return (
+      outcome: _V2ControlApplyOutcome.applied,
+      updated: updated,
+      reactionNewlyAdded: reactionNewlyAdded,
+      targetSenderId: target.senderId,
+    );
   }
 
   /// Menerapkan event kontrol durable yang tiba sebelum [savedMsg] tersimpan

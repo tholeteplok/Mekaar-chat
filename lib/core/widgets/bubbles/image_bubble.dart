@@ -20,6 +20,7 @@ import '../animations.dart';
 import '../comic_theme_widgets.dart';
 import '../mekaar_snackbar.dart';
 import 'bubble_media_helper.dart';
+import 'frameless_timestamp_pill.dart';
 import 'media_outline_frame.dart';
 import 'media_sending_overlay.dart';
 import 'full_screen_image_viewer.dart';
@@ -39,6 +40,7 @@ class ImageBubble extends ConsumerWidget {
   final BorderRadius borderRadius;
   final bool isPureFrameless;
   final bool isSelected;
+  final bool hasReactions;
   final ReadReceiptStatus? receiptStatus;
   final String caption;
   final Widget? metaWidget;
@@ -56,6 +58,7 @@ class ImageBubble extends ConsumerWidget {
     this.borderRadius = const BorderRadius.all(Radius.circular(16)),
     this.isPureFrameless = false,
     this.isSelected = false,
+    this.hasReactions = false,
     this.receiptStatus,
     this.caption = '',
     this.metaWidget,
@@ -437,46 +440,19 @@ class ImageBubble extends ConsumerWidget {
               ),
             ),
           Positioned(
-            bottom: 6,
+            bottom: hasReactions ? 22 : 6,
             right: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 6,
-                vertical: 2,
-              ),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(MekaarRadius.pill),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    _timeFormat.format(message.createdAt.toLocal()),
-                    style: const TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w500,
-                      color: Colors.white,
-                    ),
-                  ),
-                  if (message.autoDeleteAt != null) ...[
-                    const SizedBox(width: 3),
-                    const Icon(
-                      MekaarIcons.timerOutlined,
-                      size: 9.5,
-                      color: Colors.white,
-                    ),
-                  ],
-                  if (isMe) ...[
-                    const SizedBox(width: 3),
-                    ReadReceiptIcon(
-                      status: receiptStatus ?? ReadReceiptStatus.sent,
-                      color: Colors.white,
-                    ),
-                  ],
-                ],
-              ),
-            ),
+            child: metaWidget ??
+                FramelessTimestampPill(
+                  formattedTime: _timeFormat.format(message.createdAt.toLocal()),
+                  isMe: isMe,
+                  isDeleted: message.isDeleted,
+                  isEdited: message.isEdited,
+                  hasAutoDelete: message.autoDeleteAt != null,
+                  receiptStatus: isMe
+                      ? (receiptStatus ?? ReadReceiptStatus.sent)
+                      : null,
+                ),
           ),
         ],
       );

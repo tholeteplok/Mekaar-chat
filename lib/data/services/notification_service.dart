@@ -253,6 +253,13 @@ class NotificationService {
   /// Menerima [NotificationRoute] terstruktur (message/call/sos).
   static Function(NotificationRoute route)? _onNotificationTap;
 
+  @visibleForTesting
+  static void setOnNotificationTapForTest(
+    Function(NotificationRoute route)? handler,
+  ) {
+    _onNotificationTap = handler;
+  }
+
   /// Callback navigasi khusus notifikasi konfirmasi kedatangan Auto
   /// Check-In (buka TripArrivalConfirmScreen).
   static Function(String tripId)? _onTripNotificationTap;
@@ -904,6 +911,7 @@ class NotificationService {
     String? senderName,
     bool isVaultLocked = false,
     bool allowInAppBanner = true,
+    bool inAppOnly = false,
   }) async {
     if (debugNotificationSink != null) {
       await debugNotificationSink!(<String, dynamic>{
@@ -915,6 +923,7 @@ class NotificationService {
         'senderName': senderName,
         'isVaultLocked': isVaultLocked,
         'isGroup': isGroup,
+        'inAppOnly': inAppOnly,
         'route': route?.toJson(),
       });
       return;
@@ -954,6 +963,10 @@ class NotificationService {
         },
       );
       unawaited(HapticService.trigger(MekaarHapticIntent.selection));
+      return;
+    }
+
+    if (inAppOnly) {
       return;
     }
 

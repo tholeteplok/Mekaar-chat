@@ -141,6 +141,11 @@ class MekaarColors {
   static const Color mediaOutlineLight = Color(0x1F111E34);
   static const Color mediaOutlineDark = Color(0x24FFFFFF);
 
+  /// Latar dan tinta kontras tinggi untuk pill waktu pesan frameless
+  /// (emoji-only, stiker/GIF, foto frameless murni) di atas wallpaper terang/gelap.
+  static const Color framelessTimestampBg = Color(0xAD0B1220);
+  static const Color framelessTimestampInk = Colors.white;
+
   // ── Permukaan komposer chat & mockup preview-nya ──
   /// Frosted bar komposer & search bar di chat_screen (memakai token frosted terpusat).
   static const Color composerOverlayLight = frostedSurfaceLight;

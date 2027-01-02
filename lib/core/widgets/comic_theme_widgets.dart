@@ -309,6 +309,7 @@ class ComicFlashbackQuote extends StatelessWidget {
 class ComicStarburstBadge extends StatefulWidget {
   final String emoji;
   final int count;
+  final bool showCount;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
 
@@ -316,6 +317,7 @@ class ComicStarburstBadge extends StatefulWidget {
     super.key,
     required this.emoji,
     required this.count,
+    this.showCount = true,
     this.onTap,
     this.onLongPress,
   });
@@ -379,16 +381,18 @@ class _ComicStarburstBadgeState extends State<ComicStarburstBadge>
           mainAxisSize: MainAxisSize.min,
           children: [
             Text(widget.emoji, style: const TextStyle(fontSize: 12)),
-            const SizedBox(width: MekaarSpacing.xxs + 1),
-            Text(
-              '${widget.count}',
-              style: MekaarTypography.comicDisplay(
-                fontSize: 11.5,
-                color: palette.starburstText,
-                letterSpacing: 0.4,
-                height: 1.0,
+            if (widget.showCount) ...[
+              const SizedBox(width: MekaarSpacing.xxs + 1),
+              Text(
+                '${widget.count}',
+                style: MekaarTypography.comicDisplay(
+                  fontSize: 11.5,
+                  color: palette.starburstText,
+                  letterSpacing: 0.4,
+                  height: 1.0,
+                ),
               ),
-            ),
+            ],
           ],
         ),
       ),

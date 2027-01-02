@@ -1228,6 +1228,7 @@ class _ChatMessageListViewState extends ConsumerState<ChatMessageListView> {
     final bubble = ChatBubble(
       message: msg,
       isMe: isMe,
+      isGroup: widget.isGroup,
       isSelected: isSelected,
       isSelectionMode: isSelectionMode,
       onSelectionTap: () => widget.onToggleMessageSelection(msg.id),

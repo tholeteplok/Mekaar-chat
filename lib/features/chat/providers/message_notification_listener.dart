@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:supabase_flutter/supabase_flutter.dart' hide AuthState;
 import '../../../core/utils/profile_name_resolver.dart';
 
 import '../../../core/constants/strings.dart';
@@ -11,6 +11,8 @@ import '../../../core/utils/emoji_shortcode_parser.dart';
 import '../../../core/utils/message_preview_resolver.dart';
 import '../../../data/models/group_sender_key_models.dart';
 import '../../../data/models/message_model.dart';
+import '../../../data/repositories/chat_repository.dart'
+    show IncomingReactionNotificationEvent;
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
@@ -64,14 +66,58 @@ class MessageNotificationListener {
   Future<void>? lastPendingInsertForTest;
 
   @visibleForTesting
+  Future<void>? lastPendingReactionForTest;
+
+  @visibleForTesting
+  Duration reactionCoalesceWindow = const Duration(milliseconds: 350);
+
+  @visibleForTesting
+  DateTime Function() nowProvider = () => DateTime.now().toUtc();
+
+  @visibleForTesting
+  Future<bool> Function(String roomId)? isRoomMutedOverrideForTest;
+
+  @visibleForTesting
+  Future<String?> Function(String userId)? resolveProfileNameOverrideForTest;
+
+  @visibleForTesting
+  bool Function({required String roomId, required String otherUserId})?
+  isRoomCloakedOverrideForTest;
+
+  @visibleForTesting
   static OpaqueNotificationQueueService? debugOpaqueQueueOverride;
+
+  final Map<String, DateTime> _recentReactionKeys = {};
+  final Map<
+      String,
+      ({
+        Timer? timer,
+        Completer<void> completer,
+        IncomingReactionNotificationEvent event,
+        String? sessionUserId,
+        bool isGuestActive,
+        AuthUnlockMode unlockMode,
+      })>
+  _pendingReactionCoalesce = {};
 
   MessageNotificationListener(this._ref) {
     _ref.listen<String?>(activeRoomIdProvider, (previous, next) {
       if (next != null && next.isNotEmpty) {
         unawaited(NotificationService.cancelMessageNotification(next));
+        _cancelPendingReactionsForRoom(next);
       }
     });
+    _ref.listen<AuthState>(authProvider, (previous, next) {
+      if (previous?.user?.id != next.user?.id ||
+          previous?.isGuestActive != next.isGuestActive ||
+          previous?.unlockMode != next.unlockMode) {
+        _resetReactionBuffers();
+      }
+    });
+    try {
+      _ref.read(chatRepositoryProvider).onIncomingV2ReactionApplied =
+          handleV2ReactionEvent;
+    } catch (_) {}
   }
 
   /// Dipanggil oleh [AppRealtimeListener] (channel global terpadu) saat ada
@@ -595,7 +641,8 @@ class MessageNotificationListener {
     );
   }
 
-  /// Dipanggil saat ada perubahan pesan (update/soft-delete) di tabel messages
+  /// Dipanggil oleh [AppRealtimeListener] (channel global terpadu) saat ada
+  /// UPDATE di tabel messages (edit/soft-delete/reaksi v1).
   void handleMessageChange(PostgresChangePayload payload) {
     if (_disposed) return;
     _ref.read(chatRoomsProvider.notifier).refreshRooms();
@@ -604,6 +651,373 @@ class MessageNotificationListener {
           .read(chatRepositoryProvider)
           .handleExternalMessageUpdate(payload.newRecord);
     } catch (_) {}
+
+    final currentUserId = _ref.read(supabaseServiceProvider).currentUserId;
+    if (currentUserId == null || currentUserId.isEmpty) return;
+    final roomId = payload.newRecord['room_id'] as String?;
+    final messageId = payload.newRecord['id'] as String?;
+    if (roomId == null || messageId == null) return;
+
+    final added = detectAddedReactions(
+      oldRecord: payload.oldRecord,
+      newRecord: payload.newRecord,
+      currentUserId: currentUserId,
+    );
+    if (added.isEmpty) return;
+    final now = nowProvider();
+    for (final item in added) {
+      _enqueueIncomingReaction(
+        IncomingReactionNotificationEvent(
+          roomId: roomId,
+          messageId: messageId,
+          targetOwnerId: currentUserId,
+          reactorUserId: item.reactorUserId,
+          emoji: item.emoji,
+          source: 'v1',
+          occurredAtUtc: now,
+        ),
+      );
+    }
+  }
+
+  /// Dipanggil oleh [ChatRepository] saat event reaksi v2 (`remove == false`)
+  /// langsung diterapkan (bukan dari antrean pending target-missing).
+  void handleV2ReactionEvent(IncomingReactionNotificationEvent event) {
+    if (_disposed) return;
+    final currentUserId = _ref.read(supabaseServiceProvider).currentUserId;
+    if (currentUserId == null || currentUserId.isEmpty) return;
+    if (event.targetOwnerId != currentUserId) return;
+    if (event.reactorUserId == currentUserId) return;
+    _enqueueIncomingReaction(event);
+  }
+
+  /// Parser murni peta `reactions` JSONB menjadi `Map<emoji, List<userId>>`.
+  static Map<String, List<String>> parseReactionsMap(dynamic raw) {
+    if (raw is! Map) return const {};
+    final parsed = <String, List<String>>{};
+    raw.forEach((key, value) {
+      if (value is List) {
+        final users = value
+            .map((e) => e.toString())
+            .where((id) => id.isNotEmpty)
+            .toList();
+        if (users.isNotEmpty) {
+          parsed[key.toString()] = users;
+        }
+      }
+    });
+    return parsed;
+  }
+
+  /// Deteksi murni reaksi baru pada pesan milik [currentUserId] dari diff
+  /// `oldRecord` -> `newRecord` (jalur v1).
+  static List<({String emoji, String reactorUserId})> detectAddedReactions({
+    required Map<String, dynamic> oldRecord,
+    required Map<String, dynamic> newRecord,
+    required String currentUserId,
+  }) {
+    if (oldRecord.isEmpty) return const [];
+    if (newRecord['is_deleted'] == true ||
+        newRecord['is_silent_deleted'] == true ||
+        newRecord['is_control_event'] == true) {
+      return const [];
+    }
+    if ((newRecord['sender_id'] as String?) != currentUserId) {
+      return const [];
+    }
+
+    final oldReactions = parseReactionsMap(oldRecord['reactions']);
+    final newReactions = parseReactionsMap(newRecord['reactions']);
+    final added = <({String emoji, String reactorUserId})>[];
+    newReactions.forEach((emoji, newUsers) {
+      final oldUsers = oldReactions[emoji]?.toSet() ?? const <String>{};
+      for (final uid in newUsers) {
+        if (uid == currentUserId) continue;
+        if (!oldUsers.contains(uid)) {
+          added.add((emoji: emoji, reactorUserId: uid));
+        }
+      }
+    });
+    return added;
+  }
+
+  /// Format isi banner in-app untuk reaksi baru dengan penghormatan stealth mode.
+  static String formatReactionNotificationBody({
+    required String emoji,
+    required String reactorName,
+    required bool isGroup,
+    required bool isStealthPreview,
+  }) {
+    if (isStealthPreview) {
+      return isGroup ? '$reactorName: ••••••••' : '••••••••';
+    }
+    if (isGroup) {
+      return '$reactorName bereaksi $emoji pada pesan Anda';
+    }
+    return 'Bereaksi $emoji pada pesan Anda';
+  }
+
+  void _pruneRecentReactionKeys(DateTime now) {
+    _recentReactionKeys.removeWhere(
+      (_, seenAt) => now.difference(seenAt) > const Duration(seconds: 15),
+    );
+  }
+
+  void _cancelPendingReactionsForRoom(String roomId) {
+    final keysToRemove = <String>[];
+    _pendingReactionCoalesce.forEach((key, entry) {
+      if (entry.event.roomId == roomId) {
+        entry.timer?.cancel();
+        if (!entry.completer.isCompleted) {
+          entry.completer.complete();
+        }
+        keysToRemove.add(key);
+      }
+    });
+    for (final k in keysToRemove) {
+      _pendingReactionCoalesce.remove(k);
+    }
+  }
+
+  void _resetReactionBuffers() {
+    _recentReactionKeys.clear();
+    _pendingReactionCoalesce.forEach((_, entry) {
+      entry.timer?.cancel();
+      if (!entry.completer.isCompleted) {
+        entry.completer.complete();
+      }
+    });
+    _pendingReactionCoalesce.clear();
+  }
+
+  void _enqueueIncomingReaction(IncomingReactionNotificationEvent event) {
+    final now = nowProvider();
+    _pruneRecentReactionKeys(now);
+    final dedupKey =
+        '${event.roomId}|${event.messageId}|${event.reactorUserId}|${event.emoji}';
+    if (_recentReactionKeys.containsKey(dedupKey)) {
+      return;
+    }
+    _recentReactionKeys[dedupKey] = now;
+
+    if (_ref.read(activeRoomIdProvider) == event.roomId) {
+      return;
+    }
+
+    final authState = _ref.read(authProvider);
+    final sessionUserId = _ref.read(supabaseServiceProvider).currentUserId;
+    final coalesceKey = '${event.roomId}|${event.messageId}';
+    final existing = _pendingReactionCoalesce.remove(coalesceKey);
+    existing?.timer?.cancel();
+    final completer = existing?.completer ?? Completer<void>();
+
+    if (reactionCoalesceWindow <= Duration.zero) {
+      final fut = _deliverCoalescedReaction(
+        event: event,
+        sessionUserId: sessionUserId,
+        isGuestActive: authState.isGuestActive,
+        unlockMode: authState.unlockMode,
+      ).whenComplete(() {
+        if (!completer.isCompleted) completer.complete();
+      });
+      lastPendingReactionForTest = fut;
+      unawaited(fut);
+      return;
+    }
+
+    final timer = Timer(reactionCoalesceWindow, () {
+      _pendingReactionCoalesce.remove(coalesceKey);
+      unawaited(
+        _deliverCoalescedReaction(
+          event: event,
+          sessionUserId: sessionUserId,
+          isGuestActive: authState.isGuestActive,
+          unlockMode: authState.unlockMode,
+        ).whenComplete(() {
+          if (!completer.isCompleted) completer.complete();
+        }),
+      );
+    });
+    _pendingReactionCoalesce[coalesceKey] = (
+      timer: timer,
+      completer: completer,
+      event: event,
+      sessionUserId: sessionUserId,
+      isGuestActive: authState.isGuestActive,
+      unlockMode: authState.unlockMode,
+    );
+    lastPendingReactionForTest = completer.future;
+  }
+
+  Future<void> _deliverCoalescedReaction({
+    required IncomingReactionNotificationEvent event,
+    required String? sessionUserId,
+    required bool isGuestActive,
+    required AuthUnlockMode unlockMode,
+  }) async {
+    bool isSessionStillValid() {
+      if (_disposed) return false;
+      final currentAuth = _ref.read(authProvider);
+      final currentUserId = _ref.read(supabaseServiceProvider).currentUserId;
+      if (currentUserId != sessionUserId) return false;
+      if (currentAuth.isGuestActive != isGuestActive) return false;
+      if (currentAuth.unlockMode != unlockMode) return false;
+      if (_ref.read(activeRoomIdProvider) == event.roomId) return false;
+      return true;
+    }
+
+    if (!isSessionStillValid()) return;
+
+    final hasActiveCallSession = _ref
+        .read(activeCallOverlayProvider)
+        .hasActiveSession;
+    final activeCallId = _ref.read(activeCallIdProvider);
+    if (shouldSuppressMessagePresentationDuringCall(
+      hasActiveCallSession: hasActiveCallSession,
+      activeCallId: activeCallId,
+    )) {
+      return;
+    }
+
+    final isMuted = isRoomMutedOverrideForTest != null
+        ? await isRoomMutedOverrideForTest!(event.roomId)
+        : await _isRoomMuted(event.roomId);
+    if (isMuted || !isSessionStillValid()) return;
+
+    final cachedRooms = _ref.read(chatRoomsProvider).valueOrNull ?? [];
+    final room = cachedRooms.cast<Map<String, dynamic>?>().firstWhere(
+      (r) => r?['id'] == event.roomId,
+      orElse: () => null,
+    );
+    final isGroup = room?['isGroup'] == true;
+    final groupName = isGroup ? (room?['name'] as String?) : null;
+    final groupAvatar = isGroup ? (room?['avatar'] as String?) : null;
+    final roomAvatarUrl = room?['avatarUrl'] as String?;
+
+    final notifPrefs = _ref.read(notificationPreferencesProvider).valueOrNull;
+    if (isGroup && notifPrefs != null && !notifPrefs.groupNotificationsEnabled) {
+      return;
+    }
+
+    final isCloaked = isRoomCloakedOverrideForTest != null
+        ? isRoomCloakedOverrideForTest!(
+            roomId: event.roomId,
+            otherUserId: event.reactorUserId,
+          )
+        : VaultIsolationHelper.isRoomCloaked(
+            _ref,
+            roomId: event.roomId,
+            otherUserId: event.reactorUserId,
+          );
+    final isLocked = _ref.read(autoLockControllerProvider).isLockScreenActive;
+    final policyAction = LockedNotificationPolicy.evaluate(
+      isLocked: isLocked,
+      lockedNotificationsEnabled: notifPrefs?.lockedNotificationsEnabled,
+      kind: LockedNotificationKind.message,
+      isActiveCall: shouldSuppressMessagePresentationDuringCall(
+        hasActiveCallSession: hasActiveCallSession,
+        activeCallId: activeCallId,
+      ),
+      isVaultRestricted: isCloaked,
+      sessionMode: isGuestActive ? 'decoy' : 'master',
+    );
+    if (policyAction == LockedNotificationAction.suppressSilent) {
+      return;
+    }
+
+    final isMasked =
+        isCloaked || policyAction == LockedNotificationAction.showGeneric;
+    String reactorName = _senderNameCache[event.reactorUserId] ?? 'Seseorang';
+    if (!isMasked && !_senderNameCache.containsKey(event.reactorUserId)) {
+      try {
+        if (resolveProfileNameOverrideForTest != null) {
+          final resolved = await resolveProfileNameOverrideForTest!(
+            event.reactorUserId,
+          );
+          if (resolved != null && resolved.isNotEmpty) {
+            reactorName = resolved;
+            _senderNameCache[event.reactorUserId] = resolved;
+          }
+        } else {
+          final profile = await _ref
+              .read(chatRepositoryProvider)
+              .searchProfileById(event.reactorUserId);
+          if (profile != null) {
+            reactorName = ProfileNameResolver.fromMap(
+              profile,
+              fallback: 'Seseorang',
+            );
+            _senderNameCache[event.reactorUserId] = reactorName;
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Re-check interleaving sesudah seluruh await async selesai
+    if (!isSessionStillValid()) return;
+    if (shouldSuppressMessagePresentationDuringCall(
+      hasActiveCallSession: _ref.read(activeCallOverlayProvider).hasActiveSession,
+      activeCallId: _ref.read(activeCallIdProvider),
+    )) {
+      return;
+    }
+
+    final isStealthPreview = _ref.read(stealthChatPreviewProvider);
+    final String finalTitle;
+    final String finalBody;
+    if (isMasked) {
+      finalTitle = 'Mekaar';
+      finalBody = 'Pesan baru masuk';
+    } else if (isGroup) {
+      finalTitle = (groupName != null && groupName.isNotEmpty)
+          ? groupName
+          : 'Grup Mekaar';
+      finalBody = formatReactionNotificationBody(
+        emoji: event.emoji,
+        reactorName: reactorName,
+        isGroup: true,
+        isStealthPreview: isStealthPreview,
+      );
+    } else {
+      finalTitle = reactorName;
+      finalBody = formatReactionNotificationBody(
+        emoji: event.emoji,
+        reactorName: reactorName,
+        isGroup: false,
+        isStealthPreview: isStealthPreview,
+      );
+    }
+
+    final avatarInitial = isMasked
+        ? null
+        : (isGroup
+            ? (groupAvatar ??
+                (groupName != null && groupName.isNotEmpty
+                    ? groupName[0].toUpperCase()
+                    : 'G'))
+            : (reactorName.isNotEmpty ? reactorName[0].toUpperCase() : 'U'));
+
+    await NotificationService.showMessageNotification(
+      title: finalTitle,
+      body: finalBody,
+      roomId: event.roomId,
+      isGroup: isGroup,
+      groupName: isMasked ? null : groupName,
+      senderName: isMasked ? null : reactorName,
+      isVaultLocked: isMasked,
+      allowInAppBanner: true,
+      inAppOnly: true,
+      route: NotificationRoute(
+        type: NotificationRouteType.message,
+        roomId: event.roomId,
+        chatName: isMasked ? null : (isGroup ? groupName : reactorName),
+        chatAvatar: avatarInitial,
+        chatAvatarUrl: isMasked ? null : roomAvatarUrl,
+        otherUserId: isMasked ? null : event.reactorUserId,
+        isGroup: isGroup,
+        groupName: isMasked ? null : groupName,
+      ),
+    );
   }
 
   /// Filter murni (tanpa side-effect) untuk menentukan apakah sebuah pesan
@@ -912,6 +1326,13 @@ class MessageNotificationListener {
 
   void dispose() {
     _disposed = true;
+    _resetReactionBuffers();
+    try {
+      final repo = _ref.read(chatRepositoryProvider);
+      if (repo.onIncomingV2ReactionApplied == handleV2ReactionEvent) {
+        repo.onIncomingV2ReactionApplied = null;
+      }
+    } catch (_) {}
   }
 }
 

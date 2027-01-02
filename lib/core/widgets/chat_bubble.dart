@@ -29,6 +29,7 @@ import 'bubbles/animated_preset_bubble_entrance.dart';
 import 'bubbles/bubble_media_helper.dart';
 import 'bubbles/custom_emoji_glyph.dart';
 import 'bubbles/file_bubble_card.dart';
+import 'bubbles/frameless_timestamp_pill.dart';
 import 'bubbles/group_resend_indicator.dart';
 import 'bubbles/image_bubble.dart';
 import 'bubbles/location_bubble_card.dart';
@@ -48,6 +49,7 @@ export 'bubbles/animated_preset_bubble_entrance.dart';
 export 'bubbles/bubble_media_helper.dart';
 export 'bubbles/custom_emoji_glyph.dart';
 export 'bubbles/file_bubble_card.dart';
+export 'bubbles/frameless_timestamp_pill.dart';
 export 'bubbles/full_screen_image_viewer.dart';
 export 'bubbles/image_bubble.dart';
 export 'bubbles/location_bubble_card.dart';
@@ -117,6 +119,7 @@ class ChatBubble extends ConsumerWidget {
   final Function(Message originalMessage)? onApproveResend;
   final bool isReplyToMyMessage;
   final GroupResendMarkerState? resendMarker;
+  final bool isGroup;
 
   const ChatBubble({
     super.key,
@@ -159,6 +162,7 @@ class ChatBubble extends ConsumerWidget {
     this.onApproveResend,
     this.isReplyToMyMessage = false,
     this.resendMarker,
+    this.isGroup = false,
   });
 
   ReadReceiptStatus _getReceiptStatus() {
@@ -335,6 +339,8 @@ class ChatBubble extends ConsumerWidget {
         !message.isForwarded;
 
     final isFrameless = isOnlyEmoji || isSticker || isPureFramelessImage;
+    final hasReactions = message.reactions.isNotEmpty && !isDeleted;
+    final isGroupChat = isGroup || showSenderAvatar || reserveAvatarSpace;
 
     final roomThemeSpec = ChatPresetResolver.getRoomThemeSpec(
       chatPref,
@@ -454,43 +460,16 @@ class ChatBubble extends ConsumerWidget {
                     : MekaarColors.metaInkFor(bg1, bg2);
 
                 Widget buildTimestampWidget() {
-                  if (isSticker && !isDeleted) {
-                    return Container(
-                      margin: const EdgeInsets.only(top: 2),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.68),
-                        borderRadius: BorderRadius.circular(
-                          MekaarRadius.pill,
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _bubbleTimeFormat.format(message.createdAt.toLocal()),
-                            style: const TextStyle(
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w500,
-                              color: Colors.white,
-                            ),
-                          ),
-
-                          if (isMe) ...[
-                            const SizedBox(width: 4),
-                            ReadReceiptIcon(
-                              status: receiptStatus,
-                              color: Colors.white,
-                              readColor: MekaarColors.readReceiptColorFor(
-                                Colors.black,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
+                  if (!isDeleted) {
+                    return FramelessTimestampPill(
+                      formattedTime:
+                          _bubbleTimeFormat.format(message.createdAt.toLocal()),
+                      isMe: isMe,
+                      isDeleted: isDeleted,
+                      isEdited: message.isEdited,
+                      hasAutoDelete: message.autoDeleteAt != null,
+                      receiptStatus: isMe ? receiptStatus : null,
+                      fontFamily: fontFamily,
                     );
                   }
 
@@ -501,26 +480,6 @@ class ChatBubble extends ConsumerWidget {
                         : MainAxisAlignment.start,
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      if (message.autoDeleteAt != null && !isDeleted) ...[
-                        Icon(
-                          SolarIconsOutline.stopwatch,
-                          size: 11,
-                          color: metaColor,
-                          semanticLabel: 'Pesan menghilang aktif',
-                        ),
-                        const SizedBox(width: 3),
-                      ],
-                      if (message.isEdited && !isDeleted) ...[
-                        Text(
-                          'diedit ',
-                          style: resolveBubbleTextStyle(
-                            fontSize: 10,
-                            fontStyle: FontStyle.italic,
-                            color: metaColor,
-                            fontFamily: fontFamily,
-                          ),
-                        ),
-                      ],
                       Text(
                         _bubbleTimeFormat.format(message.createdAt.toLocal()),
                         style: resolveBubbleTextStyle(
@@ -530,18 +489,6 @@ class ChatBubble extends ConsumerWidget {
                           fontFamily: fontFamily,
                         ),
                       ),
-
-                      if (isMe && !isDeleted) ...[
-                        const SizedBox(width: 3),
-                        ReadReceiptIcon(
-                          status: receiptStatus,
-                          color: metaColor,
-                          readColor: MekaarColors.readReceiptColorFor(
-                            bg1,
-                            bg2,
-                          ),
-                        ),
-                      ],
                     ],
                   );
                 }
@@ -657,6 +604,7 @@ class ChatBubble extends ConsumerWidget {
                         !isVideo) ...[
                       const SizedBox(height: 2),
                       metaWidget,
+                      if (hasReactions) const SizedBox(height: 22),
                     ],
                   ],
                 );
@@ -999,6 +947,34 @@ class ChatBubble extends ConsumerWidget {
                 }
               : null);
 
+    final effectiveBubble = hasReactions
+        ? BubbleReactionOverlayLayout(
+            isMe: isMe,
+            maxWidth: bubbleMaxWidth,
+            bubble: bubbleWidget,
+            reactions: ReactionsStrip(
+              reactions: message.reactions,
+              isMe: isMe,
+              showCount: isGroupChat,
+              attachedToBubble: true,
+              maxWidth: bubbleMaxWidth,
+              isComic: isComicRoom,
+              isMecha: ChatPresetResolver.isMechaPreference(chatPref),
+              isPixel: ChatPresetResolver.isPixelPreference(chatPref),
+              isNeuro: ChatPresetResolver.isNeuroPreference(chatPref),
+              isCandy: ChatPresetResolver.isCandyPreference(chatPref),
+              isEco: ChatPresetResolver.isEcoPreference(chatPref),
+              leftIndent: (showSenderAvatar && !isMe) ? 50.0 : 0.0,
+              onReact: onReact != null
+                  ? (emoji) => onReact!(message, emoji)
+                  : null,
+              onLongPressReaction: onReactionLongPress != null
+                  ? (emoji) => onReactionLongPress!(message, emoji)
+                  : null,
+            ),
+          )
+        : bubbleWidget;
+
     final bubbleBody = Align(
       alignment: isMe ? Alignment.centerRight : Alignment.centerLeft,
       child: MekaarFocusable(
@@ -1041,7 +1017,10 @@ class ChatBubble extends ConsumerWidget {
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
                         Padding(
-                          padding: const EdgeInsets.only(bottom: 2, right: 4),
+                          padding: EdgeInsets.only(
+                            bottom: hasReactions ? 24 : 2,
+                            right: 4,
+                          ),
                           child: Material(
                             color: Colors.transparent,
                             child: InkWell(
@@ -1096,7 +1075,7 @@ class ChatBubble extends ConsumerWidget {
                           ),
                         ),
                         Flexible(
-                          child: bubbleWidget,
+                          child: effectiveBubble,
                         ),
                       ],
                     )
@@ -1107,31 +1086,12 @@ class ChatBubble extends ConsumerWidget {
                       children: [
                         const SizedBox(width: 50),
                         Flexible(
-                          child: bubbleWidget,
+                          child: effectiveBubble,
                         ),
                       ],
                     )
-                  : bubbleWidget,
+                  : effectiveBubble,
             ),
-            // Emoji reactions strip below bubble
-            if (message.reactions.isNotEmpty && !isDeleted)
-              ReactionsStrip(
-                reactions: message.reactions,
-                isMe: isMe,
-                isComic: isComicRoom,
-                isMecha: ChatPresetResolver.isMechaPreference(chatPref),
-                isPixel: ChatPresetResolver.isPixelPreference(chatPref),
-                isNeuro: ChatPresetResolver.isNeuroPreference(chatPref),
-                isCandy: ChatPresetResolver.isCandyPreference(chatPref),
-                isEco: ChatPresetResolver.isEcoPreference(chatPref),
-                leftIndent: (showSenderAvatar && !isMe) ? 50.0 : 0.0,
-                onReact: onReact != null
-                    ? (emoji) => onReact!(message, emoji)
-                    : null,
-                onLongPressReaction: onReactionLongPress != null
-                    ? (emoji) => onReactionLongPress!(message, emoji)
-                    : null,
-              ),
             if (resendMarker != null && !isDeleted)
               GroupResendIndicator(
                 state: resendMarker!,
@@ -1557,6 +1517,7 @@ class ChatBubble extends ConsumerWidget {
               borderRadius ?? const BorderRadius.all(Radius.circular(16)),
           isPureFrameless: isPureFrameless,
           isSelected: isSelected,
+          hasReactions: message.reactions.isNotEmpty && !message.isDeleted,
           receiptStatus: receiptStatus,
           caption: caption,
           metaWidget: metaWidget,
