@@ -31,6 +31,14 @@ class MasterSessionBootstrap {
     bool reloadLocalRooms = true,
     bool triggerPurge = false,
   }) async {
+    if (isDecoy || isDuress) {
+      // Sesi guest/decoy tidak pernah memegang engine v2 terbuka (R1 P0).
+      unawaited(
+        ProtocolV2Service.instance.teardownAtomically(
+          reason: ProtocolV2TeardownReason.guestSwitch,
+        ),
+      );
+    }
     ChatRepository.clearAllSessionCaches();
     try {
       await LocalMessageDatabase.instance.switchMode(isDecoy: isDuress);
@@ -157,6 +165,12 @@ class MasterSessionBootstrap {
   }) async {
     final cleanUid = userId.trim();
     final v2 = v2Service ?? ProtocolV2Service.instance;
+    if (isGuestMode) {
+      await v2.teardownAtomically(
+        reason: ProtocolV2TeardownReason.guestSwitch,
+      );
+      return 0;
+    }
     if (cleanUid.isEmpty || !v2.isEnabled || LocalMessageDatabase.instance.isDecoy) {
       return 0;
     }
@@ -166,6 +180,7 @@ class MasterSessionBootstrap {
       dbPathOverride: dbPathOverride,
     );
     if (!isStillUnlocked() ||
+        isGuestMode ||
         LocalMessageDatabase.instance.isDecoy ||
         !v2.isEngineReady) {
       return 0;

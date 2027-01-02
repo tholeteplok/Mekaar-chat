@@ -43,6 +43,7 @@ import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
+import '../../../data/models/group_sender_key_models.dart';
 import '../../../data/services/group_sender_key_store.dart';
 import '../../../data/services/protocol_v2_service.dart';
 import '../widgets/group_key_recovery_sheet.dart';
@@ -363,6 +364,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   void didUpdateWidget(covariant ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.chatId != widget.chatId) {
+      _draftSessionEpoch = ref
+          .read(chatDraftsProvider.notifier)
+          .enterRoomDraftSession(widget.chatId);
       _inFlightResendRequestIds.clear();
       _resolvedChatName = null;
       _resolvedAvatarInitial = null;
@@ -545,7 +549,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     } catch (_) {}
     try {
       unawaited(
-        ref.read(callRepositoryProvider).hideCalls(callIds, roomId: widget.chatId),
+        ref
+            .read(callRepositoryProvider)
+            .hideCalls(callIds, roomId: widget.chatId),
       );
     } catch (_) {}
   }
@@ -574,6 +580,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   bool _canSendInGroupAnnouncement = true;
   String _myGroupRole = 'member';
   DateTime? _myHistoryClearedAt;
+  bool _historyClearedKnown = false;
   String? _pinnedMessageId;
   DateTime? _pinnedMessageCreatedAt;
   RealtimeChannel? _roomPinChannel;
@@ -620,10 +627,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     if (profile == null || !mounted) return false;
 
-    final name = ProfileNameResolver.fromMap(
-      profile,
-      fallback: 'User',
-    );
+    final name = ProfileNameResolver.fromMap(profile, fallback: 'User');
     final avatar = name.isNotEmpty ? name[0].toUpperCase() : 'U';
     final avatarUrl = _normalizeAvatarUrl(profile['avatar_url']);
 
@@ -687,7 +691,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       );
 
       if (cached != null) {
-        final isCachedGroup = cached['isGroup'] == true ||
+        final isCachedGroup =
+            cached['isGroup'] == true ||
             cached['is_group'] == true ||
             cached['room_type'] == 'group';
         if (isCachedGroup) {
@@ -699,7 +704,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               _resolvedAvatarInitial = cached['avatar'] as String?;
               _resolvedAvatarUrl = _normalizeAvatarUrl(cached['avatarUrl']);
             });
-            final encVer = cached['encryptionVersion'] as int? ??
+            final encVer =
+                cached['encryptionVersion'] as int? ??
                 cached['encryption_version'] as int? ??
                 0;
             ref
@@ -813,10 +819,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .maybeSingle();
 
         if (profile != null && mounted) {
-          final name = ProfileNameResolver.fromMap(
-            profile,
-            fallback: 'User',
-          );
+          final name = ProfileNameResolver.fromMap(profile, fallback: 'User');
           final avatar = name.isNotEmpty ? name[0].toUpperCase() : 'U';
           final avatarUrl = _normalizeAvatarUrl(profile['avatar_url']);
 
@@ -850,16 +853,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       final details = await repo.getGroupDetails(widget.chatId);
       if (details != null && mounted) {
         final room = details['room'] as Map<String, dynamic>?;
-        final isAnnouncement =
-            room?['is_announcement_only'] as bool? ?? false;
+        final isAnnouncement = room?['is_announcement_only'] as bool? ?? false;
         final participants = (details['participants'] as List?) ?? [];
         final names = <String, String>{};
         final avatars = <String, String?>{};
         final mentionCandidates = <GroupMentionCandidate>[];
-        final currentUserId = ref.read(authProvider).user?.id ??
+        final currentUserId =
+            ref.read(authProvider).user?.id ??
             Supabase.instance.client.auth.currentUser?.id;
         String myRole = 'member';
         DateTime? myHistoryClearedAt;
+        var myHistoryKnown = false;
         for (final p in participants) {
           final pid = p['profile_id'] as String?;
           final role = p['role'] as String? ?? 'member';
@@ -869,6 +873,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             myHistoryClearedAt = rawCleared != null
                 ? DateTime.tryParse(rawCleared)?.toUtc()
                 : null;
+            myHistoryKnown = rawCleared == null || myHistoryClearedAt != null;
           }
           final profile = p['public_profiles'] as Map<String, dynamic>?;
           if (pid != null && profile != null) {
@@ -890,13 +895,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             }
           }
         }
-        final canSend = (myRole == 'owner' || myRole == 'admin') || !isAnnouncement;
+        final canSend =
+            (myRole == 'owner' || myRole == 'admin') || !isAnnouncement;
         final gName = (room?['name'] as String?)?.isNotEmpty == true
             ? room!['name'] as String
             : null;
         final gAvatarUrl = room?['avatar_url'] as String?;
         final pinnedId = room?['pinned_message_id'] as String?;
-        final rawPinnedCreatedAt = room?['pinned_message_created_at'] as String?;
+        final rawPinnedCreatedAt =
+            room?['pinned_message_created_at'] as String?;
         final pinnedCreatedAt = rawPinnedCreatedAt != null
             ? DateTime.tryParse(rawPinnedCreatedAt)?.toUtc()
             : null;
@@ -908,6 +915,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _canSendInGroupAnnouncement = canSend;
           _myGroupRole = myRole;
           _myHistoryClearedAt = myHistoryClearedAt;
+          _historyClearedKnown = myHistoryKnown;
           _pinnedMessageId = pinnedId;
           _pinnedMessageCreatedAt = pinnedCreatedAt;
           if (gName != null && gName.isNotEmpty) {
@@ -975,7 +983,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
 
   void _onComposerFocusChanged() {
     if (_composerFocusNode.hasFocus) {
-      final isNearBottom = !_scrollController.hasClients ||
+      final isNearBottom =
+          !_scrollController.hasClients ||
           _scrollController.position.pixels < kChatNearBottomThresholdPx;
       if (isNearBottom) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1001,7 +1010,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           _composerKey.currentState?.closeEmojiPicker();
           setState(() => _isEmojiPickerOpen = false);
         }
-        final isNearBottom = !_scrollController.hasClients ||
+        final isNearBottom =
+            !_scrollController.hasClients ||
             _scrollController.position.pixels < 150;
         if (isNearBottom) {
           _scrollToBottom();
@@ -1016,15 +1026,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _isGroup = widget.isGroup;
     if (!LocalMessageDatabase.instance.isDecoy) {
       _groupKeyConflictSub = GroupKeyDistributionService
-          .instance.onGroupKeyConflictChanged
+          .instance
+          .onGroupKeyConflictChanged
           .listen((event) {
-        if (!mounted || !_effectiveIsGroup || event.groupId != widget.chatId) {
+            if (!mounted ||
+                !_effectiveIsGroup ||
+                event.groupId != widget.chatId) {
           return;
         }
         unawaited(_loadGroupParticipants());
         if (event.autoApplied) {
           unawaited(
-            ref.read(chatRepositoryProvider).retryTargetedGroupMessages(
+                ref
+                    .read(chatRepositoryProvider)
+                    .retryTargetedGroupMessages(
                   roomId: event.groupId,
                   senderId: event.senderId,
                   keyId: event.keyId,
@@ -1046,15 +1061,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
             .getRoomHistoryClearedMeta(widget.chatId)
             .then((meta) {
           if (!mounted) return;
-          if (meta.isKnown && meta.historyClearedAt != null) {
+              if (meta.isKnown) {
             setState(() {
-              if (_myHistoryClearedAt == null ||
-                  meta.historyClearedAt!.isAfter(_myHistoryClearedAt!)) {
+                  _historyClearedKnown = true;
+                  if (meta.historyClearedAt != null &&
+                      (_myHistoryClearedAt == null ||
+                          meta.historyClearedAt!.isAfter(
+                            _myHistoryClearedAt!,
+                          ))) {
                 _myHistoryClearedAt = meta.historyClearedAt;
               }
             });
           }
-        }).catchError((_) {}),
+            })
+            .catchError((_) {}),
       );
     }
     if (_entryLastReadAt == null && !LocalMessageDatabase.instance.isDecoy) {
@@ -1087,42 +1107,45 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     _controller.addListener(_onControllerChanged);
     WidgetsBinding.instance.addObserver(this);
     _scrollController.addListener(_onScrollChanged);
+    // C24/R9: epoch sesi draf dibuka SINKRON di initState — bukan post-frame —
+    // agar ketikan/dispose sebelum frame pertama tidak memakai epoch 0 basi.
+    _draftSessionEpoch = ref
+        .read(chatDraftsProvider.notifier)
+        .enterRoomDraftSession(widget.chatId);
     _restoreDraftAndListenText();
     // Tandai room ini sebagai aktif agar listener notifikasi pesan tahu
     // untuk tidak memunculkan notif saat user sedang melihat percakapan.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
-        _draftSessionEpoch = ref
-            .read(chatDraftsProvider.notifier)
-            .enterRoomDraftSession(widget.chatId);
         ref.read(activeRoomOwnerTokenProvider.notifier).state = _roomOwnerToken;
         ref.read(activeRoomIdProvider.notifier).state = widget.chatId;
         unawaited(NotificationService.cancelMessageNotification(widget.chatId));
         try {
           unawaited(
-            ref
-                .read(chatRepositoryProvider)
-                .syncRoomMessagesNow(widget.chatId),
+            ref.read(chatRepositoryProvider).syncRoomMessagesNow(widget.chatId),
           );
         } catch (_) {}
         if (_effectiveIsGroup) {
           ref
               .read(chatRepositoryProvider)
-              .getRoomEncryptionVersion(widget.chatId)
+              .getRoomEncryptionVersionFresh(
+                widget.chatId,
+                forceRefresh: true,
+              )
               .then((ver) {
             if (mounted) {
               ref
                   .read(e2eeRoomStatusProvider(widget.chatId).notifier)
-                  .configureForRoom(
-                    isGroup: true,
-                    encryptionVersion: ver,
-                  );
+                      .configureForRoom(isGroup: true, encryptionVersion: ver);
             }
           });
         } else {
           final repo = ref.read(chatRepositoryProvider);
           repo
-              .getRoomEncryptionVersion(widget.chatId)
+              .getRoomEncryptionVersionFresh(
+                widget.chatId,
+                forceRefresh: true,
+              )
               .then((ver) async {
             var effectiveVer = ver;
             final peerId = _resolvedOtherUserId;
@@ -1219,8 +1242,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final initialRoomRow = (ref.read(chatRoomsProvider).valueOrNull ?? const [])
         .cast<Map<String, dynamic>?>()
         .firstWhere((r) => r?['id'] == widget.chatId, orElse: () => null);
-    final unreadCount =
-        (initialRoomRow?['unreadCount'] as num?)?.toInt() ?? 0;
+    final unreadCount = (initialRoomRow?['unreadCount'] as num?)?.toInt() ?? 0;
     final shouldDefer = shouldDeferInitialMarkRoomRead(
       hasStreamData: initialMsgsAsync.hasValue,
       visibleMessages: initialMsgsAsync.valueOrNull,
@@ -1251,13 +1273,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     if (_effectiveIsGroup) {
       _loadGroupParticipants();
     }
-    if (!_effectiveIsGroup &&
-        widget.chatId != 'room_welcome_mekaar') {
+    if (!_effectiveIsGroup && widget.chatId != 'room_welcome_mekaar') {
       final targetUserId = _effectiveOtherUserId ?? widget.otherUserId;
       if (targetUserId != null) {
-        _otherLastSeenNotifier.value = await repo.getLastSeen(
-          targetUserId,
-        );
+        _otherLastSeenNotifier.value = await repo.getLastSeen(targetUserId);
         unawaited(_checkPeerKeyTrust());
       }
       repo.updateLastSeen();
@@ -1282,10 +1301,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           await ref
               .read(chatRepositoryProvider)
               .isRoomProtocolV2Active(widget.chatId)) {
-        freezeGen =
-            ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
-        final v2Id =
-            await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
+        freezeGen = ProtocolV2Service.instance.currentPeerFreezeGeneration(
+          peerId,
+        );
+        final v2Id = await ProtocolV2Service.instance.refreshPeerIdentity(
+          peerId,
+        );
         if (v2Id != null) {
           peerPub = base64Encode(v2Id.x25519);
           peerEdPub = base64Encode(v2Id.ed25519);
@@ -1313,8 +1334,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         peerUserId: peerId,
         currentFingerprint: fp,
         currentEd25519Fingerprint: edFp,
-        namespace:
-            usedV2Identity ? KeyTrustNamespace.v2 : KeyTrustNamespace.v1,
+        namespace: usedV2Identity ? KeyTrustNamespace.v2 : KeyTrustNamespace.v1,
       );
       if (usedV2Identity) {
         await ProtocolV2Service.instance.syncPeerIdentityFreezeStateSerialized(
@@ -1325,7 +1345,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       }
       if (eval.hasKeyChanged || eval.shouldShowBanner) {
         unawaited(
-          ref.read(chatRepositoryProvider).invalidateDirectRoomKeyAndRetry(
+          ref
+              .read(chatRepositoryProvider)
+              .invalidateDirectRoomKeyAndRetry(
                 roomId: widget.chatId,
                 peerUserId: peerId,
                 refreshV2: usedV2Identity,
@@ -1406,7 +1428,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       currentEd25519Fingerprint: eval.currentEd25519Fingerprint,
       namespace: KeyTrustNamespace.v1,
     );
-    await ref.read(chatRepositoryProvider).invalidateDirectRoomKeyAndRetry(
+    await ref
+        .read(chatRepositoryProvider)
+        .invalidateDirectRoomKeyAndRetry(
           roomId: widget.chatId,
           peerUserId: peerId,
           refreshV2: false,
@@ -1429,6 +1453,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   /// Mengevaluasi kunci identitas anggota grup E2EE v1 via trust store (KG-05).
+  /// C20/R7: karantina dicek PERTAMA dan mandiri dari pubkey/trust — kandidat
+  /// karantina-saja (pubkey tak terambil, error trust/storage, anggota di luar
+  /// daftar peserta, grup >25 anggota) tetap terlihat dan memblokir dismiss.
   Future<void> _checkGroupMembersKeyTrust({
     required Map<String, String> participantNames,
     required String? currentUserId,
@@ -1439,65 +1466,120 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final ownerId = currentUserId ?? ref.read(authProvider).user?.id ?? '';
     if (ownerId.isEmpty) return;
 
-    final memberIds = participantNames.keys
-        .where((id) => id != ownerId)
-        .take(25)
-        .toList();
-    if (memberIds.isEmpty) return;
+    // Satu query karantina untuk seluruh grup; error = tidak diketahui
+    // (fail-closed: indikator tampil, dismiss terblokir), bukan kosong.
+    final quarantineBySender = <String, List<QuarantinedSkdmCandidate>>{};
+    var quarantineCheckFailed = false;
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      try {
+        final all = await SqlCipherSenderKeyStore.instance
+            .getQuarantinedCandidates(groupId: widget.chatId);
+        for (final c in all) {
+          quarantineBySender.putIfAbsent(c.senderId, () => []).add(c);
+        }
+      } catch (_) {
+        quarantineCheckFailed = true;
+      }
+    }
 
-    final changed = <({
+    final memberIds = <String>{
+      ...participantNames.keys.where((id) => id != ownerId),
+      ...quarantineBySender.keys.where((id) => id != ownerId),
+    }.toList();
+    if (memberIds.isEmpty && !quarantineCheckFailed) {
+      if (mounted) setState(() => _changedGroupMemberKeys = const []);
+      return;
+    }
+
+    final changed =
+        <
+          ({
       String userId,
       String displayName,
       PeerKeyEvaluation evaluation,
       int? preferredKeyId,
       bool hasActiveQuarantine,
-    })>[];
+          })
+        >[];
     for (final memberId in memberIds) {
       if (!mounted) return;
+      final candidates = quarantineBySender[memberId] ?? const [];
+      final hasActiveQuarantine = candidates.isNotEmpty;
+      final preferredKeyId = hasActiveQuarantine
+          ? candidates.map((c) => c.keyId).reduce((a, b) => a > b ? a : b)
+          : null;
+      PeerKeyEvaluation? eval;
+      var checkFailed = quarantineCheckFailed;
+      String? fp;
+      String? edFp;
       try {
-        final peerKeys = await E2eeService.instance.getPeerPublicKeys(memberId);
+        final peerKeys =
+            await E2eeService.instance.getPeerPublicKeys(memberId);
         final peerPub = peerKeys.x25519PublicKey;
         final peerEdPub = peerKeys.ed25519IdentityKey;
-        if (peerPub == null || peerPub.isEmpty) continue;
-        final fp = E2eeService.getPublicKeyFingerprint(peerPub);
-        if (fp.isEmpty) continue;
-        final edFp = (peerEdPub != null && peerEdPub.isNotEmpty)
-            ? E2eeService.getPublicKeyFingerprint(peerEdPub)
-            : null;
-        final eval = await E2eeKeyTrustService.instance.evaluatePeerFingerprint(
-          ownerUserId: ownerId,
-          peerUserId: memberId,
-          currentFingerprint: fp,
-          currentEd25519Fingerprint: edFp,
-          namespace: KeyTrustNamespace.v1,
+        if (peerPub != null && peerPub.isNotEmpty) {
+          final computed = E2eeService.getPublicKeyFingerprint(peerPub);
+          if (computed.isNotEmpty) fp = computed;
+        }
+        if (peerEdPub != null && peerEdPub.isNotEmpty) {
+          edFp = E2eeService.getPublicKeyFingerprint(peerEdPub);
+        }
+      } catch (_) {
+        checkFailed = true;
+      }
+      if (fp != null) {
+        try {
+          eval = await E2eeKeyTrustService.instance.evaluatePeerFingerprint(
+            ownerUserId: ownerId,
+            peerUserId: memberId,
+            currentFingerprint: fp,
+            currentEd25519Fingerprint: edFp,
+            namespace: KeyTrustNamespace.v1,
+          );
+        } catch (_) {
+          // C22/R8: error trust tidak ditelan menjadi tanpa-banner.
+          checkFailed = true;
+        }
+      } else if (hasActiveQuarantine) {
+        checkFailed = true;
+      }
+      if (eval == null && (hasActiveQuarantine || checkFailed)) {
+        eval = PeerKeyEvaluation(
+          status: PeerKeyTrustStatus.unverified,
+          currentFingerprint: fp ?? '',
+          shouldShowBanner: true,
+          currentEd25519Fingerprint:
+              edFp ??
+              (hasActiveQuarantine
+                  ? candidates.first.identityEd25519Fingerprint
+                  : null),
+          hasEd25519Changed: hasActiveQuarantine,
         );
-        var hasActiveQuarantine = false;
-        int? preferredKeyId;
-        if (!LocalMessageDatabase.instance.isDecoy) {
-          try {
-            final q = await SqlCipherSenderKeyStore.instance
-                .getQuarantinedCandidates(
-              groupId: widget.chatId,
-              senderId: memberId,
-            );
-            hasActiveQuarantine = q.isNotEmpty;
-            if (q.isNotEmpty) {
-              preferredKeyId = q
-                  .map((c) => c.keyId)
-                  .reduce((a, b) => a > b ? a : b);
-            }
-          } catch (_) {}
-        }
-        if (eval.shouldShowBanner || hasActiveQuarantine) {
-          changed.add((
-            userId: memberId,
-            displayName: participantNames[memberId] ?? 'Anggota',
-            evaluation: eval,
-            preferredKeyId: preferredKeyId,
-            hasActiveQuarantine: hasActiveQuarantine,
-          ));
-        }
-      } catch (_) {}
+      }
+      if (eval != null &&
+          (eval.shouldShowBanner || hasActiveQuarantine || checkFailed)) {
+        changed.add((
+          userId: memberId,
+          displayName: participantNames[memberId] ?? 'Anggota',
+          evaluation: eval,
+          preferredKeyId: preferredKeyId,
+          // checkFailed ikut memblokir dismiss (fail-closed).
+          hasActiveQuarantine: hasActiveQuarantine || checkFailed,
+        ));
+      }
+    }
+    if (memberIds.isEmpty && quarantineCheckFailed) {
+      changed.add((
+        userId: '',
+        displayName: 'Anggota',
+        evaluation: const PeerKeyEvaluation(
+          status: PeerKeyTrustStatus.unverified,
+          currentFingerprint: '',
+          shouldShowBanner: true,
+        ),
+        preferredKeyId: null,
+        hasActiveQuarantine: true,
+      ));
     }
 
     // C20 / R7: Prioritaskan changedFromVerified > hasActiveQuarantine > lainnya.
@@ -1509,7 +1591,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           PeerKeyEvaluation evaluation,
           int? preferredKeyId,
           bool hasActiveQuarantine,
-        }) item,
+        })
+        item,
       ) {
         if (item.evaluation.status == PeerKeyTrustStatus.changedFromVerified) {
           return 0;
@@ -1555,6 +1638,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   Future<void> _dismissGroupKeyChangedBanner() async {
     final ownerId = ref.read(authProvider).user?.id ?? '';
     if (ownerId.isEmpty) return;
+    // C20/R7: cek ulang karantina SELURUH grup saat dismiss — daftar banner
+    // basi tidak boleh mengakui kandidat yang tiba sesudah evaluasi.
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      try {
+        final all = await SqlCipherSenderKeyStore.instance
+            .getQuarantinedCandidates(groupId: widget.chatId);
+        if (all.isNotEmpty) return;
+      } catch (_) {
+        return;
+      }
+    }
     final items = List.of(_changedGroupMemberKeys);
     for (final item in items) {
       PeerKeyTrustRecord? stored;
@@ -1778,9 +1872,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     );
     if (confirmed != true || !mounted) return;
     try {
-      await ref
-          .read(chatActionsProvider)
-          .pinGroupMessage(widget.chatId, null);
+      await ref.read(chatActionsProvider).pinGroupMessage(widget.chatId, null);
       if (!mounted) return;
       setState(() {
         _pinnedMessageId = null;
@@ -1826,8 +1918,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           capturedIsGuest = auth.isGuestActive;
           capturedIsDecoy =
               auth.isDecoyActive || LocalMessageDatabase.instance.isDecoy;
-          isLockActive =
-              container.read(autoLockControllerProvider).isLockScreenActive;
+          isLockActive = container
+              .read(autoLockControllerProvider)
+              .isLockScreenActive;
         } catch (_) {}
       }
       final shouldMarkRead = shouldMarkRoomReadOnDispose(
@@ -1873,10 +1966,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         // dengan guard sesi penuh agar mutasi dispose lama tidak menghidupkan sesi lama.
         unawaited(
           Future<void>.microtask(() {
-            bool isSameUnlockedSession() {
+            bool isSameSession() {
+              if (capturedUid == null || capturedUid.isEmpty) return false;
               try {
-                final lock = container.read(autoLockControllerProvider);
-                if (lock.isLockScreenActive) return false;
                 final auth = container.read(authProvider);
                 final nowDecoy =
                     auth.isDecoyActive || LocalMessageDatabase.instance.isDecoy;
@@ -1888,6 +1980,44 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               }
             }
 
+            bool isLockedNow() {
+              try {
+                return container
+                    .read(autoLockControllerProvider)
+                    .isLockScreenActive;
+              } catch (_) {
+                return true;
+              }
+            }
+
+            bool isSameUnlockedSession() => isSameSession() && !isLockedNow();
+
+            void dropCapturedPending() {
+              // Bersihkan hanya id tangkapan sesi lama agar tidak bocor
+              // sebagai pending-hidden sesi baru; pending baru utuh.
+              try {
+                final currentPending =
+                    container.read(pendingHiddenMessagesProvider(roomId));
+                container
+                    .read(pendingHiddenMessagesProvider(roomId).notifier)
+                    .state = currentPending.difference(pendingToCommit);
+              } catch (_) {}
+            }
+
+            void commitCapturedPending() {
+              if (pendingToCommit.isEmpty) return;
+              try {
+                for (final id in pendingToCommit) {
+                  unawaited(
+                    container
+                        .read(chatActionsProvider)
+                        .hideMessageForMe(id, roomId: roomId),
+                  );
+                }
+                dropCapturedPending();
+              } catch (_) {}
+            }
+
             try {
               if (container.read(activeRoomOwnerTokenProvider) == ownerToken &&
                   container.read(activeRoomIdProvider) == roomId) {
@@ -1897,7 +2027,30 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               }
             } catch (_) {}
 
-            if (!isSameUnlockedSession()) return;
+            if (!isSameUnlockedSession()) {
+              // C24/R9: dispose saat terkunci tidak membuang pending-hidden.
+              // Commit ditunda sampai unlock sesi yang SAMA; bila sesi
+              // berganti, id tangkapan dibersihkan tanpa commit.
+              if (pendingToCommit.isNotEmpty && isSameSession() && isLockedNow()) {
+                final notifier = container
+                    .read(autoLockControllerProvider)
+                    .sessionUnlockedNotifier;
+                late final void Function() onUnlocked;
+                onUnlocked = () {
+                  if (!notifier.value) return;
+                  notifier.removeListener(onUnlocked);
+                  if (isSameUnlockedSession()) {
+                    commitCapturedPending();
+                  } else {
+                    dropCapturedPending();
+                  }
+                };
+                notifier.addListener(onUnlocked);
+              } else if (pendingToCommit.isNotEmpty) {
+                dropCapturedPending();
+              }
+              return;
+            }
 
             try {
               if (burnOnExit) {
@@ -1926,22 +2079,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 container.read(chatRoomsProvider.notifier).refreshRooms();
               } catch (_) {}
             }
-            if (pendingToCommit.isNotEmpty) {
-              try {
-                for (final id in pendingToCommit) {
-                  unawaited(
-                    container
-                        .read(chatActionsProvider)
-                        .hideMessageForMe(id, roomId: roomId),
-                  );
-                }
-                final currentPending =
-                    container.read(pendingHiddenMessagesProvider(roomId));
-                container
-                    .read(pendingHiddenMessagesProvider(roomId).notifier)
-                    .state = currentPending.difference(pendingToCommit);
-              } catch (_) {}
-            }
+            commitCapturedPending();
           }),
         );
       }
@@ -2110,10 +2248,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     if (peerId == null || peerId.isEmpty || !mounted) {
       if (mounted) {
-        MekaarSnackbar.info(
-          context,
-          'Identitas lawan bicara belum tersedia.',
-        );
+        MekaarSnackbar.info(context, 'Identitas lawan bicara belum tersedia.');
       }
       return;
     }
@@ -2131,10 +2266,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       return;
     }
     try {
-      final freezeGen =
-          ProtocolV2Service.instance.currentPeerFreezeGeneration(peerId);
-      final peerIdentity =
-          await ProtocolV2Service.instance.refreshPeerIdentity(peerId);
+      final freezeGen = ProtocolV2Service.instance.currentPeerFreezeGeneration(
+        peerId,
+      );
+      final peerIdentity = await ProtocolV2Service.instance.refreshPeerIdentity(
+        peerId,
+      );
       if (peerIdentity == null || !mounted) {
         if (mounted) {
           MekaarSnackbar.info(
@@ -2144,8 +2281,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
         return;
       }
-      final safetyNumber =
-          await ProtocolV2Service.instance.computeSafetyNumber(
+      final safetyNumber = await ProtocolV2Service.instance.computeSafetyNumber(
         peerX25519: peerIdentity.x25519,
         peerEd25519: peerIdentity.ed25519,
       );
@@ -2176,8 +2312,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
         }
       }
       if (!mounted) return;
-      final ownStatus =
-          await ProtocolV2Service.instance.inspectOwnV2IdentityFingerprints();
+      final ownStatus = await ProtocolV2Service.instance
+          .inspectOwnV2IdentityFingerprints();
       if (!mounted) return;
       final resolvedPeerId = peerId;
       final peerDisplayName = _resolvedChatName ?? widget.chatName;
@@ -2470,13 +2606,32 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
               );
               if (shouldRetry && mounted) {
                 final uid = ref.read(authProvider).user?.id;
+                var retryOk = false;
                 if (uid != null && uid.isNotEmpty) {
-                  await ProtocolV2Service.instance.retryBootstrap();
+                  retryOk =
+                      await ProtocolV2Service.instance.retryBootstrap();
                 }
-                if (mounted &&
+                if (!mounted) return;
+                if (retryOk &&
                     ProtocolV2Service.instance.isEngineReady &&
                     _textController.text == textToSend) {
                   _handleSend();
+                } else if (_textController.text != textToSend) {
+                  MekaarSnackbar.info(
+                    context,
+                    'Teks di kolom pesan sudah berubah, jadi tidak '
+                    'dikirim otomatis. Periksa lalu kirim manual.',
+                  );
+                } else {
+                  // Coba Lagi yang gagal lagi tidak boleh diam (R2).
+                  final reason = ProtocolV2Service
+                      .instance.bootstrapStateNotifier.value.safeReasonLabel;
+                  MekaarSnackbar.error(
+                    context,
+                    'Enkripsi v2 masih belum siap ($reason). '
+                    'Teks Anda tetap di kolom pesan.',
+                    duration: const Duration(seconds: 6),
+                  );
                 }
               }
             }());
@@ -2724,7 +2879,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final updatedDbMsgs =
         (ref.read(chatMessagesProvider(widget.chatId)).valueOrNull ?? [])
             .where(
-              (m) => m.autoDeleteAt == null || !m.autoDeleteAt!.isBefore(nowUtc),
+              (m) =>
+                  m.autoDeleteAt == null || !m.autoDeleteAt!.isBefore(nowUtc),
             )
             .toList();
     final dbIds = {for (final m in updatedDbMsgs) m.id};
@@ -2739,9 +2895,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     final pendingHidden = ref.read(
       pendingHiddenMessagesProvider(widget.chatId),
     );
-    final updatedMsgs = [...updatedDbMsgs, ...activePending]
-        .where((m) => !pendingHidden.contains(m.id))
-        .toList();
+    final updatedMsgs = [
+      ...updatedDbMsgs,
+      ...activePending,
+    ].where((m) => !pendingHidden.contains(m.id)).toList();
     final rawCalls =
         ref.read(chatCallsProvider(widget.chatId)).valueOrNull ?? [];
     final currentCalls = _hiddenCallIds.isEmpty
@@ -2901,13 +3058,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
       _inFlightResendRequestIds.add(msg.id);
     });
     try {
-      await ref.read(chatActionsProvider).sendMessage(
+      await ref
+          .read(chatActionsProvider)
+          .sendMessage(
             widget.chatId,
             GroupE2eeService.groupResendRequestText,
             type: MessageType.text,
             replyToId: msg.id,
             autoDeleteHours: _autoDeleteHours,
-            autoDeleteMinutes: _autoDeleteMinutes > 0 ? _autoDeleteMinutes : null,
+            autoDeleteMinutes: _autoDeleteMinutes > 0
+                ? _autoDeleteMinutes
+                : null,
             scheduledWipeTargetAt: _scheduledWipeTargetAt,
             maxAutoDeleteAtUtc: msg.autoDeleteAt,
             isGroup: _effectiveIsGroup,
@@ -2969,14 +3130,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
     }
     _inFlightApproveResendIds.add(originalMsg.id);
     try {
-      await ref.read(chatActionsProvider).sendMessage(
+      await ref
+          .read(chatActionsProvider)
+          .sendMessage(
             widget.chatId,
             originalMsg.content,
             mediaUrl: originalMsg.mediaUrl,
             type: originalMsg.type,
             replyToId: originalMsg.id,
             autoDeleteHours: _autoDeleteHours,
-            autoDeleteMinutes: _autoDeleteMinutes > 0 ? _autoDeleteMinutes : null,
+            autoDeleteMinutes: _autoDeleteMinutes > 0
+                ? _autoDeleteMinutes
+                : null,
             scheduledWipeTargetAt: _scheduledWipeTargetAt,
             maxAutoDeleteAtUtc: originalMsg.autoDeleteAt,
             isGroup: _effectiveIsGroup,
@@ -3178,7 +3343,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
   }
 
   void _handleGroupSenderTap(String senderId) {
-    final currentUserId = ref.read(authProvider).user?.id ??
+    final currentUserId =
+        ref.read(authProvider).user?.id ??
         Supabase.instance.client.auth.currentUser?.id;
     if (senderId == currentUserId) {
       _pushNamedWithoutActiveRoom(AppRoutes.profile);
@@ -3397,8 +3563,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           final countNew = nextList.length - prevList.length;
           if (countNew > 0) {
             final lastIsFromSelf = nextList.last.senderId == currentUserId;
-            final isNearBottom = !_scrollController.hasClients ||
-                _scrollController.position.pixels < kChatNearBottomThresholdPx ||
+            final isNearBottom =
+                !_scrollController.hasClients ||
+                _scrollController.position.pixels <
+                    kChatNearBottomThresholdPx ||
                 lastIsFromSelf;
             if (isNearBottom) {
               WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -3425,6 +3593,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
           pinnedMessageId: _pinnedMessageId,
           pinnedMessageCreatedAt: _pinnedMessageCreatedAt,
           myHistoryClearedAt: _myHistoryClearedAt,
+          historyClearedKnown: _historyClearedKnown,
         );
     final topAreaHeight =
         baseTopAreaHeight +
@@ -3514,7 +3683,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 hiddenCallIds: _hiddenCallIds,
                 otherLastRead: _effectiveIsGroup
                     ? null
-                    : (ref.watch(otherParticipantLastReadProvider(widget.chatId)) ??
+                    : (ref.watch(
+                            otherParticipantLastReadProvider(widget.chatId),
+                          ) ??
                         _otherLastRead),
                 selectedMessageIds: _selectedMessageIds,
                 selectedCallIds: _selectedCallIds,
@@ -3566,8 +3737,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 isGroup: _effectiveIsGroup,
                 isAnnouncementOnly: _isGroupAnnouncementOnly,
                 canSendInAnnouncement: _canSendInGroupAnnouncement,
-                mentionCandidates:
-                    _effectiveIsGroup ? _mentionCandidates : const [],
+                mentionCandidates: _effectiveIsGroup
+                    ? _mentionCandidates
+                    : const [],
                 composerKey: _composerKey,
                 textController: _textController,
                 composerFocusNode: _composerFocusNode,
@@ -3596,7 +3768,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                 onShareLiveLocation: _handleShareLiveLocation,
                 onRestoreE2ee: _handleV1IdentityConflictAction,
                 onShowSafetyNumber: _handleShowSafetyNumber,
-                isPeerVerified: _peerKeyTrust?.isVerified == true ||
+                isPeerVerified:
+                    _peerKeyTrust?.isVerified == true ||
                     _peerKeyTrust?.status ==
                         PeerKeyTrustStatus.changedFromVerified,
                 onHeightChanged: (height) {
@@ -3766,9 +3939,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                                   if (mounted &&
                                       _isSearching &&
                                       _searchQuery == trimmed) {
-                                    final latestMsgs = ref
+                                    final latestMsgs =
+                                        ref
                                             .read(
-                                              chatMessagesProvider(widget.chatId),
+                                              chatMessagesProvider(
+                                                widget.chatId,
+                                              ),
                                             )
                                             .valueOrNull ??
                                         rawMessages;
@@ -3833,8 +4009,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                               _loadRoomSettings();
                               if (res == 'search') {
                                 setState(() => _isSearching = true);
-                                WidgetsBinding.instance
-                                    .addPostFrameCallback((_) {
+                                WidgetsBinding.instance.addPostFrameCallback((
+                                  _,
+                                ) {
                                   if (mounted &&
                                       _inChatSearchFocusNode.canRequestFocus) {
                                     _inChatSearchFocusNode.requestFocus();
@@ -4068,25 +4245,31 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   }
 
                   Widget? keyChangedBanner;
-                  final isV2PeerFrozen = !_effectiveIsGroup &&
+                  final isV2PeerFrozen =
+                      !_effectiveIsGroup &&
                       _effectiveOtherUserId != null &&
                       _effectiveOtherUserId!.isNotEmpty &&
                       ProtocolV2Service.instance.isEnabled &&
-                      ProtocolV2Service.instance
-                          .isPeerFrozen(_effectiveOtherUserId!);
-                  if (_peerKeyTrust?.shouldShowBanner == true || isV2PeerFrozen) {
+                      ProtocolV2Service.instance.isPeerFrozen(
+                        _effectiveOtherUserId!,
+                      );
+                  if (_peerKeyTrust?.shouldShowBanner == true ||
+                      isV2PeerFrozen) {
                     final eval = _peerKeyTrust;
                     final isVerifiedChange =
-                        eval?.status == PeerKeyTrustStatus.changedFromVerified ||
+                        eval?.status ==
+                            PeerKeyTrustStatus.changedFromVerified ||
                         (isV2PeerFrozen && eval?.isVerified == true);
                     final isDanger = isV2PeerFrozen || isVerifiedChange;
-                    final onlyEdChanged = !isV2PeerFrozen &&
+                    final onlyEdChanged =
+                        !isV2PeerFrozen &&
                         eval != null &&
                         eval.hasEd25519Changed &&
                         eval.status != PeerKeyTrustStatus.changedFromVerified &&
                         eval.status != PeerKeyTrustStatus.changedFromUnverified;
-                    final bannerColor =
-                        isDanger ? MekaarColors.sosCoral : MekaarColors.warnAmber;
+                    final bannerColor = isDanger
+                        ? MekaarColors.sosCoral
+                        : MekaarColors.warnAmber;
                     void openContactKeyInfo() {
                       if (!_effectiveIsGroup &&
                           ProtocolV2Service.instance.isEnabled &&
@@ -4204,7 +4387,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         PeerKeyEvaluation evaluation,
                         int? preferredKeyId,
                         bool hasActiveQuarantine,
-                      }) item,
+                      })
+                      item,
                     ) async {
                       final ownerId = ref.read(authProvider).user?.id ?? '';
                       if (ownerId.isEmpty) return;
@@ -4222,8 +4406,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                       );
                       if (!context.mounted) return;
                       if (res != null) {
-                        final summary =
-                            res.buildHonestSummary(item.displayName);
+                        final summary = res.buildHonestSummary(
+                          item.displayName,
+                        );
                         if (res.isSuccess) {
                           MekaarSnackbar.success(context, summary);
                         } else {
@@ -4331,7 +4516,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                   );
 
                   Message? pinnedMsg;
-                  if (_pinnedMessageId != null && _pinnedMessageId!.isNotEmpty) {
+                  if (_pinnedMessageId != null &&
+                      _pinnedMessageId!.isNotEmpty) {
                     for (final m in rawMessages) {
                       if (m.id == _pinnedMessageId) {
                         pinnedMsg = m;
@@ -4346,6 +4532,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                         pinnedMessageId: _pinnedMessageId,
                         pinnedMessageCreatedAt: _pinnedMessageCreatedAt,
                         myHistoryClearedAt: _myHistoryClearedAt,
+                        historyClearedKnown: _historyClearedKnown,
                       ) &&
                       (pinnedMsg == null ||
                           (!pinnedMsg.isDeleted && !pinnedMsg.isSilentDeleted));
@@ -4359,7 +4546,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                     builder: (context, frozenPeers, _) {
                       Widget? reactiveBanner = keyChangedBanner;
                       final directPeerId = _effectiveOtherUserId;
-                      final nowFrozen = !_effectiveIsGroup &&
+                      final nowFrozen =
+                          !_effectiveIsGroup &&
                           directPeerId != null &&
                           directPeerId.isNotEmpty &&
                           ProtocolV2Service.instance.isEnabled &&
@@ -4413,7 +4601,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen>
                             Padding(
                               padding: const EdgeInsets.fromLTRB(12, 4, 12, 0),
                               child: MekaarPinnedMessageBar(
-                                previewText: formatPinnedMessagePreview(pinnedMsg),
+                                previewText: formatPinnedMessagePreview(
+                                  pinnedMsg,
+                                ),
                                 senderName: pinnedSenderName,
                                 canUnpin:
                                     _myGroupRole == 'owner' ||

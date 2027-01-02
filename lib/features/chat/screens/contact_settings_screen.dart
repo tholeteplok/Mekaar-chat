@@ -36,6 +36,8 @@ import '../../settings/providers/block_provider.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/protocol_v2_service.dart';
+import '../../../data/services/group_sender_key_store.dart';
+import '../../../data/services/local_message_database.dart';
 import '../../../data/repositories/report_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
 import '../../../data/repositories/chat_request_repository.dart';
@@ -69,6 +71,10 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
   String _ed25519Fingerprint = '';
   bool _showE2eeFingerprint = false;
   PeerKeyEvaluation? _keyTrustEvaluation;
+  // C20/R7: kandidat karantina grup kontak ini tetap terlihat di detail
+  // kontak walau sidik jari 1:1 kosong/terverifikasi; error cek fail-closed.
+  bool _hasQuarantinedGroupKey = false;
+  bool _quarantineCheckFailed = false;
   KeyTrustNamespace _activeTrustNamespace = KeyTrustNamespace.v1;
   String? _avatarUrl;
   String? _username;
@@ -91,6 +97,27 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
     E2eeService.instance.identityStatusNotifier
         .addListener(_onOwnIdentityStatusChanged);
     _loadPreferences();
+    unawaited(_checkQuarantinedGroupKey());
+  }
+
+  Future<void> _checkQuarantinedGroupKey() async {
+    if (widget.otherUserId.isEmpty ||
+        LocalMessageDatabase.instance.isDecoy ||
+        ref.read(authProvider).isGuestActive) {
+      return;
+    }
+    try {
+      final candidates = await SqlCipherSenderKeyStore.instance
+          .getQuarantinedCandidates(senderId: widget.otherUserId);
+      if (!mounted) return;
+      setState(() {
+        _hasQuarantinedGroupKey = candidates.isNotEmpty;
+        _quarantineCheckFailed = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _quarantineCheckFailed = true);
+    }
   }
 
   @override
@@ -1055,12 +1082,19 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                       const SettingsDivider(),
                       SettingsNavTile(
                         icon: SolarIconsOutline.shieldCheck,
-                        iconColor: _keyTrustEvaluation?.hasKeyChanged == true
+                        iconColor: _keyTrustEvaluation?.hasKeyChanged ==
+                                    true ||
+                                _hasQuarantinedGroupKey ||
+                                _quarantineCheckFailed
                             ? MekaarColors.warnAmber
                             : MekaarColors.guardianTeal,
                         title: 'Sidik Jari Keamanan E2EE',
-                        subtitle: _e2eeFingerprint.isEmpty
-                            ? 'Belum mengaktifkan E2EE'
+                        subtitle: _hasQuarantinedGroupKey
+                            ? 'Ada kunci pesan grup menunggu verifikasi'
+                            : _quarantineCheckFailed
+                                ? 'Status kunci grup belum dapat diperiksa'
+                                : _e2eeFingerprint.isEmpty
+                                    ? 'Belum mengaktifkan E2EE'
                             : (_showE2eeFingerprint
                                   ? _e2eeFingerprint
                                   : (_keyTrustEvaluation?.isVerified == true
@@ -1238,6 +1272,13 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                                 : null,
                                           );
                                       if (!mounted) return;
+                                      if (v1Res.emptyFingerprint) {
+                                        MekaarSnackbar.warning(
+                                          context,
+                                          'Sidik jari ${widget.chatName} belum lengkap atau gagal dimuat. Coba lagi.',
+                                        );
+                                        return;
+                                      }
                                       if (v1Res.changedMidFlight ||
                                           !v1Res.verified) {
                                         setState(() {
@@ -1265,6 +1306,13 @@ class _ContactSettingsScreenState extends ConsumerState<ContactSettingsScreen> {
                                       MekaarSnackbar.warning(
                                         context,
                                         'Kunci perangkat Anda berkonflik dengan server. Selesaikan konflik kunci terlebih dahulu.',
+                                      );
+                                      return;
+                                    } catch (_) {
+                                      if (!mounted) return;
+                                      MekaarSnackbar.warning(
+                                        context,
+                                        'Gagal memeriksa sidik jari ${widget.chatName}. Periksa koneksi lalu coba lagi.',
                                       );
                                       return;
                                     }

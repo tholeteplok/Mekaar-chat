@@ -22,6 +22,7 @@ import '../../sos/utils/sos_quick_trigger.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/deep_link_service.dart';
 import '../../../data/services/local_vault_database.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/privacy_consent_service.dart';
 import '../../chat/providers/chat_provider.dart';
 import '../../chat/providers/private_vault_provider.dart';
@@ -33,7 +34,6 @@ import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../services/fase3_migration_service.dart';
 import '../services/master_session_bootstrap.dart';
-import '../services/new_device_clean_slate_service.dart';
 import '../screens/new_device_onboarding_screen.dart';
 import '../../../main.dart';
 
@@ -46,12 +46,7 @@ class PinScreen extends ConsumerStatefulWidget {
   ConsumerState<PinScreen> createState() => _PinScreenState();
 }
 
-enum _SetupStage {
-  masterCreate,
-  masterConfirm,
-  guestCreate,
-  guestConfirm,
-}
+enum _SetupStage { masterCreate, masterConfirm, guestCreate, guestConfirm }
 
 class _PinScreenState extends ConsumerState<PinScreen> {
   late bool _isSetupMode;
@@ -106,8 +101,9 @@ class _PinScreenState extends ConsumerState<PinScreen> {
 
   Future<void> _checkLegacyPinHashNotice() async {
     try {
-      final isLegacy =
-          await ref.read(authRepositoryProvider).hasLegacyUnsaltedPinHash();
+      final isLegacy = await ref
+          .read(authRepositoryProvider)
+          .hasLegacyUnsaltedPinHash();
       if (isLegacy && mounted) {
         setState(() {
           _statusMessage =
@@ -168,7 +164,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
 
     if (_isSetupMode) {
       // Defensive guard: jika akun sebenarnya sudah memiliki PIN, tolak penimpaan PIN tanpa otentikasi
-      final hasPin = ref.read(authProvider).isPinSet ||
+      final hasPin =
+          ref.read(authProvider).isPinSet ||
           await ref.read(authRepositoryProvider).isPINSet();
       if (!mounted) return;
       if (hasPin) {
@@ -256,13 +253,14 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               _guestPin = '';
               _hasError = true;
               _setupStage = _SetupStage.guestCreate;
-              _statusMessage = 'PIN kedua tidak cocok. Masukkan ulang PIN kedua.';
+              _statusMessage =
+                  'PIN kedua tidak cocok. Masukkan ulang PIN kedua.';
             });
             return;
           }
 
-          final hasConsented =
-              await PrivacyConsentService.instance.hasConsented();
+          final hasConsented = await PrivacyConsentService.instance
+              .hasConsented();
           if (!hasConsented && mounted) {
             if (_isConsentPromptOpen) return;
             _isConsentPromptOpen = true;
@@ -363,10 +361,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               // C25 / R10: Paritas vault Master pada jalur setup-PIN.
               try {
                 final vaultSpace = authState.vaultSpace;
-                final vaultKey = await DatabaseKeyService.instance.deriveVaultKey(
-                  _masterPin,
-                  space: vaultSpace,
-                );
+                final vaultKey = await DatabaseKeyService.instance
+                    .deriveVaultKey(_masterPin, space: vaultSpace);
                 DatabaseKeyService.instance.setActiveVaultKey(
                   vaultKey,
                   space: vaultSpace,
@@ -382,33 +378,51 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               final autoLock = ref.read(autoLockControllerProvider);
               var onboardingDecision = await shouldShowNewDeviceOnboarding(
                 authState: authState,
+                fetchServerTimeStrict: ref
+                    .read(authRepositoryProvider)
+                    .getServerTimeStrict,
               );
-              while (onboardingDecision ==
-                      NewDeviceOnboardingDecision.storageErrorBlocked &&
+              while (isCleanSlateBlockedDecision(onboardingDecision) &&
                   mounted) {
-                final retry = await showNewDeviceStorageErrorRetryDialog(context);
+                final retry = await showNewDeviceStorageErrorRetryDialog(
+                  context,
+                );
                 if (!mounted || !retry) {
                   setState(() => _isValidating = false);
                   return;
                 }
                 onboardingDecision = await shouldShowNewDeviceOnboarding(
                   authState: authState,
+                  fetchServerTimeStrict: ref
+                      .read(authRepositoryProvider)
+                      .getServerTimeStrict,
                 );
               }
               if (!mounted) return;
-              final needsOnboarding = onboardingDecision ==
-                  NewDeviceOnboardingDecision.showOnboarding;
+              final needsOnboarding =
+                  onboardingDecision ==
+                      NewDeviceOnboardingDecision.showOnboarding ||
+                  onboardingDecision ==
+                      NewDeviceOnboardingDecision.needsManualChoice;
               if (needsOnboarding) {
                 Navigator.pushReplacementNamed(
                   context,
                   AppRoutes.newDeviceOnboarding,
+                  arguments:
+                      onboardingDecision ==
+                      NewDeviceOnboardingDecision.needsManualChoice,
                 );
               } else {
                 if (authState.user != null && authState.user!.id.isNotEmpty) {
-                  await NewDeviceCleanSlateService.instance.writeDecision(
-                    userId: authState.user!.id,
-                    decision: CleanSlateDecision.notNeeded,
+                  final durable =
+                      await ensureCleanSlateDecisionDurableBeforeHome(
+                        context,
+                        authState.user!.id,
                   );
+                  if (!durable || !mounted) {
+                    setState(() => _isValidating = false);
+                    return;
+                  }
                 }
                 await MasterSessionBootstrap.prepareSession(
                   ref,
@@ -431,9 +445,15 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                   );
                 }
                 if (authState.needsUsername) {
-                  Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
+                  Navigator.pushReplacementNamed(
+                    context,
+                    AppRoutes.setUsername,
+                  );
                 } else if (DeepLinkService.consumePendingPasswordRecovery()) {
-                  Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
+                  Navigator.pushReplacementNamed(
+                    context,
+                    AppRoutes.newPassword,
+                  );
                 } else {
                   final pendingRoutes = autoLock.consumePendingRoutes();
                   Navigator.pushReplacementNamed(context, AppRoutes.home);
@@ -469,6 +489,16 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           if (wasDecoy != isDecoy) {
             await ActiveCallHangupCoordinator.instance
                 .hangupActiveCallBeforeSignOut();
+            if (isDecoy) {
+              // Switch master -> guest wajib menutup engine v2 (R1 P0).
+              try {
+                await ProtocolV2Service.instance
+                    .teardownAtomically(
+                      reason: ProtocolV2TeardownReason.guestSwitch,
+                    )
+                    .timeout(const Duration(seconds: 5));
+              } catch (_) {}
+            }
           }
 
           // C25 / R10: Evaluasi clean-slate SEBELUM MasterSessionBootstrap.prepareSession
@@ -505,10 +535,11 @@ class _PinScreenState extends ConsumerState<PinScreen> {
 
           var onboardingDecision = await shouldShowNewDeviceOnboarding(
             authState: authState,
+            fetchServerTimeStrict: ref
+                .read(authRepositoryProvider)
+                .getServerTimeStrict,
           );
-          while (onboardingDecision ==
-                  NewDeviceOnboardingDecision.storageErrorBlocked &&
-              mounted) {
+          while (isCleanSlateBlockedDecision(onboardingDecision) && mounted) {
             final retry = await showNewDeviceStorageErrorRetryDialog(context);
             if (!mounted || !retry) {
               setState(() => _isValidating = false);
@@ -516,20 +547,30 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             }
             onboardingDecision = await shouldShowNewDeviceOnboarding(
               authState: authState,
+              fetchServerTimeStrict: ref
+                  .read(authRepositoryProvider)
+                  .getServerTimeStrict,
             );
           }
           if (!mounted) return;
-          final needsOnboarding = onboardingDecision ==
-              NewDeviceOnboardingDecision.showOnboarding;
+          final needsOnboarding =
+              onboardingDecision ==
+                  NewDeviceOnboardingDecision.showOnboarding ||
+              onboardingDecision ==
+                  NewDeviceOnboardingDecision.needsManualChoice;
 
           if (!needsOnboarding) {
             if (!isDecoy &&
                 authState.user != null &&
                 authState.user!.id.isNotEmpty) {
-              await NewDeviceCleanSlateService.instance.writeDecision(
-                userId: authState.user!.id,
-                decision: CleanSlateDecision.notNeeded,
+              final durable = await ensureCleanSlateDecisionDurableBeforeHome(
+                context,
+                authState.user!.id,
               );
+              if (!durable || !mounted) {
+                setState(() => _isValidating = false);
+                return;
+              }
             }
             await MasterSessionBootstrap.prepareSession(
               ref,
@@ -556,8 +597,9 @@ class _PinScreenState extends ConsumerState<PinScreen> {
               );
             }
             unawaited(
-              PushNotificationService.ingestNativeOpaqueEnvelopes()
-                  .then((_) async {
+              PushNotificationService.ingestNativeOpaqueEnvelopes().then((
+                _,
+              ) async {
                 if (!mounted) return;
                 final gate = ref.read(sessionVisibilityGateProvider);
                 await PushNotificationService.drainOpaqueQueueForActiveSession(
@@ -569,8 +611,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
           }
           // PIN unlocked; lanjutkan sinkronisasi antrean buram & migrasi Fase 3.
 
-          final migration =
-              await Fase3MigrationService.instance.runPostUnlockMigration(
+          final migration = await Fase3MigrationService.instance
+              .runPostUnlockMigration(
             authRepo: ref.read(authRepositoryProvider),
             autoLockNotifier: ref.read(autoLockTimeoutProvider.notifier),
             isGuestSession: isDecoy,
@@ -599,6 +641,9 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             Navigator.pushReplacementNamed(
               context,
               AppRoutes.newDeviceOnboarding,
+              arguments:
+                  onboardingDecision ==
+                  NewDeviceOnboardingDecision.needsManualChoice,
             );
           } else if (authState.needsUsername) {
             Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
@@ -659,7 +704,10 @@ class _PinScreenState extends ConsumerState<PinScreen> {
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 12),
             child: ConstrainedBox(
               constraints: BoxConstraints(
-                minHeight: (constraints.maxHeight - 24).clamp(0.0, double.infinity),
+                minHeight: (constraints.maxHeight - 24).clamp(
+                  0.0,
+                  double.infinity,
+                ),
               ),
               child: IntrinsicHeight(
                 child: Column(
@@ -679,14 +727,20 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                       height: 72,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: AppColors.blue.withValues(alpha: isDark ? 0.14 : 0.10),
+                              color: AppColors.blue.withValues(
+                                alpha: isDark ? 0.14 : 0.10,
+                              ),
                         border: Border.all(
-                          color: AppColors.blue.withValues(alpha: isDark ? 0.35 : 0.25),
+                                color: AppColors.blue.withValues(
+                                  alpha: isDark ? 0.35 : 0.25,
+                                ),
                           width: 1.5,
                         ),
                         boxShadow: [
                           BoxShadow(
-                            color: AppColors.blue.withValues(alpha: isDark ? 0.28 : 0.15),
+                                  color: AppColors.blue.withValues(
+                                    alpha: isDark ? 0.28 : 0.15,
+                                  ),
                             blurRadius: 22,
                             spreadRadius: 2,
                           ),
@@ -706,7 +760,8 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                     child: Text(
                       _isSetupMode
                           ? switch (_setupStage) {
-                              _SetupStage.masterCreate => 'Buat PIN Utama',
+                                    _SetupStage.masterCreate =>
+                                      'Buat PIN Utama',
                               _SetupStage.masterConfirm =>
                                 'Konfirmasi PIN Utama',
                               _SetupStage.guestCreate => 'Buat PIN Kedua',
@@ -823,7 +878,9 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                     if (_isSetupMode) {
                       return Center(
                         child: TextButton(
-                          key: const ValueKey('pin_setup_privacy_limits_link'),
+                                key: const ValueKey(
+                                  'pin_setup_privacy_limits_link',
+                                ),
                           onPressed: () => MekaarPublicUrlLauncher.open(
                             context,
                             MekaarPublicUrls.privacyLimits(),
@@ -841,7 +898,9 @@ class _PinScreenState extends ConsumerState<PinScreen> {
                         ),
                       );
                     }
-                    final isSosEnabled = ref.watch(sosFeatureEnabledProvider);
+                          final isSosEnabled = ref.watch(
+                            sosFeatureEnabledProvider,
+                          );
                     final myGuardians = ref.watch(guardianProvider);
                     final showSosFab = shouldShowSosFab(
                       isSosEnabled: isSosEnabled,

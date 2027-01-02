@@ -139,6 +139,8 @@ void main() {
       membershipVerifier: (_, _, _) async => true,
     );
     service.identityKeyPublisherOverrideForTest = (_, _) async => false;
+    // C17: auto-reply hanya keyId yang masih dimiliki.
+    await e2ee.generateSenderKey('grp-d1c', keyId: 1);
 
     final req = SenderKeyRequest(
       groupId: 'grp-d1c',
@@ -329,6 +331,7 @@ void main() {
       },
     );
     service.identityKeyPublisherOverrideForTest = (_, _) async => true;
+    await e2ee.generateSenderKey('grp-d2c', keyId: 1);
 
     final req = SenderKeyRequest(
       groupId: 'grp-d2c',

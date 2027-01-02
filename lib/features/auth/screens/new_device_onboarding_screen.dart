@@ -29,6 +29,35 @@ enum NewDeviceOnboardingDecision {
   notNeeded,
   showOnboarding,
   storageErrorBlocked,
+  needsManualChoice,
+  decisionWriteBlocked,
+  pendingCutoffBlocked,
+}
+
+bool isCleanSlateBlockedDecision(NewDeviceOnboardingDecision d) =>
+    d == NewDeviceOnboardingDecision.storageErrorBlocked ||
+    d == NewDeviceOnboardingDecision.decisionWriteBlocked ||
+    d == NewDeviceOnboardingDecision.pendingCutoffBlocked;
+
+/// Menulis keputusan `notNeeded` durabel terverifikasi sebelum home (C26).
+/// Keputusan lama (fresh/completed) tidak ditimpa. Gagal = dialog coba lagi.
+Future<bool> ensureCleanSlateDecisionDurableBeforeHome(
+  BuildContext context,
+  String userId,
+) async {
+  final slate = NewDeviceCleanSlateService.instance;
+  while (true) {
+    final existing = await slate.readDecision(userId);
+    if (existing != null) return true;
+    final ok = await slate.writeDecision(
+      userId: userId,
+      decision: CleanSlateDecision.notNeeded,
+    );
+    if (ok) return true;
+    if (!context.mounted) return false;
+    final retry = await showNewDeviceStorageErrorRetryDialog(context);
+    if (!retry || !context.mounted) return false;
+  }
 }
 
 /// Dialog terpusat fail-closed sementara saat penyimpanan kunci perangkat tidak
@@ -61,11 +90,15 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
   E2eeService? e2ee,
   GroupE2eeService? groupE2ee,
   NewDeviceCleanSlateService? cleanSlateService,
+  Future<DateTime> Function()? fetchServerTimeStrict,
 }) async {
   final uid = authState.user?.id;
-  if (uid == null || uid.isEmpty) return NewDeviceOnboardingDecision.notNeeded;
-  if (authState.isGuestActive) return NewDeviceOnboardingDecision.notNeeded;
-
+  if (uid == null || uid.isEmpty) {
+    return NewDeviceOnboardingDecision.notNeeded;
+  }
+  if (authState.isGuestActive) {
+    return NewDeviceOnboardingDecision.notNeeded;
+  }
   final slate = cleanSlateService ?? NewDeviceCleanSlateService.instance;
   final service = e2ee ?? E2eeService.instance;
   final xState = await service.checkLocalIdentityState(userId: uid);
@@ -73,43 +106,69 @@ Future<NewDeviceOnboardingDecision> shouldShowNewDeviceOnboarding({
       .checkLocalEd25519IdentityState(userId: uid);
   if (xState == LocalIdentityStorageState.error ||
       edState == LocalIdentityStorageState.error) {
+    slate.markOnboardingArmed(uid);
     return NewDeviceOnboardingDecision.storageErrorBlocked;
   }
-
-  final hasPending = await slate.hasPendingCleanSlate(uid);
-  if (hasPending) {
+  if (await slate.hasPendingCleanSlate(uid)) {
     slate.markOnboardingArmed(uid);
     return NewDeviceOnboardingDecision.showOnboarding;
   }
-
-  // C26 / R10: Hormati keputusan durabel freshRegistration / notNeeded / completed.
   final durableDecision = await slate.readDecision(uid);
-  if (durableDecision == CleanSlateDecision.freshRegistration ||
-      durableDecision == CleanSlateDecision.notNeeded ||
-      durableDecision == CleanSlateDecision.completed) {
+  if (durableDecision != null) {
+    await slate.clearRegistrationIntent();
+    await slate.clearOAuthIntent();
     return NewDeviceOnboardingDecision.notNeeded;
   }
-
-  final isExistingAccount =
-      (authState.profile?.hasUsername ?? false) || authState.newDeviceLogin;
-  if (!isExistingAccount) return NewDeviceOnboardingDecision.notNeeded;
-
-  if (xState == LocalIdentityStorageState.provenAbsent ||
-      edState == LocalIdentityStorageState.provenAbsent) {
-    slate.markOnboardingArmed(uid);
-    return NewDeviceOnboardingDecision.showOnboarding;
+  final identityPresent = xState == LocalIdentityStorageState.present &&
+      edState == LocalIdentityStorageState.present;
+  if (identityPresent) return NewDeviceOnboardingDecision.notNeeded;
+  slate.markOnboardingArmed(uid);
+  final profile = authState.profile;
+  final proof = await slate.proveAccountFreshness(
+    email: authState.user?.email,
+    accountCreatedAtUtc:
+        DateTime.tryParse(authState.user?.createdAt ?? '')?.toUtc(),
+    hasUsername: profile?.hasUsername ?? false,
+    hasServerKeys: (profile?.e2eePublicKey?.isNotEmpty ?? false) ||
+        (profile?.ed25519IdentityKey?.isNotEmpty ?? false),
+    newDeviceLogin: authState.newDeviceLogin,
+  );
+  if (proof == CleanSlateAccountProof.provenFresh) {
+    final ok = await slate.writeDecision(
+      userId: uid,
+      decision: CleanSlateDecision.freshRegistration,
+    );
+    if (!ok) return NewDeviceOnboardingDecision.decisionWriteBlocked;
+    await slate.clearRegistrationIntent();
+    await slate.clearOAuthIntent();
+    return NewDeviceOnboardingDecision.notNeeded;
   }
-  return NewDeviceOnboardingDecision.notNeeded;
+  if (fetchServerTimeStrict == null) {
+    return NewDeviceOnboardingDecision.pendingCutoffBlocked;
+  }
+  final cutoff = await slate.ensurePendingCutoff(
+    userId: uid,
+    fetchServerTimeStrict: fetchServerTimeStrict,
+  );
+  if (cutoff == null) {
+    return NewDeviceOnboardingDecision.pendingCutoffBlocked;
+  }
+  if (proof == CleanSlateAccountProof.ambiguous) {
+    return NewDeviceOnboardingDecision.needsManualChoice;
+  }
+  return NewDeviceOnboardingDecision.showOnboarding;
 }
 
 /// Layar informasi & panduan alur perangkat baru (clean slate privat & grup).
 class NewDeviceOnboardingScreen extends ConsumerStatefulWidget {
   final Future<CleanSlateResult> Function(WidgetRef ref)?
       executeCleanSlateOverride;
+  final bool manualChoice;
 
   const NewDeviceOnboardingScreen({
     super.key,
     this.executeCleanSlateOverride,
+    this.manualChoice = false,
   });
 
   @override
@@ -132,26 +191,37 @@ class _NewDeviceOnboardingScreenState
     }
   }
 
-  Future<void> _acknowledgeAndContinue() async {
+  Future<void> _chooseFreshAccountAndContinue() async {
     if (_isPreparing) return;
     setState(() {
       _isPreparing = true;
       _errorMessage = null;
     });
-
-    final result = await (widget.executeCleanSlateOverride?.call(ref) ??
-        NewDeviceCleanSlateService.instance.executeForActiveMaster(ref));
+    final authState = ref.read(authProvider);
+    final uid = authState.user?.id;
+    if (uid == null || uid.isEmpty) return;
+    final slate = NewDeviceCleanSlateService.instance;
+    final ok = await slate.writeDecision(
+      userId: uid,
+      decision: CleanSlateDecision.freshRegistration,
+    );
     if (!mounted) return;
-
-    if (!result.completed) {
+    if (!ok) {
       setState(() {
         _isPreparing = false;
-        _errorMessage = result.errorMessage ??
-            'Gagal menyiapkan perangkat baru. Periksa koneksi Anda lalu coba lagi.';
+        _errorMessage =
+            'Status akun baru belum tersimpan di perangkat. Coba lagi.';
       });
       return;
     }
+    await slate.clearPendingCleanSlate(userId: uid);
+    await slate.clearRegistrationIntent();
+    await slate.clearOAuthIntent();
+    slate.clearOnboardingArmed(uid);
+    await _prepareAndGoHome(heldRoomCount: 0);
+  }
 
+  Future<void> _prepareAndGoHome({required int heldRoomCount}) async {
     final authState = ref.read(authProvider);
     final uid = authState.user?.id;
     await MasterSessionBootstrap.prepareSession(
@@ -164,7 +234,6 @@ class _NewDeviceOnboardingScreenState
     if (!mounted) return;
     final autoLock = ref.read(autoLockControllerProvider);
     autoLock.markAppUnlocked(ref: ref);
-
     if (!authState.isGuestActive && uid != null && uid.isNotEmpty) {
       unawaited(
         MasterSessionBootstrap.bootstrapV2AndRecoverStaged(
@@ -183,14 +252,12 @@ class _NewDeviceOnboardingScreenState
             .reloadFromLocalCache(syncRemoteInBackground: true),
       );
     } catch (_) {}
-
-    if (result.heldRoomCount > 0) {
+    if (heldRoomCount > 0) {
       MekaarSnackbar.info(
         context,
         'Sebagian riwayat tetap dipertahankan karena penahanan hukum aktif.',
       );
     }
-
     if (authState.needsUsername) {
       Navigator.pushReplacementNamed(context, AppRoutes.setUsername);
     } else if (DeepLinkService.consumePendingPasswordRecovery()) {
@@ -206,6 +273,28 @@ class _NewDeviceOnboardingScreenState
         });
       }
     }
+  }
+
+  Future<void> _acknowledgeAndContinue() async {
+    if (_isPreparing) return;
+    setState(() {
+      _isPreparing = true;
+      _errorMessage = null;
+    });
+    final result =
+        await (widget.executeCleanSlateOverride?.call(ref) ??
+            NewDeviceCleanSlateService.instance.executeForActiveMaster(ref));
+    if (!mounted) return;
+    if (!result.completed) {
+      setState(() {
+        _isPreparing = false;
+        _errorMessage =
+            result.errorMessage ??
+            'Gagal menyiapkan perangkat baru. Periksa koneksi Anda lalu coba lagi.';
+      });
+      return;
+    }
+    await _prepareAndGoHome(heldRoomCount: result.heldRoomCount);
   }
 
   @override
@@ -230,8 +319,9 @@ class _NewDeviceOnboardingScreenState
                     height: 68,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: MekaarColors.primaryOf(context)
-                          .withValues(alpha: 0.12),
+                      color: MekaarColors.primaryOf(
+                        context,
+                      ).withValues(alpha: 0.12),
                     ),
                     child: Icon(
                       SolarIconsBold.shieldKeyhole,
@@ -242,7 +332,9 @@ class _NewDeviceOnboardingScreenState
                 ),
                 const SizedBox(height: MekaarSpacing.md),
                 Text(
-                  'Perangkat Baru Terdeteksi',
+                  widget.manualChoice
+                      ? 'Akun Baru atau Perangkat Baru?'
+                      : 'Perangkat Baru Terdeteksi',
                   textAlign: TextAlign.center,
                   style: MekaarTypography.headingLG.copyWith(
                     color: textPrimary,
@@ -250,11 +342,11 @@ class _NewDeviceOnboardingScreenState
                 ),
                 const SizedBox(height: MekaarSpacing.xs),
                 Text(
-                  'Demi keamanan, kunci identitas enkripsi dan tanda ruang tersembunyi hanya tersimpan di masing-masing perangkat.',
+                  widget.manualChoice
+                      ? 'Kami belum dapat membuktikan otomatis apakah ini akun yang baru dibuat atau akun lama di perangkat baru. Riwayat Anda belum dihapus dan belum dilewatkan — pilih yang benar.'
+                      : 'Demi keamanan, kunci identitas enkripsi dan tanda ruang tersembunyi hanya tersimpan di masing-masing perangkat.',
                   textAlign: TextAlign.center,
-                  style: MekaarTypography.bodySM.copyWith(
-                    color: textSecondary,
-                  ),
+                  style: MekaarTypography.bodySM.copyWith(color: textSecondary),
                 ),
                 const SizedBox(height: MekaarSpacing.lg),
                 Expanded(
@@ -290,11 +382,13 @@ class _NewDeviceOnboardingScreenState
                   const SizedBox(height: MekaarSpacing.sm),
                   CustomCard(
                     key: const ValueKey('new_device_clean_slate_error'),
-                    color: MekaarColors.errorTextOf(context)
-                        .withValues(alpha: 0.10),
+                    color: MekaarColors.errorTextOf(
+                      context,
+                    ).withValues(alpha: 0.10),
                     border: Border.all(
-                      color: MekaarColors.errorTextOf(context)
-                          .withValues(alpha: 0.35),
+                      color: MekaarColors.errorTextOf(
+                        context,
+                      ).withValues(alpha: 0.35),
                       width: 1,
                     ),
                     padding: const EdgeInsets.all(MekaarSpacing.sm),
@@ -309,6 +403,16 @@ class _NewDeviceOnboardingScreenState
                   ),
                 ],
                 const SizedBox(height: MekaarSpacing.md),
+                if (widget.manualChoice) ...[
+                  OutlinedButton(
+                    key: const ValueKey('manual_fresh_account_button'),
+                    onPressed: _isPreparing
+                        ? null
+                        : _chooseFreshAccountAndContinue,
+                    child: const Text('Ini Akun Baru, Lanjutkan'),
+                  ),
+                  const SizedBox(height: MekaarSpacing.sm),
+                ],
                 ElevatedButton(
                   key: const ValueKey('new_device_continue_button'),
                   onPressed: _isPreparing ? null : _acknowledgeAndContinue,
@@ -334,6 +438,8 @@ class _NewDeviceOnboardingScreenState
                       : Text(
                           _errorMessage != null
                               ? 'Coba Lagi'
+                              : widget.manualChoice
+                              ? 'Perangkat Baru Akun Lama, Bersihkan Riwayat Lama'
                               : 'Saya Mengerti, Lanjutkan',
                         ),
                 ),

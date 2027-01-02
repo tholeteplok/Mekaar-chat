@@ -132,6 +132,31 @@ enum ProtocolV2BootstrapFailureCode {
       this == ProtocolV2BootstrapFailureCode.network;
 }
 
+/// Sebab kegagalan bootstrap bertipe di titik sumber (R1): kode whitelist
+/// tertutup dibawa exception ini, bukan ditebak dari substring teks error
+/// di permukaan UI/banner.
+class ProtocolV2BootstrapException implements Exception {
+  final ProtocolV2BootstrapFailureCode code;
+  final String message;
+  const ProtocolV2BootstrapException(this.code, [this.message = '']);
+  @override
+  String toString() =>
+      'ProtocolV2BootstrapException(${code.code})${message.isEmpty ? '' : ': $message'}';
+}
+
+/// Penanda teardown sesi yang membedakan sebab engine ditutup (R1):
+/// logout/lock/guest-switch memblokir bootstrap sampai sesi master sah
+/// berikutnya, sedangkan SOS hanya menandai engine wajib dibuka ulang
+/// oleh bootstrap-dulu berikutnya dalam sesi yang sama.
+enum ProtocolV2TeardownReason {
+  pause,
+  autoLock,
+  logout,
+  guestSwitch,
+  sos,
+  close,
+}
+
 enum ProtocolV2BootstrapPhase { idle, running, ready, failed }
 
 class ProtocolV2BootstrapState {
@@ -159,7 +184,7 @@ class ProtocolV2BootstrapState {
   bool get isReady => phase == ProtocolV2BootstrapPhase.ready;
   String get safeReasonLabel =>
       failureCode?.label ??
-      ProtocolV2Service.classifyBootstrapFailureCode(errorMessage);
+      ProtocolV2BootstrapFailureCode.unknown.label;
 }
 
 /// Namespace antrean `v2_staging` Rust (`dm:...` atau `grp:...`).
@@ -1076,6 +1101,14 @@ class ProtocolV2Service {
   Future<bool>? _inFlightPublishSync;
   bool _needsNetworkPublishSync = false;
   int _bootstrapGeneration = 0;
+  ProtocolV2TeardownReason? _teardownMarker;
+  Future<void>? _inFlightTeardown;
+
+  /// Sebab teardown terakhir yang belum digantikan bootstrap sah (R1).
+  ProtocolV2TeardownReason? get teardownMarker => _teardownMarker;
+
+  /// Teardown atomik yang sedang antre/berjalan, bila ada.
+  Future<void>? get inFlightTeardown => _inFlightTeardown;
 
   @visibleForTesting
   Future<void> Function(File file)? deleteFileOverride;
@@ -1087,6 +1120,18 @@ class ProtocolV2Service {
   /// mengembalikan `true` hanya bila user aktif == userId, tidak terkunci,
   /// tidak decoy/duress, dan belum logout.
   bool Function(String userId)? sessionEligibilityGuard;
+
+  /// C14/R5: hook redistribusi segera sesudah sesi peer di-reset karena
+  /// identitas berubah; diwiring produksi ke
+  /// `GroupKeyDistributionService.invalidateAndRedistributeForMember`.
+  Future<void> Function({
+    required String memberId,
+    required String currentUserId,
+  })? onRecipientIdentityChanged;
+
+  /// Override store ledger untuk pengujian invalidasi C14.
+  @visibleForTesting
+  SenderKeyStore? senderKeyStoreOverrideForTest;
 
   /// Override durasi timeout per fase bootstrap untuk pengujian deterministik.
   @visibleForTesting
@@ -1100,78 +1145,55 @@ class ProtocolV2Service {
   Duration get _networkPhaseTimeout =>
       networkPhaseTimeoutOverride ?? const Duration(seconds: 15);
 
-  /// Mengklasifikasikan error bootstrap Protokol v2 ke kode whitelist tertutup.
+  /// Mengklasifikasikan error bootstrap ke kode whitelist tertutup.
+  /// Hanya sebab bertipe di sumber (exception bertipe, timeout, error
+  /// jaringan/server bertipe) yang dikenali; teks bebas tidak ditebak
+  /// lewat substring sehingga kegagalan lokal tidak menyamar koneksi.
   static ProtocolV2BootstrapFailureCode classifyBootstrapFailure(
     Object? rawError,
   ) {
+    if (rawError is ProtocolV2BootstrapException) return rawError.code;
     if (rawError is TimeoutException) {
       return ProtocolV2BootstrapFailureCode.timeout;
     }
-    final text = rawError?.toString() ?? '';
-    if (text.trim().isEmpty) {
-      return ProtocolV2BootstrapFailureCode.unknown;
-    }
-    final upper = text.toUpperCase();
-    if (upper.contains('KEYSTORE_MASTER_KEY_MISSING')) {
-      return ProtocolV2BootstrapFailureCode.keystoreMissing;
-    }
-    if (upper.contains('KEYSTORE_MASTER_KEY_CORRUPT')) {
-      return ProtocolV2BootstrapFailureCode.keystoreCorrupt;
-    }
-    if (upper.contains('KEYSTORE_') ||
-        upper.contains('FLUTTER_SECURE_STORAGE') ||
-        upper.contains('BADPADDING') ||
-        upper.contains('KEYSTORE')) {
-      return ProtocolV2BootstrapFailureCode.keystoreError;
-    }
-    if (upper.contains('TIMEOUTEXCEPTION') || upper.contains('TIMEOUT')) {
-      return ProtocolV2BootstrapFailureCode.timeout;
-    }
-    if (upper.contains('FLUTTER_RUST_BRIDGE') ||
-        upper.contains('DYNAMICLIBRARY') ||
-        upper.contains('UNSATISFIEDLINK') ||
-        upper.contains('SLOT KUNCI') ||
-        upper.contains('LIBMEKAAR_AEGIS')) {
-      return ProtocolV2BootstrapFailureCode.rustInit;
-    }
-    if (upper.contains('REDB') ||
-        upper.contains('AEAD') ||
-        upper.contains('DESERIALISASI') ||
-        upper.contains('V2_ACCOUNTS')) {
-      if (upper.contains('ALREADY OPEN') ||
-          upper.contains('CANNOT ACQUIRE LOCK') ||
-          upper.contains('REDB_HANDLE_AUTH_MISMATCH') ||
-          upper.contains('LOCK')) {
-        return ProtocolV2BootstrapFailureCode.redbLocked;
-      }
-      return ProtocolV2BootstrapFailureCode.redbError;
-    }
-    if (upper.contains('POSTGREST') ||
-        upper.contains('ROLLBACK BUNDLE') ||
-        upper.contains('42501') ||
-        upper.contains('RPC')) {
-      return ProtocolV2BootstrapFailureCode.publishRpc;
-    }
-    if (upper.contains('SOCKETEXCEPTION') ||
-        upper.contains('FAILED HOST LOOKUP') ||
-        upper.contains('CLIENTEXCEPTION') ||
-        upper.contains('NETWORK')) {
+    if (rawError is SocketException) {
       return ProtocolV2BootstrapFailureCode.network;
+    }
+    if (rawError is PostgrestException) {
+      return ProtocolV2BootstrapFailureCode.publishRpc;
     }
     return ProtocolV2BootstrapFailureCode.unknown;
   }
 
-  /// Mengklasifikasikan pesan error bootstrap Protokol v2 menjadi label
-  /// kategori singkat dan aman (tanpa kunci, token, path, atau data sensitif).
+  /// Label aman untuk kode sebab; tanpa kode bertipe jawabannya jujur
+  /// "inisialisasi lokal", bukan menyuruh memeriksa koneksi.
   static String classifyBootstrapFailureCode(String? rawError) {
-    if (rawError == null || rawError.trim().isEmpty) {
-      return 'Koneksi / inisialisasi';
-    }
-    final code = classifyBootstrapFailure(rawError);
-    if (code == ProtocolV2BootstrapFailureCode.unknown) {
-      return 'Koneksi / inisialisasi';
-    }
-    return code.label;
+    return ProtocolV2BootstrapFailureCode.unknown.label;
+  }
+
+  /// Memetakan error mentah dari batas FFI Rust ke sebab bertipe tepat
+  /// di titik sumbernya (satu-satunya tempat kode string Rust dibaca).
+  static ProtocolV2BootstrapException bootstrapExceptionFromNative(
+    Object error,
+  ) {
+    if (error is ProtocolV2BootstrapException) return error;
+    final upper = error.toString().toUpperCase();
+    final code = switch (upper) {
+      _ when upper.contains('KEYSTORE_MASTER_KEY_MISSING') =>
+        ProtocolV2BootstrapFailureCode.keystoreMissing,
+      _ when upper.contains('KEYSTORE_MASTER_KEY_CORRUPT') =>
+        ProtocolV2BootstrapFailureCode.keystoreCorrupt,
+      _ when upper.contains('REDB_HANDLE_AUTH_MISMATCH') ||
+            upper.contains('ALREADY OPEN') ||
+            upper.contains('CANNOT ACQUIRE LOCK') =>
+        ProtocolV2BootstrapFailureCode.redbLocked,
+      _ when upper.contains('REDB') || upper.contains('AEAD') =>
+        ProtocolV2BootstrapFailureCode.redbError,
+      _ when upper.contains('KEYSTORE') || upper.contains('BADPADDING') =>
+        ProtocolV2BootstrapFailureCode.keystoreError,
+      _ => ProtocolV2BootstrapFailureCode.rustInit,
+    };
+    return ProtocolV2BootstrapException(code);
   }
 
   /// Menjalankan aksi di bawah antrean serialisasi lifecycle Protokol v2 (C6).
@@ -1181,6 +1203,7 @@ class ProtocolV2Service {
   /// Dipanggil sebelum `rust_memory.zeroizeAllKeys()` agar `_handleId` Dart
   /// tidak pernah menggantung setelah `close_all_engines()` di Rust (C6).
   Future<void> onExternalZeroizeAllKeys() async {
+    _teardownMarker ??= ProtocolV2TeardownReason.close;
     _bootstrapGeneration++;
     _globalFreezeGeneration++;
     _handleId = null;
@@ -1200,10 +1223,25 @@ class ProtocolV2Service {
   bool _isSessionEligible(String userId) {
     if (userId.trim().isEmpty) return false;
     final guard = sessionEligibilityGuard;
-    if (guard != null && !guard(userId)) {
-      return false;
+    if (guard == null) {
+      // Fail-closed pada instance produksi: tanpa guard sesi yang
+      // terpasang (guest/decoy/locked belum diketahui) engine tidak
+      // boleh dibuka. Instance uji terisolasi tetap dapat berjalan
+      // tanpa guard, atau memasang guard eksplisit untuk menolak.
+      return !identical(this, ProtocolV2Service.instance);
     }
-    return true;
+    return guard(userId);
+  }
+
+  /// Koreksi status sesudah timeout: engine yang ternyata terbuka untuk
+  /// user aktif mengalahkan state failed lama (R3).
+  void reconcileBootstrapStateWithEngine() {
+    if (_handleId != null &&
+        _activeUserId != null &&
+        bootstrapStateNotifier.value.hasFailed) {
+      _needsNetworkPublishSync = true;
+      bootstrapStateNotifier.value = const ProtocolV2BootstrapState.ready();
+    }
   }
 
   /// Menandakan engine lokal terbuka tetapi sinkronisasi prekey/bundle ke server
@@ -1504,27 +1542,41 @@ class ProtocolV2Service {
     required String dbPath,
   }) async {
     final storageKey = _masterKeyStorageKey(userId);
-    final existing = await _secureStorage.read(key: storageKey);
+    final String? existing;
+    try {
+      existing = await _secureStorage.read(key: storageKey);
+    } catch (_) {
+      throw const ProtocolV2BootstrapException(
+        ProtocolV2BootstrapFailureCode.keystoreError,
+      );
+    }
     if (existing != null && existing.isNotEmpty) {
       try {
         final decoded = base64Decode(existing);
         if (decoded.length == 32) return decoded;
       } catch (_) {}
       // D-M3: Dilarang menimpa diam-diam jika .redb sudah ada atau kunci korup.
-      throw StateError(
-        'KEYSTORE_MASTER_KEY_CORRUPT: Kunci store Protokol v2 rusak; tidak ditimpa otomatis.',
+      throw const ProtocolV2BootstrapException(
+        ProtocolV2BootstrapFailureCode.keystoreCorrupt,
       );
     }
     if (File(dbPath).existsSync()) {
-      throw StateError(
-        'KEYSTORE_MASTER_KEY_MISSING: Database Protokol v2 ada tetapi kunci Keystore hilang.',
+      throw const ProtocolV2BootstrapException(
+        ProtocolV2BootstrapFailureCode.keystoreMissing,
       );
     }
     final random = Random.secure();
     final key = Uint8List.fromList(
       List<int>.generate(32, (_) => random.nextInt(256)),
     );
-    await _secureStorage.write(key: storageKey, value: base64Encode(key));
+    try {
+      await _secureStorage.write(key: storageKey, value: base64Encode(key));
+    } catch (_) {
+      key.fillRange(0, key.length, 0);
+      throw const ProtocolV2BootstrapException(
+        ProtocolV2BootstrapFailureCode.keystoreError,
+      );
+    }
     return key;
   }
 
@@ -1656,12 +1708,25 @@ class ProtocolV2Service {
           expectedGeneration != _bootstrapGeneration) {
         return;
       }
-      if (await _shouldSkipForCleanSlate(userId)) {
-        throw StateError(
-          'SESSION_NOT_ELIGIBLE: Clean slate perangkat baru belum selesai.',
+      if (!_isSessionEligible(userId)) {
+        throw const ProtocolV2BootstrapException(
+          ProtocolV2BootstrapFailureCode.sessionNotEligible,
         );
       }
-      if (_handleId != null && _activeUserId == userId) return;
+      if (await _shouldSkipForCleanSlate(userId)) {
+        throw const ProtocolV2BootstrapException(
+          ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        );
+      }
+      if (expectedGeneration != null &&
+          expectedGeneration != _bootstrapGeneration) {
+        return;
+      }
+      if (_handleId != null && _activeUserId == userId) {
+        _teardownMarker = null;
+        reconcileBootstrapStateWithEngine();
+        return;
+      }
       if (_handleId != null) {
         await _closeEngineOnly();
       }
@@ -1672,11 +1737,15 @@ class ProtocolV2Service {
             expectedGeneration != _bootstrapGeneration) {
           return;
         }
-        newHandle = await _bridge.initEngine(
-          userId: userId,
-          dbPath: dbPath,
-          masterKey: masterKey,
-        );
+        try {
+          newHandle = await _bridge.initEngine(
+            userId: userId,
+            dbPath: dbPath,
+            masterKey: masterKey,
+          );
+        } catch (e) {
+          throw bootstrapExceptionFromNative(e);
+        }
         if (expectedGeneration != null &&
             expectedGeneration != _bootstrapGeneration) {
           final slotId = _bridge is FrbProtocolV2Bridge
@@ -1694,6 +1763,9 @@ class ProtocolV2Service {
         }
         _handleId = newHandle;
         _activeUserId = userId;
+        _teardownMarker = null;
+        // Engine terbuka sesudah timeout/failed lama: status terkoreksi.
+        reconcileBootstrapStateWithEngine();
       } finally {
         // F-9A: zeroize salinan buffer master key di heap Dart segera setelah FFI.
         masterKey.fillRange(0, masterKey.length, 0);
@@ -1707,25 +1779,75 @@ class ProtocolV2Service {
     });
   }
 
-  Future<void> closeSession() {
-    final closeGen = ++_bootstrapGeneration;
+  Future<void> closeSession() =>
+      teardownAtomically(reason: ProtocolV2TeardownReason.close);
+
+  /// Teardown atomik satu antrean lifecycle (R1): penanda sesi dan
+  /// invalidasi generasi dipasang sinkron sebelum await pertama,
+  /// lalu tutup engine + zeroize berjalan sebagai satu job sehingga
+  /// bootstrap tidak dapat antre di antara close dan zeroize.
+  /// Bootstrap yang antre sesudahnya wajib lolos guard sesi lagi;
+  /// bootstrap yang sudah berjalan kehilangan generasinya.
+  Future<void> teardownAtomically({
+    required ProtocolV2TeardownReason reason,
+    bool zeroizeKeys = true,
+  }) {
+    _teardownMarker = reason;
+    final teardownGen = ++_bootstrapGeneration;
     _lastBootstrapArgs = null;
     _lastDeviceId = null;
     _lastDeviceEpoch = null;
-    late final Future<void> closeFuture;
-    closeFuture = _runLifecycleSerialized<void>(() async {
+    _needsNetworkPublishSync = false;
+    bootstrapStateNotifier.value = const ProtocolV2BootstrapState.idle();
+    late final Future<void> job;
+    job = _runLifecycleSerialized<void>(() async {
       try {
         await _closeEngineOnly(
-          resetBootstrapState: closeGen == _bootstrapGeneration,
+          resetBootstrapState: teardownGen == _bootstrapGeneration,
         );
-      } finally {
-        if (identical(_inFlightClose, closeFuture)) {
-          _inFlightClose = null;
+        if (zeroizeKeys && identical(this, ProtocolV2Service.instance)) {
+          // Sudah memegang antrean lifecycle: zeroize tanpa antre ulang.
+          await AegisMemoryGuardService.instance.zeroizeAllKeysUnlocked();
         }
+      } finally {
+        if (identical(_inFlightClose, job)) _inFlightClose = null;
+        if (identical(_inFlightTeardown, job)) _inFlightTeardown = null;
       }
     });
-    _inFlightClose = closeFuture;
-    return closeFuture;
+    _inFlightClose = job;
+    _inFlightTeardown = job;
+    return job;
+  }
+
+  /// Helper timeout fase lokal: timeout membatalkan job di belakangnya
+  /// dengan menginvalidasi generasi, sehingga engine yang akhirnya
+  /// terbuka dari job basi ditutup lagi, bukan tampil di atas failed.
+  Future<void> _ensureInitializedBounded({
+    required String userId,
+    required String dbPath,
+    required int generation,
+  }) async {
+    try {
+      await ensureInitialized(
+        userId: userId,
+        dbPath: dbPath,
+        expectedGeneration: generation,
+      ).timeout(_localPhaseTimeout);
+    } on TimeoutException {
+      if (generation == _bootstrapGeneration) {
+        final failedGen = ++_bootstrapGeneration;
+        _setBootstrapState(
+          failedGen,
+          const ProtocolV2BootstrapState.failed(
+            'Batas waktu inisialisasi habis',
+            code: ProtocolV2BootstrapFailureCode.timeout,
+          ),
+        );
+      }
+      throw const ProtocolV2BootstrapException(
+        ProtocolV2BootstrapFailureCode.timeout,
+      );
+    }
   }
 
   /// Mengecek jumlah prekey di server; melakukan refill otomatis bila `< minThreshold`,
@@ -1743,8 +1865,8 @@ class ProtocolV2Service {
     if (existing != null) return existing;
     late final Future<bool> job;
     job = () async {
+      final gen = _bootstrapGeneration;
       try {
-        final gen = _bootstrapGeneration;
         final published = await _publishAndRefillPrekeysUnchecked(
           deviceId: deviceId,
           deviceEpoch: deviceEpoch,
@@ -1755,6 +1877,11 @@ class ProtocolV2Service {
           _needsNetworkPublishSync = false;
         }
         return published;
+      } catch (e) {
+        if (gen == _bootstrapGeneration && isEngineReady) {
+          _needsNetworkPublishSync = true;
+        }
+        rethrow;
       } finally {
         if (identical(_inFlightPublishSync, job)) {
           _inFlightPublishSync = null;
@@ -1771,15 +1898,16 @@ class ProtocolV2Service {
     if (!isEnabled ||
         !isEngineReady ||
         _activeUserId != userId ||
-        !_needsNetworkPublishSync) {
+        !_needsNetworkPublishSync ||
+        !_isSessionEligible(userId)) {
       return Future.value(false);
     }
     final existing = _inFlightPublishSync;
     if (existing != null) return existing;
     late final Future<bool> job;
     job = () async {
+      final gen = _bootstrapGeneration;
       try {
-        final gen = _bootstrapGeneration;
         final deviceId = _lastDeviceId ??
             await DeviceIdentityService.getDeviceId(forUserId: userId);
         _lastDeviceId = deviceId;
@@ -1803,6 +1931,11 @@ class ProtocolV2Service {
           _needsNetworkPublishSync = false;
         }
         return published;
+      } catch (e) {
+        if (gen == _bootstrapGeneration && isEngineReady) {
+          _needsNetworkPublishSync = true;
+        }
+        rethrow;
       } finally {
         if (identical(_inFlightPublishSync, job)) {
           _inFlightPublishSync = null;
@@ -2029,11 +2162,31 @@ class ProtocolV2Service {
     );
     if (wasReset) {
       _activeSessionIdentityByPeer.remove(peerUserId);
-      unawaited(
-        SqlCipherSenderKeyStore.instance
-            .invalidateDistributionSentForMember(peerUserId)
-            .catchError((_) {}),
-      );
+      // C14/R5: invalidasi + redistribusi segera di-await, kegagalan dicatat
+      // (bukan unawaited senyap); ledger `intent` menjamin distribusi ulang.
+      try {
+        await (senderKeyStoreOverrideForTest ??
+                SqlCipherSenderKeyStore.instance)
+            .invalidateDistributionSentForMember(peerUserId);
+      } catch (e) {
+        _logger.w(
+          'Invalidasi ledger C14 untuk $peerUserId gagal '
+          '(${e.runtimeType}); redistribusi force-resend tetap dicoba.',
+        );
+      }
+      final hook = onRecipientIdentityChanged;
+      final ownerId = _activeUserId;
+      if (hook != null && ownerId != null && ownerId.isNotEmpty) {
+        try {
+          await hook(memberId: peerUserId, currentUserId: ownerId);
+        } catch (e) {
+          _logger.w(
+            'Redistribusi segera C14 ke $peerUserId gagal '
+            '(${e.runtimeType}); ledger intent mendistribusikan ulang '
+            'pada kirim grup berikutnya.',
+          );
+        }
+      }
     }
     return wasReset;
   }
@@ -2647,133 +2800,153 @@ class ProtocolV2Service {
     @visibleForTesting String? dbPathOverride,
     @visibleForTesting Future<void> Function(PendingStagedEntry entry)?
         onPendingStagedOverride,
-  }) async {
-    if (!isEnabled) return;
-    if (!_isSessionEligible(userId)) return;
-    if (_inFlightClose != null) {
-      final closeFuture = _inFlightClose!;
-      try {
-        await closeFuture.timeout(_localPhaseTimeout);
-      } catch (_) {}
-    }
+  }) {
+    if (!isEnabled) return Future<void>.value();
+    if (!_isSessionEligible(userId)) return Future<void>.value();
+    reconcileBootstrapStateWithEngine();
     if (!force &&
         _handleId != null &&
         _activeUserId == userId &&
         bootstrapStateNotifier.value.isReady) {
-      return;
+      return Future<void>.value();
     }
     final inFlight = _inFlightBootstrap;
-    if (inFlight != null) {
-      if (_inFlightBootstrapUserId == userId) {
-        return inFlight;
-      }
-      try {
-        await inFlight.timeout(_localPhaseTimeout + _networkPhaseTimeout);
-      } catch (_) {}
-      if (_inFlightClose != null) {
-        try {
-          await _inFlightClose!.timeout(_localPhaseTimeout);
-        } catch (_) {}
-      }
-      if (!force &&
-          _handleId != null &&
-          _activeUserId == userId &&
-          bootstrapStateNotifier.value.isReady) {
-        return;
-      }
+    if (inFlight != null && _inFlightBootstrapUserId == userId) {
+      return inFlight;
     }
+    // Prolog sinkron: generasi + `running` + registrasi single-flight
+    // dipasang sebelum await pertama, termasuk saat teardown/bootstrap
+    // user lain masih berjalan, agar ketukan Coba Lagi jujur seketika.
     final gen = ++_bootstrapGeneration;
-    // Set `running` sinkron SEBELUM await pertama (R1).
     _setBootstrapState(gen, const ProtocolV2BootstrapState.running());
     final sw = Stopwatch()..start();
     final completer = Completer<void>();
     _inFlightBootstrap = completer.future;
     _inFlightBootstrapUserId = userId;
     var activePhase = 'local';
-    try {
-      if (await _shouldSkipForCleanSlate(userId)) {
-        _setBootstrapState(
+    () async {
+      try {
+        final pendingClose = _inFlightClose;
+        if (pendingClose != null) {
+          try {
+            await pendingClose.timeout(_localPhaseTimeout);
+          } catch (_) {}
+        }
+        if (inFlight != null) {
+          try {
+            await inFlight.timeout(_localPhaseTimeout + _networkPhaseTimeout);
+          } catch (_) {}
+        }
+        if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          return;
+        }
+        if (await _shouldSkipForCleanSlate(userId)) {
+          _setBootstrapState(gen, const ProtocolV2BootstrapState.idle());
+          return;
+        }
+        if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          return;
+        }
+        final hintArgs = (_lastBootstrapArgs?.userId == userId)
+            ? _lastBootstrapArgs
+            : null;
+        final String dbPath;
+        if (dbPathOverride != null && dbPathOverride.isNotEmpty) {
+          dbPath = dbPathOverride;
+        } else if (hintArgs != null && hintArgs.dbPath.isNotEmpty) {
+          dbPath = hintArgs.dbPath;
+        } else {
+          final dir = await getApplicationSupportDirectory()
+              .timeout(_localPhaseTimeout);
+          final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+          dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
+        }
+        // 1. Buka store lokal lebih dulu (berjalan offline!). Timeout
+        // menginvalidasi generasi job ini (lihat _ensureInitializedBounded).
+        await _ensureInitializedBounded(
+          userId: userId,
+          dbPath: dbPath,
+          generation: gen,
+        );
+        if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          return;
+        }
+        final deviceId = await DeviceIdentityService.getDeviceId(
+          forUserId: userId,
+        ).timeout(_localPhaseTimeout);
+        if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          return;
+        }
+        _lastDeviceId = deviceId;
+        // Tandai sinkronisasi jaringan tertunda sebelum fase jaringan.
+        _needsNetworkPublishSync = true;
+        activePhase = 'network';
+        // 2. Sinkronisasi jaringan (best-effort untuk offline resume).
+        final int deviceEpoch;
+        try {
+          deviceEpoch = await _transport
+              .fetchActiveDeviceEpoch(deviceId)
+              .timeout(_networkPhaseTimeout);
+        } on TimeoutException {
+          throw const ProtocolV2BootstrapException(
+            ProtocolV2BootstrapFailureCode.timeout,
+          );
+        } on SocketException {
+          throw const ProtocolV2BootstrapException(
+            ProtocolV2BootstrapFailureCode.network,
+          );
+        } on PostgrestException {
+          throw const ProtocolV2BootstrapException(
+            ProtocolV2BootstrapFailureCode.publishRpc,
+          );
+        }
+        if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
+          return;
+        }
+        await bootstrapSession(
+          userId: userId,
+          dbPath: dbPath,
+          deviceId: deviceId,
+          deviceEpoch: deviceEpoch,
+          onPendingStaged: onPendingStagedOverride ?? hintArgs?.onPendingStaged,
+          generation: gen,
+        );
+        if (gen == _bootstrapGeneration) {
+          // needsNetworkPublishSync dikelola bootstrapSession: publish
+          // gagal menyisakan true dan tidak boleh ditimpa di sini.
+          unawaited(
+            OptInDiagnosticsService.instance.recordBootstrapOutcome(
+              code: 'OK',
+              phase: 'session',
+              success: true,
+              latencyMs: sw.elapsedMilliseconds,
+            ),
+          );
+        }
+      } catch (e) {
+        _classifyAndEmitBootstrapFailure(
           gen,
-          const ProtocolV2BootstrapState.idle(),
+          userId,
+          e,
+          phase: activePhase,
+          latencyMs: sw.elapsedMilliseconds,
         );
-        return;
+      } finally {
+        if (identical(_inFlightBootstrap, completer.future)) {
+          _inFlightBootstrap = null;
+          _inFlightBootstrapUserId = null;
+        }
+        if (!completer.isCompleted) completer.complete();
       }
-      if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) return;
-      final hintArgs = (_lastBootstrapArgs?.userId == userId)
-          ? _lastBootstrapArgs
-          : null;
-      final String dbPath;
-      if (dbPathOverride != null && dbPathOverride.isNotEmpty) {
-        dbPath = dbPathOverride;
-      } else if (hintArgs != null && hintArgs.dbPath.isNotEmpty) {
-        dbPath = hintArgs.dbPath;
-      } else {
-        final dir = await getApplicationSupportDirectory()
-            .timeout(_localPhaseTimeout);
-        final safeUid = userId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-        dbPath = '${dir.path}/protocol_v2_$safeUid.redb';
-      }
-      // 1. Buka store lokal lebih dulu (berjalan offline!).
-      await ensureInitialized(
-        userId: userId,
-        dbPath: dbPath,
-        expectedGeneration: gen,
-      ).timeout(_localPhaseTimeout);
-      if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) return;
-      final deviceId = await DeviceIdentityService.getDeviceId(
-        forUserId: userId,
-      ).timeout(_localPhaseTimeout);
-      if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) return;
-      _lastDeviceId = deviceId;
-      // Tandai sinkronisasi jaringan tertunda sebelum fase jaringan dimulai.
-      _needsNetworkPublishSync = true;
-      activePhase = 'network';
-      // 2. Sinkronisasi jaringan (best-effort untuk offline resume).
-      final deviceEpoch = await _transport
-          .fetchActiveDeviceEpoch(deviceId)
-          .timeout(_networkPhaseTimeout);
-      if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) return;
-      await bootstrapSession(
-        userId: userId,
-        dbPath: dbPath,
-        deviceId: deviceId,
-        deviceEpoch: deviceEpoch,
-        onPendingStaged: onPendingStagedOverride ?? hintArgs?.onPendingStaged,
-        generation: gen,
-      );
-      if (gen == _bootstrapGeneration) {
-        _needsNetworkPublishSync = false;
-        unawaited(
-          OptInDiagnosticsService.instance.recordBootstrapOutcome(
-            code: 'OK',
-            phase: 'session',
-            success: true,
-            latencyMs: sw.elapsedMilliseconds,
-          ),
-        );
-      }
-    } catch (e) {
-      _classifyAndEmitBootstrapFailure(
-        gen,
-        userId,
-        e,
-        phase: activePhase,
-        latencyMs: sw.elapsedMilliseconds,
-      );
-    } finally {
-      if (identical(_inFlightBootstrap, completer.future)) {
-        _inFlightBootstrap = null;
-        _inFlightBootstrapUserId = null;
-      }
-      if (!completer.isCompleted) {
-        completer.complete();
-      }
-    }
+    }();
+    return completer.future;
   }
 
   /// Mengulangi bootstrap Protokol v2 setara `tryBootstrapForCurrentUser(force: true)`:
-  /// memvalidasi sesi aktif (bukan locked/decoy/clean-slate/logged-out), membuka
-  /// lokal lebih dulu, lalu menyegarkan epoch/publish secara best-effort (R1).
+  /// memvalidasi sesi aktif (bukan locked/guest/decoy/clean-slate/logged-out),
+  /// membuka lokal lebih dulu, lalu menyegarkan epoch/publish best-effort (R1).
+  /// `running` diset sinkron dari ketukan; penolakan sesi bersebab
+  /// SESSION_NOT_ELIGIBLE, tidak pernah menyuruh memeriksa koneksi.
   Future<bool> retryBootstrap({String? userIdOverride}) async {
     if (!isEnabled) return false;
     String? resolveActiveUid() {
@@ -2795,15 +2968,36 @@ class ProtocolV2Service {
 
     final uid = resolveActiveUid();
     if (uid == null || uid.isEmpty || !_isSessionEligible(uid)) {
+      final gen = ++_bootstrapGeneration;
+      _setBootstrapState(
+        gen,
+        const ProtocolV2BootstrapState.failed(
+          'Sesi belum siap',
+          code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        ),
+      );
       return false;
     }
-    if (await NewDeviceCleanSlateService.instance
-        .shouldSkipBackgroundIdentityInit(uid)) {
+    // Sinkron sebelum await clean-slate di bawah.
+    final runningGen = ++_bootstrapGeneration;
+    _setBootstrapState(
+      runningGen,
+      const ProtocolV2BootstrapState.running(),
+    );
+    if (await _shouldSkipForCleanSlate(uid)) {
+      _setBootstrapState(
+        runningGen,
+        const ProtocolV2BootstrapState.failed(
+          'Sesi belum siap',
+          code: ProtocolV2BootstrapFailureCode.sessionNotEligible,
+        ),
+      );
       return false;
     }
+    if (runningGen != _bootstrapGeneration) return false;
     await tryBootstrapForCurrentUser(uid, force: true);
-    return (_handleId != null && _activeUserId == uid) ||
-        bootstrapStateNotifier.value.isReady;
+    reconcileBootstrapStateWithEngine();
+    return _handleId != null && _activeUserId == uid;
   }
 
   /// Mengidentifikasi apakah error berasal dari belum adanya sesi v2 di store Rust (W-3).
@@ -3396,12 +3590,12 @@ class ProtocolV2Service {
         deviceEpoch: deviceEpoch,
         onPendingStaged: onPendingStaged,
       );
-      await ensureInitialized(
+      await _ensureInitializedBounded(
         userId: userId,
         dbPath: dbPath,
-        expectedGeneration: gen,
-      ).timeout(_localPhaseTimeout);
-      if (gen != _bootstrapGeneration) {
+        generation: gen,
+      );
+      if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
         return (
           enabled: true,
           refilledPrekeys: false,
@@ -3410,36 +3604,63 @@ class ProtocolV2Service {
       }
       activePhase = 'network';
       var refilled = false;
-      try {
-        refilled = await publishAndRefillPrekeys(
-          deviceId: deviceId,
-          deviceEpoch: deviceEpoch,
-        ).timeout(_networkPhaseTimeout);
-        if (gen == _bootstrapGeneration) {
-          _needsNetworkPublishSync = false;
-        }
-      } catch (netErr) {
-        if (gen != _bootstrapGeneration) {
-          return (
-            enabled: true,
-            refilledPrekeys: false,
-            pendingStagedDrained: 0,
-          );
-        }
-        if (isMissingHandleError(netErr)) {
-          rethrow;
-        }
-        // R1: engine lokal sudah terbuka untuk user aktif -> ready + pending publish!
-        if (_handleId != null && _activeUserId == userId) {
-          _needsNetworkPublishSync = true;
-          _logger.w(
-            'ProtocolV2Service.bootstrapSession publish tertunda (offline-ready)',
-          );
-        } else {
+      var selfHealedMissingHandle = false;
+      while (true) {
+        try {
+          refilled = await publishAndRefillPrekeys(
+            deviceId: deviceId,
+            deviceEpoch: deviceEpoch,
+          ).timeout(_networkPhaseTimeout);
+          if (gen == _bootstrapGeneration) {
+            _needsNetworkPublishSync = false;
+          }
+          break;
+        } catch (netErr) {
+          if (gen != _bootstrapGeneration) {
+            return (
+              enabled: true,
+              refilledPrekeys: false,
+              pendingStagedDrained: 0,
+            );
+          }
+          if (isMissingHandleError(netErr)) {
+            if (selfHealedMissingHandle) {
+              // Handle hilang lagi sesudah satu self-heal: jujur gagal,
+              // jangan klaim ready di atas handle basi.
+              await _closeEngineOnly();
+              throw const ProtocolV2BootstrapException(
+                ProtocolV2BootstrapFailureCode.rustInit,
+              );
+            }
+            selfHealedMissingHandle = true;
+            await _closeEngineOnly();
+            if (gen != _bootstrapGeneration ||
+                !_isSessionEligible(userId)) {
+              return (
+                enabled: true,
+                refilledPrekeys: false,
+                pendingStagedDrained: 0,
+              );
+            }
+            await _ensureInitializedBounded(
+              userId: userId,
+              dbPath: dbPath,
+              generation: gen,
+            );
+            continue;
+          }
+          // R1: engine lokal terbuka untuk user aktif -> ready + pending.
+          if (_handleId != null && _activeUserId == userId) {
+            _needsNetworkPublishSync = true;
+            _logger.w(
+              'ProtocolV2Service.bootstrapSession publish tertunda (offline-ready)',
+            );
+            break;
+          }
           rethrow;
         }
       }
-      if (gen != _bootstrapGeneration) {
+      if (gen != _bootstrapGeneration || !_isSessionEligible(userId)) {
         return (
           enabled: true,
           refilledPrekeys: refilled,

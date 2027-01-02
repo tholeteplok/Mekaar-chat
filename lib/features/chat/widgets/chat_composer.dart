@@ -347,6 +347,8 @@ class ChatComposerState extends ConsumerState<ChatComposer> {
         'Pengiriman grup v2 ditahan sementara sampai versi ruang didukung.',
       E2eeRoomStatus.v2BootstrapFailed =>
         'Enkripsi v2 belum siap. Ketuk Coba Lagi pada indikator keamanan.',
+      E2eeRoomStatus.v2Preparing =>
+        'Menyiapkan enkripsi v2...',
       E2eeRoomStatus.v2IdentityFrozen =>
         'Kunci keamanan berubah. Tinjau kunci sebelum mengirim pesan.',
       E2eeRoomStatus.v2PendingApproval =>

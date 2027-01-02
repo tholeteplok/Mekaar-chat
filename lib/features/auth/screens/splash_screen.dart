@@ -17,7 +17,6 @@ import '../providers/auth_provider.dart';
 import '../providers/auto_lock_provider.dart';
 import '../providers/password_change_alert_listener.dart';
 import '../services/master_session_bootstrap.dart';
-import '../services/new_device_clean_slate_service.dart';
 import 'new_device_onboarding_screen.dart';
 
 class SplashScreen extends ConsumerStatefulWidget {
@@ -88,7 +87,8 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     if (DeepLinkService.hasPendingPasswordRecovery) {
       if (!mounted) return;
       final isCallActive = ref.read(activeCallOverlayProvider).hasActiveSession;
-      final isVaultLocked = authState.user != null &&
+      final isVaultLocked =
+          authState.user != null &&
           authState.isPinSet &&
           ref.read(pinLockEnabledProvider);
 
@@ -231,29 +231,35 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
         final updatedAuthState = ref.read(authProvider);
         var onboardingDecision = await shouldShowNewDeviceOnboarding(
           authState: updatedAuthState,
+          fetchServerTimeStrict: authRepo.getServerTimeStrict,
         );
-        while (onboardingDecision ==
-                NewDeviceOnboardingDecision.storageErrorBlocked &&
-            mounted) {
+        while (isCleanSlateBlockedDecision(onboardingDecision) && mounted) {
           final retry = await showNewDeviceStorageErrorRetryDialog(context);
           if (!mounted || !retry) return;
           onboardingDecision = await shouldShowNewDeviceOnboarding(
             authState: updatedAuthState,
+            fetchServerTimeStrict: authRepo.getServerTimeStrict,
           );
         }
         if (!mounted) return;
-        if (onboardingDecision == NewDeviceOnboardingDecision.showOnboarding) {
+        if (onboardingDecision == NewDeviceOnboardingDecision.showOnboarding ||
+            onboardingDecision ==
+                NewDeviceOnboardingDecision.needsManualChoice) {
           Navigator.pushReplacementNamed(
             context,
             AppRoutes.newDeviceOnboarding,
+            arguments:
+                onboardingDecision ==
+                NewDeviceOnboardingDecision.needsManualChoice,
           );
         } else {
           final bypassUid = updatedAuthState.user?.id;
           if (bypassUid != null && bypassUid.isNotEmpty) {
-            await NewDeviceCleanSlateService.instance.writeDecision(
-              userId: bypassUid,
-              decision: CleanSlateDecision.notNeeded,
+            final durable = await ensureCleanSlateDecisionDurableBeforeHome(
+              context,
+              bypassUid,
             );
+            if (!durable || !mounted) return;
           }
           // Bypass PIN lock screen if disabled in settings
           // AND E2EE doesn't need restore.

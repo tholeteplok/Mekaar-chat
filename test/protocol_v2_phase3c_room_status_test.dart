@@ -24,7 +24,7 @@ void main() {
     addTearDown(notifier.dispose);
 
     notifier.configureForRoom(isGroup: false, encryptionVersion: 2);
-    expect(notifier.state, E2eeRoomStatus.v2DowngradeBlocked);
+    expect(notifier.state, E2eeRoomStatus.v2Preparing);
 
     ProtocolV2Service.instance.bootstrapStateNotifier.value =
         const ProtocolV2BootstrapState.failed('simulasi gagal');

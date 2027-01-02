@@ -213,6 +213,17 @@ class AegisMemoryGuardService {
 
   /// Menghancurkan seluruh kunci rahasia di memori RAM (Panic Lockdown / Logout)
   Future<int> zeroizeAllKeys() async {
+    final serializer = lifecycleSerializer;
+    if (serializer != null) {
+      return serializer<int>(zeroizeAllKeysUnlocked);
+    }
+    return zeroizeAllKeysUnlocked();
+  }
+
+  /// Zeroize tanpa antrean serialisasi lifecycle. Hanya untuk pemanggil
+  /// yang sudah memegang antrean itu (teardown atomik Protokol v2),
+  /// agar tidak deadlock menunggu dirinya sendiri.
+  Future<int> zeroizeAllKeysUnlocked() async {
     Future<int> run() async {
       await AegisShredderService.ensureInitialized();
       if (onBeforeZeroizeAllKeys != null) {
@@ -232,10 +243,6 @@ class AegisMemoryGuardService {
       }
     }
 
-    final serializer = lifecycleSerializer;
-    if (serializer != null) {
-      return serializer<int>(run);
-    }
     return run();
   }
 

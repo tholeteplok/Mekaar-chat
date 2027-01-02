@@ -37,6 +37,8 @@ import '../../../data/models/message_model.dart';
 import '../../../data/services/app_lifecycle_grace_coordinator.dart';
 import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
+import '../../../data/services/group_sender_key_store.dart';
+import '../../../data/services/local_message_database.dart';
 import '../../../data/services/file_export_service.dart';
 import '../../../data/services/video_playback_lifecycle_service.dart';
 import '../../auth/providers/auth_provider.dart';
@@ -71,6 +73,9 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
   String _memberSearchQuery = '';
   final TextEditingController _searchController = TextEditingController();
   Map<String, PeerKeyEvaluation> _memberKeyTrust = {};
+  // C20/R7: karantina-saja dan kegagalan cek kunci tetap terlihat di detail.
+  Set<String> _memberQuarantineIds = {};
+  Set<String> _memberKeyCheckFailedIds = {};
 
   @override
   void initState() {
@@ -118,28 +123,56 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
   }
 
   /// Mengevaluasi status kunci identitas anggota grup E2EE v1 (KG-05).
+  /// C20/R7: karantina dicek mandiri dari pubkey/trust agar kandidat
+  /// karantina-saja tetap terlihat; error cek ditandai, tidak ditelan.
   Future<void> _checkAllMembersKeyTrust() async {
-    final encVer = _groupData?['encryption_version'] as int? ?? 0;
     final ownerId = _currentUserId;
-    if (!mounted ||
-        encVer < 1 ||
-        ownerId == null ||
-        ownerId.isEmpty) {
+    if (!mounted || ownerId == null || ownerId.isEmpty) {
       return;
     }
 
+    final quarantineIds = <String>{};
+    var quarantineCheckFailed = false;
+    if (!LocalMessageDatabase.instance.isDecoy) {
+      try {
+        final all = await SqlCipherSenderKeyStore.instance
+            .getQuarantinedCandidates(groupId: widget.roomId);
+        quarantineIds.addAll(all.map((c) => c.senderId));
+      } catch (_) {
+        quarantineCheckFailed = true;
+      }
+    }
+
     final trustMap = <String, PeerKeyEvaluation>{};
+    final failedIds = <String>{};
+    if (quarantineCheckFailed) {
+      failedIds.addAll(
+        _participants
+            .map((p) => p['profile_id'] as String?)
+            .whereType<String>()
+            .where((id) => id.isNotEmpty && id != ownerId),
+      );
+    }
+    final encVer = _groupData?['encryption_version'] as int? ?? 0;
     for (final p in _participants) {
       final memberId = p['profile_id'] as String?;
       if (memberId == null || memberId.isEmpty || memberId == ownerId) continue;
       if (!mounted) return;
+      // Grup non-E2EE tanpa karantina: jangan pin TOFU trust dari detail.
+      if (encVer < 1 && !quarantineIds.contains(memberId)) continue;
       try {
         final peerKeys = await E2eeService.instance.getPeerPublicKeys(memberId);
         final peerPub = peerKeys.x25519PublicKey;
         final peerEdPub = peerKeys.ed25519IdentityKey;
-        if (peerPub == null || peerPub.isEmpty) continue;
+        if (peerPub == null || peerPub.isEmpty) {
+          if (quarantineIds.contains(memberId)) failedIds.add(memberId);
+          continue;
+        }
         final fp = E2eeService.getPublicKeyFingerprint(peerPub);
-        if (fp.isEmpty) continue;
+        if (fp.isEmpty) {
+          if (quarantineIds.contains(memberId)) failedIds.add(memberId);
+          continue;
+        }
         final edFp = (peerEdPub != null && peerEdPub.isNotEmpty)
             ? E2eeService.getPublicKeyFingerprint(peerEdPub)
             : null;
@@ -150,10 +183,17 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
           currentEd25519Fingerprint: edFp,
         );
         trustMap[memberId] = eval;
-      } catch (_) {}
+      } catch (_) {
+        // C22/R8: error pubkey/trust = status belum terperiksa, bukan aman.
+        failedIds.add(memberId);
+      }
     }
     if (mounted) {
-      setState(() => _memberKeyTrust = trustMap);
+      setState(() {
+        _memberKeyTrust = trustMap;
+        _memberQuarantineIds = quarantineIds;
+        _memberKeyCheckFailedIds = failedIds;
+      });
     }
   }
 
@@ -498,15 +538,23 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
               ListTile(
                 leading: Icon(
                   SolarIconsOutline.shieldCheck,
-                  color: _memberKeyTrust[targetUserId]?.shouldShowBanner == true
+                  color: _memberKeyTrust[targetUserId]?.shouldShowBanner ==
+                              true ||
+                          _memberQuarantineIds.contains(targetUserId) ||
+                          _memberKeyCheckFailedIds.contains(targetUserId)
                       ? MekaarColors.warnAmber
                       : MekaarColors.guardianTeal,
                   size: 22,
                 ),
                 title: const Text('Verifikasi Kunci Keamanan'),
-                subtitle: _memberKeyTrust[targetUserId]?.shouldShowBanner == true
+                subtitle: _memberKeyTrust[targetUserId]?.shouldShowBanner ==
+                            true ||
+                        _memberQuarantineIds.contains(targetUserId) ||
+                        _memberKeyCheckFailedIds.contains(targetUserId)
                     ? Text(
-                        'Kunci identitas anggota ini berubah — periksa sidik jari.',
+                        _memberQuarantineIds.contains(targetUserId)
+                            ? 'Ada kunci pesan menunggu verifikasi — periksa sidik jari.'
+                            : 'Kunci identitas anggota ini berubah — periksa sidik jari.',
                         style: MekaarTypography.caption.copyWith(
                           color: MekaarColors.warnAmber,
                         ),
@@ -1200,7 +1248,10 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
     final username = profile['username'] as String? ?? '';
     final memberAvatar = profile['avatar_url'] as String?;
     final memberTrust = _memberKeyTrust[memberId];
-    final hasChangedKey = memberTrust?.shouldShowBanner == true;
+    final hasQuarantine = _memberQuarantineIds.contains(memberId);
+    final keyCheckFailed = _memberKeyCheckFailedIds.contains(memberId);
+    final hasChangedKey =
+        memberTrust?.shouldShowBanner == true || hasQuarantine || keyCheckFailed;
 
     return ListTile(
       contentPadding: const EdgeInsets.symmetric(vertical: 2),
@@ -1267,7 +1318,12 @@ class _GroupDetailsScreenState extends ConsumerState<GroupDetailsScreen> {
                       ),
                       const SizedBox(width: 4),
                       Text(
-                        'Kunci berubah • Ketuk untuk verifikasi',
+                        hasQuarantine
+                            ? 'Kunci pesan menunggu verifikasi • Ketuk untuk memeriksa'
+                            : keyCheckFailed &&
+                                    memberTrust?.shouldShowBanner != true
+                                ? 'Status kunci belum dapat diperiksa • Ketuk untuk memeriksa'
+                                : 'Kunci berubah • Ketuk untuk verifikasi',
                         style: MekaarTypography.caption.copyWith(
                           color: MekaarColors.warnAmber,
                           fontWeight: FontWeight.w600,

@@ -158,7 +158,11 @@ void main() {
       encryptCalls++;
     }
 
-    await expectLater(sendGroupMessageSimulated(), throwsA(isA<StateError>()));
+    // C13: kegagalan distribusi terstruktur menyebut sebab, bukan StateError generik.
+    await expectLater(
+      sendGroupMessageSimulated(),
+      throwsA(isA<GroupSenderKeyDistributionException>()),
+    );
     expect(encryptCalls, 0);
     expect(repo.sentMessages, isEmpty);
   });

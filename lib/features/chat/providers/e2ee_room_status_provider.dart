@@ -19,6 +19,7 @@ enum E2eeRoomStatus {
   groupE2eeReady,
   groupV2Blocked,
   v2Ready,
+  v2Preparing,
   v2ReadyFallback,
   v2BootstrapFailed,
   v2IdentityFrozen,
@@ -153,10 +154,10 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     if (v2.bootstrapStateNotifier.value.hasFailed) {
       return E2eeRoomStatus.v2BootstrapFailed;
     }
-    if (v2.bootstrapStateNotifier.value.isRunning) {
-      return E2eeRoomStatus.preparing;
-    }
-    return E2eeRoomStatus.v2DowngradeBlocked;
+    // Flag aktif + engine belum siap (running/idle/teardown SOS):
+    // kirim boleh mencapai repository agar bootstrap-dulu jalan (R2),
+    // bukan ditahan gerbang composer sebagai ruang terkunci.
+    return E2eeRoomStatus.v2Preparing;
   }
 
   void configureForRoom({
@@ -194,6 +195,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
         state == E2eeRoomStatus.v2Ready ||
         state == E2eeRoomStatus.v2ReadyFallback ||
         state == E2eeRoomStatus.v2BootstrapFailed ||
+        state == E2eeRoomStatus.v2Preparing ||
         state == E2eeRoomStatus.v2IdentityFrozen ||
         state == E2eeRoomStatus.v2DowngradeBlocked ||
         state == E2eeRoomStatus.v2PendingApproval ||
@@ -400,6 +402,7 @@ class E2eeRoomStatusNotifier extends StateNotifier<E2eeRoomStatus> {
     }
     if (!isGroup &&
         (state == E2eeRoomStatus.v2BootstrapFailed ||
+            state == E2eeRoomStatus.v2Preparing ||
             (ProtocolV2Service.instance.isEnabled &&
                 _encryptionVersion >= 2 &&
                 !ProtocolV2Service.instance.isEngineReady))) {

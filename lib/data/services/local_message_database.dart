@@ -13,6 +13,9 @@ import '../models/call_model.dart';
 import 'database_key_service.dart';
 import 'system_control_payload_guard.dart';
 
+/// Hasil deteksi riwayat kotor pra-cutoff (C27 / R10).
+enum DirtyHistoryDetection { clean, dirty, unknown }
+
 /// Database lokal SQLite terenkripsi (SQLCipher AES-256) untuk persistensi pesan yang sudah didekripsi.
 ///
 /// Menyediakan akses offline 0ms ke riwayat obrolan, mengeliminasi kebutuhan
@@ -20,6 +23,10 @@ import 'system_control_payload_guard.dart';
 /// dan mencegah kebocoran forensik fisik (at-rest) jika perangkat di-root atau di-ekstrak via ADB.
 class LocalMessageDatabase {
   LocalMessageDatabase._();
+
+  /// Penanda internal: metadata cutoff belum diketahui -> permukaan
+  /// pra-cutoff wajib fail-closed (C29 / R10).
+  static final DateTime _unknownCutoff = DateTime.utc(9999);
   static final LocalMessageDatabase instance = LocalMessageDatabase._();
 
   static final Logger _logger = Logger();
@@ -39,7 +46,7 @@ class LocalMessageDatabase {
       'group_pending_key_requests';
   static const String _roomFilterMetaTableName = 'room_filter_metadata';
   static const String _pendingV2ControlTableName = 'pending_v2_control_events';
-  static const int _dbVersion = 14;
+  static const int _dbVersion = 15;
   static const int _sqlInChunkSize = 500;
   bool _ftsAvailable = true;
 
@@ -286,6 +293,9 @@ class LocalMessageDatabase {
           if (oldVersion < 14) {
             await _createGroupPendingKeyRequestsTable(db);
           }
+          if (oldVersion < 15) {
+            await ensureLedgerEpochColumnV15(db);
+          }
         },
       );
 
@@ -294,7 +304,9 @@ class LocalMessageDatabase {
     } catch (e, st) {
       if (e is MissingPluginException ||
           e.toString().contains('MissingPluginException')) {
-        _logger.d('LocalMessageDatabase SQLCipher tidak aktif di lingkungan headless/test: $e');
+        _logger.d(
+          'LocalMessageDatabase SQLCipher tidak aktif di lingkungan headless/test: $e',
+        );
       } else {
         _logger.e(
           'Gagal menginisialisasi LocalMessageDatabase SQLCipher: $e',
@@ -382,8 +394,10 @@ class LocalMessageDatabase {
         chunk,
       );
       if (mapRows.isNotEmpty) {
-        final rowIds =
-            mapRows.map((r) => r['fts_rowid']).whereType<int>().toList();
+        final rowIds = mapRows
+            .map((r) => r['fts_rowid'])
+            .whereType<int>()
+            .toList();
         if (rowIds.isNotEmpty) {
           final rowIdPlaceholders = List.filled(rowIds.length, '?').join(',');
           await txn.rawDelete(
@@ -408,8 +422,7 @@ class LocalMessageDatabase {
       whereArgs: [roomId],
     );
     if (mapRows.isEmpty) return;
-    final rowIds =
-        mapRows.map((r) => r['fts_rowid']).whereType<int>().toList();
+    final rowIds = mapRows.map((r) => r['fts_rowid']).whereType<int>().toList();
     for (int i = 0; i < rowIds.length; i += _sqlInChunkSize) {
       final chunk = rowIds.sublist(
         i,
@@ -631,8 +644,9 @@ class LocalMessageDatabase {
   /// menambahkan `delivery_state` pada ledger (baris lama default `'sent'`),
   /// dan menghapus tabel penanda lama `group_membership_tracker`.
   static Future<void> migrateToLedgerV13(DatabaseExecutor db) async {
-    final keyCols =
-        await db.rawQuery('PRAGMA table_info($_groupSenderKeysTableName)');
+    final keyCols = await db.rawQuery(
+      'PRAGMA table_info($_groupSenderKeysTableName)',
+    );
     if (keyCols.isNotEmpty) {
       final hasCutoverCol = keyCols.any(
         (c) => c['name'] == 'ledger_cutover_required',
@@ -648,8 +662,9 @@ class LocalMessageDatabase {
       );
     }
 
-    final ledgerCols =
-        await db.rawQuery('PRAGMA table_info(group_skdm_distributed)');
+    final ledgerCols = await db.rawQuery(
+      'PRAGMA table_info(group_skdm_distributed)',
+    );
     if (ledgerCols.isEmpty) {
       await db.execute('''
         CREATE TABLE IF NOT EXISTS group_skdm_distributed (
@@ -674,6 +689,21 @@ class LocalMessageDatabase {
     }
 
     await db.execute('DROP TABLE IF EXISTS group_membership_tracker');
+  }
+
+  /// Migrasi lokal v14 -> v15 (C14/R5): kolom epoch ledger
+  /// `group_skdm_distributed.signing_pub_key`. Baris lama NULL = epoch tidak
+  /// terbukti, sehingga `sent` lama tidak menahan redistribusi record pemenang.
+  static Future<void> ensureLedgerEpochColumnV15(DatabaseExecutor db) async {
+    final ledgerCols =
+        await db.rawQuery('PRAGMA table_info(group_skdm_distributed)');
+    if (ledgerCols.isEmpty) return;
+    final hasEpochCol = ledgerCols.any((c) => c['name'] == 'signing_pub_key');
+    if (!hasEpochCol) {
+      await db.execute(
+        'ALTER TABLE group_skdm_distributed ADD COLUMN signing_pub_key TEXT',
+      );
+    }
   }
 
   Future<void> _createGroupSenderKeyTables(Database db) async {
@@ -723,6 +753,7 @@ class LocalMessageDatabase {
         member_id TEXT NOT NULL,
         delivery_state TEXT NOT NULL DEFAULT 'sent'
           CHECK (delivery_state IN ('intent','sent')),
+        signing_pub_key TEXT,
         distributed_at TEXT NOT NULL,
         PRIMARY KEY (group_id, key_id, member_id)
       )
@@ -927,9 +958,13 @@ class LocalMessageDatabase {
           batch.insert(_roomsCacheTableName, {
             'room_id': roomId,
             'room_type':
-                r['roomType'] as String? ?? r['room_type'] as String? ?? 'direct',
-            'chat_name': r['name'] as String? ?? r['chat_name'] as String? ?? '',
-            'avatar_url': r['avatarUrl'] as String? ?? r['avatar_url'] as String?,
+                r['roomType'] as String? ??
+                r['room_type'] as String? ??
+                'direct',
+            'chat_name':
+                r['name'] as String? ?? r['chat_name'] as String? ?? '',
+            'avatar_url':
+                r['avatarUrl'] as String? ?? r['avatar_url'] as String?,
             'other_user_id':
                 r['otherUserId'] as String? ?? r['other_user_id'] as String?,
             'is_guardian': (r['isGuardian'] == true || r['is_guardian'] == true)
@@ -959,13 +994,14 @@ class LocalMessageDatabase {
           await batch.commit(noResult: true);
         }
 
-        final idsToPrune =
-            existingWipes.keys.where((id) => !keptIds.contains(id)).toList();
+        final idsToPrune = existingWipes.keys
+            .where((id) => !keptIds.contains(id))
+            .toList();
         if (idsToPrune.isNotEmpty) {
           for (final id in idsToPrune) {
             final row = existingWipes[id];
-            final rawRoomType =
-                (row?['room_type'] as String? ?? '').toLowerCase();
+            final rawRoomType = (row?['room_type'] as String? ?? '')
+                .toLowerCase();
             final isGroupInt = (row?['is_group'] as int?) ?? 0;
             if (isGroupInt == 0 &&
                 rawRoomType != 'group' &&
@@ -1069,9 +1105,11 @@ class LocalMessageDatabase {
           final meta = await getRoomHistoryClearedMeta(rid);
           final cutoff = meta.historyClearedAt;
           final ts = roomMap['timestamp'];
-          if (cutoff != null &&
+          if (!meta.isKnown ||
+              (cutoff != null &&
               ts is DateTime &&
-              !ts.toUtc().isAfter(cutoff.toUtc())) {
+                  !ts.toUtc().isAfter(cutoff.toUtc())) ||
+              (cutoff != null && ts == null)) {
             roomMap['lastMessage'] = '';
             roomMap['last_message'] = '';
             roomMap['unreadCount'] = 0;
@@ -1241,7 +1279,8 @@ class LocalMessageDatabase {
     final instantUtcIso = instant.toUtc().toIso8601String();
     final expr = _instantJulianExpr(column);
     if (op == '<') {
-      final sql = "(($expr) < julianday(?) "
+      final sql =
+          "(($expr) < julianday(?) "
           "OR (($expr) = julianday(?) AND $column LIKE '%Z' AND $column < ?))";
       return (sql, <Object?>[instantUtcIso, instantUtcIso, instantUtcIso]);
     }
@@ -1308,22 +1347,19 @@ class LocalMessageDatabase {
     String column,
     String op,
     DateTime instant,
-  ) =>
-      _instantWhere(column, op, instant);
+  ) => _instantWhere(column, op, instant);
 
   @visibleForTesting
   static (String, List<Object?>) buildSearchNotExpiredWhereForTest(
     String column,
     DateTime nowUtc,
-  ) =>
-      _searchNotExpiredWhere(column, nowUtc);
+  ) => _searchNotExpiredWhere(column, nowUtc);
 
   @visibleForTesting
   static String buildInstantOrderByForTest(
     String column, {
     required bool descending,
-  }) =>
-      _instantOrderBy(column, descending: descending);
+  }) => _instantOrderBy(column, descending: descending);
 
   /// Membersihkan ringkasan cache room secara ketat bila tidak ada pesan lokal
   /// lebih baru daripada [cutoffUtc] (melindungi pesan baru yang tiba sesudah penanda).
@@ -1376,10 +1412,7 @@ class LocalMessageDatabase {
 
     await db.update(
       _roomsCacheTableName,
-      {
-        'raw_json': jsonEncode(decoded),
-        'unread_count': 0,
-      },
+      {'raw_json': jsonEncode(decoded), 'unread_count': 0},
       where: 'room_id = ?',
       whereArgs: [roomId],
     );
@@ -1687,15 +1720,11 @@ class LocalMessageDatabase {
                 'msg_id': message.id,
                 'room_id': message.roomId,
               });
-              await txn.insert(
-                _ftsMapTableName,
-                {
+              await txn.insert(_ftsMapTableName, {
                   'msg_id': message.id,
                   'room_id': message.roomId,
                   'fts_rowid': ftsRowId,
-                },
-                conflictAlgorithm: ConflictAlgorithm.replace,
-              );
+              }, conflictAlgorithm: ConflictAlgorithm.replace);
             }
           } catch (ftsErr) {
             _logger.w('Gagal memperbarui FTS (${message.id}): $ftsErr');
@@ -1738,15 +1767,11 @@ class LocalMessageDatabase {
                   'msg_id': msg.id,
                   'room_id': msg.roomId,
                 });
-                mapBatch.insert(
-                  _ftsMapTableName,
-                  {
+                mapBatch.insert(_ftsMapTableName, {
                     'msg_id': msg.id,
                     'room_id': msg.roomId,
                     'fts_rowid': ftsRowId,
-                  },
-                  conflictAlgorithm: ConflictAlgorithm.replace,
-                );
+                }, conflictAlgorithm: ConflictAlgorithm.replace);
                 hasMapInserts = true;
               }
             }
@@ -1849,6 +1874,7 @@ class LocalMessageDatabase {
       DateTime? effectiveCutoff = historyClearedAt?.toUtc();
       if (effectiveCutoff == null) {
         final meta = await getRoomHistoryClearedMeta(roomId);
+        if (!meta.isKnown) return null;
         effectiveCutoff = meta.historyClearedAt?.toUtc();
       }
       final rows = await db.query(
@@ -1903,9 +1929,7 @@ class LocalMessageDatabase {
       for (int i = 0; i < ids.length; i += _sqlInChunkSize) {
         final chunk = ids.sublist(
           i,
-          (i + _sqlInChunkSize > ids.length)
-              ? ids.length
-              : i + _sqlInChunkSize,
+          (i + _sqlInChunkSize > ids.length) ? ids.length : i + _sqlInChunkSize,
         );
         final placeholders = List.filled(chunk.length, '?').join(',');
         final rows = await db.query(
@@ -1984,10 +2008,7 @@ class LocalMessageDatabase {
 
   /// Menghapus pesan di suatu room yang `created_at <= cutoffUtc` (inklusif)
   /// secara ketat, mempertahankan pesan baru yang datang sesudah stempel penanda server.
-  Future<void> deleteRoomMessagesUpTo(
-    String roomId,
-    DateTime cutoffUtc,
-  ) async {
+  Future<void> deleteRoomMessagesUpTo(String roomId, DateTime cutoffUtc) async {
     final db = await database;
     final (cutoffWhere, cutoffArgs) = _instantWhere(
       'created_at',
@@ -2018,11 +2039,7 @@ class LocalMessageDatabase {
           await _deleteFtsByMessageIds(txn, ids);
         }
       }
-      await txn.delete(
-        _tableName,
-        where: whereSql,
-        whereArgs: whereArgs,
-      );
+      await txn.delete(_tableName, where: whereSql, whereArgs: whereArgs);
     });
   }
 
@@ -2089,7 +2106,9 @@ class LocalMessageDatabase {
         return deleted;
       });
     } catch (e) {
-      _logger.w('Gagal mengeksekusi scheduled wipe lokal untuk room $roomId: $e');
+      _logger.w(
+        'Gagal mengeksekusi scheduled wipe lokal untuk room $roomId: $e',
+      );
       return 0;
     }
   }
@@ -2114,7 +2133,8 @@ class LocalMessageDatabase {
           await txn.update(
             _tableName,
             {'auto_delete_at': targetIso},
-            where: 'room_id = ? AND is_deleted = 0 AND (auto_delete_at IS NULL OR $gtWhere)',
+            where:
+                'room_id = ? AND is_deleted = 0 AND (auto_delete_at IS NULL OR $gtWhere)',
             whereArgs: [roomId, ...gtArgs],
           );
         } else {
@@ -2128,7 +2148,9 @@ class LocalMessageDatabase {
         }
       });
     } catch (e) {
-      _logger.w('Gagal memperbarui auto_delete_at lokal untuk room $roomId: $e');
+      _logger.w(
+        'Gagal memperbarui auto_delete_at lokal untuk room $roomId: $e',
+      );
     }
   }
 
@@ -2154,8 +2176,10 @@ class LocalMessageDatabase {
             limit: 1,
           );
           if (roomRows.isNotEmpty) {
-            final mode = roomRows.first['scheduled_wipe_mode'] as String? ?? 'off';
-            final targetStr = roomRows.first['scheduled_wipe_target_at'] as String?;
+            final mode =
+                roomRows.first['scheduled_wipe_mode'] as String? ?? 'off';
+            final targetStr =
+                roomRows.first['scheduled_wipe_target_at'] as String?;
             if (mode != 'off' && targetStr != null) {
               final parsed = DateTime.tryParse(targetStr)?.toUtc();
               if (parsed != null && parsed.isAfter(nowUtc)) {
@@ -2297,11 +2321,7 @@ class LocalMessageDatabase {
               await _deleteFtsByMessageIds(txn, expiredIds);
             } catch (_) {}
           }
-          await txn.delete(
-            _tableName,
-            where: purgeWhere,
-            whereArgs: purgeArgs,
-          );
+          await txn.delete(_tableName, where: purgeWhere, whereArgs: purgeArgs);
         }
       });
 
@@ -2448,6 +2468,9 @@ class LocalMessageDatabase {
       final parsed = (raw != null && raw.isNotEmpty)
           ? DateTime.tryParse(raw)?.toUtc()
           : null;
+      if (raw != null && raw.isNotEmpty && parsed == null) {
+        return (isKnown: false, historyClearedAt: null);
+      }
       final meta = (isKnown: true, historyClearedAt: parsed);
       _roomFilterMetaMemory[roomId] = meta;
       return meta;
@@ -2468,15 +2491,11 @@ class LocalMessageDatabase {
     try {
       final db = await database;
       await _ensureRoomFilterMetaTable(db);
-      await db.insert(
-        _roomFilterMetaTableName,
-        {
+      await db.insert(_roomFilterMetaTableName, {
           'room_id': roomId,
           'history_cleared_at': utc?.toIso8601String(),
           'updated_at': DateTime.now().toUtc().toIso8601String(),
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
     } catch (_) {}
   }
 
@@ -2586,11 +2605,7 @@ class LocalMessageDatabase {
   Future<void> deleteCall(String callId) async {
     try {
       final db = await database;
-      await db.delete(
-        _callsTableName,
-        where: 'id = ?',
-        whereArgs: [callId],
-      );
+      await db.delete(_callsTableName, where: 'id = ?', whereArgs: [callId]);
     } catch (e) {
       _logger.w('Gagal menghapus call lokal ($callId): $e');
     }
@@ -2668,9 +2683,9 @@ class LocalMessageDatabase {
         'created_at',
         roomId: roomId,
       );
-      final cutoff = DateTime.now()
-          .toUtc()
-          .subtract(Duration(hours: disappearingHours));
+      final cutoff = DateTime.now().toUtc().subtract(
+        Duration(hours: disappearingHours),
+      );
       final (cutoffWhere, cutoffArgs) = _instantWhere(
         'created_at',
         '<=',
@@ -2769,7 +2784,9 @@ class LocalMessageDatabase {
           if (m.content.startsWith('[E2EE:')) continue;
           if (!cutoffCache.containsKey(m.roomId)) {
             final meta = await getRoomHistoryClearedMeta(m.roomId);
-            cutoffCache[m.roomId] = meta.historyClearedAt?.toUtc();
+            cutoffCache[m.roomId] = meta.isKnown
+                ? meta.historyClearedAt?.toUtc()
+                : _unknownCutoff;
           }
           final cutoff = cutoffCache[m.roomId];
           if (cutoff != null && !m.createdAt.toUtc().isAfter(cutoff)) {
@@ -2820,17 +2837,22 @@ class LocalMessageDatabase {
 
         final rows = await db.rawQuery(sql, whereArgs);
         final lowerTrimmed = trimmed.toLowerCase();
-        final mapped = rows.map(_mapToMessage).where(
+        final mapped = rows
+            .map(_mapToMessage)
+            .where(
           (m) =>
               !m.content.startsWith('[E2EE:') &&
-              m.searchableText?.toLowerCase().contains(lowerTrimmed) == true,
+                  m.searchableText?.toLowerCase().contains(lowerTrimmed) ==
+                      true,
         );
         final filtered = <Message>[];
         final cutoffCache = <String, DateTime?>{};
         for (final m in mapped) {
           if (!cutoffCache.containsKey(m.roomId)) {
             final meta = await getRoomHistoryClearedMeta(m.roomId);
-            cutoffCache[m.roomId] = meta.historyClearedAt?.toUtc();
+            cutoffCache[m.roomId] = meta.isKnown
+                ? meta.historyClearedAt?.toUtc()
+                : _unknownCutoff;
           }
           final cutoff = cutoffCache[m.roomId];
           if (cutoff != null && !m.createdAt.toUtc().isAfter(cutoff)) {
@@ -2988,9 +3010,7 @@ class LocalMessageDatabase {
   }) async {
     final db = await database;
     await _ensurePendingV2ControlEventsTable(db);
-    await db.insert(
-      _pendingV2ControlTableName,
-      {
+    await db.insert(_pendingV2ControlTableName, {
         'control_message_id': controlMessageId,
         'room_id': roomId,
         'target_id': targetId,
@@ -2998,9 +3018,7 @@ class LocalMessageDatabase {
         'raw_json': rawJson,
         'created_at_ms':
             createdAtMs ?? DateTime.now().toUtc().millisecondsSinceEpoch,
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<
@@ -3011,7 +3029,10 @@ class LocalMessageDatabase {
             String targetId,
             String actorUserId,
             String rawJson,
-          })>> getPendingV2ControlEventsForTarget({
+      })
+    >
+  >
+  getPendingV2ControlEventsForTarget({
     required String roomId,
     required String targetId,
   }) async {
@@ -3077,9 +3098,7 @@ class LocalMessageDatabase {
     if (controlMsgId.isEmpty || roomId.isEmpty || targetId.isEmpty) return;
     final db = await database;
     await _ensureOutboundControlResendTable(db);
-    await db.insert(
-      _outboundControlResendTableName,
-      {
+    await db.insert(_outboundControlResendTableName, {
         'control_msg_id': controlMsgId,
         'room_id': roomId,
         'kind': kind,
@@ -3088,9 +3107,7 @@ class LocalMessageDatabase {
         'created_at': (createdAtUtc ?? DateTime.now().toUtc())
             .toUtc()
             .toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   Future<
@@ -3100,7 +3117,9 @@ class LocalMessageDatabase {
         String kind,
         String targetId,
         String? payloadJson,
-      })?> getOutboundControlResendMeta(String controlMsgId) async {
+    })?
+  >
+  getOutboundControlResendMeta(String controlMsgId) async {
     if (controlMsgId.isEmpty) return null;
     final db = await database;
     await _ensureOutboundControlResendTable(db);
@@ -3165,16 +3184,12 @@ class LocalMessageDatabase {
     if (controlMsgId.isEmpty) return;
     final db = await database;
     await _ensureFulfilledOutboundControlResendTable(db);
-    await db.insert(
-      _fulfilledOutboundControlResendTableName,
-      {
+    await db.insert(_fulfilledOutboundControlResendTableName, {
         'control_msg_id': controlMsgId,
         'fulfilled_at': (fulfilledAtUtc ?? DateTime.now().toUtc())
             .toUtc()
             .toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   static const String _outboundControlResendRequestsTableName =
@@ -3199,7 +3214,9 @@ class LocalMessageDatabase {
         String controlMsgId,
         String status,
         DateTime updatedAtUtc,
-      })?> getOutboundControlResendRequestState(String requestMsgId) async {
+    })?
+  >
+  getOutboundControlResendRequestState(String requestMsgId) async {
     if (requestMsgId.isEmpty) return null;
     final db = await database;
     await _ensureOutboundControlResendRequestsTable(db);
@@ -3220,7 +3237,8 @@ class LocalMessageDatabase {
       requestMsgId: reqId,
       controlMsgId: ctrlId,
       status: status,
-      updatedAtUtc: DateTime.tryParse(updatedRaw)?.toUtc() ??
+      updatedAtUtc:
+          DateTime.tryParse(updatedRaw)?.toUtc() ??
           DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
     );
   }
@@ -3237,18 +3255,14 @@ class LocalMessageDatabase {
     }
     final db = await database;
     await _ensureOutboundControlResendRequestsTable(db);
-    await db.insert(
-      _outboundControlResendRequestsTableName,
-      {
+    await db.insert(_outboundControlResendRequestsTableName, {
         'request_msg_id': requestMsgId,
         'control_msg_id': controlMsgId,
         'status': status,
         'updated_at': (updatedAtUtc ?? DateTime.now().toUtc())
             .toUtc()
             .toIso8601String(),
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    }, conflictAlgorithm: ConflictAlgorithm.replace);
   }
 
   /// Menghapus baris state idempoten saat pengiriman kontrol gagal (non-terminal).
@@ -3306,31 +3320,62 @@ class LocalMessageDatabase {
     return rows.isNotEmpty;
   }
 
+  /// Klasifikasi satu baris lokal untuk bukti retroaktif / manual cleanup:
+  /// terbaca, tak terbaca (sentinel/ciphertext), atau bukan riwayat pengguna.
+  static ({bool readable, bool unreadable}) classifyLocalRowForCleanSlate({
+    required String? content,
+    required String? msgType,
+    required String? mediaUrl,
+  }) {
+    final type = msgType ?? 'text';
+    if (type == 'system') return (readable: false, unreadable: false);
+    final text = (content ?? '').trim();
+    if (E2eeSentinelPresenter.isSentinel(text) ||
+        text.startsWith('[E2EE:') ||
+        text.startsWith('{"v":') ||
+        text.startsWith('{"e2ee":') ||
+        text == 'Pesan tidak dapat dibaca' ||
+        text == 'Pesan tidak dapat dipulihkan' ||
+        text == 'Memulihkan kunci pesan...') {
+      return (readable: false, unreadable: true);
+    }
+    final hasMedia =
+        (mediaUrl != null && mediaUrl.trim().isNotEmpty) ||
+        type == 'image' ||
+        type == 'video' ||
+        type == 'voice' ||
+        type == 'file' ||
+        type == 'location';
+    // Media ber-content kosong tetap riwayat terbaca (C27 / R10): jangan
+    // dilewati hitungan bukti hanya karena caption/content kosong.
+    if (text.isNotEmpty || hasMedia) {
+      return (readable: true, unreadable: false);
+    }
+    return (readable: false, unreadable: false);
+  }
+
   /// Menghitung pesan lokal terbaca (non-sentinel, non-ciphertext, non-kontrol,
-  /// non-terhapus) bertimestamp `<= cutoffUtc` untuk syarat bukti retroaktif (C27 / R10).
+  /// non-terhapus, termasuk media ber-content kosong) bertimestamp
+  /// `<= cutoffUtc` untuk syarat bukti retroaktif (C27 / R10).
   Future<int> countReadableNonSentinelMessagesUpTo(DateTime cutoffUtc) async {
     try {
       final db = await database;
       final cutoffIso = cutoffUtc.toUtc().toIso8601String();
       final rows = await db.query(
         _tableName,
-        columns: ['content', 'msg_type'],
+        columns: ['content', 'msg_type', 'media_url'],
         where:
             'is_deleted = 0 AND is_silent_deleted = 0 AND is_control_event = 0 AND created_at <= ?',
         whereArgs: [cutoffIso],
       );
       var count = 0;
       for (final row in rows) {
-        final msgType = row['msg_type'] as String? ?? 'text';
-        if (msgType == 'system') continue;
-        final content = (row['content'] as String? ?? '').trim();
-        if (content.isEmpty) continue;
-        if (E2eeSentinelPresenter.isSentinel(content)) continue;
-        if (content.startsWith('[E2EE:')) continue;
-        if (content.startsWith('{"v":') || content.startsWith('{"e2ee":')) {
-          continue;
-        }
-        count++;
+        final c = classifyLocalRowForCleanSlate(
+          content: row['content'] as String?,
+          msgType: row['msg_type'] as String?,
+          mediaUrl: row['media_url'] as String?,
+        );
+        if (c.readable) count++;
       }
       return count;
     } catch (_) {
@@ -3339,29 +3384,62 @@ class LocalMessageDatabase {
     }
   }
 
-  /// Mengecek apakah cache ringkasan room mengandung pratinjau sentinel / tak terbaca
-  /// atau riwayat lama bertimestamp `<= cutoffUtc`.
-  Future<bool> hasAnyUndecryptableOrPreCutoffRoomSummary(
+  /// Deteksi riwayat kotor pra-cutoff dari pesan lokal DAN ringkasan room
+  /// (C27 / R10). Error baca = [DirtyHistoryDetection.unknown]: pemanggil
+  /// DILARANG menandai evaluasi retroaktif selesai permanen.
+  Future<DirtyHistoryDetection> detectDirtyPreCutoffHistory(
     DateTime? cutoffUtc,
   ) async {
     try {
       final db = await database;
       final rows = await db.query(
+        _tableName,
+        columns: ['content', 'msg_type', 'media_url', 'created_at'],
+        where:
+            'is_deleted = 0 AND is_silent_deleted = 0 AND is_control_event = 0',
+      );
+      for (final row in rows) {
+        final c = classifyLocalRowForCleanSlate(
+          content: row['content'] as String?,
+          msgType: row['msg_type'] as String?,
+          mediaUrl: row['media_url'] as String?,
+        );
+        if (!c.readable && !c.unreadable) continue;
+        final tsRaw = row['created_at'] as String?;
+        final ts = tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null;
+        if (c.unreadable) {
+          // Sentinel pra-cutoff = kotor; sentinel pasca-cutoff adalah
+          // sentinel jujur pesan baru dan bukan bukti perangkat kotor.
+          if (cutoffUtc == null) return DirtyHistoryDetection.dirty;
+          if (ts == null) return DirtyHistoryDetection.unknown;
+          if (!ts.isAfter(cutoffUtc.toUtc())) {
+            return DirtyHistoryDetection.dirty;
+          }
+          continue;
+        }
+        if (cutoffUtc != null && ts != null && !ts.isAfter(cutoffUtc.toUtc())) {
+          return DirtyHistoryDetection.dirty;
+        }
+        if (cutoffUtc != null && ts == null) {
+          return DirtyHistoryDetection.unknown;
+        }
+      }
+      final summaryRows = await db.query(
         _roomsCacheTableName,
         columns: ['raw_json'],
       );
-      for (final row in rows) {
+      for (final row in summaryRows) {
         final raw = row['raw_json'] as String?;
         if (raw == null || raw.isEmpty) continue;
         final decoded = jsonDecode(raw);
-        if (decoded is! Map) continue;
+        if (decoded is! Map) return DirtyHistoryDetection.unknown;
         final preview = (decoded['lastMessage'] as String? ?? '').trim();
         if (preview.isNotEmpty &&
             (E2eeSentinelPresenter.isSentinel(preview) ||
                 preview.contains('Pesan tidak dapat dibaca') ||
                 preview.contains('Pesan tidak dapat dipulihkan') ||
                 preview.contains('Memulihkan kunci pesan'))) {
-          return true;
+          return DirtyHistoryDetection.dirty;
         }
         if (cutoffUtc != null) {
           final tsRaw = decoded['timestamp'] as String?;
@@ -3370,13 +3448,124 @@ class LocalMessageDatabase {
               !ts.isAfter(cutoffUtc.toUtc()) &&
               preview.isNotEmpty &&
               preview != 'Mulai percakapan...') {
-            return true;
+            return DirtyHistoryDetection.dirty;
           }
         }
       }
-      return false;
+      return DirtyHistoryDetection.clean;
     } catch (_) {
-      return false;
+      return DirtyHistoryDetection.unknown;
+    }
+  }
+
+  /// Kompatibilitas pemanggil lama: error baca TIDAK lagi diklaim bersih.
+  Future<bool> hasAnyUndecryptableOrPreCutoffRoomSummary(
+    DateTime? cutoffUtc,
+  ) async {
+    return await detectDirtyPreCutoffHistory(cutoffUtc) !=
+        DirtyHistoryDetection.clean;
+  }
+
+  /// Daftar pesan lokal tak terbaca saja (sentinel/ciphertext) untuk
+  /// pembersihan manual C29: pesan terbaca tidak pernah masuk daftar ini.
+  Future<List<({String id, String roomId, DateTime? createdAt})>>
+  listUnreadableLocalMessages({int limit = 5000}) async {
+    final db = await database;
+    final rows = await db.query(
+      _tableName,
+      columns: [
+        'id',
+        'room_id',
+        'content',
+        'msg_type',
+        'media_url',
+        'created_at',
+      ],
+      where:
+          'is_deleted = 0 AND is_silent_deleted = 0 AND is_control_event = 0',
+      orderBy: _instantOrderBy('created_at', descending: false),
+      limit: limit,
+    );
+    final refs = <({String id, String roomId, DateTime? createdAt})>[];
+    for (final row in rows) {
+      final c = classifyLocalRowForCleanSlate(
+        content: row['content'] as String?,
+        msgType: row['msg_type'] as String?,
+        mediaUrl: row['media_url'] as String?,
+      );
+      if (!c.unreadable) continue;
+      final id = row['id'] as String? ?? '';
+      final roomId = row['room_id'] as String? ?? '';
+      if (id.isEmpty || roomId.isEmpty) continue;
+      final tsRaw = row['created_at'] as String?;
+      refs.add((
+        id: id,
+        roomId: roomId,
+        createdAt: tsRaw != null ? DateTime.tryParse(tsRaw)?.toUtc() : null,
+      ));
+    }
+    return refs;
+  }
+
+  /// Menghapus baris lokal berdasarkan ID persis (manual cleanup C29).
+  Future<void> deleteLocalMessagesByIds(List<String> ids) async {
+    if (ids.isEmpty) return;
+    final db = await database;
+    await db.transaction((txn) async {
+      for (var i = 0; i < ids.length; i += _sqlInChunkSize) {
+        final chunk = ids.sublist(
+          i,
+          (i + _sqlInChunkSize > ids.length) ? ids.length : i + _sqlInChunkSize,
+        );
+        final placeholders = List.filled(chunk.length, '?').join(',');
+        if (_ftsAvailable) {
+          await _deleteFtsByMessageIds(txn, chunk);
+        }
+        await txn.delete(
+          _tableName,
+          where: 'id IN ($placeholders)',
+          whereArgs: chunk,
+        );
+      }
+    });
+  }
+
+  /// Membersihkan pratinjau ringkasan room hanya bila pratinjau itu sendiri
+  /// tak terbaca; unread/timestamp riwayat terbaca tidak disentuh (C29).
+  Future<void> clearUnreadableRoomSummaryPreview(String roomId) async {
+    try {
+      final db = await database;
+      final rows = await db.query(
+        _roomsCacheTableName,
+        columns: ['raw_json'],
+        where: 'room_id = ?',
+        whereArgs: [roomId],
+        limit: 1,
+      );
+      if (rows.isEmpty) return;
+      final raw = rows.first['raw_json'] as String?;
+      if (raw == null || raw.isEmpty) return;
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return;
+      final preview = (decoded['lastMessage'] as String? ?? '').trim();
+      final unreadablePreview =
+          preview.isNotEmpty &&
+          (E2eeSentinelPresenter.isSentinel(preview) ||
+              preview.contains('Pesan tidak dapat dibaca') ||
+              preview.contains('Pesan tidak dapat dipulihkan') ||
+              preview.contains('Memulihkan kunci pesan'));
+      if (!unreadablePreview) return;
+      decoded['lastMessage'] = '';
+      decoded['last_message'] = '';
+      await db.update(
+        _roomsCacheTableName,
+        {'raw_json': jsonEncode(decoded)},
+        where: 'room_id = ?',
+        whereArgs: [roomId],
+      );
+    } catch (e) {
+      _logger.w('Gagal membersihkan pratinjau tak terbaca ($roomId): $e');
+      rethrow;
     }
   }
 }

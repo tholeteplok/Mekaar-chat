@@ -670,6 +670,9 @@ void main() {
       expect(sqlCode, contains('encryption_version = 1'));
       expect(sqlCode, contains('COALESCE(m.encryption_version, 0) >= 2'));
       expect(sqlCode, isNot(contains('updated_at')));
+      // Cek peserta diulang sesudah kunci + hide early-return.
+      expect(sqlCode, contains('IF NOT FOUND THEN'));
+      expect(sqlCode, contains('hidden_calls'));
     });
 
     test('stranded_group_v2_with_v2_message_left_untouched', () {
@@ -681,18 +684,36 @@ void main() {
         'supabase/probes/probe_206_stranded_group_v2_and_cutoff.sql',
       ).readAsStringSync();
       expect(probe, contains('05_keep_group_with_v2_msgs'));
-      expect(probe, contains("'normal'"));
+      expect(probe, contains('has_function_privilege'));
+      expect(probe, contains('13_rpc_early_return_hides_backdated'));
+      expect(probe, isNot(contains("'PASS', 'replay ok'")));
+      expect(probe, isNot(contains('skipped')));
     });
 
     test('room_version_cache_revalidates_before_group_send', () async {
-      final repo = _FakeV2ChatRepo(roomVersion: 2);
-      final v = await repo.getRoomEncryptionVersionFresh(
-        'grp-cache',
-        forceRefresh: true,
-        failClosed: true,
+      final repo = ChatRepository(SupabaseService());
+      var serverVersion = 1;
+      repo.roomEncryptionVersionFetcherForTest = (_) async => serverVersion;
+      expect(
+        await repo.getRoomEncryptionVersionFresh('grp-cache',
+            forceRefresh: true, failClosed: true),
+        1,
       );
-      expect(v, equals(2));
-      expect(repo.insertCount, equals(0));
+      // Room naik ke v2 di server: revalidasi sebelum kirim melihatnya,
+      // cache TTL lama tidak menahan versi 1.
+      serverVersion = 2;
+      expect(
+        await repo.getRoomEncryptionVersionFresh('grp-cache',
+            forceRefresh: true, failClosed: true),
+        2,
+      );
+      // Fetch berikutnya 0/absen tidak menurunkan lantai v2.
+      repo.roomEncryptionVersionFetcherForTest = (_) async => 0;
+      expect(
+        await repo.getRoomEncryptionVersionFresh('grp-cache',
+            forceRefresh: true, failClosed: true),
+        2,
+      );
     });
 
     test('group_distribution_failure_names_member_and_retries', () {
@@ -760,7 +781,9 @@ void main() {
       final dist = GroupKeyDistributionService(
         senderKeyStore: store,
         chatRepository: repo,
-      )..pendingRetrySessionGuard = (_) => true;
+      )
+        ..pendingRetrySessionGuard = ((_) => true)
+        ..guestCloakGuard = ((_, _) => false);
 
       final t0 = DateTime.utc(2027, 1, 2, 1, 0, 0);
       await dist.registerPendingKeyRequest(
@@ -773,7 +796,9 @@ void main() {
       final restarted = GroupKeyDistributionService(
         senderKeyStore: store,
         chatRepository: repo,
-      )..pendingRetrySessionGuard = (_) => true;
+      )
+        ..pendingRetrySessionGuard = ((_) => true)
+        ..guestCloakGuard = ((_, _) => false);
 
       final processed = await restarted.processDuePendingKeyRequests(
         currentUserId: 'me',
@@ -840,7 +865,7 @@ void main() {
           required String groupId,
           required String senderId,
           required int requestedKeyId,
-        }) {
+        }) async {
           unavailableGroup = groupId;
           unavailableSender = senderId;
           unavailableKeyId = requestedKeyId;

@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:logger/logger.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/storage/mekaar_secure_storage.dart';
@@ -167,6 +169,22 @@ class E2eeKeyTrustService {
       : _secureStorage = secureStorage ?? MekaarSecureStorage.instance;
 
   final FlutterSecureStorage _secureStorage;
+
+  static final Logger _logger = Logger();
+
+  /// C14/R5: hook redistribusi segera sesudah identitas penerima berubah.
+  /// Diwiring produksi (AppRealtimeListener) ke
+  /// `GroupKeyDistributionService.invalidateAndRedistributeForMember`;
+  /// di-await di [markVerified], kegagalan dicatat (bukan senyap) dan
+  /// ledger `intent` memastikan kirim grup berikutnya mendistribusikan ulang.
+  Future<void> Function({
+    required String memberId,
+    required String currentUserId,
+  })? onRecipientIdentityChanged;
+
+  /// Override store ledger untuk pengujian invalidasi C14.
+  @visibleForTesting
+  SenderKeyStore? senderKeyStoreOverrideForTest;
 
   String _storageKey(
     String ownerUserId,
@@ -974,14 +992,33 @@ class E2eeKeyTrustService {
           ),
           namespace: namespace,
         );
-        // C14 / R5: Saat identitas penerima berubah, invalidasi status `sent` di
-        // ledger distribusi sender key grup agar SKDM dikirim ulang.
+        // C14 / R5: Identitas penerima berubah -> invalidasi `sent` di-await
+        // (durabel `intent`) lalu redistribusi segera di-await lewat hook.
+        // Kegagalan dicatat, tidak senyap; verifikasi tidak digagalkan oleh
+        // ledger karena `intent`/force-resend menjamin distribusi ulang.
         if (keyChanged) {
-          unawaited(
-            SqlCipherSenderKeyStore.instance
-                .invalidateDistributionSentForMember(cleanPeer)
-                .catchError((_) {}),
-          );
+          try {
+            await (senderKeyStoreOverrideForTest ??
+                    SqlCipherSenderKeyStore.instance)
+                .invalidateDistributionSentForMember(cleanPeer);
+          } catch (e) {
+            _logger.w(
+              'Invalidasi ledger C14 untuk $cleanPeer gagal '
+              '(${e.runtimeType}); redistribusi force-resend tetap dicoba.',
+            );
+          }
+          final hook = onRecipientIdentityChanged;
+          if (hook != null) {
+            try {
+              await hook(memberId: cleanPeer, currentUserId: cleanOwner);
+            } catch (e) {
+              _logger.w(
+                'Redistribusi segera C14 ke $cleanPeer gagal '
+                '(${e.runtimeType}); ledger intent mendistribusikan ulang '
+                'pada kirim grup berikutnya.',
+              );
+            }
+          }
         }
         return PeerKeyEvaluation(
           status: PeerKeyTrustStatus.verified,

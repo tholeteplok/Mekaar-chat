@@ -226,13 +226,14 @@ class AppRoutes {
         );
 
       case AppRoutes.guestPinSetupGate:
-        return MekaarPageRoute(
-          builder: (_) => const GuestPinSetupGateScreen(),
-        );
+        return MekaarPageRoute(builder: (_) => const GuestPinSetupGateScreen());
 
       case AppRoutes.newDeviceOnboarding:
         return MekaarPageRoute(
-          builder: (_) => const NewDeviceOnboardingScreen(),
+          settings: settings,
+          builder: (_) => NewDeviceOnboardingScreen(
+            manualChoice: settings.arguments == true,
+          ),
         );
 
       case AppRoutes.home:
@@ -540,7 +541,9 @@ class _ActiveCallLauncherPageState
       );
       final isVaultMasked = resolved.isMasked;
       final safeChatName = resolved.displayName;
-      ref.read(activeCallOverlayProvider.notifier).startSession(
+      ref
+          .read(activeCallOverlayProvider.notifier)
+          .startSession(
             ActiveCallSession(
               callId: callId,
               roomId: roomId,

@@ -85,7 +85,9 @@ class _GuestPinSetupGateScreenState
       if (!mounted) return;
 
       if (!check.accepted) {
-        ref.read(authProvider.notifier).syncPinLockoutState(
+        ref
+            .read(authProvider.notifier)
+            .syncPinLockoutState(
               attempts: check.attempts,
               lockedUntil: check.lockedUntil,
             );
@@ -132,10 +134,9 @@ class _GuestPinSetupGateScreenState
       await authRepo.clearPinSetupInProgress();
       await authRepo.clearPinLockout();
       if (!mounted) return;
-      ref.read(authProvider.notifier).syncPinLockoutState(
-            attempts: 0,
-            lockedUntil: null,
-          );
+      ref
+          .read(authProvider.notifier)
+          .syncPinLockoutState(attempts: 0, lockedUntil: null);
       HapticService.trigger(MekaarHapticIntent.success);
       MekaarSnackbar.success(context, 'PIN kedua berhasil ditetapkan.');
       final authState = ref.read(authProvider);
@@ -143,23 +144,40 @@ class _GuestPinSetupGateScreenState
       if (!authState.isGuestActive) {
         var onboardingDecision = await shouldShowNewDeviceOnboarding(
           authState: authState,
+          fetchServerTimeStrict: ref
+              .read(authRepositoryProvider)
+              .getServerTimeStrict,
         );
-        while (onboardingDecision ==
-                NewDeviceOnboardingDecision.storageErrorBlocked &&
-            mounted) {
+        while (isCleanSlateBlockedDecision(onboardingDecision) && mounted) {
           final retry = await showNewDeviceStorageErrorRetryDialog(context);
           if (!mounted || !retry) return;
           onboardingDecision = await shouldShowNewDeviceOnboarding(
             authState: authState,
+            fetchServerTimeStrict: ref
+                .read(authRepositoryProvider)
+                .getServerTimeStrict,
           );
         }
         if (!mounted) return;
-        if (onboardingDecision == NewDeviceOnboardingDecision.showOnboarding) {
+        if (onboardingDecision == NewDeviceOnboardingDecision.showOnboarding ||
+            onboardingDecision ==
+                NewDeviceOnboardingDecision.needsManualChoice) {
           Navigator.pushReplacementNamed(
             context,
             AppRoutes.newDeviceOnboarding,
+            arguments:
+                onboardingDecision ==
+                NewDeviceOnboardingDecision.needsManualChoice,
           );
           return;
+        }
+        final uid = authState.user?.id;
+        if (uid != null && uid.isNotEmpty) {
+          final durable = await ensureCleanSlateDecisionDurableBeforeHome(
+            context,
+            uid,
+          );
+          if (!durable || !mounted) return;
         }
       }
       if (authState.needsUsername) {
@@ -167,8 +185,9 @@ class _GuestPinSetupGateScreenState
       } else if (DeepLinkService.consumePendingPasswordRecovery()) {
         Navigator.pushReplacementNamed(context, AppRoutes.newPassword);
       } else {
-        final pendingRoutes =
-            ref.read(autoLockControllerProvider).consumePendingRoutes();
+        final pendingRoutes = ref
+            .read(autoLockControllerProvider)
+            .consumePendingRoutes();
         Navigator.pushReplacementNamed(context, AppRoutes.home);
         if (pendingRoutes.isNotEmpty) {
           WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -240,7 +259,9 @@ class _GuestPinSetupGateScreenState
                       height: 68,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: AppColors.blue.withValues(alpha: isDark ? 0.2 : 0.1),
+                        color: AppColors.blue.withValues(
+                          alpha: isDark ? 0.2 : 0.1,
+                        ),
                       ),
                       child: const Center(
                         child: Icon(
@@ -286,7 +307,9 @@ class _GuestPinSetupGateScreenState
                 Column(
                   children: [
                     IconButton(
-                      tooltip: _obscurePin ? 'Tampilkan PIN' : 'Sembunyikan PIN',
+                      tooltip: _obscurePin
+                          ? 'Tampilkan PIN'
+                          : 'Sembunyikan PIN',
                       icon: Icon(
                         _obscurePin
                             ? SolarIconsOutline.eyeClosed

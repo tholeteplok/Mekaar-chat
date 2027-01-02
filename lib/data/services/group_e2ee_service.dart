@@ -33,7 +33,8 @@ class GroupE2eeException implements Exception {
   const GroupE2eeException(this.message, [this.cause]);
 
   @override
-  String toString() => 'GroupE2eeException: $message${cause != null ? ' ($cause)' : ''}';
+  String toString() =>
+      'GroupE2eeException: $message${cause != null ? ' ($cause)' : ''}';
 }
 
 /// Dilempar saat tanda tangan digital Ed25519 pengirim gagal diverifikasi.
@@ -77,10 +78,7 @@ class SenderKeyCasResult {
   final SenderKeyRecord record;
   final bool won;
 
-  const SenderKeyCasResult({
-    required this.record,
-    required this.won,
-  });
+  const SenderKeyCasResult({required this.record, required this.won});
 }
 
 class GroupE2eeService {
@@ -181,7 +179,8 @@ class GroupE2eeService {
 
   static const Duration _defaultChainLockTimeout = Duration(seconds: 15);
 
-  Future<T> _withChainLock<T>(String lockKey, Future<T> Function() action) async {
+  Future<T> _withChainLock<T>(
+      String lockKey, Future<T> Function() action) async {
     final timeout = lockTimeoutOverride ?? _defaultChainLockTimeout;
     final queue = _chainLockQueues.putIfAbsent(lockKey, _ChainLockQueue.new);
     if (!queue.locked) {
@@ -192,37 +191,67 @@ class GroupE2eeService {
       try {
         await waiter.grant.future.timeout(timeout);
       } on TimeoutException {
-        waiter.timedOut = true;
-        queue.waiters.remove(waiter);
-        throw TimeoutException(
-          'Antrean kunci grup sedang sibuk. Silakan coba lagi.',
-          timeout,
-        );
+        // C23: grant yang sudah terlanjur diberikan berarti kepemilikan
+        // sudah berpindah ke waiter ini; lanjutkan aksi, jangan lempar
+        // (melempar membekukan antrean: locked=true tanpa pemegang).
+        if (!waiter.grant.isCompleted) {
+          waiter.timedOut = true;
+          queue.waiters.remove(waiter);
+          throw TimeoutException(
+            'Antrean kunci grup sedang sibuk. Silakan coba lagi.',
+            timeout,
+          );
+        }
       }
     }
 
-    try {
-      return await action().timeout(timeout);
-    } finally {
-      if (queue.waiters.isNotEmpty) {
-        while (queue.waiters.isNotEmpty) {
-          final next = queue.waiters.removeAt(0);
-          if (!next.timedOut && !next.grant.isCompleted) {
-            next.grant.complete();
-            break;
-          }
-        }
-        if (queue.waiters.isEmpty && !queue.locked) {
-          _chainLockQueues.remove(lockKey);
-        }
-      } else {
-        queue.locked = false;
-        if (identical(_chainLockQueues[lockKey], queue)) {
-          _chainLockQueues.remove(lockKey);
+    var released = false;
+    void release() {
+      if (released) return;
+      released = true;
+      while (queue.waiters.isNotEmpty) {
+        final next = queue.waiters.removeAt(0);
+        if (!next.timedOut && !next.grant.isCompleted) {
+          // Kepemilikan berpindah; locked tetap true.
+          next.grant.complete();
+          return;
         }
       }
+      queue.locked = false;
+      if (identical(_chainLockQueues[lockKey], queue)) {
+        _chainLockQueues.remove(lockKey);
+      }
+    }
+
+    final actionFuture = Future<T>.sync(action);
+    try {
+      final result = await actionFuture.timeout(timeout);
+      release();
+      return result;
+    } on TimeoutException {
+      // C23: timeout pemanggil tidak melepas lock selama aksi lama masih
+      // mutasi rantai; pelepasan menunggu aksi selesai. Waiter lain
+      // ber-timeout akuisisi sendiri sehingga tidak membeku selamanya.
+      unawaited(
+        actionFuture.then<void>(
+          (_) => release(),
+          onError: (Object e, StackTrace st) => release(),
+        ),
+      );
+      rethrow;
+    } catch (_) {
+      release();
+      rethrow;
     }
   }
+
+  /// Hook uji perilaku lock rantai (C23): menjalankan [action] di lock yang sama.
+  @visibleForTesting
+  Future<T> runWithChainLockForTest<T>(
+    String lockKey,
+    Future<T> Function() action,
+  ) =>
+      _withChainLock(lockKey, action);
 
   static bool _bytesEqual(List<int> a, List<int> b) {
     if (a.length != b.length) return false;
@@ -241,7 +270,8 @@ class GroupE2eeService {
   static bool needsKeyRotation(SenderKeyRecord record, {DateTime? now}) {
     final currentTime = now ?? DateTime.now().toUtc();
     if (record.counter >= rotationMaxMessages) return true;
-    if (currentTime.difference(record.createdAt).inDays >= rotationMaxDays) return true;
+    if (currentTime.difference(record.createdAt).inDays >= rotationMaxDays)
+      return true;
     return false;
   }
 
@@ -282,12 +312,8 @@ class GroupE2eeService {
     bool allowDuringPendingCleanSlate = false,
   }) async {
     final storageKey = _getStorageKey(userId);
-    if (_identityKeyPair != null &&
-        (_hasInjectedIdentityKey || _identityKeyUserId == storageKey)) {
-      return _identityKeyPair!;
-    }
-
-    // C28 / R10: Tahan pembuatan identitas Ed25519 baru bila clean-slate belum dievaluasi/armed.
+    // C28 / R10: gerbang SEBELUM cache — identitas Ed25519 ter-cache dari
+    // sesi/akun sebelumnya tidak boleh lolos saat clean-slate tertunda.
     if (!allowDuringPendingCleanSlate) {
       final effectiveUid = userId ?? _supabase.currentUserId;
       if (effectiveUid != null && effectiveUid.isNotEmpty) {
@@ -303,12 +329,19 @@ class GroupE2eeService {
         }
       }
     }
+    if (_identityKeyPair != null &&
+        (_hasInjectedIdentityKey || _identityKeyUserId == storageKey)) {
+      return _identityKeyPair!;
+    }
 
     final String? raw;
     try {
       raw = await _effectiveStorage.read(key: storageKey);
     } catch (e) {
-      _logger.e('Gagal membaca ed25519 identity key dari secure storage (fail-closed)', error: e);
+      _logger.e(
+        'Gagal membaca ed25519 identity key dari secure storage (fail-closed)',
+        error: e,
+      );
       throw E2eeStorageReadException(
         'Gagal membaca kunci identitas Ed25519 dari penyimpanan aman.',
         e,
@@ -325,7 +358,10 @@ class GroupE2eeService {
         _identityKeyUserId = storageKey;
         return _identityKeyPair!;
       } catch (e) {
-        _logger.e('Data ed25519 identity key lokal korup (fail-closed, tidak dirotasi)', error: e);
+        _logger.e(
+          'Data ed25519 identity key lokal korup (fail-closed, tidak dirotasi)',
+          error: e,
+        );
         throw E2eeStorageReadException(
           'Data kunci identitas Ed25519 lokal rusak; tidak dirotasi otomatis.',
           e,
@@ -340,12 +376,12 @@ class GroupE2eeService {
     }
 
     try {
-      await _effectiveStorage.write(
-        key: storageKey,
-        value: base64Encode(seed),
-      );
+      await _effectiveStorage.write(key: storageKey, value: base64Encode(seed));
     } catch (e) {
-      _logger.e('Gagal menyimpan ed25519 identity seed ke secure storage (fail-closed)', error: e);
+      _logger.e(
+        'Gagal menyimpan ed25519 identity seed ke secure storage (fail-closed)',
+        error: e,
+      );
       throw E2eeStorageReadException(
         'Gagal menyimpan kunci identitas Ed25519 baru ke penyimpanan aman.',
         e,
@@ -358,8 +394,14 @@ class GroupE2eeService {
   }
 
   /// Mengambil byte kunci publik Ed25519 untuk verifikasi tanda tangan identitas.
-  Future<List<int>> getIdentityPublicKey({String? userId}) async {
-    final pair = await getOrGenerateIdentityKeyPair(userId: userId);
+  Future<List<int>> getIdentityPublicKey({
+    String? userId,
+    bool allowDuringPendingCleanSlate = false,
+  }) async {
+    final pair = await getOrGenerateIdentityKeyPair(
+      userId: userId,
+      allowDuringPendingCleanSlate: allowDuringPendingCleanSlate,
+    );
     final pub = await pair.extractPublicKey();
     return pub.bytes;
   }
@@ -372,7 +414,10 @@ class GroupE2eeService {
   }
 
   /// Menghapus & membuat ulang kunci identitas Ed25519 (saat reset PIN / reset paksa E2EE).
-  Future<void> resetIdentity({String? userId}) async {
+  Future<void> resetIdentity({
+    String? userId,
+    bool allowDuringPendingCleanSlate = false,
+  }) async {
     _identityKeyPair = null;
     _identityKeyUserId = null;
     _hasInjectedIdentityKey = false;
@@ -380,7 +425,10 @@ class GroupE2eeService {
     try {
       await _effectiveStorage.delete(key: storageKey);
     } catch (_) {}
-    await getOrGenerateIdentityKeyPair(userId: userId);
+    await getOrGenerateIdentityKeyPair(
+      userId: userId,
+      allowDuringPendingCleanSlate: allowDuringPendingCleanSlate,
+    );
   }
 
   /// Menghapus permanen seed identitas Ed25519 milik [userId] dari secure
@@ -535,10 +583,7 @@ class GroupE2eeService {
   /// Menghasilkan pasangan sender key aktif baru untuk akun kita di suatu grup.
   /// Dipanggil saat membuat grup, saat pertama kali mengirim pesan, atau saat rotasi/rekey.
   /// Jika [keyId] tidak diberikan, dipilih integer acak positif 31-bit.
-  Future<SenderKeyRecord> generateSenderKey(
-    String groupId, {
-    int? keyId,
-  }) {
+  Future<SenderKeyRecord> generateSenderKey(String groupId, {int? keyId}) {
     return _withChainLock(
       'enc:$groupId',
       () => _generateSenderKeyUnlocked(groupId, keyId: keyId),
@@ -568,13 +613,18 @@ class GroupE2eeService {
       throw const GroupE2eeException('keyId atau counter SKDM tidak valid');
     }
     if (chainKey.length != 32 || signingPublicKeyBytes.length != 32) {
-      throw const GroupE2eeException('Panjang chainKey atau signingPublicKey SKDM tidak valid');
+      throw const GroupE2eeException(
+        'Panjang chainKey atau signingPublicKey SKDM tidak valid',
+      );
     }
 
     return _withChainLock('dec:$groupId:$senderId:$keyId', () async {
       final existing = await _store.getSenderState(groupId, senderId, keyId);
       if (existing != null) {
-        if (!_bytesEqual(existing.signingPublicKeyBytes, signingPublicKeyBytes)) {
+        if (!_bytesEqual(
+          existing.signingPublicKeyBytes,
+          signingPublicKeyBytes,
+        )) {
           _logger.w(
             'Konflik signingPublicKey berbeda untuk $senderId '
             'di grup $groupId (keyId: $keyId); state lama dipertahankan.',
@@ -680,7 +730,9 @@ class GroupE2eeService {
         maxStates: maxRetainedSenderStates,
         keepKeyId: keyId,
       );
-      _logger.d('Sender state disimpan untuk $senderId di grup $groupId (keyId: $keyId, counter: $counter)');
+      _logger.d(
+        'Sender state disimpan untuk $senderId di grup $groupId (keyId: $keyId, counter: $counter)',
+      );
       return SenderKeyRegistrationResult.installed;
     });
   }
@@ -790,8 +842,14 @@ class GroupE2eeService {
     );
 
     // Ciphertext menggabungkan cipher bytes + 16 bytes Poly1305 MAC
-    final combinedCipher = Uint8List(secretBox.cipherText.length + secretBox.mac.bytes.length);
-    combinedCipher.setRange(0, secretBox.cipherText.length, secretBox.cipherText);
+      final combinedCipher = Uint8List(
+        secretBox.cipherText.length + secretBox.mac.bytes.length,
+      );
+      combinedCipher.setRange(
+        0,
+        secretBox.cipherText.length,
+        secretBox.cipherText,
+      );
     combinedCipher.setRange(
       secretBox.cipherText.length,
       combinedCipher.length,
@@ -844,7 +902,8 @@ class GroupE2eeService {
     GroupMessageEnvelope? envelope,
     String? envelopeJson,
   }) async {
-    final effectiveEnvelope = envelope ??
+    final effectiveEnvelope =
+        envelope ??
         (envelopeJson != null
             ? GroupMessageEnvelope.tryParse(envelopeJson)
             : null);
@@ -857,30 +916,43 @@ class GroupE2eeService {
     // 0. Validasi identitas envelope & batas dasar
     if (effectiveEnvelope.groupId != groupId ||
         effectiveEnvelope.senderId != senderId) {
-      throw const GroupE2eeException('Metadata envelope tidak cocok dengan grup atau pengirim');
+      throw const GroupE2eeException(
+        'Metadata envelope tidak cocok dengan grup atau pengirim',
+      );
     }
     if (effectiveEnvelope.keyId <= 0 || effectiveEnvelope.counter < 0) {
-      throw const GroupE2eeException('Nilai keyId atau counter envelope tidak valid');
+      throw const GroupE2eeException(
+        'Nilai keyId atau counter envelope tidak valid',
+      );
     }
 
     return _withChainLock('dec:$groupId:$senderId:${effectiveEnvelope.keyId}', () async {
-
     // 1. Ambil state pengirim untuk (groupId, senderId, keyId)
-    final state = await _store.getSenderState(groupId, senderId, effectiveEnvelope.keyId);
+      final state = await _store.getSenderState(
+        groupId,
+        senderId,
+        effectiveEnvelope.keyId,
+      );
     if (state == null) {
       throw GroupE2eeMissingSenderStateException(
         groupId: groupId,
         senderId: senderId,
         keyId: effectiveEnvelope.keyId,
-        message: 'Sender state belum terdaftar untuk pengirim $senderId (keyId: ${effectiveEnvelope.keyId})',
+          message:
+              'Sender state belum terdaftar untuk pengirim $senderId (keyId: ${effectiveEnvelope.keyId})',
       );
     }
 
     // 2. Verifikasi tanda tangan digital Ed25519 SEBELUM menyentuh dekripsi
-    final pubKey = SimplePublicKey(state.signingPublicKeyBytes, type: KeyPairType.ed25519);
+      final pubKey = SimplePublicKey(
+        state.signingPublicKeyBytes,
+        type: KeyPairType.ed25519,
+      );
     final sigBytes = base64Decode(effectiveEnvelope.signatureB64);
     if (sigBytes.length != 64) {
-      throw const GroupE2eeSignatureException('Panjang tanda tangan Ed25519 tidak valid');
+        throw const GroupE2eeSignatureException(
+          'Panjang tanda tangan Ed25519 tidak valid',
+        );
     }
 
     final isValidSig = await _ed25519.verify(
@@ -963,14 +1035,16 @@ class GroupE2eeService {
         );
         final skippedMsgKeyBytes = await skippedMsgKey.extractBytes();
 
-        pendingSkippedKeys.add(SkippedMessageKey(
+          pendingSkippedKeys.add(
+            SkippedMessageKey(
           groupId: groupId,
           senderId: senderId,
           keyId: effectiveEnvelope.keyId,
           counter: c,
           messageKey: skippedMsgKeyBytes,
           expiresAt: expiresAt,
-        ));
+            ),
+          );
 
         final nextChain = await _hkdf.deriveKey(
           secretKey: SecretKey(tempChainKey),
@@ -1004,14 +1078,21 @@ class GroupE2eeService {
     try {
       final combinedCipher = base64Decode(effectiveEnvelope.ciphertextB64);
       if (combinedCipher.length < 16) {
-        throw const GroupE2eeException('Panjang ciphertext tidak valid (kurang dari MAC Poly1305)');
+          throw const GroupE2eeException(
+            'Panjang ciphertext tidak valid (kurang dari MAC Poly1305)',
+          );
       }
 
-      final cipherText = combinedCipher.sublist(0, combinedCipher.length - 16);
+        final cipherText = combinedCipher.sublist(
+          0,
+          combinedCipher.length - 16,
+        );
       final macBytes = combinedCipher.sublist(combinedCipher.length - 16);
       final nonceBytes = base64Decode(effectiveEnvelope.nonceB64);
       if (nonceBytes.length != 24) {
-        throw const GroupE2eeException('Panjang nonce XChaCha20 tidak valid (harus 24 byte)');
+          throw const GroupE2eeException(
+            'Panjang nonce XChaCha20 tidak valid (harus 24 byte)',
+          );
       }
 
       final secretBox = SecretBox(
@@ -1035,6 +1116,10 @@ class GroupE2eeService {
 
       return utf8.decode(decryptedBytes, allowMalformed: true);
     } catch (e) {
+      // C22/R8: error storage sesudah AEAD berhasil (simpan skipped/state)
+      // adalah transient bertipe, bukan kegagalan dekripsi permanen.
+      if (e is SenderKeyStorageException) rethrow;
+      if (e is TimeoutException) rethrow;
       if (e is GroupE2eeException) rethrow;
       throw GroupE2eeException('Gagal mendekripsi ciphertext: $e', e);
     }

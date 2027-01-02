@@ -63,8 +63,16 @@ class GroupKeyRecoveryResult {
         if (recoveredCount > 0) {
           return 'Kunci $memberName terverifikasi. $recoveredCount pesan dipulihkan dan pesan baru akan terbaca.';
         }
+        if (remainingFailedCount > 0) {
+          return 'Kunci $memberName terverifikasi. Pesan baru berikutnya akan terbaca; '
+              '$remainingFailedCount pesan lama belum pulih dan akan dicoba lagi.';
+        }
         return 'Kunci $memberName terverifikasi. Pesan baru kini dapat dibaca.';
       case GroupKeyRecoveryStatus.verifiedAwaitingSkdm:
+        if (remainingFailedCount > 0) {
+          return 'Kunci $memberName terverifikasi. Kunci pesan grup sedang diminta secara otomatis; '
+              '$remainingFailedCount pesan lama belum pulih.';
+        }
         return 'Kunci $memberName terverifikasi. Kunci pesan grup sedang diminta secara otomatis.';
       case GroupKeyRecoveryStatus.fingerprintChangedMidFlight:
         return 'Sidik jari $memberName kembali berubah. Cocokkan ulang sidik jari terbaru sebelum memverifikasi.';
@@ -191,7 +199,11 @@ class GroupKeyRecoveryCoordinator {
       final ids = (rows as List)
           .map((p) => p['profile_id'] as String?)
           .whereType<String>()
+          .where((id) => id.isNotEmpty)
           .toSet();
+      // C22/R8: nol baris bukan bukti bukan-anggota (RLS/jaringan bisa
+      // mengembalikan kosong sesaat); perlakukan transient.
+      if (ids.isEmpty) return null;
       return ids.contains(memberUserId) && ids.contains(ownerUserId);
     } catch (_) {
       return null;
@@ -370,19 +382,41 @@ class GroupKeyRecoveryCoordinator {
     }
 
     // 3. Tandai sidik jari v1 persis itu terverifikasi (TIDAK bypass v2).
-    await _keyTrustService.markVerified(
-      ownerUserId: ownerUserId,
-      peerUserId: memberUserId,
-      currentFingerprint: freshXFp,
-      currentEd25519Fingerprint: freshEdFp.isNotEmpty ? freshEdFp : null,
-      namespace: KeyTrustNamespace.v1,
-    );
+    try {
+      await _keyTrustService.markVerified(
+        ownerUserId: ownerUserId,
+        peerUserId: memberUserId,
+        currentFingerprint: freshXFp,
+        currentEd25519Fingerprint: freshEdFp.isNotEmpty ? freshEdFp : null,
+        namespace: KeyTrustNamespace.v1,
+      );
+    } catch (_) {
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage: 'Gagal menyimpan status verifikasi kunci. Coba lagi.',
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
 
     // 4. Terapkan kandidat karantina yang sidik jari Ed25519-nya sama persis.
-    final candidates = await _senderKeyStore.getQuarantinedCandidates(
-      groupId: groupId,
-      senderId: memberUserId,
-    );
+    final List<QuarantinedSkdmCandidate> candidates;
+    try {
+      candidates = await _senderKeyStore.getQuarantinedCandidates(
+        groupId: groupId,
+        senderId: memberUserId,
+      );
+    } catch (_) {
+      // C22/R8: error storage karantina = transient, bukan "tidak ada kandidat".
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage:
+            'Kunci terverifikasi, tetapi penyimpanan kunci grup sementara '
+            'tidak dapat dibaca. Coba lagi.',
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
     final matching = candidates
         .where((c) => c.identityEd25519Fingerprint == freshEdFp)
         .toList();
@@ -392,33 +426,66 @@ class GroupKeyRecoveryCoordinator {
       int totalRecovered = 0;
       int totalUnrecoverable = 0;
       int totalRemaining = 0;
+      var anyFetchFailed = false;
 
-      for (final candidate in matching) {
-        await _groupE2eeService.replaceSenderStateWithVerifiedCandidate(
-          groupId: groupId,
-          senderId: memberUserId,
-          keyId: candidate.keyId,
-          chainKey: candidate.chainKey,
-          signingPublicKeyBytes: candidate.signingPublicKeyBytes,
-          counter: candidate.counter,
-        );
-        await _senderKeyStore.deleteQuarantinedCandidates(
-          groupId: groupId,
-          senderId: memberUserId,
-          keyId: candidate.keyId,
-          identityEd25519Fingerprint: freshEdFp,
-        );
-        appliedKeyIds.add(candidate.keyId);
+      try {
+        for (final candidate in matching) {
+          await _groupE2eeService.replaceSenderStateWithVerifiedCandidate(
+            groupId: groupId,
+            senderId: memberUserId,
+            keyId: candidate.keyId,
+            chainKey: candidate.chainKey,
+            signingPublicKeyBytes: candidate.signingPublicKeyBytes,
+            counter: candidate.counter,
+          );
+          await _senderKeyStore.deleteQuarantinedCandidates(
+            groupId: groupId,
+            senderId: memberUserId,
+            keyId: candidate.keyId,
+            identityEd25519Fingerprint: freshEdFp,
+          );
+          appliedKeyIds.add(candidate.keyId);
 
-        final retryRes = await _runTargetedRetry(
-          chatRepository: chatRepository,
-          roomId: groupId,
-          senderId: memberUserId,
-          keyId: candidate.keyId,
+          final retryRes = await _runTargetedRetry(
+            chatRepository: chatRepository,
+            roomId: groupId,
+            senderId: memberUserId,
+            keyId: candidate.keyId,
+          );
+          totalRecovered += retryRes.recoveredCount;
+          totalUnrecoverable += retryRes.unrecoverableCounterCount;
+          totalRemaining += retryRes.remainingFailedCount;
+          // C19/R7: fetch envelope gagal di cabang karantina bukan sukses.
+          if (retryRes.fetchFailed) anyFetchFailed = true;
+        }
+      } catch (_) {
+        return GroupKeyRecoveryResult(
+          status: GroupKeyRecoveryStatus.failed,
+          errorMessage:
+              'Kunci terverifikasi, tetapi pemulihan kunci pesan grup '
+              'belum selesai. Coba lagi.',
+          recoveredCount: totalRecovered,
+          unrecoverableCounterCount: totalUnrecoverable,
+          remainingFailedCount: totalRemaining,
+          appliedKeyIds: appliedKeyIds,
+          refreshedX25519Fingerprint: freshXFp,
+          refreshedEd25519Fingerprint: freshEdFp,
         );
-        totalRecovered += retryRes.recoveredCount;
-        totalUnrecoverable += retryRes.unrecoverableCounterCount;
-        totalRemaining += retryRes.remainingFailedCount;
+      }
+
+      if (anyFetchFailed) {
+        return GroupKeyRecoveryResult(
+          status: GroupKeyRecoveryStatus.failed,
+          errorMessage:
+              'Kunci terverifikasi dan terpasang, tetapi gagal mengambil '
+              'pesan lama untuk dipulihkan. Coba lagi.',
+          recoveredCount: totalRecovered,
+          unrecoverableCounterCount: totalUnrecoverable,
+          remainingFailedCount: totalRemaining,
+          appliedKeyIds: appliedKeyIds,
+          refreshedX25519Fingerprint: freshXFp,
+          refreshedEd25519Fingerprint: freshEdFp,
+        );
       }
 
       return GroupKeyRecoveryResult(
@@ -462,11 +529,29 @@ class GroupKeyRecoveryCoordinator {
     }
 
     // 6. Retry terarah pesan gagal bila ada state yang sudah cocok.
-    final retryRes = await _runTargetedRetry(
-      chatRepository: chatRepository,
-      roomId: groupId,
-      senderId: memberUserId,
-    );
+    final ({
+      int recoveredCount,
+      int unrecoverableCounterCount,
+      int remainingFailedCount,
+      bool fetchFailed,
+    }) retryRes;
+    try {
+      retryRes = await _runTargetedRetry(
+        chatRepository: chatRepository,
+        roomId: groupId,
+        senderId: memberUserId,
+      );
+    } catch (_) {
+      return GroupKeyRecoveryResult(
+        status: GroupKeyRecoveryStatus.failed,
+        errorMessage:
+            'Kunci terverifikasi dan diminta, tetapi pemulihan pesan lama '
+            'belum selesai. Coba lagi.',
+        requestedSkdm: true,
+        refreshedX25519Fingerprint: freshXFp,
+        refreshedEd25519Fingerprint: freshEdFp,
+      );
+    }
     if (retryRes.fetchFailed) {
       return GroupKeyRecoveryResult(
         status: GroupKeyRecoveryStatus.failed,
@@ -519,29 +604,61 @@ class GroupKeyRecoveryCoordinator {
       }
 
       // Ambil daftar kandidat karantina untuk peer ini terlebih dahulu.
-      final quarantined = await _senderKeyStore.getQuarantinedCandidates(
-        senderId: peerUserId,
-      );
+      final List<QuarantinedSkdmCandidate> quarantined;
+      try {
+        quarantined = await _senderKeyStore.getQuarantinedCandidates(
+          senderId: peerUserId,
+        );
+      } catch (_) {
+        return const GroupKeyRecoveryResult(
+          status: GroupKeyRecoveryStatus.failed,
+          errorMessage:
+              'Penyimpanan kunci grup sementara tidak dapat dibaca. Coba lagi.',
+        );
+      }
       final groupIds = <String>{
         for (final c in quarantined) c.groupId,
       };
       final customFinder = _sharedGroupsFinder;
       if (customFinder != null) {
-        groupIds.addAll(await customFinder(ownerUserId, peerUserId));
+        try {
+          groupIds.addAll(await customFinder(ownerUserId, peerUserId));
+        } catch (_) {
+          return const GroupKeyRecoveryResult(
+            status: GroupKeyRecoveryStatus.failed,
+            errorMessage:
+                'Gagal memeriksa grup bersama kontak ini. Coba lagi.',
+          );
+        }
       }
 
       final visibleGroupIds =
           groupIds.where((gid) => !_isCloaked(gid, peerUserId)).toList();
 
       if (visibleGroupIds.isEmpty) {
+        if (groupIds.isNotEmpty) {
+          // Semua grup berkandidat tersembunyi di sesi ini: bukan sukses,
+          // dan jangan mengakui karantina lewat markVerified dari sini.
+          return const GroupKeyRecoveryResult(
+            status: GroupKeyRecoveryStatus.guestCloakedBlocked,
+          );
+        }
         // Tetap tandai trust v1 bila tidak ada grup yang memiliki kandidat karantina.
-        await _keyTrustService.markVerified(
+        try {
+          await _keyTrustService.markVerified(
           ownerUserId: ownerUserId,
           peerUserId: peerUserId,
           currentFingerprint: normX,
-          currentEd25519Fingerprint: normEd,
-          namespace: KeyTrustNamespace.v1,
-        );
+            currentEd25519Fingerprint: normEd,
+            namespace: KeyTrustNamespace.v1,
+          );
+        } catch (_) {
+          return const GroupKeyRecoveryResult(
+            status: GroupKeyRecoveryStatus.failed,
+            errorMessage:
+                'Gagal menyimpan status verifikasi kunci. Coba lagi.',
+          );
+        }
         unawaited(
           chatRepository.invalidateDirectRoomKeyAndRetry(
             peerUserId: peerUserId,
@@ -561,6 +678,11 @@ class GroupKeyRecoveryCoordinator {
       final appliedKeyIds = <int>[];
       bool requestedSkdm = false;
       bool anyApplied = false;
+      bool anyAwaiting = false;
+      var failedGroups = 0;
+      var notActiveGroups = 0;
+      var cloakedGroups = 0;
+      String? firstFailureMessage;
 
       for (final groupId in visibleGroupIds) {
         final res = await verifyAndRecoverGroupMember(
@@ -572,11 +694,33 @@ class GroupKeyRecoveryCoordinator {
           chatRepository: chatRepository,
         );
         if (res.status == GroupKeyRecoveryStatus.fingerprintChangedMidFlight) {
-          return res;
+          return GroupKeyRecoveryResult(
+            status: res.status,
+            recoveredCount: totalRecovered + res.recoveredCount,
+            unrecoverableCounterCount:
+                totalUnrecoverable + res.unrecoverableCounterCount,
+            remainingFailedCount: totalRemaining + res.remainingFailedCount,
+            appliedKeyIds: [...appliedKeyIds, ...res.appliedKeyIds],
+            requestedSkdm: requestedSkdm || res.requestedSkdm,
+            refreshedX25519Fingerprint: res.refreshedX25519Fingerprint,
+            refreshedEd25519Fingerprint: res.refreshedEd25519Fingerprint,
+          );
         }
-        if (res.status == GroupKeyRecoveryStatus.appliedAndRecovered) {
-          anyApplied = true;
-          appliedKeyIds.addAll(res.appliedKeyIds);
+        switch (res.status) {
+          case GroupKeyRecoveryStatus.appliedAndRecovered:
+            anyApplied = true;
+            appliedKeyIds.addAll(res.appliedKeyIds);
+          case GroupKeyRecoveryStatus.verifiedAwaitingSkdm:
+            anyAwaiting = true;
+          case GroupKeyRecoveryStatus.failed:
+            failedGroups++;
+            firstFailureMessage ??= res.errorMessage;
+          case GroupKeyRecoveryStatus.notActiveMember:
+            notActiveGroups++;
+          case GroupKeyRecoveryStatus.guestCloakedBlocked:
+            cloakedGroups++;
+          case GroupKeyRecoveryStatus.fingerprintChangedMidFlight:
+            break;
         }
         if (res.requestedSkdm) requestedSkdm = true;
         totalRecovered += res.recoveredCount;
@@ -584,6 +728,38 @@ class GroupKeyRecoveryCoordinator {
         totalRemaining += res.remainingFailedCount;
       }
 
+      // C19/R7: agregasi jujur — semua/sebagian grup gagal bukan sukses.
+      final incomplete = failedGroups + notActiveGroups + cloakedGroups;
+      if (incomplete > 0) {
+        final onlyNotActive = notActiveGroups == visibleGroupIds.length &&
+            !anyApplied &&
+            !anyAwaiting;
+        final onlyCloaked = cloakedGroups == visibleGroupIds.length &&
+            !anyApplied &&
+            !anyAwaiting;
+        return GroupKeyRecoveryResult(
+          status: onlyNotActive
+              ? GroupKeyRecoveryStatus.notActiveMember
+              : onlyCloaked
+                  ? GroupKeyRecoveryStatus.guestCloakedBlocked
+                  : GroupKeyRecoveryStatus.failed,
+          errorMessage: onlyNotActive || onlyCloaked
+              ? null
+              : (anyApplied || anyAwaiting
+                  ? 'Sebagian grup belum pulih ($incomplete dari '
+                      '${visibleGroupIds.length} grup). Coba lagi untuk '
+                      'menyelesaikan sisanya.'
+                  : firstFailureMessage ??
+                      'Pemulihan kunci grup belum berhasil. Coba lagi.'),
+          recoveredCount: totalRecovered,
+          unrecoverableCounterCount: totalUnrecoverable,
+          remainingFailedCount: totalRemaining,
+          appliedKeyIds: appliedKeyIds,
+          requestedSkdm: requestedSkdm,
+          refreshedX25519Fingerprint: displayedX25519Fingerprint,
+          refreshedEd25519Fingerprint: displayedEd25519Fingerprint,
+        );
+      }
       return GroupKeyRecoveryResult(
         status: anyApplied
             ? GroupKeyRecoveryStatus.appliedAndRecovered

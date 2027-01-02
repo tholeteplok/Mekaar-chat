@@ -343,41 +343,37 @@ void main() {
   );
 
   test(
-    'ProtocolV2Service.classifyBootstrapFailureCode mengembalikan label aman tanpa bocoran secret/path',
+    'sebab bootstrap bertipe di sumber, teks bebas tidak ditebak substring',
     () {
       expect(
-        ProtocolV2Service.classifyBootstrapFailureCode(
-          'KEYSTORE_MASTER_KEY_MISSING: /data/user/0/secret',
-        ),
-        'Kunci perangkat (Keystore) hilang',
+        ProtocolV2Service.bootstrapExceptionFromNative(
+          StateError('KEYSTORE_MASTER_KEY_MISSING: /data/user/0/secret'),
+        ).code,
+        ProtocolV2BootstrapFailureCode.keystoreMissing,
       );
       expect(
-        ProtocolV2Service.classifyBootstrapFailureCode(
-          'DynamicLibrary failed loading libmekaar_aegis_core.so',
-        ),
-        'Komponen kripto native (FFI)',
+        ProtocolV2Service.bootstrapExceptionFromNative(
+          StateError('Gagal membuka DB kripto redb: Database already open.'),
+        ).code,
+        ProtocolV2BootstrapFailureCode.redbLocked,
       );
       expect(
-        ProtocolV2Service.classifyBootstrapFailureCode(
-          'Gagal membuka DB kripto redb: Database already open. Cannot acquire lock.',
+        ProtocolV2Service.classifyBootstrapFailure(
+          const ProtocolV2BootstrapException(
+            ProtocolV2BootstrapFailureCode.publishRpc,
+          ),
         ),
-        'Penyimpanan lokal terkunci (redb)',
+        ProtocolV2BootstrapFailureCode.publishRpc,
       );
       expect(
-        ProtocolV2Service.classifyBootstrapFailureCode(
-          'Verifikasi AEAD entry redb gagal',
+        ProtocolV2Service.classifyBootstrapFailure(
+          StateError('PostgrestException 42501 NETWORK TIMEOUT'),
         ),
-        'Penyimpanan lokal (redb)',
-      );
-      expect(
-        ProtocolV2Service.classifyBootstrapFailureCode(
-          'PostgrestException(code: 42501, Rollback bundle ditolak)',
-        ),
-        'Sinkronisasi server (RPC)',
+        ProtocolV2BootstrapFailureCode.unknown,
       );
       expect(
         ProtocolV2Service.classifyBootstrapFailureCode(''),
-        'Koneksi / inisialisasi',
+        'Inisialisasi lokal',
       );
     },
   );

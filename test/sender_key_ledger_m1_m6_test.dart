@@ -506,6 +506,8 @@ void main() {
     )..identityKeyPublisherOverrideForTest = (_, _) async => true;
 
     const groupId = 'grp-m6-autoreply';
+    // C17: auto-reply hanya untuk keyId yang masih dimiliki; record harus ada.
+    await e2ee.generateSenderKey(groupId, keyId: 1);
     final req = SenderKeyRequest(
       groupId: groupId,
       requesterId: 'bob',
@@ -1050,12 +1052,22 @@ void main() {
     readRelease.complete();
 
     final report = await detailedFuture;
-    expect(report.ledgerPersistFailed, isTrue);
-    expect(report.hasAnyFailure, isTrue);
-    expect(report.failedMemberIds, containsAll(['bob', 'carol']));
-    // Tidak ada SKDM kunci lama yang terkirim dan ledger keyId 1 tetap kosong.
-    expect(repo.sentMessages, isEmpty);
+    // C14/R5: epoch basi mendistribusikan record pemenang, bukan gagal permanen.
+    expect(report.staleEpoch, isTrue);
+    expect(report.allSucceeded, isTrue);
+    expect(report.succeededMemberIds, containsAll(['bob', 'carol']));
+    // Tidak ada SKDM kunci lama; semua SKDM adalah record pemenang.
+    expect(repo.sentMessages, hasLength(2));
+    for (final m in repo.sentMessages) {
+      final skdm = decodeSkdmPayload(m.content);
+      expect(skdm.keyId, rotRes.record.keyId);
+      expect(skdm.signingPublicKeyBytes, rotRes.record.signingPublicKeyBytes);
+    }
     expect((await store.getHolderLedger(groupId, rec1.keyId)).holders, isEmpty);
+    expect(
+      (await store.getHolderLedger(groupId, rotRes.record.keyId)).sent,
+      {'bob', 'carol'},
+    );
   });
 
   test('ledger_encrypt_vs_rotation_no_envelope_before_distribution', () async {

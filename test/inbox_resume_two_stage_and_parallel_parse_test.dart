@@ -47,18 +47,19 @@ void main() {
         onInitialInboxReady: (fastRooms) {
           stage1Snapshot = fastRooms;
         },
-        resolveUnreadOverride: ({
+        resolveUnreadOverride:
+            ({
           required roomId,
           required serverUnreadCount,
           required lastMessageTime,
-        }) async =>
-            serverUnreadCount,
+            }) async => serverUnreadCount,
         loadLastLocalOverride: (_) async => null,
         waitForV2BootstrapOverride: () async {
           bootstrapWaitCalls++;
           return true;
         },
-        resolveLastMessageOverride: ({
+        resolveLastMessageOverride:
+            ({
           required roomId,
           required isGroup,
           required contentSource,
@@ -156,12 +157,17 @@ void main() {
           'Future<List<Map<String, dynamic>>> _parseInboxRpcResult(',
         );
         expect(parseIdx, greaterThan(0));
-        final parseSection = repoSrc.substring(parseIdx, parseIdx + 13500);
+        final parseSection = repoSrc.substring(parseIdx, parseIdx + 16500);
         expect(parseSection, contains('Future.wait('));
         expect(parseSection, contains('waitForInFlightBootstrap('));
         expect(parseSection, contains('onInitialInboxReady('));
-        expect(parseSection, contains('final chunkResults = await Future.wait('));
-        final validFilterEnd = parseSection.indexOf('const stage1ChunkSize = 6;');
+        expect(
+          parseSection,
+          contains('final chunkResults = await Future.wait('),
+        );
+        final validFilterEnd = parseSection.indexOf(
+          'const stage1ChunkSize = 6;',
+        );
         expect(validFilterEnd, greaterThan(0));
         expect(
           parseSection.substring(0, validFilterEnd),
@@ -181,9 +187,7 @@ void main() {
       },
     );
 
-    test(
-      'preview_tahap1_cache_foto_tidak_menampilkan_url_mentah',
-      () async {
+    test('preview_tahap1_cache_foto_tidak_menampilkan_url_mentah', () async {
         final repo = ChatRepository(SupabaseService());
         repo.decryptedContentCache['msg_photo_read'] =
             'https://cdn.example/img1.jpg';
@@ -232,13 +236,15 @@ void main() {
           rpcList: rpcList,
           userId: 'me',
           onInitialInboxReady: (fastRooms) => stage1Snapshot = fastRooms,
-          resolveUnreadOverride: ({
+        resolveUnreadOverride:
+            ({
             required roomId,
             required serverUnreadCount,
             required lastMessageTime,
           }) async => serverUnreadCount,
           loadLastLocalOverride: (_) async => null,
-          resolveLastMessageOverride: ({
+        resolveLastMessageOverride:
+            ({
             required roomId,
             required isGroup,
             required contentSource,
@@ -259,21 +265,15 @@ void main() {
         );
         expect(readRoom['lastMessage'], '📷 Foto');
         expect(unreadRoom['lastMessage'], '📷 Foto baru');
-        expect(
-          readRoom['lastMessage'].toString().contains('https://'),
-          isFalse,
-        );
+      expect(readRoom['lastMessage'].toString().contains('https://'), isFalse);
         expect(
           unreadRoom['lastMessage'].toString().contains('https://'),
           isFalse,
         );
         expect(decryptStarted, 0);
-      },
-    );
+    });
 
-    test(
-      'preview_tahap1_lokasi_tidak_menampilkan_koordinat_mentah',
-      () async {
+    test('preview_tahap1_lokasi_tidak_menampilkan_koordinat_mentah', () async {
         final repo = ChatRepository(SupabaseService());
         List<Map<String, dynamic>>? stage1Snapshot;
 
@@ -376,14 +376,16 @@ void main() {
           rpcList: rpcList,
           userId: 'me',
           onInitialInboxReady: (fastRooms) => stage1Snapshot = fastRooms,
-          resolveUnreadOverride: ({
+        resolveUnreadOverride:
+            ({
             required roomId,
             required serverUnreadCount,
             required lastMessageTime,
           }) async => serverUnreadCount,
           loadLastLocalOverride: (roomId) async =>
               roomId == 'room_loc_local' ? localLocMsg : null,
-          resolveLastMessageOverride: ({
+        resolveLastMessageOverride:
+            ({
             required roomId,
             required isGroup,
             required contentSource,
@@ -406,8 +408,7 @@ void main() {
         expect(previewOf('room_loc_local').contains('-6.200000'), isFalse);
         expect(previewOf('room_img_empty').contains('🔒'), isFalse);
         expect(previewOf('room_loc_empty').contains('🔒'), isFalse);
-      },
-    );
+    });
 
     test(
       'matriks_preview_tahap1_teks_json_sentinel_kontrol_dan_terenkripsi',
@@ -418,8 +419,7 @@ void main() {
             '{"key":"k1","caption":"Catatan foto"}';
         repo.decryptedContentCache['m_doc'] =
             '{"key":"k2","file_name":"laporan.pdf"}';
-        repo.decryptedContentCache['m_control'] =
-            '{"type":"group_skdm","v":1}';
+        repo.decryptedContentCache['m_control'] = '{"type":"group_skdm","v":1}';
         repo.decryptedContentCache['m_sentinel'] =
             E2eeService.undecryptableSentinel;
 
@@ -503,13 +503,15 @@ void main() {
           ],
           userId: 'me',
           onInitialInboxReady: (fastRooms) => stage1Snapshot = fastRooms,
-          resolveUnreadOverride: ({
+          resolveUnreadOverride:
+              ({
             required roomId,
             required serverUnreadCount,
             required lastMessageTime,
           }) async => serverUnreadCount,
           loadLastLocalOverride: (_) async => null,
-          resolveLastMessageOverride: ({
+          resolveLastMessageOverride:
+              ({
             required roomId,
             required isGroup,
             required contentSource,
@@ -539,9 +541,7 @@ void main() {
       },
     );
 
-    test(
-      'structural_no_raw_stage1_preview_assignment_in_chat_repository',
-      () {
+    test('structural_no_raw_stage1_preview_assignment_in_chat_repository', () {
         final repoSrc = File(
           'lib/data/repositories/chat_repository.dart',
         ).readAsStringSync();
@@ -558,12 +558,11 @@ void main() {
         expect(stage1End, greaterThan(parseIdx));
         final stage1Section = repoSrc.substring(parseIdx, stage1End);
         expect(
-          RegExp(r'MessagePreviewResolver\.formatChatListPreview\(')
-              .allMatches(stage1Section)
-              .length,
+        RegExp(
+          r'MessagePreviewResolver\.formatChatListPreview\(',
+        ).allMatches(stage1Section).length,
           greaterThanOrEqualTo(2),
         );
-      },
-    );
+    });
   });
 }

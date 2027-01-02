@@ -17,6 +17,23 @@ import 'chat_composer.dart';
 /// Sub-komponen modular untuk Floating Bottom Docking Area pada ChatScreen.
 /// Mengisolasi integrasi komposer, status kesiapan E2EE kamar, pengetikan realtime lawan,
 /// dan pengiriman media/lokasi/audio.
+/// Gerbang composer satu sumber (R2/R3): private v2 yang sedang
+/// menyiapkan/gagal bootstrap tetap boleh mencoba kirim agar
+/// repository menjalankan bootstrap-dulu; flag-mati, grup v2,
+/// frozen, dan pending-approval tetap ditahan.
+bool composerCanSendForStatus({
+  required bool isGroup,
+  required E2eeRoomStatus status,
+  required bool ownIdentityBlocked,
+}) {
+  if (isGroup) {
+    return !ownIdentityBlocked && status != E2eeRoomStatus.groupV2Blocked;
+  }
+  return status.isE2ee ||
+      status == E2eeRoomStatus.v2Preparing ||
+      status == E2eeRoomStatus.v2BootstrapFailed;
+}
+
 class ChatBottomArea extends ConsumerWidget {
   final String chatId;
   final bool isGroup;
@@ -97,9 +114,15 @@ class ChatBottomArea extends ConsumerWidget {
         e2eeStatus == E2eeRoomStatus.v1PublishPending ||
         e2eeStatus == E2eeRoomStatus.v1IdentityUnconfirmed ||
         e2eeStatus == E2eeRoomStatus.v1StorageUnavailable;
-    final isComposerEnabled = isGroup
-        ? (!isOwnIdentityBlocked && e2eeStatus != E2eeRoomStatus.groupV2Blocked)
-        : e2eeStatus.isE2ee;
+    // R2: status v2Preparing/v2BootstrapFailed tidak menahan kirim teks
+    // biasa; repository menjalankan bootstrap-dulu lalu menolak berkode
+    // sebab bila tetap gagal. Flag-mati (v2DowngradeBlocked), grup v2,
+    // frozen, dan pending-approval tetap ditahan.
+    final isComposerEnabled = composerCanSendForStatus(
+      isGroup: isGroup,
+      status: e2eeStatus,
+      ownIdentityBlocked: isOwnIdentityBlocked,
+    );
     final isOtherTyping = ref.watch(typingStateProvider(chatId));
 
     final Widget content;

@@ -100,7 +100,8 @@ class MessageNotificationListener {
     //    ratchet v2/Sender Keys; cukup tampilkan notifikasi generik sesuai kebijakan.
     final isGuestActive = _ref.read(authProvider).isGuestActive;
     final cloakCheckUserId = senderId == currentUserId ? null : senderId;
-    final isCloakedInGuest = isGuestActive &&
+    final isCloakedInGuest =
+        isGuestActive &&
         VaultIsolationHelper.isRoomCloaked(
           _ref,
           roomId: roomId,
@@ -111,8 +112,9 @@ class MessageNotificationListener {
       return;
     }
 
-    final isLockScreenActive =
-        _ref.read(autoLockControllerProvider).isLockScreenActive;
+    final isLockScreenActive = _ref
+        .read(autoLockControllerProvider)
+        .isLockScreenActive;
     if (isLockScreenActive) {
       lastPendingInsertForTest = Future<void>.value();
       final isPotentialControlWhileLocked =
@@ -179,7 +181,9 @@ class MessageNotificationListener {
         createdAt: createdAt,
       );
 
-      _ref.read(chatRoomsProvider.notifier).updateLastMessageLocally(
+      _ref
+          .read(chatRoomsProvider.notifier)
+          .updateLastMessageLocally(
         roomId: roomId,
         previewText: instantPreview,
         timestamp: createdAt,
@@ -240,11 +244,14 @@ class MessageNotificationListener {
         )) {
       if (msgId != null) {
         unawaited(
-          GroupKeyDistributionService.instance
-              .markControlMessagesTerminal([msgId]),
+          GroupKeyDistributionService.instance.markControlMessagesTerminal([
+            msgId,
+          ]),
         );
         unawaited(
-          _ref.read(chatRepositoryProvider).hideMessageForMe(msgId, roomId: roomId),
+          _ref
+              .read(chatRepositoryProvider)
+              .hideMessageForMe(msgId, roomId: roomId),
         );
       }
       return;
@@ -254,14 +261,21 @@ class MessageNotificationListener {
     // pra-cutoff tidak pernah bocor ke cache, inbox, atau notifikasi.
     if (!LocalMessageDatabase.instance.isDecoy) {
       try {
-        final meta = await LocalMessageDatabase.instance
-            .getRoomHistoryClearedMeta(roomId);
-        if (meta.isKnown &&
-            meta.historyClearedAt != null &&
+        final meta = await _ref
+            .read(chatRepositoryProvider)
+            .resolveHistoryClearedMeta(roomId);
+        if (!meta.isKnown) {
+          // C29: metadata cutoff tak diketahui -> fail-closed, jangan
+          // tampilkan/simpan notifikasi yang mungkin pra-cutoff.
+          return;
+        }
+        if (meta.historyClearedAt != null &&
             !createdAt.toUtc().isAfter(meta.historyClearedAt!.toUtc())) {
           return;
         }
-      } catch (_) {}
+      } catch (_) {
+        return;
+      }
     }
 
     if (isEncrypted && rawContent.isNotEmpty) {
@@ -269,7 +283,8 @@ class MessageNotificationListener {
         if (GroupMessageEnvelope.tryParse(rawContent) != null) {
           isGroupEnvelope = true;
           try {
-            final groupMsg = messageObj ??
+            final groupMsg =
+                messageObj ??
                 Message(
                   id: msgId ?? '',
                   roomId: roomId,
@@ -289,8 +304,10 @@ class MessageNotificationListener {
                 );
           } on GroupE2eeSignatureException {
             final isGuestCloaked =
-                GroupKeyDistributionService.instance.guestCloakGuard
-                        ?.call(roomId, senderId) ??
+                GroupKeyDistributionService.instance.guestCloakGuard?.call(
+                  roomId,
+                  senderId,
+                ) ??
                     false;
             final env = GroupMessageEnvelope.tryParse(rawContent);
             if (!LocalMessageDatabase.instance.isDecoy &&
@@ -311,8 +328,10 @@ class MessageNotificationListener {
             decryptedContent = GroupE2eeService.undecryptableSentinel;
           } on GroupE2eeMissingSenderStateException catch (e) {
             final isGuestCloaked =
-                GroupKeyDistributionService.instance.guestCloakGuard
-                        ?.call(roomId, senderId) ??
+                GroupKeyDistributionService.instance.guestCloakGuard?.call(
+                  roomId,
+                  senderId,
+                ) ??
                     false;
             if (!LocalMessageDatabase.instance.isDecoy &&
                 senderId != currentUserId &&
@@ -332,7 +351,8 @@ class MessageNotificationListener {
                     onTimeout: () => 0,
                   );
               try {
-                final retryMsg = messageObj ??
+                final retryMsg =
+                    messageObj ??
                     Message(
                       id: msgId ?? '',
                       roomId: roomId,
@@ -350,11 +370,15 @@ class MessageNotificationListener {
                       msg: retryMsg,
                       rawEnvelopeJson: rawContent,
                     );
+                // C15: hapus pending hanya bila plaintext terbukti, bukan
+                // sentinel pending/undecryptable yang kembali tanpa throw.
                 await GroupKeyDistributionService.instance
                     .resolvePendingKeyRequest(
                   groupId: roomId,
                   senderId: senderId,
                   keyId: e.keyId,
+                  plaintextProven: decryptedContent.isNotEmpty &&
+                      !GroupE2eeService.isUndecryptable(decryptedContent),
                 );
               } on GroupE2eeMissingSenderStateException {
                 unawaited(
@@ -432,7 +456,9 @@ class MessageNotificationListener {
       }
       if (shouldHide && msgId != null) {
         unawaited(
-          _ref.read(chatRepositoryProvider).hideMessageForMe(msgId, roomId: roomId),
+          _ref
+              .read(chatRepositoryProvider)
+              .hideMessageForMe(msgId, roomId: roomId),
         );
       }
       return;
@@ -455,7 +481,8 @@ class MessageNotificationListener {
       return;
     }
 
-    final isDecryptionFailed = isEncrypted &&
+    final isDecryptionFailed =
+        isEncrypted &&
         (decryptedContent == rawContent ||
             E2eeService.isUndecryptable(decryptedContent) ||
             GroupE2eeService.isUndecryptable(decryptedContent));
@@ -645,7 +672,8 @@ class MessageNotificationListener {
   }
 
   final Map<String, String> _senderNameCache = {};
-  final Map<String, ({bool isMuted, DateTime? mutedUntil, DateTime cachedAt})> _roomMuteCache = {};
+  final Map<String, ({bool isMuted, DateTime? mutedUntil, DateTime cachedAt})>
+  _roomMuteCache = {};
 
   Future<void> _notify(
     String roomId,
@@ -656,8 +684,9 @@ class MessageNotificationListener {
     String? messageId,
   }) async {
     // Gerbang Prioritas Panggilan (T29-1): selama panggilan aktif, tekan presentasi notifikasi pesan
-    final hasActiveCallSession =
-        _ref.read(activeCallOverlayProvider).hasActiveSession;
+    final hasActiveCallSession = _ref
+        .read(activeCallOverlayProvider)
+        .hasActiveSession;
     final activeCallId = _ref.read(activeCallIdProvider);
     if (shouldSuppressMessagePresentationDuringCall(
       hasActiveCallSession: hasActiveCallSession,
@@ -710,8 +739,7 @@ class MessageNotificationListener {
 
     // Jika pesan dari grup, periksa preferensi pengguna apakah notifikasi grup aktif
     if (isGroup) {
-      final notifPrefs =
-          _ref.read(notificationPreferencesProvider).valueOrNull;
+      final notifPrefs = _ref.read(notificationPreferencesProvider).valueOrNull;
       if (notifPrefs != null && !notifPrefs.groupNotificationsEnabled) {
         return; // Pengguna mematikan notifikasi grup secara global
       }
@@ -801,7 +829,9 @@ class MessageNotificationListener {
                     : 'G'))
             : (senderName.isNotEmpty ? senderName[0].toUpperCase() : 'U'));
 
-    final avatarUrl = isMasked ? null : (isGroup ? groupAvatarUrl : roomAvatarUrl);
+    final avatarUrl = isMasked
+        ? null
+        : (isGroup ? groupAvatarUrl : roomAvatarUrl);
 
     await NotificationService.showMessageNotification(
       title: finalTitle,
@@ -831,7 +861,8 @@ class MessageNotificationListener {
     }
     final now = DateTime.now();
     final cached = _roomMuteCache[roomId];
-    if (cached != null && now.difference(cached.cachedAt) < const Duration(minutes: 5)) {
+    if (cached != null &&
+        now.difference(cached.cachedAt) < const Duration(minutes: 5)) {
       if (!cached.isMuted) return false;
       if (cached.mutedUntil == null) return true;
       return cached.mutedUntil!.isAfter(DateTime.now().toUtc());
@@ -850,15 +881,25 @@ class MessageNotificationListener {
           .maybeSingle();
 
       if (response == null) {
-        _roomMuteCache[roomId] = (isMuted: false, mutedUntil: null, cachedAt: now);
+        _roomMuteCache[roomId] = (
+          isMuted: false,
+          mutedUntil: null,
+          cachedAt: now,
+        );
         return false;
       }
 
       final isMuted = response['is_muted'] as bool? ?? false;
       final mutedUntilStr = response['muted_until'] as String?;
-      final mutedUntil = mutedUntilStr != null ? DateTime.parse(mutedUntilStr) : null;
+      final mutedUntil = mutedUntilStr != null
+          ? DateTime.parse(mutedUntilStr)
+          : null;
 
-      _roomMuteCache[roomId] = (isMuted: isMuted, mutedUntil: mutedUntil, cachedAt: now);
+      _roomMuteCache[roomId] = (
+        isMuted: isMuted,
+        mutedUntil: mutedUntil,
+        cachedAt: now,
+      );
 
       if (!isMuted) return false;
       if (mutedUntil == null) return true; // muted tanpa batas waktu
@@ -875,9 +916,8 @@ class MessageNotificationListener {
 }
 
 /// Provider untuk listener agar lifecycle terikat ke widget root (MekaarApp).
-final messageNotificationListenerProvider = Provider<MessageNotificationListener>((
-  ref,
-) {
+final messageNotificationListenerProvider =
+    Provider<MessageNotificationListener>((ref) {
   final listener = MessageNotificationListener(ref);
   ref.onDispose(listener.dispose);
   return listener;

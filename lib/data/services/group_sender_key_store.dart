@@ -47,6 +47,41 @@ class PendingGroupKeyRequest {
   });
 }
 
+/// Merge monoton dua entri pending tuple sama (C15/R6): registrasi ulang
+/// tidak mereset `attemptCount`/`nextRetryAtUtc`/`firstSeenAtUtc`.
+PendingGroupKeyRequest mergePendingKeyRequest(
+  PendingGroupKeyRequest existing,
+  PendingGroupKeyRequest incoming,
+) {
+  final incomingWinsStatus = incoming.attemptCount >= existing.attemptCount;
+  DateTime? lastRequested;
+  final a = existing.lastRequestedAtUtc;
+  final b = incoming.lastRequestedAtUtc;
+  if (a == null) {
+    lastRequested = b;
+  } else if (b == null) {
+    lastRequested = a;
+  } else {
+    lastRequested = a.isAfter(b) ? a : b;
+  }
+  return PendingGroupKeyRequest(
+    groupId: existing.groupId,
+    senderId: existing.senderId,
+    keyId: existing.keyId,
+    firstSeenAtUtc: existing.firstSeenAtUtc.isBefore(incoming.firstSeenAtUtc)
+        ? existing.firstSeenAtUtc
+        : incoming.firstSeenAtUtc,
+    lastRequestedAtUtc: lastRequested,
+    nextRetryAtUtc: existing.nextRetryAtUtc.isAfter(incoming.nextRetryAtUtc)
+        ? existing.nextRetryAtUtc
+        : incoming.nextRetryAtUtc,
+    attemptCount: existing.attemptCount > incoming.attemptCount
+        ? existing.attemptCount
+        : incoming.attemptCount,
+    lastStatus: incomingWinsStatus ? incoming.lastStatus : existing.lastStatus,
+  );
+}
+
 /// Snapshot satu sumber kebenaran ledger pemegang sender key `(groupId, keyId)`.
 /// [holders] = seluruh baris `intent ∪ sent`; [sent] = subset yang sudah dikonfirmasi `sent`.
 class SenderKeyHolderLedger {
@@ -236,6 +271,11 @@ class InMemorySenderKeyStore implements SenderKeyStore {
   final Map<String, SenderKeyState> _senderStates = {};
   final Map<String, SkippedMessageKey> _skippedKeys = {};
   final Map<String, Map<String, String>> _ledgerStates = {};
+
+  /// Epoch (signing public key base64) per baris ledger `(group:keyId) -> member`.
+  /// Baris `sent` di bawah epoch lama BUKAN bukti anggota menerima record
+  /// pemenang keyId sama (C14/R5).
+  final Map<String, Map<String, String>> _ledgerEpochs = {};
   final Set<String> _terminalControlIds = {};
   final Map<String, QuarantinedSkdmCandidate> _quarantinedCandidates = {};
   final Map<String, PendingGroupKeyRequest> _pendingKeyRequests = {};
@@ -275,6 +315,9 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     _ourKeys[record.groupId] = record;
     // M5: Buang baris ledger keyId lain secara atomik agar reuse keyId tidak menghidupkan pemegang lama.
     _ledgerStates.removeWhere(
+      (k, _) => k.startsWith('${record.groupId}:') && k != '${record.groupId}:${record.keyId}',
+    );
+    _ledgerEpochs.removeWhere(
       (k, _) => k.startsWith('${record.groupId}:') && k != '${record.groupId}:${record.keyId}',
     );
   }
@@ -319,6 +362,9 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     }
     _ourKeys[next.groupId] = next;
     _ledgerStates.removeWhere(
+      (k, _) => k.startsWith('${next.groupId}:') && k != '${next.groupId}:${next.keyId}',
+    );
+    _ledgerEpochs.removeWhere(
       (k, _) => k.startsWith('${next.groupId}:') && k != '${next.groupId}:${next.keyId}',
     );
     return true;
@@ -376,6 +422,7 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     await deleteOurSenderKey(groupId);
     await deleteSenderStatesForGroup(groupId);
     _ledgerStates.removeWhere((k, _) => k.startsWith('$groupId:'));
+    _ledgerEpochs.removeWhere((k, _) => k.startsWith('$groupId:'));
   }
 
   @override
@@ -397,9 +444,15 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     }
     final map =
         _ledgerStates.putIfAbsent('$groupId:$keyId', () => <String, String>{});
+    final epochs =
+        _ledgerEpochs.putIfAbsent('$groupId:$keyId', () => <String, String>{});
+    final epochB64 = base64Encode(expectedSigningPublicKeyBytes);
     for (final memberId in ids) {
-      if (map[memberId] == 'sent') continue;
+      // `sent` epoch sama tidak diturunkan; `sent` epoch lama wajib intent
+      // ulang agar record pemenang benar-benar dikirim ke anggota itu.
+      if (map[memberId] == 'sent' && epochs[memberId] == epochB64) continue;
       map[memberId] = 'intent';
+      epochs[memberId] = epochB64;
     }
   }
 
@@ -429,8 +482,11 @@ class InMemorySenderKeyStore implements SenderKeyStore {
         );
       }
     }
+    final epochs =
+        _ledgerEpochs.putIfAbsent('$groupId:$keyId', () => <String, String>{});
     for (final memberId in ids) {
       map![memberId] = 'sent';
+      epochs[memberId] = base64Encode(expectedSigningPublicKeyBytes);
     }
   }
 
@@ -445,9 +501,19 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     }
     final holders = <String>{};
     final sent = <String>{};
+    final active = _ourKeys[groupId];
+    final activeEpochB64 = (active != null && active.keyId == keyId)
+        ? base64Encode(active.signingPublicKeyBytes)
+        : null;
+    final epochs = _ledgerEpochs['$groupId:$keyId'];
     map.forEach((memberId, state) {
       holders.add(memberId);
-      if (state == 'sent') sent.add(memberId);
+      // C14: `sent` hanya berlaku untuk epoch aktif; epoch lama/absen
+      // (baris legacy tanpa epoch) tidak membuktikan record pemenang terpasang.
+      if (state == 'sent' &&
+          (activeEpochB64 == null || epochs?[memberId] == activeEpochB64)) {
+        sent.add(memberId);
+      }
     });
     return SenderKeyHolderLedger(holders: holders, sent: sent);
   }
@@ -468,8 +534,12 @@ class InMemorySenderKeyStore implements SenderKeyStore {
 
   @override
   Future<void> upsertPendingKeyRequest(PendingGroupKeyRequest entry) async {
-    _pendingKeyRequests[_pendingKeyId(entry.groupId, entry.senderId, entry.keyId)] =
-        entry;
+    final key = _pendingKeyId(entry.groupId, entry.senderId, entry.keyId);
+    final existing = _pendingKeyRequests[key];
+    // C15: registrasi ulang tidak boleh mereset backoff/eskalasi. Merge
+    // monoton: attempt/nextRetry hanya maju, firstSeen hanya mundur.
+    _pendingKeyRequests[key] =
+        existing == null ? entry : mergePendingKeyRequest(existing, entry);
   }
 
   @override
@@ -701,6 +771,7 @@ class InMemorySenderKeyStore implements SenderKeyStore {
     _senderStates.clear();
     _skippedKeys.clear();
     _ledgerStates.clear();
+    _ledgerEpochs.clear();
     _terminalControlIds.clear();
     _quarantinedCandidates.clear();
     _pendingKeyRequests.clear();
@@ -727,6 +798,21 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   static final Ed25519 _ed25519 = Ed25519();
 
   Future<Database> get _db async => await LocalMessageDatabase.instance.database;
+
+  bool _ledgerEpochColumnEnsured = false;
+
+  /// C14: pastikan kolom epoch ledger ada walau DB dibuat jalur lama
+  /// (upgrade v15 terlewat / skema uji lama). Sekali per instance.
+  Future<void> _ensureLedgerEpochColumn(Database db) async {
+    if (_ledgerEpochColumnEnsured) return;
+    final cols = await db.rawQuery('PRAGMA table_info($tableSkdmDistributed)');
+    if (cols.isNotEmpty && !cols.any((c) => c['name'] == 'signing_pub_key')) {
+      await db.execute(
+        'ALTER TABLE $tableSkdmDistributed ADD COLUMN signing_pub_key TEXT',
+      );
+    }
+    _ledgerEpochColumnEnsured = true;
+  }
 
   /// Inisialisasi skema tabel SQLCipher untuk sender keys (dipanggil pada open/upgrade DB).
   static Future<void> createTables(Database db) async {
@@ -776,6 +862,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         member_id TEXT NOT NULL,
         delivery_state TEXT NOT NULL DEFAULT 'sent'
           CHECK (delivery_state IN ('intent','sent')),
+        signing_pub_key TEXT,
         distributed_at TEXT NOT NULL,
         PRIMARY KEY (group_id, key_id, member_id)
       )
@@ -787,6 +874,19 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         recorded_at TEXT NOT NULL
       )
     ''');
+
+    // C14: DB lama belum punya kolom epoch ledger; baris legacy NULL tidak
+    // membuktikan `sent` untuk epoch aktif (diredistribusi sekali).
+    final ledgerCols = await db.rawQuery(
+      'PRAGMA table_info($tableSkdmDistributed)',
+    );
+    final hasEpochCol =
+        ledgerCols.any((c) => c['name'] == 'signing_pub_key');
+    if (!hasEpochCol) {
+      await db.execute(
+        'ALTER TABLE $tableSkdmDistributed ADD COLUMN signing_pub_key TEXT',
+      );
+    }
 
     await _ensureQuarantineTable(db);
   }
@@ -1009,8 +1109,8 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     } catch (e) {
-      _logger.e('Gagal menyimpan sender state: $e');
-      rethrow;
+      _logger.e('Gagal menyimpan sender state: ${e.runtimeType}');
+      throw SenderKeyStorageException('Gagal menyimpan sender state', e);
     }
   }
 
@@ -1145,6 +1245,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
     if (ids.isEmpty) return;
     try {
       final db = await _db;
+      await _ensureLedgerEpochColumn(db);
       final now = DateTime.now().toUtc().toIso8601String();
       await db.transaction((txn) async {
         await _assertActiveEpochInTxn(
@@ -1154,18 +1255,22 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
           expectedSigningPublicKeyBytes,
           'intent',
         );
+        final epochB64 = base64Encode(expectedSigningPublicKeyBytes);
         for (final memberId in ids) {
-          // M1/M3: INSERT OR IGNORE agar baris 'sent' yang sudah ada tidak diturunkan.
-          await txn.insert(
-            tableSkdmDistributed,
-            {
-              'group_id': groupId,
-              'key_id': keyId,
-              'member_id': memberId,
-              'delivery_state': 'intent',
-              'distributed_at': now,
-            },
-            conflictAlgorithm: ConflictAlgorithm.ignore,
+          // M1/M3 + C14: baris 'sent' epoch sama tidak diturunkan; baris
+          // 'sent' epoch lama/legacy (NULL) turun ke intent epoch aktif agar
+          // record pemenang keyId sama benar-benar dikirim ulang.
+          await txn.rawInsert(
+            'INSERT INTO $tableSkdmDistributed '
+            '(group_id, key_id, member_id, delivery_state, signing_pub_key, distributed_at) '
+            'VALUES (?, ?, ?, ?, ?, ?) '
+            'ON CONFLICT(group_id, key_id, member_id) DO UPDATE SET '
+            'delivery_state = CASE WHEN $tableSkdmDistributed.delivery_state = \'sent\' '
+            'AND $tableSkdmDistributed.signing_pub_key = excluded.signing_pub_key '
+            'THEN \'sent\' ELSE \'intent\' END, '
+            'signing_pub_key = excluded.signing_pub_key, '
+            'distributed_at = excluded.distributed_at',
+            [groupId, keyId, memberId, 'intent', epochB64, now],
           );
         }
       });
@@ -1186,6 +1291,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
     if (ids.isEmpty) return;
     try {
       final db = await _db;
+      await _ensureLedgerEpochColumn(db);
       final now = DateTime.now().toUtc().toIso8601String();
       await db.transaction((txn) async {
         await _assertActiveEpochInTxn(
@@ -1200,6 +1306,7 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
             tableSkdmDistributed,
             {
               'delivery_state': 'sent',
+              'signing_pub_key': base64Encode(expectedSigningPublicKeyBytes),
               'distributed_at': now,
             },
             where: 'group_id = ? AND key_id = ? AND member_id = ?',
@@ -1226,19 +1333,36 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
   ) async {
     try {
       final db = await _db;
+      await _ensureLedgerEpochColumn(db);
       final rows = await db.query(
         tableSkdmDistributed,
-        columns: ['member_id', 'delivery_state'],
+        columns: ['member_id', 'delivery_state', 'signing_pub_key'],
         where: 'group_id = ? AND key_id = ?',
         whereArgs: [groupId, keyId],
       );
+      final activeRows = await db.query(
+        tableOurKeys,
+        columns: ['key_id', 'signing_pub_key'],
+        where: 'group_id = ?',
+        whereArgs: [groupId],
+        limit: 1,
+      );
+      final activeEpochB64 = (activeRows.isNotEmpty &&
+              (activeRows.first['key_id'] as int?) == keyId)
+          ? activeRows.first['signing_pub_key'] as String?
+          : null;
       final holders = <String>{};
       final sent = <String>{};
       for (final row in rows) {
         final memberId = row['member_id'] as String;
         final state = row['delivery_state'] as String? ?? 'sent';
         holders.add(memberId);
-        if (state == 'sent') sent.add(memberId);
+        // C14: `sent` epoch lama/legacy bukan bukti record pemenang terpasang.
+        if (state == 'sent' &&
+            (activeEpochB64 == null ||
+                row['signing_pub_key'] == activeEpochB64)) {
+          sent.add(memberId);
+        }
       }
       return SenderKeyHolderLedger(holders: holders, sent: sent);
     } catch (e) {
@@ -1498,6 +1622,10 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
       );
     } catch (e) {
       _logger.w('Gagal menghapus kandidat karantina SKDM: ${e.runtimeType}');
+      throw SenderKeyStorageException(
+        'Gagal menghapus kandidat karantina SKDM',
+        e,
+      );
     }
   }
 
@@ -1518,8 +1646,11 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
         conflictAlgorithm: ConflictAlgorithm.replace,
       );
     } catch (e) {
-      _logger.e('Gagal menyimpan skipped message key: $e');
-      rethrow;
+      _logger.e('Gagal menyimpan skipped message key: ${e.runtimeType}');
+      throw SenderKeyStorageException(
+        'Gagal menyimpan skipped message key',
+        e,
+      );
     }
   }
 
@@ -1727,20 +1858,32 @@ class SqlCipherSenderKeyStore implements SenderKeyStore {
     try {
       final db = await _db;
       await _ensurePendingKeyRequestsTable(db);
-      await db.insert(
-        tablePendingKeyRequests,
-        {
-          'group_id': entry.groupId,
-          'sender_id': entry.senderId,
-          'key_id': entry.keyId,
-          'first_seen_at': entry.firstSeenAtUtc.toUtc().toIso8601String(),
-          'last_requested_at':
-              entry.lastRequestedAtUtc?.toUtc().toIso8601String(),
-          'next_retry_at': entry.nextRetryAtUtc.toUtc().toIso8601String(),
-          'attempt_count': entry.attemptCount,
-          'last_status': entry.lastStatus,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
+      // C15: merge monoton — registrasi ulang tidak mereset backoff/eskalasi.
+      await db.rawInsert(
+        'INSERT INTO $tablePendingKeyRequests '
+        '(group_id, sender_id, key_id, first_seen_at, last_requested_at, '
+        'next_retry_at, attempt_count, last_status) '
+        'VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
+        'ON CONFLICT(group_id, sender_id, key_id) DO UPDATE SET '
+        'first_seen_at = MIN($tablePendingKeyRequests.first_seen_at, excluded.first_seen_at), '
+        'last_requested_at = CASE '
+        'WHEN $tablePendingKeyRequests.last_requested_at IS NULL THEN excluded.last_requested_at '
+        'WHEN excluded.last_requested_at IS NULL THEN $tablePendingKeyRequests.last_requested_at '
+        'ELSE MAX($tablePendingKeyRequests.last_requested_at, excluded.last_requested_at) END, '
+        'next_retry_at = MAX($tablePendingKeyRequests.next_retry_at, excluded.next_retry_at), '
+        'last_status = CASE WHEN excluded.attempt_count >= $tablePendingKeyRequests.attempt_count '
+        'THEN excluded.last_status ELSE $tablePendingKeyRequests.last_status END, '
+        'attempt_count = MAX($tablePendingKeyRequests.attempt_count, excluded.attempt_count)',
+        [
+          entry.groupId,
+          entry.senderId,
+          entry.keyId,
+          entry.firstSeenAtUtc.toUtc().toIso8601String(),
+          entry.lastRequestedAtUtc?.toUtc().toIso8601String(),
+          entry.nextRetryAtUtc.toUtc().toIso8601String(),
+          entry.attemptCount,
+          entry.lastStatus,
+        ],
       );
     } catch (e) {
       throw SenderKeyStorageException(

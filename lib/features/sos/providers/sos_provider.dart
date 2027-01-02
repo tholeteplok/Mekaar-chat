@@ -16,6 +16,7 @@ import '../../../data/repositories/sos_repository.dart';
 import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/aegis_safety_signature_service.dart';
 import '../../../data/services/local_message_database.dart';
+import '../../../data/services/protocol_v2_service.dart';
 import '../../../data/services/location_service.dart';
 import '../../../data/services/sos_streaming_service.dart';
 import '../../../data/services/supabase_service.dart';
@@ -1835,8 +1836,12 @@ class SOSNotifier extends StateNotifier<SOSState> {
 
     state = SOSState(status: SOSStatus.activating);
     // P1-12: Tunggu zeroize selesai SEBELUM membuat keypair Ed25519 baru
-    // agar zeroize lama tidak menghapus kunci sesi baru.
-    await AegisMemoryGuardService.instance.zeroizeAllKeys();
+    // agar zeroize lama tidak menghapus kunci sesi baru. Teardown atomik
+    // berpenanda SOS: engine v2 tertutup + zeroize satu antrean, dan
+    // bootstrap-dulu berikutnya tahu sebabnya bukan logout/lock (R1).
+    await ProtocolV2Service.instance.teardownAtomically(
+      reason: ProtocolV2TeardownReason.sos,
+    );
 
     // Generate ephemeral Ed25519 keypair for SOS telemetry anti-spoofing (SG-08)
     bool signatureDegraded = false;

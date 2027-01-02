@@ -4,7 +4,7 @@
 //! (`V2EngineHandle` terisolasi per `handle_id` di belakang `Mutex`), sehingga
 //! tidak ada raw secret yang menyeberang ke heap Dart GC.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,6 +38,9 @@ lazy_static! {
     static ref ENGINE_REGISTRY: Mutex<HashMap<u64, Arc<Mutex<V2EngineHandle>>>> =
         Mutex::new(HashMap::new());
     static ref ENGINE_LIFECYCLE_LOCK: Mutex<()> = Mutex::new(());
+    /// Handle yang sedang di-evict/ditutup: clone baru ditolak selama
+    /// menunggu clone in-flight lepas, sebelum registry dikeluarkan.
+    static ref EVICTING_HANDLES: Mutex<HashSet<u64>> = Mutex::new(HashSet::new());
 }
 
 use zeroize::Zeroizing;
@@ -86,6 +89,17 @@ fn lock_handle<'a>(
 }
 
 fn get_handle(handle_id: u64) -> Result<Arc<Mutex<V2EngineHandle>>, String> {
+    {
+        let evicting = EVICTING_HANDLES.lock().unwrap_or_else(|e| {
+            EVICTING_HANDLES.clear_poison();
+            e.into_inner()
+        });
+        if evicting.contains(&handle_id) {
+            return Err(format!(
+                "Handle engine v2 {handle_id} tidak ditemukan"
+            ));
+        }
+    }
     let registry = lock_engine_registry();
     registry
         .get(&handle_id)
@@ -93,14 +107,53 @@ fn get_handle(handle_id: u64) -> Result<Arc<Mutex<V2EngineHandle>>, String> {
         .ok_or_else(|| format!("Handle engine v2 {handle_id} tidak ditemukan"))
 }
 
+fn mark_evicting(ids: &[u64]) {
+    let mut evicting = EVICTING_HANDLES.lock().unwrap_or_else(|e| {
+        EVICTING_HANDLES.clear_poison();
+        e.into_inner()
+    });
+    for id in ids {
+        evicting.insert(*id);
+    }
+}
+
+fn unmark_evicting(ids: &[u64]) {
+    let mut evicting = EVICTING_HANDLES.lock().unwrap_or_else(|e| {
+        EVICTING_HANDLES.clear_poison();
+        e.into_inner()
+    });
+    for id in ids {
+        evicting.remove(id);
+    }
+}
+
+/// Tunggu clone in-flight lepas SELAGI handle masih di registry.
+/// `expected` = registry (1) + clone lokal pemanggil (1). Clone baru
+/// sudah ditolak lewat penanda evicting, jadi hitungan hanya turun.
+/// Timeout mengembalikan false dan pemanggil membatalkan evict tanpa
+/// mengeluarkan handle sehat dari registry.
+fn wait_for_handle_clones(handle: &Arc<Mutex<V2EngineHandle>>) -> bool {
+    {
+        let _guard = lock_handle(handle);
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while Arc::strong_count(handle) > 2 {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    true
+}
+
 fn wait_and_drop_handle(handle: Arc<Mutex<V2EngineHandle>>) {
     // Tunggu operasi FFI yang sedang memegang mutex selesai terlebih dulu.
     {
         let _guard = lock_handle(&handle);
     }
-    // Tunggu kloning Arc in-flight lain lepas (maks 500ms) agar redb::Database
+    // Tunggu kloning Arc in-flight lain lepas agar redb::Database
     // benar-benar di-drop sebelum CryptoStore::open berikutnya berjalan.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while Arc::strong_count(&handle) > 1 && std::time::Instant::now() < deadline {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -109,10 +162,29 @@ fn wait_and_drop_handle(handle: Arc<Mutex<V2EngineHandle>>) {
 
 pub(crate) fn close_all_engines() -> usize {
     let _lifecycle = lock_engine_lifecycle();
+    let snapshot: Vec<(u64, Arc<Mutex<V2EngineHandle>>)> = {
+        let registry = lock_engine_registry();
+        registry.iter().map(|(id, h)| (*id, h.clone())).collect()
+    };
+    let ids: Vec<u64> = snapshot.iter().map(|(id, _)| *id).collect();
+    mark_evicting(&ids);
+    // Tunggu clone lepas sebelum mengeluarkan dari registry; yang
+    // timeout tetap terdaftar (sehat) dan penandanya dicabut.
+    let mut ready_ids = Vec::new();
+    for (id, handle) in &snapshot {
+        if wait_for_handle_clones(handle) {
+            ready_ids.push(*id);
+        }
+    }
+    drop(snapshot);
     let drained: Vec<Arc<Mutex<V2EngineHandle>>> = {
         let mut registry = lock_engine_registry();
-        registry.drain().map(|(_, h)| h).collect()
+        ready_ids
+            .iter()
+            .filter_map(|id| registry.remove(id))
+            .collect()
     };
+    unmark_evicting(&ids);
     let count = drained.len();
     for handle in drained {
         wait_and_drop_handle(handle);
@@ -224,7 +296,7 @@ pub fn v2_init_engine(
         let registry = lock_engine_registry();
         registry.iter().map(|(id, h)| (*id, h.clone())).collect()
     };
-    let mut matched_ids = Vec::new();
+    let mut matched: Vec<(u64, Arc<Mutex<V2EngineHandle>>)> = Vec::new();
     for (id, handle) in snapshot {
         let guard = lock_handle(&handle);
         if guard.db_path == normalized_path {
@@ -234,20 +306,43 @@ pub fn v2_init_engine(
                         .to_string(),
                 );
             }
-            matched_ids.push(id);
+            drop(guard);
+            matched.push((id, handle));
         }
     }
-    let evicted: Vec<Arc<Mutex<V2EngineHandle>>> = if matched_ids.is_empty() {
-        Vec::new()
-    } else {
-        let mut registry = lock_engine_registry();
-        matched_ids
-            .into_iter()
-            .filter_map(|id| registry.remove(&id))
-            .collect()
-    };
-    for handle in evicted {
-        wait_and_drop_handle(handle);
+    if !matched.is_empty() {
+        let matched_ids: Vec<u64> = matched.iter().map(|(id, _)| *id).collect();
+        mark_evicting(&matched_ids);
+        // Tunggu clone in-flight lepas SEBELUM mengeluarkan handle dari
+        // registry. Clone yang lebih lama dari batas tidak lagi membuat
+        // init gagal sambil menghilangkan handle sehat: evict dibatalkan,
+        // penanda dicabut, handle tetap terdaftar dan dapat dipakai.
+        let mut all_released = true;
+        for (_, handle) in &matched {
+            if !wait_for_handle_clones(handle) {
+                all_released = false;
+                break;
+            }
+        }
+        if !all_released {
+            unmark_evicting(&matched_ids);
+            return Err(
+                "REDB_LOCKED: handle aktif masih dipakai operasi lain; evict dibatalkan."
+                    .to_string(),
+            );
+        }
+        drop(matched);
+        let evicted: Vec<Arc<Mutex<V2EngineHandle>>> = {
+            let mut registry = lock_engine_registry();
+            matched_ids
+                .iter()
+                .filter_map(|id| registry.remove(id))
+                .collect()
+        };
+        unmark_evicting(&matched_ids);
+        for handle in evicted {
+            wait_and_drop_handle(handle);
+        }
     }
 
     let mut attempt = 0u32;
@@ -281,10 +376,24 @@ pub fn v2_init_engine(
 
 pub fn v2_close_engine(handle_id: u64) -> bool {
     let _lifecycle = lock_engine_lifecycle();
+    let existing = {
+        let registry = lock_engine_registry();
+        registry.get(&handle_id).cloned()
+    };
+    let Some(handle) = existing else {
+        return false;
+    };
+    mark_evicting(&[handle_id]);
+    if !wait_for_handle_clones(&handle) {
+        unmark_evicting(&[handle_id]);
+        return false;
+    }
+    drop(handle);
     let removed = {
         let mut registry = lock_engine_registry();
         registry.remove(&handle_id)
     };
+    unmark_evicting(&[handle_id]);
     if let Some(handle) = removed {
         wait_and_drop_handle(handle);
         true
@@ -1368,6 +1477,47 @@ mod tests {
             v2_local_identity(h1).is_err(),
             "handle lama harus sudah dicabut dari ENGINE_REGISTRY"
         );
+        assert!(v2_local_identity(h2).is_ok());
+
+        assert!(v2_close_engine(h2));
+        memory_guard::zeroize_key(slot1);
+        memory_guard::zeroize_key(slot2);
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn v2_init_engine_waits_for_clone_before_evicting_registry_handle() {
+        let pid = std::process::id();
+        let db = std::env::temp_dir().join(format!("mekaar_evict_clone_{pid}.redb"));
+        let _ = std::fs::remove_file(&db);
+
+        let slot1 = memory_guard::store_secure_key(vec![0x32u8; 32]).unwrap();
+        let h1 = v2_init_engine(
+            "clone-user".to_string(),
+            db.to_string_lossy().to_string(),
+            slot1,
+        )
+        .unwrap();
+
+        // Clone in-flight ditahan lebih lama dari batas lama 500ms.
+        let held_clone = get_handle(h1).unwrap();
+        let db_path = db.to_string_lossy().to_string();
+        let slot2 = memory_guard::store_secure_key(vec![0x32u8; 32]).unwrap();
+        let init_thread = std::thread::spawn(move || {
+            v2_init_engine("clone-user".to_string(), db_path, slot2)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        // Selagi clone ditahan, handle lama masih terdaftar di registry.
+        assert!(
+            lock_engine_registry().contains_key(&h1),
+            "handle tidak boleh keluar registry sebelum clone lepas"
+        );
+        drop(held_clone);
+        let h2 = init_thread
+            .join()
+            .unwrap()
+            .expect("init wajib berhasil sesudah clone lepas");
+        assert_ne!(h1, h2);
         assert!(v2_local_identity(h2).is_ok());
 
         assert!(v2_close_engine(h2));

@@ -21,7 +21,9 @@ void main() {
   });
 
   group('NewDeviceCleanSlateService', () {
-    test('eksekusi urutan ketat: marker -> sweep 1 -> lokal -> ensureIdentity -> sweep 2 -> clear', () async {
+    test(
+      'eksekusi urutan ketat: marker -> sweep 1 -> lokal -> ensureIdentity -> sweep 2 -> clear',
+      () async {
       final events = <String>[];
       final t0 = DateTime.utc(2026, 12, 28, 12, 0, 0);
       final clearedAt = DateTime.utc(2026, 12, 28, 12, 0, 1);
@@ -35,14 +37,34 @@ void main() {
             events.add('fetch_$fetchCount');
             if (fetchCount == 1) {
               return const [
-                ResetRoomScope(roomId: 'room-private', isGroup: false, otherUserId: 'peer-1'),
-                ResetRoomScope(roomId: 'room-group', isGroup: true, otherUserId: null),
+                  ResetRoomScope(
+                    roomId: 'room-private',
+                    isGroup: false,
+                    otherUserId: 'peer-1',
+                  ),
+                  ResetRoomScope(
+                    roomId: 'room-group',
+                    isGroup: true,
+                    otherUserId: null,
+                  ),
               ];
             }
             return const [
-              ResetRoomScope(roomId: 'room-private', isGroup: false, otherUserId: 'peer-1'),
-              ResetRoomScope(roomId: 'room-group', isGroup: true, otherUserId: null),
-              ResetRoomScope(roomId: 'room-new-after-init', isGroup: true, otherUserId: null),
+                ResetRoomScope(
+                  roomId: 'room-private',
+                  isGroup: false,
+                  otherUserId: 'peer-1',
+                ),
+                ResetRoomScope(
+                  roomId: 'room-group',
+                  isGroup: true,
+                  otherUserId: null,
+                ),
+                ResetRoomScope(
+                  roomId: 'room-new-after-init',
+                  isGroup: true,
+                  otherUserId: null,
+                ),
             ];
           },
           fetchServerTimeStrict: () async {
@@ -78,20 +100,28 @@ void main() {
       expect(idxEnsure, greaterThan(events.indexOf('mark_room-private')));
       expect(idxEnsure, greaterThan(events.indexOf('mark_room-group')));
       expect(idxEnsure, greaterThan(events.indexOf('del_msg_room-group')));
-      expect(events.indexOf('mark_room-new-after-init'), greaterThan(idxEnsure));
+        expect(
+          events.indexOf('mark_room-new-after-init'),
+          greaterThan(idxEnsure),
+        );
 
       // Pending marker & arming gate dibersihkan setelah sukses.
       expect(
-        await NewDeviceCleanSlateService.instance.hasPendingCleanSlate('user-1'),
+          await NewDeviceCleanSlateService.instance.hasPendingCleanSlate(
+            'user-1',
+          ),
         isFalse,
       );
       expect(
         NewDeviceCleanSlateService.instance.isOnboardingArmed('user-1'),
         isFalse,
       );
-    });
+      },
+    );
 
-    test('instal_ulang_grup_tidak_tombstone: room grup ikut ditandai server sebelum identitas baru', () async {
+    test(
+      'instal_ulang_grup_tidak_tombstone: room grup ikut ditandai server sebelum identitas baru',
+      () async {
       final markedRooms = <String>[];
       final t0 = DateTime.utc(2026, 12, 28, 13, 0, 0);
       var identityCreated = false;
@@ -100,12 +130,20 @@ void main() {
         userId: 'user-1',
         ports: NewDeviceCleanSlatePorts(
           fetchAllRoomScopes: () async => const [
-            ResetRoomScope(roomId: 'group-alpha', isGroup: true, otherUserId: null),
+              ResetRoomScope(
+                roomId: 'group-alpha',
+                isGroup: true,
+                otherUserId: null,
+              ),
           ],
           fetchServerTimeStrict: () async => t0,
           markServerRoomReset: (roomId, resetStartedAtUtc) async {
-            expect(identityCreated, isFalse,
-                reason: 'Room grup wajib ditandai sebelum identitas E2EE baru dibuat');
+              expect(
+                identityCreated,
+                isFalse,
+                reason:
+                    'Room grup wajib ditandai sebelum identitas E2EE baru dibuat',
+              );
             markedRooms.add(roomId);
             return RoomResetMarkerResult.cleared(t0);
           },
@@ -121,9 +159,12 @@ void main() {
       expect(result.completed, isTrue);
       expect(markedRooms, ['group-alpha']);
       expect(identityCreated, isTrue);
-    });
+      },
+    );
 
-    test('room legal hold dicatat sebagai held tanpa gagal dan tanpa hapus lokal', () async {
+    test(
+      'room legal hold dicatat sebagai held tanpa gagal dan tanpa hapus lokal',
+      () async {
       final deletedLocal = <String>[];
       final t0 = DateTime.utc(2026, 12, 28, 14, 0, 0);
 
@@ -131,8 +172,16 @@ void main() {
         userId: 'user-1',
         ports: NewDeviceCleanSlatePorts(
           fetchAllRoomScopes: () async => const [
-            ResetRoomScope(roomId: 'room-held', isGroup: true, otherUserId: null),
-            ResetRoomScope(roomId: 'room-normal', isGroup: false, otherUserId: 'peer-2'),
+              ResetRoomScope(
+                roomId: 'room-held',
+                isGroup: true,
+                otherUserId: null,
+              ),
+              ResetRoomScope(
+                roomId: 'room-normal',
+                isGroup: false,
+                otherUserId: 'peer-2',
+              ),
           ],
           fetchServerTimeStrict: () async => t0,
           markServerRoomReset: (roomId, _) async {
@@ -141,7 +190,8 @@ void main() {
             }
             return RoomResetMarkerResult.cleared(t0);
           },
-          deleteLocalRoomMessagesUpTo: (roomId, _) async => deletedLocal.add(roomId),
+            deleteLocalRoomMessagesUpTo: (roomId, _) async =>
+                deletedLocal.add(roomId),
           clearLocalRoomCacheSummaryUpTo: (_, _) async {},
           deleteLocalRoomCallsUpTo: (_, _) async {},
           ensureIdentity: () async {},
@@ -153,9 +203,12 @@ void main() {
       expect(result.heldRoomCount, 1);
       expect(result.clearedRoomCount, 1);
       expect(deletedLocal, ['room-normal']);
-    });
+      },
+    );
 
-    test('fail-closed saat mark gagal: pending marker tetap ada dan retry memakai timestamp sama', () async {
+    test(
+      'fail-closed saat mark gagal: pending marker tetap ada dan retry memakai timestamp sama',
+      () async {
       final t0 = DateTime.utc(2026, 12, 28, 15, 0, 0);
       final seenTimestamps = <DateTime>[];
       var shouldFail = true;
@@ -185,7 +238,9 @@ void main() {
       expect(failRes.completed, isFalse);
       expect(failRes.failedAtRoomId, 'room-a');
       expect(
-        await NewDeviceCleanSlateService.instance.hasPendingCleanSlate('user-1'),
+          await NewDeviceCleanSlateService.instance.hasPendingCleanSlate(
+            'user-1',
+          ),
         isTrue,
       );
 
@@ -198,12 +253,17 @@ void main() {
       expect(retryRes.completed, isTrue);
       expect(seenTimestamps, [t0, t0]);
       expect(
-        await NewDeviceCleanSlateService.instance.hasPendingCleanSlate('user-1'),
+          await NewDeviceCleanSlateService.instance.hasPendingCleanSlate(
+            'user-1',
+          ),
         isFalse,
       );
-    });
+      },
+    );
 
-    test('shouldSkipBackgroundIdentityInit true saat armed atau pending', () async {
+    test(
+      'shouldSkipBackgroundIdentityInit true saat armed atau pending',
+      () async {
       // Belum dievaluasi + identitas lokal tidak ada => fail-closed (true).
       expect(
         await NewDeviceCleanSlateService.instance
@@ -241,27 +301,39 @@ void main() {
             .shouldSkipBackgroundIdentityInit('user-2'),
         isTrue,
       );
-    });
+      },
+    );
 
-    test('struktural: fetchAllUserRoomScopes memakai chat_rooms & room_type', () {
-      final repo = File('lib/data/repositories/chat_repository.dart')
-          .readAsStringSync();
+    test(
+      'struktural: fetchAllUserRoomScopes memakai chat_rooms & room_type',
+      () {
+        final repo = File(
+          'lib/data/repositories/chat_repository.dart',
+        ).readAsStringSync();
       expect(repo, isNot(contains('rooms!inner(id, is_group)')));
       expect(repo, contains('chat_rooms!inner(id, room_type)'));
-    });
+      },
+    );
 
-    test('struktural: app_realtime_listener & splash_screen menjaga gerbang onboarding', () {
-      final listener = File('lib/features/chat/providers/app_realtime_listener.dart')
-          .readAsStringSync();
+    test(
+      'struktural: app_realtime_listener & splash_screen menjaga gerbang onboarding',
+      () {
+        final listener = File(
+          'lib/features/chat/providers/app_realtime_listener.dart',
+        ).readAsStringSync();
       expect(listener, contains('shouldSkipBackgroundIdentityInit'));
       expect(listener, contains('isSessionUnlocked'));
 
-      final splash = File('lib/features/auth/screens/splash_screen.dart')
-          .readAsStringSync();
+        final splash = File(
+          'lib/features/auth/screens/splash_screen.dart',
+        ).readAsStringSync();
       expect(splash, contains('shouldShowNewDeviceOnboarding'));
-    });
+      },
+    );
 
-    test('saveLocalRoomHistoryClearedMeta dipanggil untuk room privat & grup dengan cutoff server', () async {
+    test(
+      'saveLocalRoomHistoryClearedMeta dipanggil untuk room privat & grup dengan cutoff server',
+      () async {
       final savedMeta = <String, DateTime?>{};
       final t0 = DateTime.utc(2027, 1, 2, 1, 0, 0);
       final serverCutoff = DateTime.utc(2027, 1, 2, 1, 0, 5);
@@ -270,7 +342,11 @@ void main() {
         userId: 'user-1',
         ports: NewDeviceCleanSlatePorts(
           fetchAllRoomScopes: () async => const [
-            ResetRoomScope(roomId: 'dm-1', isGroup: false, otherUserId: 'peer-1'),
+              ResetRoomScope(
+                roomId: 'dm-1',
+                isGroup: false,
+                otherUserId: 'peer-1',
+              ),
             ResetRoomScope(roomId: 'grp-1', isGroup: true, otherUserId: null),
           ],
           fetchServerTimeStrict: () async => t0,
@@ -289,9 +365,12 @@ void main() {
       expect(result.completed, isTrue);
       expect(savedMeta['dm-1'], serverCutoff);
       expect(savedMeta['grp-1'], serverCutoff);
-    });
+      },
+    );
 
-    test('shouldShowNewDeviceOnboarding mengembalikan showOnboarding bila ed25519 grup provenAbsent walau x25519 present', () async {
+    test(
+      'shouldShowNewDeviceOnboarding mengembalikan showOnboarding bila ed25519 grup provenAbsent walau x25519 present',
+      () async {
       final fakeUser = User(
         id: 'user-ed-missing',
         appMetadata: const {},
@@ -299,22 +378,24 @@ void main() {
         aud: 'authenticated',
         createdAt: '2026-01-01T00:00:00Z',
       );
-      final authState = AuthState(
-        user: fakeUser,
-        newDeviceLogin: true,
-      );
+        final authState = AuthState(user: fakeUser, newDeviceLogin: true);
 
       final decision = await shouldShowNewDeviceOnboarding(
         authState: authState,
         e2ee: _StubE2eeIdentityState(LocalIdentityStorageState.present),
-        groupE2ee:
-            _StubGroupEd25519IdentityState(LocalIdentityStorageState.provenAbsent),
+          groupE2ee: _StubGroupEd25519IdentityState(
+            LocalIdentityStorageState.provenAbsent,
+          ),
         cleanSlateService: NewDeviceCleanSlateService.instance,
+          fetchServerTimeStrict: () async => DateTime.utc(2027, 1, 2),
       );
 
       expect(decision, NewDeviceOnboardingDecision.showOnboarding);
-      NewDeviceCleanSlateService.instance.clearOnboardingArmed('user-ed-missing');
-    });
+        NewDeviceCleanSlateService.instance.clearOnboardingArmed(
+          'user-ed-missing',
+        );
+      },
+    );
   });
 }
 
@@ -325,8 +406,7 @@ class _StubE2eeIdentityState extends Fake implements E2eeService {
   @override
   Future<LocalIdentityStorageState> checkLocalIdentityState({
     String? userId,
-  }) async =>
-      _state;
+  }) async => _state;
 }
 
 class _StubGroupEd25519IdentityState extends GroupE2eeService {
@@ -336,6 +416,5 @@ class _StubGroupEd25519IdentityState extends GroupE2eeService {
   @override
   Future<LocalIdentityStorageState> checkLocalEd25519IdentityState({
     String? userId,
-  }) async =>
-      _state;
+  }) async => _state;
 }

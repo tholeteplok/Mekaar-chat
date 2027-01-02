@@ -8,6 +8,7 @@ import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../core/services/session_visibility_gate.dart';
 import '../../../data/repositories/chat_request_repository.dart';
 import '../../../data/repositories/contact_repository.dart';
+import '../../../data/services/e2ee_key_trust_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_key_distribution_service.dart';
 import '../../../data/services/local_message_database.dart';
@@ -84,6 +85,10 @@ class AppRealtimeListener {
     }
     _subscribedUserId = null;
     GroupKeyDistributionService.instance.guestCloakGuard = null;
+    GroupKeyDistributionService.instance.pendingRetrySessionGuard = null;
+    GroupKeyDistributionService.instance.onKeyUnavailableReceived = null;
+    E2eeKeyTrustService.instance.onRecipientIdentityChanged = null;
+    ProtocolV2Service.instance.onRecipientIdentityChanged = null;
     _log.i('AppRealtimeListener: channel dihentikan (user logged out / no session).');
   }
 
@@ -175,12 +180,13 @@ class AppRealtimeListener {
         otherUserId: senderId,
       );
     };
-    // Adendum 4 / R6: Guard sesi runner pending durabel agar tidak mengirim
-    // saat terkunci, decoy, logout, atau clean-slate belum selesai.
+    // Adendum 4 / R6 (C15): Guard sesi runner pending durabel agar tidak
+    // mengirim saat guest/decoy, terkunci, logout, atau clean-slate armed.
     GroupKeyDistributionService.instance.pendingRetrySessionGuard =
         (String uid) {
       final activeUid = _ref.read(supabaseServiceProvider).currentUserId;
       if (activeUid == null || activeUid != uid) return false;
+      if (_ref.read(authProvider).isGuestActive) return false;
       if (LocalMessageDatabase.instance.isDecoy) return false;
       final lock = _ref.read(autoLockControllerProvider);
       if (!lock.isSessionUnlocked || lock.isLockScreenActive) return false;
@@ -189,19 +195,35 @@ class AppRealtimeListener {
       }
       return true;
     };
+    // C17: terminal durabel di-await pemanggil; kegagalan merambat sebagai
+    // transient, bukan unawaited senyap.
     GroupKeyDistributionService.instance.onKeyUnavailableReceived = ({
       required String groupId,
       required String senderId,
       required int requestedKeyId,
     }) {
-      unawaited(
-        _ref.read(chatRepositoryProvider).markGroupMessagesKeyUnavailable(
-              roomId: groupId,
-              senderId: senderId,
-              keyId: requestedKeyId,
-            ),
-      );
+      return _ref.read(chatRepositoryProvider).markGroupMessagesKeyUnavailable(
+            roomId: groupId,
+            senderId: senderId,
+            keyId: requestedKeyId,
+          );
     };
+    // C14: invalidasi identitas penerima -> redistribusi segera awaited.
+    Future<void> redistributeAfterIdentityChange({
+      required String memberId,
+      required String currentUserId,
+    }) async {
+      await GroupKeyDistributionService.instance
+          .invalidateAndRedistributeForMember(
+        memberId: memberId,
+        currentUserId: currentUserId,
+      );
+    }
+
+    E2eeKeyTrustService.instance.onRecipientIdentityChanged =
+        redistributeAfterIdentityChange;
+    ProtocolV2Service.instance.onRecipientIdentityChanged =
+        redistributeAfterIdentityChange;
     final autoLock = _ref.read(autoLockControllerProvider);
     if (!LocalMessageDatabase.instance.isDecoy &&
         autoLock.isSessionUnlocked &&

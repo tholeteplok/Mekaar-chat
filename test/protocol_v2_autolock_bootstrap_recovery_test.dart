@@ -461,25 +461,22 @@ void main() {
           'lib/features/auth/providers/auto_lock_provider.dart',
         ).readAsStringSync();
         expect(
-          'unawaited(ProtocolV2Service.instance.closeSession());'
-              .allMatches(autoLockSrc)
-              .length,
+          'ProtocolV2TeardownReason.autoLock'.allMatches(autoLockSrc).length,
           2,
         );
 
         final appSrc = File('lib/app.dart').readAsStringSync();
         expect(appSrc, contains('runSerializedTeardown('));
-        expect(
-          appSrc,
-          contains('closeV2Session: () => ProtocolV2Service.instance.closeSession()'),
-        );
+        expect(appSrc, contains('teardownAtomically('));
+        expect(appSrc, contains('ProtocolV2TeardownReason.pause'));
+        expect(appSrc, contains('!currentAuth.isGuestActive'));
         expect(appSrc, contains('LocalMessageDatabase.instance.isDecoy'));
         expect(appSrc, contains('tryBootstrapForCurrentUser(uid)'));
 
         final pinSrc = File(
           'lib/features/auth/screens/pin_screen.dart',
         ).readAsStringSync();
-        expect(pinSrc, isNot(contains('if (!isDecoy &&')));
+        expect(pinSrc, contains('ProtocolV2TeardownReason.guestSwitch'));
         expect(
           pinSrc,
           contains('MasterSessionBootstrap.bootstrapV2AndRecoverStaged('),

@@ -105,7 +105,9 @@ BEGIN
     );
   END IF;
 
-  -- 4. Kunci baris peserta pemanggil FOR UPDATE & jaga monotonisitas + clamp
+  -- 4. Kunci baris peserta pemanggil FOR UPDATE, lalu ULANGI cek peserta
+  -- sesudah kunci: peserta yang terhapus konkuren di antara cek awal dan
+  -- kunci tidak boleh lolos (baris absen sesudah lock = bukan peserta).
   SELECT history_cleared_at
   INTO v_existing_cleared_at
   FROM public.room_participants
@@ -113,10 +115,31 @@ BEGIN
     AND profile_id = v_user_id
   FOR UPDATE;
 
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Not a participant of this room';
+  END IF;
+
   v_clamped_cutoff := LEAST(p_cutoff_at, clock_timestamp());
 
   IF v_existing_cleared_at IS NOT NULL
      AND v_existing_cleared_at >= v_clamped_cutoff THEN
+    -- Early-return tetap menyembunyikan pesan/panggilan <= penanda yang ada:
+    -- penanda bisa terpasang jalur lain tanpa hide, atau pesan backdated
+    -- tiba sesudah penanda. Idempoten lewat ON CONFLICT DO NOTHING.
+    INSERT INTO public.hidden_messages (profile_id, message_id)
+    SELECT v_user_id, m.id
+    FROM public.messages m
+    WHERE m.room_id = p_room_id
+      AND m.created_at <= v_existing_cleared_at
+    ON CONFLICT (profile_id, message_id) DO NOTHING;
+
+    INSERT INTO public.hidden_calls (profile_id, call_id)
+    SELECT v_user_id, c.id
+    FROM public.calls c
+    WHERE c.room_id = p_room_id
+      AND c.created_at <= v_existing_cleared_at
+    ON CONFLICT (profile_id, call_id) DO NOTHING;
+
     RETURN jsonb_build_object(
       'status', 'cleared',
       'cleared_at', v_existing_cleared_at
@@ -132,6 +155,10 @@ BEGIN
   SET history_cleared_at = v_effective_cutoff
   WHERE room_id = p_room_id
     AND profile_id = v_user_id;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Not a participant of this room';
+  END IF;
 
   -- 5. Sembunyikan HANYA pesan dan panggilan <= cutoff efektif
   INSERT INTO public.hidden_messages (profile_id, message_id)

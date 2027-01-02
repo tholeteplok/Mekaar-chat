@@ -5,7 +5,6 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../core/services/pin_verifier_service.dart';
 import '../../../core/utils/validators.dart';
-import '../../../data/services/aegis_memory_guard_service.dart';
 import '../../../data/services/database_key_service.dart';
 import '../../../data/services/e2ee_service.dart';
 import '../../../data/services/group_e2ee_service.dart';
@@ -152,6 +151,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
               );
             }
             state = state.copyWith(user: incomingUser);
+            unawaited(_armCleanSlateIfLocalIdentityAbsent(incomingUser.id));
             // D-C3: Engine Protokol v2 hanya di-bootstrap sesudah layar PIN terbuka.
           }
         case AuthChangeEvent.signedOut:
@@ -168,7 +168,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
               expectedUserId: exitingUserId,
             ),
           );
-          unawaited(ProtocolV2Service.instance.closeSession());
+          unawaited(
+            ProtocolV2Service.instance.teardownAtomically(
+              reason: ProtocolV2TeardownReason.logout,
+            ),
+          );
           unawaited(PushNotificationService.syncSessionUnlockMode('master'));
           state = AuthState(isLoading: false);
         default:
@@ -374,6 +378,17 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
     state = state.copyWith(isLoading: true, error: null);
     try {
+      // C26: intent OAuth durabel SEBELUM autentikasi menutup jendela
+      // kill sesudah akun Google baru tercipta.
+      final intentOk = await NewDeviceCleanSlateService.instance
+          .writeOAuthIntent();
+      if (!intentOk) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'Penyimpanan perangkat belum siap. Coba lagi.',
+        );
+        return false;
+      }
       final user = await _authRepository.signInWithGoogle();
       if (user == null) {
         state = state.copyWith(isLoading: false);
@@ -382,26 +397,35 @@ class AuthNotifier extends StateNotifier<AuthState> {
       await _armCleanSlateIfLocalIdentityAbsent(user.id);
       state = state.copyWith(user: user);
       await loadProfile();
-      // Adendum 5 / R10: Hanya akun OAuth baru yang TERBUKTI (tanpa kunci server,
-      // belum punya username, dan 0 room) yang ditandai freshRegistration.
-      try {
+      // Adendum 5 / C26: hanya akun OAuth TERBUKTI fresh (tercipta sesudah
+      // intent, tanpa kunci server) yang ditandai; lama/ambigu dibiarkan
+      // ke onboarding/pilihan manual, tidak diam-diam notNeeded/bersih.
         final prof = state.profile;
-        final hasServerKeys = (prof?.e2eePublicKey?.isNotEmpty ?? false) ||
-            (prof?.ed25519IdentityKey?.isNotEmpty ?? false);
-        if (prof != null && !prof.hasUsername && !hasServerKeys) {
-          final roomCheck = await Supabase.instance.client
-              .from('room_participants')
-              .select('room_id')
-              .eq('profile_id', user.id)
-              .limit(1);
-          if ((roomCheck as List).isEmpty) {
-            await NewDeviceCleanSlateService.instance.writeDecision(
+      final proof = await NewDeviceCleanSlateService.instance
+          .proveAccountFreshness(
+            email: user.email,
+            accountCreatedAtUtc: DateTime.tryParse(user.createdAt)?.toUtc(),
+            hasUsername: prof?.hasUsername ?? false,
+            hasServerKeys:
+                (prof?.e2eePublicKey?.isNotEmpty ?? false) ||
+                (prof?.ed25519IdentityKey?.isNotEmpty ?? false),
+            newDeviceLogin: false,
+          );
+      if (proof == CleanSlateAccountProof.provenFresh) {
+        final durable = await NewDeviceCleanSlateService.instance.writeDecision(
               userId: user.id,
               decision: CleanSlateDecision.freshRegistration,
             );
+        if (!durable) {
+          state = state.copyWith(
+            isLoading: false,
+            error:
+                'Status akun baru belum tersimpan di perangkat. Masuk lagi untuk melanjutkan.',
+          );
+          return false;
           }
+        await NewDeviceCleanSlateService.instance.clearOAuthIntent();
         }
-      } catch (_) {}
       final isNewDevice = await _recordDeviceLogin();
       state = state.copyWith(newDeviceLogin: isNewDevice);
       return true;
@@ -417,8 +441,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
   Future<void> _armCleanSlateIfLocalIdentityAbsent(String userId) async {
     if (userId.isEmpty) return;
     try {
-      final xState =
-          await E2eeService.instance.checkLocalIdentityState(userId: userId);
+      final xState = await E2eeService.instance.checkLocalIdentityState(
+        userId: userId,
+      );
       final edState = await GroupE2eeService.instance
           .checkLocalEd25519IdentityState(userId: userId);
       if (xState == LocalIdentityStorageState.error ||
@@ -486,21 +511,41 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
     state = state.copyWith(isLoading: true, error: null);
     try {
+      // C26: intent durabel SEBELUM signUp; kill sesudah signUp tetap
+      // terbukti fresh dari waktu terciptanya akun, bukan bersih/notNeeded.
+      final intentOk = await NewDeviceCleanSlateService.instance
+          .writeRegistrationIntent(email);
+      if (!intentOk) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'Penyimpanan perangkat belum siap. Coba lagi.',
+        );
+        return false;
+      }
       final user = await _authRepository.signUpWithEmail(
         email,
         password,
         username,
       );
       if (user != null) {
-        // C26 / R10: Catat keputusan freshRegistration segera setelah registrasi email.
-        await NewDeviceCleanSlateService.instance.writeDecision(
+        final durable = await NewDeviceCleanSlateService.instance.writeDecision(
           userId: user.id,
           decision: CleanSlateDecision.freshRegistration,
         );
+        if (!durable) {
+          state = state.copyWith(
+            isLoading: false,
+            error:
+                'Akun tercipta, tetapi statusnya belum tersimpan di perangkat. Masuk lagi untuk melanjutkan.',
+          );
+          return false;
+        }
+        await NewDeviceCleanSlateService.instance.clearRegistrationIntent();
         state = state.copyWith(user: user);
         await loadProfile();
         return true;
       }
+      await NewDeviceCleanSlateService.instance.clearRegistrationIntent();
       state = state.copyWith(isLoading: false, error: 'Registrasi gagal');
       return false;
     } catch (e) {
@@ -584,6 +629,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
     state = state.copyWith(isLoading: true, error: null);
     try {
+      // C26: arm intent OAuth durabel SEBELUM redirect browser.
+      final intentOk = await NewDeviceCleanSlateService.instance
+          .writeOAuthIntent();
+      if (!intentOk) {
+        state = state.copyWith(
+          isLoading: false,
+          error: 'Penyimpanan perangkat belum siap. Coba lagi.',
+        );
+        return false;
+      }
       await Supabase.instance.client.auth.signInWithOAuth(
         OAuthProvider.google,
         redirectTo: null,
@@ -599,8 +654,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> logout() async {
-    final exitingUserId = state.user?.id ??
-        (SupabaseService.isInitialized ? SupabaseService().currentUserId : null);
+    final exitingUserId =
+        state.user?.id ??
+        (SupabaseService.isInitialized
+            ? SupabaseService().currentUserId
+            : null);
     await ActiveCallHangupCoordinator.instance.hangupActiveCallBeforeSignOut();
     await SosTeardownCoordinator.instance.teardownOnSessionExit(
       reason: 'logout',
@@ -612,13 +670,15 @@ class AuthNotifier extends StateNotifier<AuthState> {
       isDecoy: false,
       isGuest: false,
     );
-    // R1/C6: Serialisasikan teardown closeSession -> zeroizeAllKeys -> lockVault.
-    unawaited(() async {
-      await ProtocolV2Service.instance.closeSession();
-      await AegisMemoryGuardService.instance.zeroizeAllKeys();
-      await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
-      await DatabaseKeyService.instance.lockVault();
-    }());
+    // R1: teardown atomik (tutup engine + zeroize satu antrean) sebelum
+    // signOut; penanda logout terpasang sinkron walau job masih antre.
+    try {
+      await ProtocolV2Service.instance
+          .teardownAtomically(reason: ProtocolV2TeardownReason.logout)
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+    await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
+    await DatabaseKeyService.instance.lockVault();
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
     unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());
@@ -628,7 +688,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
   }
 
   /// Apakah akun aktif terdeteksi sebagai Google-only (tanpa identitas email/sandi).
-  bool get isGoogleOnlyAccount => _authRepository.isGoogleOnlyAccount(state.user);
+  bool get isGoogleOnlyAccount =>
+      _authRepository.isGoogleOnlyAccount(state.user);
 
   /// Mengambil ID Token Google segar tanpa menukar sesi Supabase aktif (T-E1-4).
   Future<String?> reauthenticateWithGoogle() =>
@@ -644,8 +705,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     String? userId,
     bool? serverHasPin,
     bool serverHasPinIsFresh = false,
-  }) =>
-      _authRepository.evaluateSuspendedDeletePinGate(
+  }) => _authRepository.evaluateSuspendedDeletePinGate(
         userId: userId,
         serverHasPin: serverHasPin,
         serverHasPinIsFresh: serverHasPinIsFresh,
@@ -667,7 +727,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
     if (state.isDecoyActive || state.unlockMode != AuthUnlockMode.master) {
       throw StateError('Hapus akun hanya dari sesi master');
     }
-    final exitingUserId = (userId ??
+    final exitingUserId =
+        (userId ??
             state.user?.id ??
             (SupabaseService.isInitialized
                 ? SupabaseService().currentUserId
@@ -699,13 +760,15 @@ class AuthNotifier extends StateNotifier<AuthState> {
       isDecoy: false,
       isGuest: false,
     );
-    // R1/C6: Serialisasikan teardown closeSession -> zeroizeAllKeys -> lockVault.
-    unawaited(() async {
-      await ProtocolV2Service.instance.closeSession();
-      await AegisMemoryGuardService.instance.zeroizeAllKeys();
-      await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
-      await DatabaseKeyService.instance.lockVault();
-    }());
+    // R1: teardown atomik (tutup engine + zeroize satu antrean) sebelum
+    // signOut; penanda logout terpasang sinkron walau job masih antre.
+    try {
+      await ProtocolV2Service.instance
+          .teardownAtomically(reason: ProtocolV2TeardownReason.logout)
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+    await DatabaseKeyService.instance.clearLegacyPinlessVaultUnlock();
+    await DatabaseKeyService.instance.lockVault();
     unawaited(PushNotificationService.syncSessionUnlockMode('master'));
     unawaited(PushNotificationService.resetLockedNotificationOwnerOnLogout());
     unawaited(OpaqueNotificationQueueService.instance.clearOnAccountLogout());
@@ -735,10 +798,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
     required int attempts,
     required DateTime? lockedUntil,
   }) {
-    state = state.copyWith(
-      pinAttempts: attempts,
-      pinLockedUntil: lockedUntil,
-    );
+    state = state.copyWith(pinAttempts: attempts, pinLockedUntil: lockedUntil);
   }
 
   // Setup dynamic PIN
@@ -752,10 +812,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
 
       await _authRepository.setPIN(pin);
 
-      state = state.copyWith(
-        isPinSet: true,
-        isLoading: false,
-      );
+      state = state.copyWith(isPinSet: true, isLoading: false);
     } catch (e) {
       state = state.copyWith(isLoading: false, error: _translateError(e));
       rethrow;
@@ -777,10 +834,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
         guestPin: guestPin,
       );
 
-      state = state.copyWith(
-        isPinSet: true,
-        isLoading: false,
-      );
+      state = state.copyWith(isPinSet: true, isLoading: false);
     } catch (e) {
       state = state.copyWith(isLoading: false, error: _translateError(e));
       rethrow;
@@ -799,12 +853,14 @@ class AuthNotifier extends StateNotifier<AuthState> {
       required VaultSpace space,
       required String? oldPin,
       required String newPin,
-    })? rekeyVaultOverride,
+    })?
+    rekeyVaultOverride,
     Future<bool> Function({
       required VaultSpace space,
       required String newPin,
       required String oldPin,
-    })? rollbackVaultOverride,
+    })?
+    rollbackVaultOverride,
     bool? hasVaultOnDiskOverride,
     Future<void> Function(String pin)? applyPinOverride,
   }) async {
@@ -829,7 +885,8 @@ class AuthNotifier extends StateNotifier<AuthState> {
       if (!check.accepted) {
         state = state.copyWith(
           isLoading: false,
-          error: check.errorMessage ?? PinPolicyValidator.genericRejectedMessage,
+          error:
+              check.errorMessage ?? PinPolicyValidator.genericRejectedMessage,
           pinAttempts: check.attempts,
           pinLockedUntil: check.lockedUntil,
         );
@@ -837,9 +894,11 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
 
       final activeSpace = isGuest ? VaultSpace.guest : VaultSpace.master;
-      final vaultWasOpen = LocalVaultDatabase.instance.isUnlocked &&
+      final vaultWasOpen =
+          LocalVaultDatabase.instance.isUnlocked &&
           LocalVaultDatabase.instance.activeSpace == activeSpace;
-      final vaultOnDisk = hasVaultOnDiskOverride ??
+      final vaultOnDisk =
+          hasVaultOnDiskOverride ??
           await LocalVaultDatabase.instance.hasVaultDbOnDisk(
             space: activeSpace,
             userId: state.user?.id,
@@ -854,8 +913,9 @@ class AuthNotifier extends StateNotifier<AuthState> {
       }
 
       // Snapshot awal sebelum perubahan apa pun.
-      final pinHashSnapshot =
-          await _authRepository.readPinHashForSnapshot(guest: isGuest);
+      final pinHashSnapshot = await _authRepository.readPinHashForSnapshot(
+        guest: isGuest,
+      );
 
       // 1. Rekey brankas sesi aktif lebih dulu.
       var vaultRekeyed = false;
@@ -1026,10 +1086,7 @@ class AuthNotifier extends StateNotifier<AuthState> {
   // 1. Duress PIN: Buka mode decoy/stealth, pemicu SOS silent ke Guardian.
   // 2. Decoy PIN: Buka mode decoy/stealth, TANPA memicu SOS (skenario pinjam HP).
   // 3. Master PIN: Buka mode master normal.
-  Future<bool> validatePIN(
-    String pin, {
-    bool allowDecoy = true,
-  }) async {
+  Future<bool> validatePIN(String pin, {bool allowDecoy = true}) async {
     if (state.isPinLocked) return false;
 
     state = state.copyWith(isLoading: true);

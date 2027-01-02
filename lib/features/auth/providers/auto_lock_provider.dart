@@ -584,7 +584,11 @@ class AutoLockController {
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
     unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
-    unawaited(ProtocolV2Service.instance.closeSession());
+    unawaited(
+      ProtocolV2Service.instance.teardownAtomically(
+        reason: ProtocolV2TeardownReason.autoLock,
+      ),
+    );
 
     // Keputusan 2A: flush agregat chat sebelum menutup sessionGate.
     unawaited(OptInDiagnosticsService.instance.flushChatDiagnostics());
@@ -624,7 +628,11 @@ class AutoLockController {
     unawaited(VideoPlaybackLifecycleService.instance.sweepAllVideoCaches());
     unawaited(NotificationService.cancelNonSosNotifications());
     unawaited(PushNotificationService.syncAppLocked(true));
-    unawaited(ProtocolV2Service.instance.closeSession());
+    unawaited(
+      ProtocolV2Service.instance.teardownAtomically(
+        reason: ProtocolV2TeardownReason.autoLock,
+      ),
+    );
 
     // Keputusan 2A: flush agregat chat sebelum menutup sessionGate.
     unawaited(OptInDiagnosticsService.instance.flushChatDiagnostics());

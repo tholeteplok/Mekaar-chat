@@ -737,6 +737,46 @@ void main() {
       );
     });
 
+    test('verifikasi_v1_sidik_segar_kosong_bukan_changed_mid_flight',
+        () async {
+      final x = X25519();
+      final aliceKp = await x.newKeyPair();
+      final alicePriv = await aliceKp.extractPrivateKeyBytes();
+      final alicePub = base64Encode((await aliceKp.extractPublicKey()).bytes);
+      final bobX = base64Encode(List<int>.filled(32, 9));
+
+      final storage = _MemStorage();
+      storage.data['e2ee_identity_private_v1_u-alice'] =
+          base64Encode(alicePriv);
+      E2eeService.instance.secureStorageOverrideForTest = storage;
+      E2eeService.instance.currentUserIdOverrideForTest = 'u-alice';
+      E2eeService.instance.skipCleanSlateCheckForTest = true;
+      E2eeService.instance.getEd25519PublicKeyB64OverrideForTest =
+          () async => null;
+      E2eeService.instance.fetchOwnProfileRowOverrideForTest = (_) async => {
+            'e2ee_public_key': alicePub,
+            'ed25519_identity_key': null,
+          };
+      // Kunci segar lawan tidak terambil (kosong).
+      E2eeService.instance.getPeerPublicKeysOverrideForTest = (_) async => (
+            x25519PublicKey: null,
+            ed25519IdentityKey: null,
+          );
+
+      final trust =
+          E2eeKeyTrustService.forTesting(secureStorage: _MemStorage());
+      final res = await E2eeService.instance.verifyPeerDirectV1KeyStrict(
+        ownerUserId: 'u-alice',
+        peerUserId: 'u-bob',
+        displayedX25519Fingerprint: E2eeService.getPublicKeyFingerprint(bobX),
+        displayedEd25519Fingerprint: '',
+        trustService: trust,
+      );
+      expect(res.verified, isFalse);
+      expect(res.changedMidFlight, isFalse);
+      expect(res.emptyFingerprint, isTrue);
+    });
+
     test('klasifikasi_permanen_butuh_bukti_segar', () async {
       final storage = _MemStorage();
       final x = X25519();

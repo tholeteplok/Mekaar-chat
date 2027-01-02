@@ -23,7 +23,6 @@ import 'features/chat/providers/private_vault_provider.dart';
 import 'features/chat/providers/screen_protection_provider.dart';
 import 'features/settings/providers/privacy_provider.dart';
 import 'core/services/session_visibility_gate.dart';
-import 'data/services/aegis_memory_guard_service.dart';
 import 'data/services/app_lifecycle_grace_coordinator.dart';
 import 'data/services/e2ee_service.dart';
 import 'data/services/group_key_distribution_service.dart';
@@ -83,6 +82,9 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _startConnectivityListener();
+    // Pasang guard sesi v2 sedini mungkin: tanpa guard, instance
+    // produksi fail-closed dan engine tidak dibuka (R1 P0 guest).
+    _syncDiagnosticsGate();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       ref.read(diagnosticsOptInProvider);
@@ -165,6 +167,9 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
         return currentAuth.user?.id == uid &&
             currentLock.isSessionUnlocked &&
             !currentLock.isLockScreenActive &&
+            !currentAuth.isGuestActive &&
+            !currentAuth.isDecoyActive &&
+            currentAuth.unlockMode == AuthUnlockMode.master &&
             !LocalMessageDatabase.instance.isDecoy;
       };
       OptInDiagnosticsService.instance.updateSessionGate(
@@ -265,7 +270,14 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
         final v2 = ProtocolV2Service.instance;
         final isGuest = ref.read(authProvider).isGuestActive;
         final hiddenRooms = ref.read(hiddenRoomIdsProvider);
-        if (v2.isEnabled) {
+        if (isGuest && v2.isEngineReady) {
+          unawaited(
+            v2.teardownAtomically(
+              reason: ProtocolV2TeardownReason.guestSwitch,
+            ),
+          );
+        }
+        if (v2.isEnabled && !isGuest) {
           final uid = ref.read(authProvider).user?.id;
           if ((!v2.isEngineReady ||
                   v2.bootstrapStateNotifier.value.hasFailed) &&
@@ -364,9 +376,12 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
       unawaited(
         AppLifecycleGraceCoordinator.instance.runSerializedTeardown(
           forceImmediate: state == AppLifecycleState.detached,
-          closeV2Session: () => ProtocolV2Service.instance.closeSession(),
-          zeroizeAllKeys: () =>
-              AegisMemoryGuardService.instance.zeroizeAllKeys(),
+          // Teardown atomik: tutup engine + zeroize satu antrean
+          // lifecycle, bootstrap tak bisa antre di antaranya (R1).
+          closeV2Session: () => ProtocolV2Service.instance.teardownAtomically(
+            reason: ProtocolV2TeardownReason.pause,
+          ),
+          zeroizeAllKeys: () async {},
           lockVault: () => DatabaseKeyService.instance.lockVault(),
         ),
       );
@@ -429,7 +444,14 @@ class _MekaarAppState extends ConsumerState<MekaarApp> with WidgetsBindingObserv
             final v2 = ProtocolV2Service.instance;
             final isGuest = ref.read(authProvider).isGuestActive;
             final hiddenRooms = ref.read(hiddenRoomIdsProvider);
-            if (v2.isEnabled) {
+            if (isGuest && v2.isEngineReady) {
+              unawaited(
+                v2.teardownAtomically(
+                  reason: ProtocolV2TeardownReason.guestSwitch,
+                ),
+              );
+            }
+            if (v2.isEnabled && !isGuest) {
               if (!v2.isEngineReady ||
                   v2.bootstrapStateNotifier.value.hasFailed) {
                 final uid = ref.read(authProvider).user?.id;

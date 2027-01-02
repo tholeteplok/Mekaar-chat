@@ -32,8 +32,11 @@ bool shouldShowPinnedMessageBanner({
   required String? pinnedMessageId,
   required DateTime? pinnedMessageCreatedAt,
   required DateTime? myHistoryClearedAt,
+  bool historyClearedKnown = true,
 }) {
   if (pinnedMessageId == null || pinnedMessageId.isEmpty) return false;
+  // C29: metadata cutoff tak diketahui -> fail-closed.
+  if (!historyClearedKnown) return false;
   if (myHistoryClearedAt != null) {
     // C29 / R10: Fail-closed bila cutoff aktif tetapi waktu pembuatan pin tidak diketahui.
     if (pinnedMessageCreatedAt == null) return false;

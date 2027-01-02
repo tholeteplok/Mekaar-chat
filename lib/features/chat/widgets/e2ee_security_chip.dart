@@ -247,6 +247,13 @@ class _E2eeSecurityChipState extends State<E2eeSecurityChip>
         chipTapAction = widget.onShowSafetyNumber;
         break;
 
+      case E2eeRoomStatus.v2Preparing:
+        iconData = SolarIconsOutline.lockKeyhole;
+        accentColor = MekaarColors.frostedAccentOf(context);
+        message = 'Menyiapkan enkripsi v2...';
+        showSpinner = true;
+        break;
+
       case E2eeRoomStatus.v2BootstrapFailed:
         iconData = SolarIconsOutline.dangerTriangle;
         accentColor = MekaarColors.frostedWarnOf(context);
