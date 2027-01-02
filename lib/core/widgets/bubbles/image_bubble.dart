@@ -22,6 +22,7 @@ import '../mekaar_snackbar.dart';
 import 'bubble_media_helper.dart';
 import 'frameless_timestamp_pill.dart';
 import 'media_outline_frame.dart';
+import 'media_preview_size_resolver.dart';
 import 'media_sending_overlay.dart';
 import 'full_screen_image_viewer.dart';
 import 'read_receipt_icon.dart';
@@ -31,7 +32,7 @@ import 'view_once_store.dart';
 /// Bungkus image bubble agar pesan "Sekali Lihat" tersembunyi setelah dibuka
 /// serta mendukung layout frameless, caption ala Telegram & WhatsApp,
 /// dan transisi Hero mulus untuk media yang tidak dilindungi.
-class ImageBubble extends ConsumerWidget {
+class ImageBubble extends ConsumerStatefulWidget {
   final Message message;
   final Color textColor;
   final bool isSticker;
@@ -67,6 +68,51 @@ class ImageBubble extends ConsumerWidget {
     this.onSaveToVault,
   });
 
+  @override
+  ConsumerState<ImageBubble> createState() => _ImageBubbleState();
+}
+
+class _ImageBubbleState extends ConsumerState<ImageBubble> {
+  double? _resolvedAspectRatio;
+  String? _probedFilePath;
+
+  @override
+  void didUpdateWidget(covariant ImageBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message.id != widget.message.id ||
+        oldWidget.message.mediaUrl != widget.message.mediaUrl) {
+      _resolvedAspectRatio = null;
+      _probedFilePath = null;
+    }
+  }
+
+  double? _currentAspectRatio() {
+    if (widget.message.isViewOnce || widget.isSticker) return null;
+    final dims = parseMediaDimensions(widget.message);
+    final payloadRatio = aspectRatioFromDimensions(dims?.width, dims?.height);
+    if (payloadRatio != null) return payloadRatio;
+    return getCachedMediaAspectRatio(widget.message.id) ??
+        _resolvedAspectRatio;
+  }
+
+  void _scheduleDimensionProbeIfNeeded(File file) {
+    if (widget.message.isViewOnce || widget.isSticker) return;
+    if (_currentAspectRatio() != null || _probedFilePath == file.path) return;
+    _probedFilePath = file.path;
+    final targetMessageId = widget.message.id;
+    unawaited(
+      probeImageFileDimensions(file).then((dims) {
+        if (dims == null) return;
+        registerMediaAspectRatio(targetMessageId, dims.width, dims.height);
+        if (!mounted || widget.message.id != targetMessageId) return;
+        final nextRatio = dims.width / dims.height;
+        if (_resolvedAspectRatio != nextRatio) {
+          setState(() => _resolvedAspectRatio = nextRatio);
+        }
+      }),
+    );
+  }
+
   void _openViewer(
     BuildContext context,
     File file, {
@@ -84,7 +130,7 @@ class ImageBubble extends ConsumerWidget {
           pageBuilder: (_, _, _) => FullScreenImageViewer(
             imageProvider: FileImage(file),
             tempFileToPurge: tempFileToPurge,
-            onSaveToVault: onSaveToVault,
+            onSaveToVault: widget.onSaveToVault,
             heroTag: heroTag,
           ),
           transitionsBuilder: (_, anim, _, child) =>
@@ -98,7 +144,7 @@ class ImageBubble extends ConsumerWidget {
           builder: (_) => FullScreenImageViewer(
             imageProvider: FileImage(file),
             tempFileToPurge: tempFileToPurge,
-            onSaveToVault: onSaveToVault,
+            onSaveToVault: widget.onSaveToVault,
           ),
         ),
       );
@@ -106,7 +152,13 @@ class ImageBubble extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
+    final message = widget.message;
+    final textColor = widget.textColor;
+    final isSticker = widget.isSticker;
+    final borderRadius = widget.borderRadius;
+    final contentScrimColor = widget.contentScrimColor;
+    final onViewOnceOpened = widget.onViewOnceOpened;
     final isViewOnce = message.isViewOnce;
 
     if (isViewOnce) {
@@ -260,36 +312,55 @@ class ImageBubble extends ConsumerWidget {
         final file = snapshot.data;
         if (snapshot.connectionState == ConnectionState.waiting &&
             file == null) {
-          return Container(
-            height: isSticker ? 140 : 200,
-            width: isSticker ? 140 : 240,
-            decoration: BoxDecoration(
-              color: MekaarColors.surface2Of(context),
-              borderRadius: borderRadius,
-              border: isSticker
-                  ? null
-                  : Border.all(
-                      color: MekaarColors.mediaOutlineOf(context),
-                      width: MekaarSizes.mediaOutlineWidth,
-                    ),
-            ),
-            child: Center(
-              child: message.isSending
-                  ? const MediaSendingOverlay(statusText: 'Mengirim foto...')
-                  : Container(
-                      width: 32,
-                      height: 32,
-                      padding: const EdgeInsets.all(6),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: MekaarColors.accentOf(context),
-                      ),
-                    ),
-            ),
+          Widget buildPlaceholder(double width, double height) => Container(
+                height: height,
+                width: width,
+                decoration: BoxDecoration(
+                  color: MekaarColors.surface2Of(context),
+                  borderRadius: borderRadius,
+                  border: isSticker
+                      ? null
+                      : Border.all(
+                          color: MekaarColors.mediaOutlineOf(context),
+                          width: MekaarSizes.mediaOutlineWidth,
+                        ),
+                ),
+                child: Center(
+                  child: message.isSending
+                      ? const MediaSendingOverlay(
+                          statusText: 'Mengirim foto...',
+                        )
+                      : Container(
+                          width: 32,
+                          height: 32,
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.2),
+                            shape: BoxShape.circle,
+                          ),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: MekaarColors.accentOf(context),
+                          ),
+                        ),
+                ),
+              );
+
+          if (isSticker) {
+            return buildPlaceholder(140, 140);
+          }
+
+          return LayoutBuilder(
+            builder: (context, constraints) {
+              final availableMaxW = constraints.maxWidth.isFinite
+                  ? constraints.maxWidth
+                  : MediaQuery.sizeOf(context).width * 0.72;
+              final previewSize = resolveChatMediaPreviewSize(
+                maxWidth: availableMaxW,
+                aspectRatio: _currentAspectRatio(),
+              );
+              return buildPlaceholder(previewSize.width, previewSize.height);
+            },
           );
         }
 
@@ -303,6 +374,9 @@ class ImageBubble extends ConsumerWidget {
   }
 
   Widget _buildUnavailablePlaceholder(BuildContext context) {
+    final isSticker = widget.isSticker;
+    final message = widget.message;
+    final borderRadius = widget.borderRadius;
     final isExpired = !isSticker &&
         MediaAttachmentLimits.isServerMediaExpired(message.createdAt);
     void handleExpiredTap() {
@@ -371,6 +445,19 @@ class ImageBubble extends ConsumerWidget {
     File file, {
     Object? heroTag,
   }) {
+    final message = widget.message;
+    final textColor = widget.textColor;
+    final isSticker = widget.isSticker;
+    final isComic = widget.isComic;
+    final isMe = widget.isMe;
+    final borderRadius = widget.borderRadius;
+    final isPureFrameless = widget.isPureFrameless;
+    final isSelected = widget.isSelected;
+    final hasReactions = widget.hasReactions;
+    final receiptStatus = widget.receiptStatus;
+    final caption = widget.caption;
+    final metaWidget = widget.metaWidget;
+    final contentScrimColor = widget.contentScrimColor;
     final dpr = MediaQuery.devicePixelRatioOf(context);
     if (isSticker) {
       final stickerCacheWidth = (160 * dpr).round().clamp(160, 480);
@@ -409,223 +496,248 @@ class ImageBubble extends ConsumerWidget {
       return stickerWidget;
     }
 
-    final bubbleWidth = MediaQuery.sizeOf(context).width * 0.76;
-    final imageCacheWidth = (bubbleWidth * dpr).round().clamp(300, 1080);
+    _scheduleDimensionProbeIfNeeded(file);
 
-    Widget imageFileWidget = Image.file(
-      file,
-      width: bubbleWidth,
-      height: 220,
-      fit: BoxFit.cover,
-      cacheWidth: imageCacheWidth,
-      filterQuality: FilterQuality.medium,
-    );
-    if (heroTag != null) {
-      imageFileWidget = Hero(tag: heroTag, child: imageFileWidget);
-    }
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableMaxW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width * 0.72;
+        final previewSize = resolveChatMediaPreviewSize(
+          maxWidth: availableMaxW,
+          aspectRatio: _currentAspectRatio(),
+        );
+        final imageCacheWidth = (previewSize.width * dpr).round().clamp(
+          300,
+          1080,
+        );
 
-    if (isPureFrameless) {
-      final contentStack = Stack(
-        alignment: Alignment.bottomRight,
-        children: [
-          imageFileWidget,
-          if (isSelected)
-            Positioned.fill(
-              child: Container(
-                color: MekaarColors.blue.withValues(
-                  alpha: Theme.of(context).brightness == Brightness.dark
-                      ? 0.35
-                      : 0.22,
+        Widget imageFileWidget = Image.file(
+          file,
+          width: previewSize.width,
+          height: previewSize.height,
+          fit: BoxFit.cover,
+          cacheWidth: imageCacheWidth,
+          filterQuality: FilterQuality.medium,
+        );
+        if (heroTag != null) {
+          imageFileWidget = Hero(tag: heroTag, child: imageFileWidget);
+        }
+
+        if (isPureFrameless) {
+          final contentStack = Stack(
+            alignment: Alignment.bottomRight,
+            children: [
+              imageFileWidget,
+              if (isSelected)
+                Positioned.fill(
+                  child: Container(
+                    color: MekaarColors.blue.withValues(
+                      alpha: Theme.of(context).brightness == Brightness.dark
+                          ? 0.35
+                          : 0.22,
+                    ),
+                  ),
+                ),
+              Positioned(
+                bottom: hasReactions ? 22 : 6,
+                right: 8,
+                child: metaWidget ??
+                    FramelessTimestampPill(
+                      formattedTime:
+                          _timeFormat.format(message.createdAt.toLocal()),
+                      isMe: isMe,
+                      isDeleted: message.isDeleted,
+                      isEdited: message.isEdited,
+                      hasAutoDelete: message.autoDeleteAt != null,
+                      receiptStatus: isMe
+                          ? (receiptStatus ?? ReadReceiptStatus.sent)
+                          : null,
+                    ),
+              ),
+            ],
+          );
+
+          if (isComic) {
+            final palette = MekaarComicPalette.of(context);
+            final innerRad = math.max(
+              2.0,
+              MekaarComicMetrics.panelRadius -
+                  MekaarComicMetrics.mediaBorderWidth,
+            );
+            return Semantics(
+              button: true,
+              image: true,
+              excludeSemantics: true,
+              label: 'Foto obrolan',
+              onTap: () => _openViewer(context, file, heroTag: heroTag),
+              child: MekaarFocusable(
+                borderRadius:
+                    BorderRadius.circular(MekaarComicMetrics.panelRadius),
+                onActivate: () => _openViewer(context, file, heroTag: heroTag),
+                child: GestureDetector(
+                  onTap: () => _openViewer(context, file, heroTag: heroTag),
+                  child: Container(
+                    decoration: ComicPanelDecoration.panel(
+                      backgroundColor: palette.paperBg,
+                      borderColor: isMe
+                          ? palette.outgoingBorder
+                          : palette.incomingBorder,
+                      shadowColor: palette.hardShadow,
+                      borderWidth: MekaarComicMetrics.mediaBorderWidth,
+                      borderRadius: BorderRadius.circular(
+                        MekaarComicMetrics.panelRadius,
+                      ),
+                      shadowOffset: MekaarComicMetrics.shadowOffset,
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(innerRad),
+                      child: contentStack,
+                    ),
+                  ),
                 ),
               ),
-            ),
-          Positioned(
-            bottom: hasReactions ? 22 : 6,
-            right: 8,
-            child: metaWidget ??
-                FramelessTimestampPill(
-                  formattedTime: _timeFormat.format(message.createdAt.toLocal()),
-                  isMe: isMe,
-                  isDeleted: message.isDeleted,
-                  isEdited: message.isEdited,
-                  hasAutoDelete: message.autoDeleteAt != null,
-                  receiptStatus: isMe
-                      ? (receiptStatus ?? ReadReceiptStatus.sent)
-                      : null,
-                ),
-          ),
-        ],
-      );
+            );
+          }
 
-      if (isComic) {
-        final palette = MekaarComicPalette.of(context);
-        final innerRad = math.max(
-          2.0,
-          MekaarComicMetrics.panelRadius - MekaarComicMetrics.mediaBorderWidth,
-        );
-        return Semantics(
-          button: true,
-          image: true,
-          excludeSemantics: true,
-          label: 'Foto obrolan',
-          onTap: () => _openViewer(context, file, heroTag: heroTag),
-          child: MekaarFocusable(
-            borderRadius: BorderRadius.circular(MekaarComicMetrics.panelRadius),
-            onActivate: () => _openViewer(context, file, heroTag: heroTag),
-            child: GestureDetector(
-              onTap: () => _openViewer(context, file, heroTag: heroTag),
-              child: Container(
-                decoration: ComicPanelDecoration.panel(
-                  backgroundColor: palette.paperBg,
-                  borderColor: isMe
-                      ? palette.outgoingBorder
-                      : palette.incomingBorder,
-                  shadowColor: palette.hardShadow,
-                  borderWidth: MekaarComicMetrics.mediaBorderWidth,
-                  borderRadius: BorderRadius.circular(
-                    MekaarComicMetrics.panelRadius,
-                  ),
-                  shadowOffset: MekaarComicMetrics.shadowOffset,
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(innerRad),
+          return Semantics(
+            button: true,
+            image: true,
+            excludeSemantics: true,
+            label: 'Foto obrolan',
+            onTap: () => _openViewer(context, file, heroTag: heroTag),
+            child: MekaarFocusable(
+              borderRadius: borderRadius,
+              onActivate: () => _openViewer(context, file, heroTag: heroTag),
+              child: GestureDetector(
+                onTap: () => _openViewer(context, file, heroTag: heroTag),
+                child: MekaarMediaOutlineFrame(
+                  borderRadius: borderRadius,
                   child: contentStack,
                 ),
               ),
             ),
-          ),
-        );
-      }
+          );
+        }
 
-      return Semantics(
-        button: true,
-        image: true,
-        excludeSemantics: true,
-        label: 'Foto obrolan',
-        onTap: () => _openViewer(context, file, heroTag: heroTag),
-        child: MekaarFocusable(
-          borderRadius: borderRadius,
-          onActivate: () => _openViewer(context, file, heroTag: heroTag),
-          child: GestureDetector(
-            onTap: () => _openViewer(context, file, heroTag: heroTag),
-            child: MekaarMediaOutlineFrame(
-              borderRadius: borderRadius,
-              child: contentStack,
-            ),
-          ),
-        ),
-      );
-    }
-
-    final hasCaption = caption.isNotEmpty;
-    final previewStack = Stack(
-      children: [
-        imageFileWidget,
-        if (message.isSending)
-          const Positioned.fill(
-            child: Center(
-              child: MediaSendingOverlay(statusText: 'Mengirim foto...'),
-            ),
-          ),
-        if (isSelected)
-          Positioned.fill(
-            child: Container(
-              color: MekaarColors.blue.withValues(
-                alpha: Theme.of(context).brightness == Brightness.dark
-                    ? 0.35
-                    : 0.22,
+        final hasCaption = caption.isNotEmpty;
+        final previewStack = Stack(
+          children: [
+            imageFileWidget,
+            if (message.isSending)
+              const Positioned.fill(
+                child: Center(
+                  child: MediaSendingOverlay(statusText: 'Mengirim foto...'),
+                ),
               ),
+            if (isSelected)
+              Positioned.fill(
+                child: Container(
+                  color: MekaarColors.blue.withValues(
+                    alpha: Theme.of(context).brightness == Brightness.dark
+                        ? 0.35
+                        : 0.22,
+                  ),
+                ),
+              ),
+          ],
+        );
+
+        final Widget clippedPreview;
+        if (isComic) {
+          final palette = MekaarComicPalette.of(context);
+          final innerRad = math.max(
+            2.0,
+            MekaarComicMetrics.panelRadius -
+                MekaarComicMetrics.mediaBorderWidth,
+          );
+          clippedPreview = Container(
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: isMe ? palette.outgoingBorder : palette.incomingBorder,
+                width: MekaarComicMetrics.mediaBorderWidth,
+              ),
+              borderRadius:
+                  BorderRadius.circular(MekaarComicMetrics.panelRadius),
             ),
-          ),
-      ],
-    );
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(innerRad),
+              child: previewStack,
+            ),
+          );
+        } else {
+          clippedPreview = MekaarMediaOutlineFrame(
+            borderRadius: BorderRadius.only(
+              topLeft: borderRadius.topLeft,
+              topRight: borderRadius.topRight,
+              bottomLeft: hasCaption ? Radius.zero : borderRadius.bottomLeft,
+              bottomRight: hasCaption ? Radius.zero : borderRadius.bottomRight,
+            ),
+            child: previewStack,
+          );
+        }
 
-    final Widget clippedPreview;
-    if (isComic) {
-      final palette = MekaarComicPalette.of(context);
-      final innerRad = math.max(
-        2.0,
-        MekaarComicMetrics.panelRadius - MekaarComicMetrics.mediaBorderWidth,
-      );
-      clippedPreview = Container(
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: isMe ? palette.outgoingBorder : palette.incomingBorder,
-            width: MekaarComicMetrics.mediaBorderWidth,
-          ),
-          borderRadius: BorderRadius.circular(MekaarComicMetrics.panelRadius),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(innerRad),
-          child: previewStack,
-        ),
-      );
-    } else {
-      clippedPreview = MekaarMediaOutlineFrame(
-        borderRadius: BorderRadius.only(
-          topLeft: borderRadius.topLeft,
-          topRight: borderRadius.topRight,
-          bottomLeft: hasCaption ? Radius.zero : borderRadius.bottomLeft,
-          bottomRight: hasCaption ? Radius.zero : borderRadius.bottomRight,
-        ),
-        child: previewStack,
-      );
-    }
-
-    return Semantics(
-      button: true,
-      image: true,
-      excludeSemantics: true,
-      label: message.isSending
-          ? (hasCaption
-                ? 'Sedang mengirim foto: $caption'
-                : 'Sedang mengirim foto')
-          : (hasCaption ? 'Foto: $caption' : 'Foto obrolan'),
-      onTap: () => _openViewer(context, file, heroTag: heroTag),
-      child: MekaarFocusable(
-        borderRadius: borderRadius,
-        onActivate: () => _openViewer(context, file, heroTag: heroTag),
-        child: GestureDetector(
+        return Semantics(
+          button: true,
+          image: true,
+          excludeSemantics: true,
+          label: message.isSending
+              ? (hasCaption
+                    ? 'Sedang mengirim foto: $caption'
+                    : 'Sedang mengirim foto')
+              : (hasCaption ? 'Foto: $caption' : 'Foto obrolan'),
           onTap: () => _openViewer(context, file, heroTag: heroTag),
-          child: Column(
-        crossAxisAlignment: isMe
-            ? CrossAxisAlignment.end
-            : CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          clippedPreview,
-          if (hasCaption)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 7, 10, 4),
-              child: BubbleContentScrim(
-                scrimColor: isComic ? null : contentScrimColor,
+          child: MekaarFocusable(
+            borderRadius: borderRadius,
+            onActivate: () => _openViewer(context, file, heroTag: heroTag),
+            child: GestureDetector(
+              onTap: () => _openViewer(context, file, heroTag: heroTag),
+              child: SizedBox(
+                width: previewSize.width,
                 child: Column(
                   crossAxisAlignment: isMe
                       ? CrossAxisAlignment.end
                       : CrossAxisAlignment.start,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(
-                      caption,
-                      textAlign: isMe ? TextAlign.right : TextAlign.left,
-                      style: TextStyle(
-                        color: textColor,
-                        fontSize: 15,
-                        height: 1.35,
+                    clippedPreview,
+                    if (hasCaption)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 7, 10, 4),
+                        child: BubbleContentScrim(
+                          scrimColor: isComic ? null : contentScrimColor,
+                          child: Column(
+                            crossAxisAlignment: isMe
+                                ? CrossAxisAlignment.end
+                                : CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                caption,
+                                textAlign: isMe
+                                    ? TextAlign.right
+                                    : TextAlign.left,
+                                style: TextStyle(
+                                  color: textColor,
+                                  fontSize: 15,
+                                  height: 1.35,
+                                ),
+                              ),
+                              if (metaWidget != null) ...[
+                                const SizedBox(height: 2),
+                                metaWidget,
+                              ],
+                            ],
+                          ),
+                        ),
                       ),
-                    ),
-                    if (metaWidget != null) ...[
-                      const SizedBox(height: 2),
-                      metaWidget!,
-                    ],
                   ],
                 ),
               ),
             ),
-        ],
-      ),
-      ),
-      ),
+          ),
+        );
+      },
     );
   }
 

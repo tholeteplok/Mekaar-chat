@@ -46,6 +46,16 @@ class MekaarSizes {
   static const double chatMediaWidth = 220;
   static const double chatMediaHeight = 180;
 
+  /// Batas & rasio terpusat untuk pratinjau media foto/video di ruang obrolan
+  /// (mempertahankan rasio asli seperti WhatsApp sambil men-clamp media ekstrem).
+  static const double chatMediaMaxWidth = 272;
+  static const double chatMediaMaxHeight = 340;
+  static const double chatMediaMinWidth = 160;
+  static const double chatMediaMinHeight = 120;
+  static const double chatMediaMinAspectRatio = 0.56; // ~9:16 portrait
+  static const double chatMediaMaxAspectRatio = 1.85; // ~16:9 landscape
+  static const double chatMediaDefaultAspectRatio = 4.0 / 3.0;
+
   /// Ketebalan garis tepi tipis (1dp) untuk bingkai media gambar/video/album.
   static const double mediaOutlineWidth = 1.0;
 }

@@ -19,6 +19,7 @@ import '../video/mekaar_video_player_controller.dart';
 import '../video/mekaar_video_player_screen.dart';
 import 'bubble_media_helper.dart';
 import 'media_outline_frame.dart';
+import 'media_preview_size_resolver.dart';
 import 'media_sending_overlay.dart';
 import 'read_receipt_icon.dart';
 import 'themed_bubble_container.dart';
@@ -80,6 +81,7 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
   bool _isDownloading = false;
   bool _isViewOnceConsumed = false;
   File? _thumbnailFile;
+  double? _resolvedAspectRatio;
 
   VideoPlaybackLifecycleService get _lifecycle =>
       widget.lifecycleService ?? VideoPlaybackLifecycleService.instance;
@@ -91,6 +93,23 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
     if (widget.message.isViewOnce && !_isViewOnceConsumed) {
       unawaited(_syncViewOnceState());
     }
+  }
+
+  @override
+  void didUpdateWidget(covariant VideoBubble oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.message.id != widget.message.id) {
+      _resolvedAspectRatio = null;
+    }
+  }
+
+  double? _currentAspectRatio() {
+    if (widget.message.isViewOnce) return null;
+    final dims = parseMediaDimensions(widget.message);
+    final payloadRatio = aspectRatioFromDimensions(dims?.width, dims?.height);
+    if (payloadRatio != null) return payloadRatio;
+    return getCachedMediaAspectRatio(widget.message.id) ??
+        _resolvedAspectRatio;
   }
 
   Future<void> _syncViewOnceState() async {
@@ -108,7 +127,18 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
         position: -1,
       );
       if (mounted && await thumb.exists()) {
-        setState(() => _thumbnailFile = thumb);
+        final dims = await probeImageFileDimensions(thumb);
+        if (dims != null) {
+          registerMediaAspectRatio(widget.message.id, dims.width, dims.height);
+        }
+        if (mounted) {
+          setState(() {
+            _thumbnailFile = thumb;
+            if (dims != null) {
+              _resolvedAspectRatio = dims.width / dims.height;
+            }
+          });
+        }
       }
     } catch (_) {
       // Abaikan jika platform tidak mendukung VideoCompress, fallback ke backdrop kartu
@@ -301,8 +331,6 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
         : 'Menyiapkan…';
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final hasCaption = widget.caption.trim().isNotEmpty;
-    const double cardWidth = 240.0;
-    const double cardHeight = 160.0;
 
     final imageBorderRadius = BorderRadius.only(
       topLeft: widget.borderRadius.topLeft,
@@ -311,234 +339,257 @@ class _VideoBubbleState extends ConsumerState<VideoBubble> {
       bottomRight: hasCaption ? Radius.zero : widget.borderRadius.bottomRight,
     );
 
-    final thumbnailBox = SizedBox(
-      width: cardWidth,
-      height: cardHeight,
-      child: Stack(
-        alignment: Alignment.center,
-        fit: StackFit.expand,
-        children: [
-          // 1. Thumbnail atau Kartu Backdrop
-          if (_thumbnailFile != null && _thumbnailFile!.existsSync())
-            Image.file(
-              _thumbnailFile!,
-              width: cardWidth,
-              height: cardHeight,
-              fit: BoxFit.cover,
-              filterQuality: FilterQuality.medium,
-            )
-          else
-            Container(
-              width: cardWidth,
-              height: cardHeight,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: isDark
-                      ? const [Color(0xFF1E2638), Color(0xFF10141D)]
-                      : const [Color(0xFF2A3447), Color(0xFF1B2230)],
-                ),
-              ),
-              child: Center(
-                child: Icon(
-                  SolarIconsOutline.videocameraRecord,
-                  size: 44,
-                  color: Colors.white.withValues(alpha: 0.15),
-                ),
-              ),
-            ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final availableMaxW = constraints.maxWidth.isFinite
+            ? constraints.maxWidth
+            : MediaQuery.sizeOf(context).width * 0.72;
+        final previewSize = resolveChatMediaPreviewSize(
+          maxWidth: availableMaxW,
+          aspectRatio: _currentAspectRatio(),
+        );
+        final cardWidth = previewSize.width;
+        final cardHeight = previewSize.height;
 
-          // 2. Kontras overlay gelap (lebih pekat saat mengompresi/menyiapkan)
-          Container(
-            color: Colors.black.withValues(
-              alpha: isPreparing
-                  ? 0.56
-                  : (_thumbnailFile != null ? 0.25 : 0.1),
-            ),
-          ),
-
-          // 3. Badge "VIDEO" di pojok kiri atas
-          Positioned(
-            top: 8,
-            left: 8,
-            child: Container(
-              padding: const EdgeInsets.symmetric(
-                horizontal: 7,
-                vertical: 3,
-              ),
-              decoration: BoxDecoration(
-                color: Colors.black.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    SolarIconsBold.videocamera,
-                    size: 11,
-                    color: Colors.white,
-                  ),
-                  SizedBox(width: 4),
-                  Text(
-                    'VIDEO',
-                    style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.5,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-
-          // 4. Tombol Play / Bubble Gelap + Spinner + Label Status Jujur
-          Center(
-            child: isPreparing
-                ? MediaSendingOverlay(
-                    statusText: statusText,
-                    fontFamily: widget.fontFamily,
-                  )
-                : Container(
-                    width: 52,
-                    height: 52,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: Colors.black.withValues(alpha: 0.55),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.8),
-                        width: 1.5,
-                      ),
-                    ),
-                    child: const Center(
-                      child: Icon(
-                        SolarIconsBold.play,
-                        color: Colors.white,
-                        size: 26,
-                      ),
-                    ),
-                  ),
-          ),
-
-          // 5. Highlight Seleksi (jika sedang dipilih)
-          if (widget.isSelected)
-            Positioned.fill(
-              child: Container(
-                color: MekaarColors.blue.withValues(
-                  alpha: isDark ? 0.35 : 0.22,
-                ),
-              ),
-            ),
-
-          // 6. Timestamp mengambang jika tidak memiliki teks caption
-          if (!hasCaption && widget.metaWidget != null)
-            Positioned(
-              bottom: 6,
-              right: 8,
-              child: Container(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 6,
-                  vertical: 2,
-                ),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: 0.55),
-                  borderRadius: BorderRadius.circular(MekaarRadius.sub),
-                ),
-                child: widget.metaWidget!,
-              ),
-            ),
-        ],
-      ),
-    );
-
-    final Widget videoFrame;
-    if (widget.isComic) {
-      final palette = MekaarComicPalette.of(context);
-      final innerRad = math.max(
-        2.0,
-        MekaarComicMetrics.panelRadius - MekaarComicMetrics.mediaBorderWidth,
-      );
-      videoFrame = Container(
-        decoration: BoxDecoration(
-          border: Border.all(
-            color: widget.isMe ? palette.outgoingBorder : palette.incomingBorder,
-            width: MekaarComicMetrics.mediaBorderWidth,
-          ),
-          borderRadius: BorderRadius.circular(MekaarComicMetrics.panelRadius),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(innerRad),
-          child: thumbnailBox,
-        ),
-      );
-    } else {
-      videoFrame = MekaarMediaOutlineFrame(
-        borderRadius: imageBorderRadius,
-        child: thumbnailBox,
-      );
-    }
-
-    return Semantics(
-      button: !widget.message.isSending,
-      excludeSemantics: true,
-      label: isPreparing
-          ? 'Video: $statusText'
-          : (hasCaption
-              ? 'Video: ${widget.caption.trim()}, ketuk untuk memutar'
-              : 'Video, ketuk untuk memutar'),
-      onTap: widget.message.isSending ? null : _handleTap,
-      child: MekaarFocusable(
-        enabled: !widget.message.isSending,
-        borderRadius: widget.borderRadius,
-        onActivate: _handleTap,
-        child: GestureDetector(
-          onTap: widget.message.isSending ? null : _handleTap,
-          behavior: HitTestBehavior.opaque,
-          child: Column(
-            crossAxisAlignment:
-                widget.isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
+        final thumbnailBox = SizedBox(
+          width: cardWidth,
+          height: cardHeight,
+          child: Stack(
+            alignment: Alignment.center,
+            fit: StackFit.expand,
             children: [
-              videoFrame,
+              // 1. Thumbnail atau Kartu Backdrop
+              if (_thumbnailFile != null && _thumbnailFile!.existsSync())
+                Image.file(
+                  _thumbnailFile!,
+                  width: cardWidth,
+                  height: cardHeight,
+                  fit: BoxFit.cover,
+                  filterQuality: FilterQuality.medium,
+                )
+              else
+                Container(
+                  width: cardWidth,
+                  height: cardHeight,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: isDark
+                          ? const [Color(0xFF1E2638), Color(0xFF10141D)]
+                          : const [Color(0xFF2A3447), Color(0xFF1B2230)],
+                    ),
+                  ),
+                  child: Center(
+                    child: Icon(
+                      SolarIconsOutline.videocameraRecord,
+                      size: 44,
+                      color: Colors.white.withValues(alpha: 0.15),
+                    ),
+                  ),
+                ),
 
-              // Teks Caption & Meta di bawah jika ada
-              if (hasCaption)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 7, 10, 4),
-                  child: BubbleContentScrim(
-                    scrimColor: widget.isComic ? null : widget.contentScrimColor,
-                    child: Column(
-                      crossAxisAlignment: widget.isMe
-                          ? CrossAxisAlignment.end
-                          : CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          widget.caption,
-                          textAlign: widget.isMe
-                              ? TextAlign.right
-                              : TextAlign.left,
-                          style: resolveBubbleTextStyle(
-                            color: widget.textColor,
-                            fontSize: 15,
-                            height: 1.35,
-                            fontFamily: widget.fontFamily,
+              // 2. Kontras overlay gelap (lebih pekat saat mengompresi/menyiapkan)
+              Container(
+                color: Colors.black.withValues(
+                  alpha: isPreparing
+                      ? 0.56
+                      : (_thumbnailFile != null ? 0.25 : 0.1),
+                ),
+              ),
+
+              // 3. Badge "VIDEO" di pojok kiri atas
+              Positioned(
+                top: 8,
+                left: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 7,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.6),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        SolarIconsBold.videocamera,
+                        size: 11,
+                        color: Colors.white,
+                      ),
+                      SizedBox(width: 4),
+                      Text(
+                        'VIDEO',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 10,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+
+              // 4. Tombol Play / Bubble Gelap + Spinner + Label Status Jujur
+              Center(
+                child: isPreparing
+                    ? MediaSendingOverlay(
+                        statusText: statusText,
+                        fontFamily: widget.fontFamily,
+                      )
+                    : Container(
+                        width: 52,
+                        height: 52,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.black.withValues(alpha: 0.55),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.8),
+                            width: 1.5,
                           ),
                         ),
-                        if (widget.metaWidget != null) ...[
-                          const SizedBox(height: 2),
-                          widget.metaWidget!,
-                        ],
-                      ],
+                        child: const Center(
+                          child: Icon(
+                            SolarIconsBold.play,
+                            color: Colors.white,
+                            size: 26,
+                          ),
+                        ),
+                      ),
+              ),
+
+              // 5. Highlight Seleksi (jika sedang dipilih)
+              if (widget.isSelected)
+                Positioned.fill(
+                  child: Container(
+                    color: MekaarColors.blue.withValues(
+                      alpha: isDark ? 0.35 : 0.22,
                     ),
+                  ),
+                ),
+
+              // 6. Timestamp mengambang jika tidak memiliki teks caption
+              if (!hasCaption && widget.metaWidget != null)
+                Positioned(
+                  bottom: 6,
+                  right: 8,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.55),
+                      borderRadius: BorderRadius.circular(MekaarRadius.sub),
+                    ),
+                    child: widget.metaWidget!,
                   ),
                 ),
             ],
           ),
-        ),
-      ),
+        );
+
+        final Widget videoFrame;
+        if (widget.isComic) {
+          final palette = MekaarComicPalette.of(context);
+          final innerRad = math.max(
+            2.0,
+            MekaarComicMetrics.panelRadius -
+                MekaarComicMetrics.mediaBorderWidth,
+          );
+          videoFrame = Container(
+            decoration: BoxDecoration(
+              border: Border.all(
+                color: widget.isMe
+                    ? palette.outgoingBorder
+                    : palette.incomingBorder,
+                width: MekaarComicMetrics.mediaBorderWidth,
+              ),
+              borderRadius:
+                  BorderRadius.circular(MekaarComicMetrics.panelRadius),
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(innerRad),
+              child: thumbnailBox,
+            ),
+          );
+        } else {
+          videoFrame = MekaarMediaOutlineFrame(
+            borderRadius: imageBorderRadius,
+            child: thumbnailBox,
+          );
+        }
+
+        return Semantics(
+          button: !widget.message.isSending,
+          excludeSemantics: true,
+          label: isPreparing
+              ? 'Video: $statusText'
+              : (hasCaption
+                  ? 'Video: ${widget.caption.trim()}, ketuk untuk memutar'
+                  : 'Video, ketuk untuk memutar'),
+          onTap: widget.message.isSending ? null : _handleTap,
+          child: MekaarFocusable(
+            enabled: !widget.message.isSending,
+            borderRadius: widget.borderRadius,
+            onActivate: _handleTap,
+            child: GestureDetector(
+              onTap: widget.message.isSending ? null : _handleTap,
+              behavior: HitTestBehavior.opaque,
+              child: SizedBox(
+                width: cardWidth,
+                child: Column(
+                  crossAxisAlignment: widget.isMe
+                      ? CrossAxisAlignment.end
+                      : CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    videoFrame,
+
+                    // Teks Caption & Meta di bawah jika ada
+                    if (hasCaption)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(10, 7, 10, 4),
+                        child: BubbleContentScrim(
+                          scrimColor:
+                              widget.isComic ? null : widget.contentScrimColor,
+                          child: Column(
+                            crossAxisAlignment: widget.isMe
+                                ? CrossAxisAlignment.end
+                                : CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                widget.caption,
+                                textAlign: widget.isMe
+                                    ? TextAlign.right
+                                    : TextAlign.left,
+                                style: resolveBubbleTextStyle(
+                                  color: widget.textColor,
+                                  fontSize: 15,
+                                  height: 1.35,
+                                  fontFamily: widget.fontFamily,
+                                ),
+                              ),
+                              if (widget.metaWidget != null) ...[
+                                const SizedBox(height: 2),
+                                widget.metaWidget!,
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }

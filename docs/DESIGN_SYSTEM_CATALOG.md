@@ -94,6 +94,7 @@ Dilarang keras menggunakan widget bawaan Flutter jika padanan sentralnya sudah t
 | **Bingkai Garis Tepi Media Obrolan** | `ClipRRect` media polos tanpa garis tepi / border ad-hoc | `MekaarMediaOutlineFrame(...)` (garis tepi tipis `MekaarSizes.mediaOutlineWidth` = `1.0` dengan `MekaarColors.mediaOutlineOf(context)` pada `DecorationPosition.foreground`, adaptif terang/gelap & wallpaper, non-Sticker & non-Comic) | `import 'package:mekaar_chat/core/widgets/bubbles/media_outline_frame.dart';` |
 | **Label Waktu Frameless** | Pill waktu berbeda-beda atau teks polos tanpa container pada emoji-only/stiker/foto frameless | `FramelessTimestampPill(...)` (memakai token `MekaarColors.framelessTimestampBg` & `framelessTimestampInk`, memuat ikon pesan menghilang, `'diedit '`, jam, dan centang baca utuh di dalam pill) | `import 'package:mekaar_chat/core/widgets/bubbles/frameless_timestamp_pill.dart';` |
 | **Overlay Reaksi Menempel Bubble** | Strip reaksi terpisah di bawah bubble | `BubbleReactionOverlayLayout(...)` + `ReactionsStrip(...)` (menempel sudut bawah bubble kiri/kanan, wrap terikat lebar bubble, target sentuh 48×48dp, `showCount`: angka tampil hanya pada chat grup, tanpa angka pada chat privat 1:1) | `import 'package:mekaar_chat/core/widgets/bubbles/reactions_strip.dart';` |
+| **Ukuran Pratinjau Media Adaptif** | Dimensi tetap horizontal `width/height` + `BoxFit.cover` paksa | `resolveChatMediaPreviewSize(...)` & `probeImageFileDimensions(...)` (mempertahankan rasio asli dalam clamp `0.56..1.85`, batas `chatMediaMaxWidth` 272dp × `chatMediaMaxHeight` 340dp, `min` 160×120dp, lebar caption terkunci selebar media) | `import 'package:mekaar_chat/core/widgets/bubbles/media_preview_size_resolver.dart';` |
 
 ---
 
@@ -169,6 +170,8 @@ Path: `import 'package:mekaar_chat/core/constants/dimensions.dart';`
   * `fab` (60px) — Ukuran FAB sentral (biru solid).
   * `sos` (72px) — Tombol darurat utama SOS.
   * `mediaOutlineWidth` (1.0px) — Ketebalan garis tepi tipis bingkai media gambar/video/album.
+  * `chatMediaMaxWidth` (272px), `chatMediaMaxHeight` (340px), `chatMediaMinWidth` (160px), `chatMediaMinHeight` (120px) — Batas pratinjau media foto/video adaptif di ruang obrolan.
+  * `chatMediaMinAspectRatio` (0.56), `chatMediaMaxAspectRatio` (1.85), `chatMediaDefaultAspectRatio` (4/3) — Rentang clamp rasio pratinjau media foto/video (~9:16 portrait hingga ~16:9 landscape).
 
 ### 3.3. Tipografi (`MekaarTypography`)
 Path: `import 'package:mekaar_chat/core/constants/typography.dart';`

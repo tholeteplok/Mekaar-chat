@@ -78,6 +78,26 @@ final Map<String, Future<File?>> _inFlightMediaFutures =
 /// setiap kali widget rebuild selama kunci & URL masih sama.
 final Map<String, String> _failedMediaSignatures = <String, String>{};
 
+/// Cache in-memory rasio aspek media per `messageId` agar pesan lama yang
+/// dimensinya sudah dibaca secara lokal tidak melompat ukuran saat scroll ulang.
+final Map<String, double> _mediaAspectRatioCache = <String, double>{};
+
+/// Mengambil rasio aspek (`width / height`) media yang sudah di-cache di RAM.
+double? getCachedMediaAspectRatio(String messageId) =>
+    _mediaAspectRatioCache[messageId];
+
+/// Mendaftarkan rasio aspek media ke RAM cache bila kedua dimensi positif.
+void registerMediaAspectRatio(String messageId, int? width, int? height) {
+  if (messageId.isEmpty ||
+      width == null ||
+      height == null ||
+      width <= 0 ||
+      height <= 0) {
+    return;
+  }
+  _mediaAspectRatioCache[messageId] = width / height;
+}
+
 /// Direktori temporer yang di-cache di memori agar pengecekan disk dapat berjalan sinkron (0ms)
 String? _cachedTempDirPath;
 
@@ -86,6 +106,7 @@ void clearDecryptedMediaMemoryCache() {
   _decryptedFileMemoryCache.clear();
   _inFlightMediaFutures.clear();
   _failedMediaSignatures.clear();
+  _mediaAspectRatioCache.clear();
 }
 
 String _extractEffectiveMediaKey(String raw) {
@@ -161,14 +182,55 @@ void registerLocalMedia(String messageId, File file, {String? url}) {
   }
 }
 
+int? _parsePositiveInt(dynamic raw) {
+  if (raw == null) return null;
+  int? value;
+  if (raw is int) {
+    value = raw;
+  } else if (raw is num) {
+    value = raw.isFinite ? raw.round() : null;
+  } else if (raw is String) {
+    value = int.tryParse(raw.trim());
+  }
+  return (value != null && value > 0) ? value : null;
+}
+
+/// Mengekstrak dimensi opsional (`w`, `h`) dari payload JSON media terenkripsi
+/// agar pratinjau foto/video dapat mengikuti rasio asli tanpa mengubah kontrak
+/// record [parseMediaPayload].
+({int width, int height})? parseMediaDimensions(Message message) {
+  if (E2eeSentinelPresenter.isSentinel(message.content)) return null;
+  final content = message.content.trim();
+  if (!content.startsWith('{') || !content.endsWith('}')) return null;
+  try {
+    final decoded = jsonDecode(content);
+    if (decoded is Map<String, dynamic>) {
+      final parsedWidth = _parsePositiveInt(decoded['w']);
+      final parsedHeight = _parsePositiveInt(decoded['h']);
+      if (parsedWidth != null && parsedHeight != null) {
+        return (width: parsedWidth, height: parsedHeight);
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 /// Parser payload media cerdas: mengekstrak fileKeyB64, caption, jenis media (sticker/gif),
 /// dan albumId (untuk pengelompokan kolase foto jamak terenkripsi E2EE).
 /// Kompatibel 100% dengan pesan E2EE JSON baru maupun pesan lawas plain text / raw key.
-({String fileKeyB64, String caption, String? kind, String? albumId}) parseMediaPayload(
-  Message message,
-) {
+({
+  String fileKeyB64,
+  String caption,
+  String? kind,
+  String? albumId,
+}) parseMediaPayload(Message message) {
   if (E2eeSentinelPresenter.isSentinel(message.content)) {
-    return (fileKeyB64: '', caption: '', kind: null, albumId: null);
+    return (
+      fileKeyB64: '',
+      caption: '',
+      kind: null,
+      albumId: null,
+    );
   }
   final content = message.content.trim();
   if (content.startsWith('{') && content.endsWith('}')) {
@@ -193,9 +255,19 @@ void registerLocalMedia(String messageId, File file, {String? url}) {
   }
   // Fallback: pesan legacy
   if (message.isEncrypted) {
-    return (fileKeyB64: message.content, caption: '', kind: null, albumId: null);
+    return (
+      fileKeyB64: message.content,
+      caption: '',
+      kind: null,
+      albumId: null,
+    );
   } else {
-    return (fileKeyB64: '', caption: message.content, kind: null, albumId: null);
+    return (
+      fileKeyB64: '',
+      caption: message.content,
+      kind: null,
+      albumId: null,
+    );
   }
 }
 
@@ -481,6 +553,7 @@ void setDecryptedMemoryCacheForTesting(String messageId, File file) {
 void clearDecryptedMemoryCacheForTesting() {
   _decryptedFileMemoryCache.clear();
   _failedMediaSignatures.clear();
+  _mediaAspectRatioCache.clear();
 }
 
 // Helper function to download, decrypt, and cache E2EE media locally with memory caching.

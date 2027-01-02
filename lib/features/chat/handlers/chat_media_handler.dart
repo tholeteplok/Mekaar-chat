@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:mime/mime.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:uuid/uuid.dart';
+import 'package:video_compress/video_compress.dart';
 
 import '../../../core/constants/media_attachment_limits.dart';
 import '../../../core/services/haptic_service.dart';
@@ -14,6 +15,7 @@ import '../../../core/services/opt_in_diagnostics_service.dart';
 import '../../../core/utils/error_resolver.dart';
 import '../../../core/utils/message_preview_resolver.dart';
 import '../../../core/widgets/bubbles/bubble_media_helper.dart';
+import '../../../core/widgets/bubbles/media_preview_size_resolver.dart';
 import '../../../core/widgets/mekaar_snackbar.dart';
 import '../../../data/models/message_model.dart';
 import '../../../data/models/chat_theme_model.dart';
@@ -261,12 +263,16 @@ class ChatMediaHandler {
     String? caption,
     String? mediaKind,
     String? albumId,
+    int? width,
+    int? height,
   }) {
     final trimmedCaption = caption?.trim();
     final hasCaption = trimmedCaption != null && trimmedCaption.isNotEmpty;
     final hasKey = fileKeyB64 != null && fileKeyB64.isNotEmpty;
     final trimmedAlbumId = albumId?.trim();
     final hasAlbumId = trimmedAlbumId != null && trimmedAlbumId.isNotEmpty;
+    final hasDims =
+        width != null && width > 0 && height != null && height > 0;
     final normalizedKind = (mediaKind == 'sticker' || mediaKind == 'gif')
         ? mediaKind
         : null;
@@ -277,20 +283,26 @@ class ChatMediaHandler {
         'kind': normalizedKind,
         if (hasCaption) 'caption': trimmedCaption,
         if (hasAlbumId) 'album_id': trimmedAlbumId,
+        if (hasDims) 'w': width,
+        if (hasDims) 'h': height,
       });
     }
 
-    if (hasKey && (hasCaption || hasAlbumId)) {
+    if (hasKey && (hasCaption || hasAlbumId || hasDims)) {
       return jsonEncode({
         'key': fileKeyB64,
         if (hasCaption) 'caption': trimmedCaption,
         if (hasAlbumId) 'album_id': trimmedAlbumId,
+        if (hasDims) 'w': width,
+        if (hasDims) 'h': height,
       });
     }
-    if (hasAlbumId) {
+    if (hasAlbumId || hasDims) {
       return jsonEncode({
         if (hasCaption) 'caption': trimmedCaption,
-        'album_id': trimmedAlbumId,
+        if (hasAlbumId) 'album_id': trimmedAlbumId,
+        if (hasDims) 'w': width,
+        if (hasDims) 'h': height,
       });
     }
     if (hasKey) {
@@ -476,6 +488,32 @@ class ChatMediaHandler {
           ? false
           : (isViewOnce ?? false);
 
+      int? mediaWidth;
+      int? mediaHeight;
+      if (!isViewOnceToSend && effectiveMediaKind == null) {
+        if (type == MessageType.image) {
+          final dims = await probeImageFileDimensions(fileToUpload);
+          if (dims != null) {
+            mediaWidth = dims.width;
+            mediaHeight = dims.height;
+          }
+        } else if (type == MessageType.video) {
+          try {
+            final info = await VideoCompress.getMediaInfo(fileToUpload.path);
+            final dims = normalizeOrientedDimensions(
+              width: info.width,
+              height: info.height,
+              orientation: info.orientation,
+            );
+            if (dims != null) {
+              mediaWidth = dims.width;
+              mediaHeight = dims.height;
+            }
+          } catch (_) {}
+        }
+        registerMediaAspectRatio(tempId, mediaWidth, mediaHeight);
+      }
+
       final trimmedCaption = caption?.trim();
       String contentPayload;
       if (type == MessageType.file) {
@@ -496,6 +534,8 @@ class ChatMediaHandler {
           caption: trimmedCaption,
           mediaKind: effectiveMediaKind,
           albumId: albumId,
+          width: mediaWidth,
+          height: mediaHeight,
         );
       }
 
@@ -518,6 +558,7 @@ class ChatMediaHandler {
 
       // Daftarkan langsung berkas lokal ke memory & disk cache agar tidak berkedip
       registerLocalMedia(sentMsg.id, fileToUpload, url: url);
+      registerMediaAspectRatio(sentMsg.id, mediaWidth, mediaHeight);
 
       ref
           .read(chatRoomsProvider.notifier)
